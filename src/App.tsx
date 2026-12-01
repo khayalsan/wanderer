@@ -1,51 +1,198 @@
-import { useState } from "react";
-import reactLogo from "./assets/react.svg";
-import { invoke } from "@tauri-apps/api/core";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { demoFolder, demoPlaces, demoStart, type Entry, type Folder, type Place } from "./demo";
 import "./App.css";
 
-function App() {
-  const [greetMsg, setGreetMsg] = useState("");
-  const [name, setName] = useState("");
-
-  async function greet() {
-    // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
-    setGreetMsg(await invoke("greet", { name }));
-  }
-
-  return (
-    <main className="container">
-      <h1>Welcome to Tauri + React</h1>
-
-      <div className="row">
-        <a href="https://vite.dev" target="_blank">
-          <img src="/vite.svg" className="logo vite" alt="Vite logo" />
-        </a>
-        <a href="https://tauri.app" target="_blank">
-          <img src="/tauri.svg" className="logo tauri" alt="Tauri logo" />
-        </a>
-        <a href="https://react.dev" target="_blank">
-          <img src={reactLogo} className="logo react" alt="React logo" />
-        </a>
-      </div>
-      <p>Click on the Tauri, Vite, and React logos to learn more.</p>
-
-      <form
-        className="row"
-        onSubmit={(e) => {
-          e.preventDefault();
-          greet();
-        }}
-      >
-        <input
-          id="greet-input"
-          onChange={(e) => setName(e.currentTarget.value)}
-          placeholder="Enter a name..."
-        />
-        <button type="submit">Greet</button>
-      </form>
-      <p>{greetMsg}</p>
-    </main>
-  );
+type IconName = "sidebar" | "back" | "forward" | "down" | "up" | "search" | "list" | "grid" | "info" | "folder" | "file" | "image" | "pdf" | "code" | "archive" | "home" | "documents" | "downloads" | "close" | "eye" | "eyeOff" | "link";
+const paths: Record<IconName, React.ReactNode> = {
+  sidebar: <><rect x="2.5" y="3" width="19" height="18" rx="2.5"/><path d="M8.5 3v18"/></>,
+  back: <path d="m14.5 5-7 7 7 7"/>, forward: <path d="m9.5 5 7 7-7 7"/>,
+  down: <path d="m6 9 6 6 6-6"/>, up: <path d="m6 15 6-6 6 6"/>,
+  search: <><circle cx="10.8" cy="10.8" r="6.6"/><path d="m16 16 5 5"/></>,
+  list: <><path d="M8 5h13M8 12h13M8 19h13"/><path d="M3 5h.01M3 12h.01M3 19h.01" strokeLinecap="round" strokeWidth="3"/></>,
+  grid: <><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></>,
+  info: <><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01" strokeLinecap="round" strokeWidth="2.6"/></>,
+  folder: <path d="M2.5 7.5A2.5 2.5 0 0 1 5 5h4.1l2.1 2H19a2.5 2.5 0 0 1 2.5 2.5v9A2.5 2.5 0 0 1 19 21H5a2.5 2.5 0 0 1-2.5-2.5z"/>,
+  file: <><path d="M6 2.5h7l5 5V21H6a2 2 0 0 1-2-2V4.5a2 2 0 0 1 2-2Z"/><path d="M13 2.5V8h5"/></>,
+  image: <><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m4 17 5-5 3 3 3-4 6 7"/></>,
+  pdf: <><path d="M6 2.5h7l5 5V21H6a2 2 0 0 1-2-2V4.5a2 2 0 0 1 2-2Z"/><path d="M13 2.5V8h5M7 16h8"/></>,
+  code: <><path d="m8 7-5 5 5 5m8-10 5 5-5 5M14 4l-4 16"/></>,
+  archive: <><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M4 9h16M11 3v6m2 3h-2v4h2z"/></>,
+  home: <><path d="m2.5 11 9.5-8 9.5 8M5 9v12h14V9M10 21v-7h4v7"/></>,
+  documents: <><path d="M7 3h8l4 4v13a1 1 0 0 1-1 1H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z"/><path d="M15 3v5h4M9 13h6M9 17h6"/></>,
+  downloads: <><path d="M12 3v12m-5-5 5 5 5-5M4 18v3h16v-3"/></>,
+  close: <path d="M5 5 19 19M19 5 5 19"/>,
+  eye: <><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z"/><circle cx="12" cy="12" r="2.5"/></>,
+  eyeOff: <><path d="M3 3 21 21M10 6.2A11 11 0 0 1 12 6c6.5 0 10 6 10 6a16 16 0 0 1-3 3.4M6 8.2C3.4 10 2 12 2 12s3.5 6 10 6a11 11 0 0 0 4.1-.8"/></>,
+  link: <><path d="M10 13a5 5 0 0 0 7.1 0l2-2A5 5 0 0 0 12 4l-1.3 1.3M14 11a5 5 0 0 0-7.1 0l-2 2A5 5 0 0 0 12 20l1.3-1.3"/></>,
+};
+function Icon({ name, size = 18 }: { name: IconName; size?: number }) { return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>; }
+function fileIcon(entry: Entry): IconName {
+  if (entry.kind === "folder") return "folder";
+  if (entry.kind === "link") return "link";
+  const ext = entry.name.split(".").pop()?.toLowerCase();
+  if (["png", "jpg", "jpeg", "gif", "webp", "svg"].includes(ext || "")) return "image";
+  if (ext === "pdf") return "pdf";
+  if (["md", "txt", "csv", "json", "ts", "tsx", "rs", "html", "css"].includes(ext || "")) return "code";
+  if (["zip", "tar", "gz"].includes(ext || "")) return "archive";
+  return "file";
 }
+function typeLabel(entry: Entry) { if (entry.kind === "folder") return "Folder"; if (entry.kind === "link") return "Symbolic link"; return (entry.name.split(".").pop() || "File").toUpperCase() + " file"; }
+function sizeLabel(size: number | null) { if (size === null) return "—"; if (size < 1000) return `${size} B`; const units = ["KB", "MB", "GB", "TB"]; let value = size / 1000; let unit = 0; while (value >= 1000 && unit < units.length - 1) { value /= 1000; unit++; } return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`; }
+function dateLabel(stamp: number | null) { return stamp ? new Date(stamp * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }) : "—"; }
+function IconButton({ icon, label, onClick, disabled, pressed, className = "" }: { icon: IconName; label: string; onClick: () => void; disabled?: boolean; pressed?: boolean; className?: string }) {
+  return <button type="button" className={`icon-button ${className}`} aria-label={label} title={label} aria-pressed={pressed} onClick={onClick} disabled={disabled}><Icon name={icon}/></button>;
+}
+const native = isTauri();
+function App() {
+  const [places, setPlaces] = useState<Place[]>(native ? [] : demoPlaces);
+  const [folder, setFolder] = useState<Folder | null>(null);
+  const [history, setHistory] = useState<string[]>([]);
+  const [historyIndex, setHistoryIndex] = useState(-1);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [view, setView] = useState<"list" | "grid">("list");
+  const [showHidden, setShowHidden] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const canvasRef = useRef<HTMLDivElement>(null);
+  const requestId = useRef(0);
+  const historyRef = useRef({ paths: [] as string[], index: -1 });
+  const folderRef = useRef<Folder | null>(null);
+  const selectedRef = useRef<string | null>(null);
+  const visible = useMemo(() => (folder?.entries || []).filter(item => (showHidden || !item.hidden) && item.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())), [folder, showHidden, query]);
+  const selectedEntry = folder?.entries.find(item => item.path === selected) || null;
 
+  const navigate = useCallback(async (path: string, mode: "push" | "back" | "forward" = "push") => {
+    const id = ++requestId.current;
+    setLoading(true); setError(null); setSelected(null); selectedRef.current = null; setQuery("");
+    try {
+      const next = native ? await invoke<Folder>("list_folder", { path }) : demoFolder(path);
+      if (id !== requestId.current) return;
+      folderRef.current = next; setFolder(next);
+      if (mode === "push") {
+        const current = historyRef.current;
+        const paths = current.paths[current.index] === next.path ? current.paths : [...current.paths.slice(0, current.index + 1), next.path];
+        const index = paths.indexOf(next.path, Math.max(0, current.index));
+        historyRef.current = { paths, index }; setHistory(paths); setHistoryIndex(index);
+      } else {
+        const index = historyRef.current.index + (mode === "back" ? -1 : 1);
+        historyRef.current.index = index; setHistoryIndex(index);
+      }
+      requestAnimationFrame(() => canvasRef.current?.focus());
+    } catch (cause) {
+      if (id !== requestId.current) return;
+      setError(typeof cause === "string" ? cause : cause instanceof Error ? cause.message : "This folder could not be opened");
+    } finally { if (id === requestId.current) setLoading(false); }
+  }, []);
+
+  useEffect(() => {
+    if (!native) { void navigate(demoStart); return; }
+    let active = true;
+    invoke<Place[]>("list_places").then(items => {
+      if (!active) return;
+      setPlaces(items);
+      if (items.length) void navigate(items[0].path);
+      else { setError("Your home folder is unavailable"); setLoading(false); }
+    }).catch(() => { if (active) { setError("Your home folder is unavailable"); setLoading(false); } });
+    return () => { active = false; };
+  }, [navigate]);
+
+  const goHistory = useCallback((direction: -1 | 1) => {
+    const current = historyRef.current;
+    const target = current.paths[current.index + direction];
+    if (target) void navigate(target, direction === -1 ? "back" : "forward");
+  }, [navigate]);
+  const goUp = useCallback(() => { if (folderRef.current?.parent) void navigate(folderRef.current.parent); }, [navigate]);
+  const choose = useCallback((path: string) => { selectedRef.current = path; setSelected(path); }, []);
+  const open = useCallback((item: Entry) => { if (item.kind === "folder") void navigate(item.path); else choose(item.path); }, [navigate, choose]);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const command = event.metaKey || event.ctrlKey;
+      if (command && event.key.toLowerCase() === "f") { event.preventDefault(); searchRef.current?.focus(); searchRef.current?.select(); }
+      else if (command && event.key.toLowerCase() === "b") { event.preventDefault(); setSidebarOpen(value => !value); }
+      else if (command && event.key.toLowerCase() === "i") { event.preventDefault(); setInspectorOpen(value => !value); }
+      else if (command && event.key === "1") { event.preventDefault(); setView("list"); }
+      else if (command && event.key === "2") { event.preventDefault(); setView("grid"); }
+      else if (command && event.key === "[") { event.preventDefault(); goHistory(-1); }
+      else if (command && event.key === "]") { event.preventDefault(); goHistory(1); }
+      else if (command && event.key === "ArrowUp") { event.preventDefault(); goUp(); }
+      else if (event.key === "Escape") { if (document.activeElement === searchRef.current) { setQuery(""); choose(""); canvasRef.current?.focus(); } else { choose(""); } }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [goHistory, goUp, choose]);
+
+  const onCanvasKey = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.target instanceof HTMLInputElement || !visible.length) return;
+    if (["ArrowDown", "ArrowRight", "ArrowUp", "ArrowLeft", "Home", "End"].includes(event.key) && !event.metaKey && !event.ctrlKey) {
+      event.preventDefault();
+      const at = visible.findIndex(item => item.path === selectedRef.current);
+      let next = at;
+      if (event.key === "Home") next = 0;
+      else if (event.key === "End") next = visible.length - 1;
+      else next = Math.max(0, Math.min(visible.length - 1, at + (["ArrowDown", "ArrowRight"].includes(event.key) ? 1 : -1)));
+      choose(visible[next].path);
+      document.querySelector<HTMLElement>(`[data-file-index="${next}"]`)?.focus();
+    } else if (event.key === "Enter" && selectedRef.current) {
+      event.preventDefault();
+      const item = visible.find(item => item.path === selectedRef.current);
+      if (item) open(item);
+    } else if (event.key === "Backspace" && !(event.target instanceof HTMLInputElement)) { event.preventDefault(); goUp(); }
+  };
+
+  const homePath = places[0]?.path;
+  const separator = homePath?.includes("\\") ? "\\" : "/";
+  const relativeParts = folder && homePath ? folder.path.slice(homePath.length).split(/[\\/]/).filter(Boolean) : [];
+  const crumbs = homePath ? [
+    { label: native ? "Home" : "Sample", path: homePath },
+    ...relativeParts.map((label, index) => ({ label, path: `${homePath}${homePath.endsWith(separator) ? "" : separator}${relativeParts.slice(0, index + 1).join(separator)}` })),
+  ] : [];
+  const status = loading ? "Loading folder…" : error ? error : query ? `${visible.length} of ${folder?.entries.filter(item => showHidden || !item.hidden).length || 0} items` : `${visible.length} ${visible.length === 1 ? "item" : "items"}`;
+  return <div className={`app-shell ${sidebarOpen ? "" : "sidebar-collapsed"} ${inspectorOpen ? "" : "inspector-collapsed"}`}>
+    <header className="toolbar">
+      <div className="toolbar-leading">
+        <IconButton icon="sidebar" label={sidebarOpen ? "Hide sidebar (⌘B)" : "Show sidebar (⌘B)"} pressed={sidebarOpen} onClick={() => setSidebarOpen(value => !value)}/>
+        <span className="toolbar-divider"/>
+        <IconButton icon="back" label="Back (⌘[)" disabled={historyIndex <= 0} onClick={() => goHistory(-1)}/>
+        <IconButton icon="forward" label="Forward (⌘])" disabled={historyIndex >= history.length - 1} onClick={() => goHistory(1)}/>
+        <IconButton icon="up" label="Parent folder (⌘↑)" disabled={!folder?.parent} onClick={goUp}/>
+      </div>
+      <nav className="breadcrumbs" aria-label="Current folder">
+        {crumbs.map((crumb, index) => {
+          return <span className="crumb-wrap" key={crumb.path}>{index > 0 && <Icon name="forward" size={12}/>}<button className={index === crumbs.length - 1 ? "crumb current" : "crumb"} onClick={() => { if (index !== crumbs.length - 1) void navigate(crumb.path); }} disabled={index === crumbs.length - 1} title={crumb.path}>{crumb.label}</button></span>;
+        })}
+      </nav>
+      <div className="toolbar-trailing">
+        <label className="search-box"><Icon name="search" size={16}/><input ref={searchRef} value={query} onChange={event => { setQuery(event.target.value); choose(""); }} placeholder="Find in folder" aria-label="Find in this folder"/>{query && <button className="clear-search" aria-label="Clear search" onClick={() => setQuery("")}><Icon name="close" size={13}/></button>}</label>
+        <span className="toolbar-divider optional"/>
+        <div className="view-switch" aria-label="View mode"><IconButton icon="list" label="List view (⌘1)" pressed={view === "list"} onClick={() => setView("list")}/><IconButton icon="grid" label="Grid view (⌘2)" pressed={view === "grid"} onClick={() => setView("grid")}/></div>
+        <IconButton icon="info" label={inspectorOpen ? "Hide details (⌘I)" : "Show details (⌘I)"} pressed={inspectorOpen} onClick={() => setInspectorOpen(value => !value)}/>
+      </div>
+    </header>
+    <div className="workspace">
+      <aside className="sidebar" aria-label="Places" aria-hidden={!sidebarOpen}>
+        <div className="sidebar-inner">
+          <div className="sidebar-heading"><span>Places</span><span className="sidebar-rule"/></div>
+          <nav>{places.map(place => <button key={place.path} className={`place ${folder?.path === place.path ? "active" : ""}`} onClick={() => void navigate(place.path)} title={place.path} aria-label={place.name} tabIndex={sidebarOpen ? 0 : -1}><Icon name={place.name === "Home" ? "home" : place.name === "Documents" ? "documents" : place.name === "Downloads" ? "downloads" : "folder"} size={18}/><span>{place.name}</span></button>)}</nav>
+          <div className="sidebar-spacer"/>
+          <div className="privacy-note"><span className="privacy-dot"/> {native ? "On this device" : "Sample workspace"}</div>
+        </div>
+      </aside>
+      <main className="main-pane">
+        <div className="content-header"><div><div className="content-kicker">{native ? "LOCAL FILES" : "SAMPLE WORKSPACE · SYNTHETIC FILES"}</div><h1>{folder?.name || "Your files"}</h1><p>{native ? "Browse your home folder" : "Explore a sample folder. Open the desktop app for local files."}</p></div><div className="content-actions"><IconButton icon={showHidden ? "eye" : "eyeOff"} label={showHidden ? "Hide hidden files" : "Show hidden files"} pressed={showHidden} onClick={() => setShowHidden(value => !value)}/></div></div>
+        <div className="file-canvas" ref={canvasRef} tabIndex={0} onKeyDown={onCanvasKey} aria-label={`${folder?.name || "Files"} contents`} aria-busy={loading}>
+          {view === "list" && !loading && !error && visible.length > 0 && <div className="file-columns" aria-hidden="true"><span>Name</span><span>Date modified</span><span>Size</span></div>}
+          {loading ? <div className="state-view"><div className="loading-mark"/><h2>Opening folder</h2><p>Reading names and details on this device.</p></div> : error ? <div className="state-view"><div className="state-icon"><Icon name="folder" size={30}/></div><h2>Unable to open folder</h2><p>{error}</p><button className="state-action" onClick={goUp} disabled={!folder?.parent}>Go to parent folder</button></div> : !visible.length ? <div className="state-view"><div className="state-icon"><Icon name={query ? "search" : "folder"} size={30}/></div><h2>{query ? "No matching files" : "This folder is empty"}</h2><p>{query ? `Nothing in this folder matches “${query}”.` : "Files added here will appear in this space."}</p>{query && <button className="state-action" onClick={() => { setQuery(""); canvasRef.current?.focus(); }}>Clear search</button>}</div> : <div className={`file-items ${view}`} role="listbox" aria-label="Files and folders">{visible.map((item, index) => <button type="button" role="option" tabIndex={selected === item.path ? 0 : -1} data-file-index={index} className={`file-item ${selected === item.path ? "selected" : ""}`} key={item.path} onClick={() => choose(item.path)} onDoubleClick={() => open(item)} aria-label={`${item.name}, ${typeLabel(item)}`} aria-selected={selected === item.path}><span className={`file-symbol ${fileIcon(item)}`}><Icon name={fileIcon(item)} size={view === "grid" ? 32 : 21}/></span><span className="file-name" title={item.name}>{item.name}</span><span className="file-date">{dateLabel(item.modified)}</span><span className="file-size">{sizeLabel(item.size)}</span>{item.kind === "folder" && <span className="file-disclosure"><Icon name="forward" size={14}/></span>}</button>)}</div>}
+        </div>
+        <div className="statusbar"><span>{status}</span><span>{native ? "Read only · Home folder" : "Demo mode · No local files shown"}</span></div>
+      </main>
+      <aside className="inspector" aria-label="Details" aria-hidden={!inspectorOpen}><div className="inspector-inner"><div className="inspector-top"><span>Details</span><IconButton icon="close" label="Close details" onClick={() => setInspectorOpen(false)}/></div>{selectedEntry ? <><div className={`preview-symbol ${fileIcon(selectedEntry)}`}><Icon name={fileIcon(selectedEntry)} size={48}/></div><h2 title={selectedEntry.name}>{selectedEntry.name}</h2><div className="inspector-subtitle">{typeLabel(selectedEntry)}</div><div className="metadata"><div><span>Kind</span><strong>{typeLabel(selectedEntry)}</strong></div><div><span>Size</span><strong>{sizeLabel(selectedEntry.size)}</strong></div><div><span>Modified</span><strong>{dateLabel(selectedEntry.modified)}</strong></div><div><span>Location</span><strong title={folder?.path}>{folder?.name}</strong></div></div><p className="inspector-foot">Only file details are shown. Contents stay untouched.</p></> : <div className="inspector-empty"><div className="empty-symbol"><Icon name="info" size={28}/></div><h2>Nothing selected</h2><p>Choose a file or folder to see its details here.</p></div>}</div></aside>
+    </div>
+  </div>;
+}
 export default App;
