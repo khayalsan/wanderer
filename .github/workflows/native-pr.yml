@@ -35,6 +35,7 @@ jobs:
       - name: Install Tauri WebDriver bridge
         run: cargo install tauri-driver --locked
       - name: Browse synthetic folder in native window
+        timeout-minutes: 7
         run: xvfb-run --auto-servernum python3 scripts/verify_native.py src-tauri/target/debug/wanderer
       - name: Upload synthetic native capture
         if: always()

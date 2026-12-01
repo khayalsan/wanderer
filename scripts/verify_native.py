@@ -6,6 +6,8 @@ Tauri's Linux WebDriver prerequisites. No browser or IPC mock is used here.
 
 import base64
 import json
+import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -70,7 +72,9 @@ def main(binary):
         studio = fixture / "Studio"
         studio.mkdir()
         (studio / "fixture-note.txt").write_text("Synthetic native navigation fixture.\n")
-        driver = subprocess.Popen(["tauri-driver"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        # Inherit CI logs instead of piping output: the launched app may keep the
+        # driver's stdout fd open after the driver exits.
+        driver = subprocess.Popen(["tauri-driver"], start_new_session=True)
         session = None
         try:
             wait_for(lambda: web_request("GET", "/status"), "tauri-driver readiness")
@@ -81,16 +85,21 @@ def main(binary):
                 }}
             })
             session = result["sessionId"]
+            print("Native WebDriver session opened", flush=True)
             wait_for(lambda: text(session, ".content-kicker") == "LOCAL FILES", "native file canvas")
+            print("Native file canvas rendered", flush=True)
             fixture_selector = f'.file-item[aria-label^="{fixture.name}, Folder"]'
             wait_for(lambda: find(session, fixture_selector), "synthetic folder in native home listing")
             key(session, click(session, fixture_selector), "\ue007")  # Enter opens selected folder.
             wait_for(lambda: text(session, "h1") == fixture.name, "synthetic fixture folder")
+            print("Opened synthetic home fixture", flush=True)
             studio_selector = '.file-item[aria-label="Studio, Folder"]'
             key(session, click(session, studio_selector), "\ue007")
             wait_for(lambda: text(session, "h1") == "Studio", "nested folder")
+            print("Opened nested synthetic folder", flush=True)
             click(session, '.file-item[aria-label="fixture-note.txt, TXT file"]')
             wait_for(lambda: text(session, ".inspector h2") == "fixture-note.txt", "native metadata inspector")
+            print("Inspected synthetic file", flush=True)
             screenshot = web_request("GET", f"/session/{session}/screenshot")
             Path("native-fixture.png").write_bytes(base64.b64decode(screenshot))
             print("PASS: real Tauri window listed an ephemeral home fixture, opened two folders, and inspected its synthetic file")
@@ -100,12 +109,18 @@ def main(binary):
                     web_request("DELETE", f"/session/{session}")
                 except Exception:
                     pass
-            driver.terminate()
             try:
-                driver.communicate(timeout=5)
+                os.killpg(driver.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            try:
+                driver.wait(timeout=5)
             except subprocess.TimeoutExpired:
-                driver.kill()
-                driver.communicate()
+                try:
+                    os.killpg(driver.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                driver.wait(timeout=5)
 
 
 if __name__ == "__main__":
