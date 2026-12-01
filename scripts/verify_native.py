@@ -20,14 +20,14 @@ SERVER = "http://127.0.0.1:4444"
 ELEMENT_KEY = "element-6066-11e4-a52e-4f735466cecf"
 
 
-def web_request(method, path, payload=None):
+def web_request(method, path, payload=None, timeout=10):
     body = json.dumps(payload).encode() if payload is not None else None
     request = urllib.request.Request(
         SERVER + path, data=body, method=method,
         headers={"Content-Type": "application/json"},
     )
     # Loopback traffic must not pass through a CI proxy.
-    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=10) as response:
+    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=timeout) as response:
         return json.load(response).get("value")
 
 
@@ -78,12 +78,13 @@ def main(binary):
         session = None
         try:
             wait_for(lambda: web_request("GET", "/status"), "tauri-driver readiness")
+            print("Opening native WebDriver session", flush=True)
             result = web_request("POST", "/session", {
                 "capabilities": {"alwaysMatch": {
                     "browserName": "wry",
                     "tauri:options": {"application": str(binary)},
                 }}
-            })
+            }, timeout=90)
             session = result["sessionId"]
             print("Native WebDriver session opened", flush=True)
             wait_for(lambda: text(session, ".content-kicker") == "LOCAL FILES", "native file canvas")
