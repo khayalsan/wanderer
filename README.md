@@ -33,3 +33,5 @@ rustc --edition=2024 --test src-tauri/src/filesystem.rs -o /tmp/wanderer-filesys
 ```
 
 The Python checks need Playwright and Chromium, plus a running Vite server at `127.0.0.1:1420`. Set `PLAYWRIGHT_CHROMIUM` if Chromium lives elsewhere. The bridge check uses synthetic Tauri responses; it does **not** prove a native desktop run. Full `cargo test` / `tauri dev` need the platform's Tauri system libraries. This Linux workspace lacked GLib/GTK/WebKit development packages, so the native window was not compiled or launched here.
+
+The pull request's **Native PR check** installs those system libraries on an Ubuntu runner, compiles the Tauri binary, and runs `scripts/verify_native.py` under Xvfb with `tauri-driver`. That check creates a temporary synthetic folder under the runner's ephemeral home, opens it through the actual desktop window, inspects a synthetic file, captures that folder only, then removes the fixture. It does not use a browser bridge mock.
