@@ -46,6 +46,24 @@ try {
   & node scripts/verify_windows_installed_actions.mjs $fixture 9222
   if ($LASTEXITCODE -eq 2) {
     Write-Warning 'Installed Windows file actions remain unverified: WebView2 CDP target unavailable'
+    try {
+      Add-Type -AssemblyName UIAutomationClient
+      Add-Type -AssemblyName UIAutomationTypes
+      $root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$app.MainWindowHandle)
+      $seen = $false
+      $uiDeadline = (Get-Date).AddSeconds(12)
+      do {
+        $elements = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+        foreach ($element in $elements) {
+          if ($element.Current.Name -match '^Studio(,|$)') { $seen = $true; break }
+        }
+        if (-not $seen) { Start-Sleep -Milliseconds 300 }
+      } while (-not $seen -and (Get-Date) -lt $uiDeadline)
+      if ($seen) { Write-Host 'PASS: installed Windows UI displayed the synthetic Studio folder through UI Automation' }
+      else { Write-Warning 'Installed UI Automation did not expose the synthetic folder' }
+    } catch {
+      Write-Warning "Installed UI Automation was unavailable on this runner: $_"
+    }
   } elseif ($LASTEXITCODE -ne 0) {
     throw "Installed Windows UI check failed with exit code $LASTEXITCODE"
   }
