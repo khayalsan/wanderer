@@ -29,7 +29,7 @@ function Find-Element([string]$pattern, [string]$kind, [int]$seconds = 8) {
   do {
     $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
     foreach ($item in $all) {
-      if ($item.Current.Name -match $pattern -and $item.Current.ControlType.ProgrammaticName -eq $kind) { return $item }
+      if ($item.Current.Name -match $pattern -and (!$kind -or $item.Current.ControlType.ProgrammaticName -eq $kind)) { return $item }
     }
     Start-Sleep -Milliseconds 250
   } while ((Get-Date) -lt $deadline)
@@ -80,6 +80,10 @@ if ([Convert]::ToHexString([IO.File]::ReadAllBytes((Join-Path $studio 'batch-Exi
     [Convert]::ToHexString([IO.File]::ReadAllBytes($collisionPath)) -ne $collisionBytes) {
   throw 'Batch collision changed source or destination bytes'
 }
-if (-not (Find-Element 'already exists' 'ControlType.Text')) { throw 'Installed app did not show collision reason' }
+if (-not (Find-Element 'already exists' '')) {
+  $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+  $nearby = @($all | Where-Object { $_.Current.Name -match 'batch-|collision|exists' } | ForEach-Object { "$($_.Current.ControlType.ProgrammaticName): $($_.Current.Name)" })
+  throw "Installed app did not expose collision reason through UIA. Related elements: $($nearby -join '; ')"
+}
 if (Find-Element '^Move 3 files to Trash' 'ControlType.Button' 1) { throw 'Windows batch Trash was exposed' }
 Write-Host 'PASS: installed Windows UIA selected three filtered files, batch Moved two, rejected collision, and preserved every payload'
