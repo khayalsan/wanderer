@@ -52,3 +52,7 @@ Open [GitHub Releases](https://github.com/khayalsan/wanderer/releases). Download
 Use `major.minor.patch`. Before 1.0, keep major at zero, bump minor for features (reset patch to zero), and bump patch for fixes. After stable 1.0, use major for breaking changes, minor for backward-compatible features, and patch for fixes. Keep package.json, both lockfiles, Cargo.toml, and Tauri config in sync and add a dated section to CHANGELOG.md. Run `python3 scripts/release_version.py` to verify the preparation.
 
 Merging a new changelog version into `main` runs **Windows preview and release**. You can also run it manually on the same version's `main` commit with **Publish the version on main to GitHub Releases** enabled. It tests the exact installer and publishes `v<version>` with its notes, installer, changelog and checksum. Zero-major releases are prereleases. Published versions are never overwritten. If a failed publish leaves a draft, inspect it and remove only that unpublished draft before retrying at the same commit. Leaving publish disabled creates a 14-day, commit-specific preview artifact only.
+
+## Path model in development
+
+The read-only `resolve_folder_path` command returns a canonical folder target, a human-readable path, and native ancestor labels. It resolves relative input against a scoped base folder and rejects paths outside the home directory. Missing saved folder paths return an error without changing the current folder. The editable Path Bar and Pins UI are not yet available in the published v0.4.0 build.
