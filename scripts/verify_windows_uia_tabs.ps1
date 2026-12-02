@@ -20,30 +20,32 @@ function Invoke-Element($element,[string]$label) {
   if (-not $element.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern,[ref]$pattern)) { throw "UIA $label lacks Invoke" }
   $pattern.Invoke()
 }
-# The batch test leaves its results dialog open; close it before tab shortcuts.
+function Activate-Tab($element,[string]$label) {
+  $pattern=$null
+  if ($element.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern,[ref]$pattern)) {
+    $pattern.Select()
+  } else { Invoke-Element $element $label }
+}
+# The batch test leaves its results dialog open; close it before opening the next tab.
 Invoke-Element (Find-Element '^Done$' 'ControlType.Button') 'batch results Done'
 Add-Type -AssemblyName System.Windows.Forms
-$root.SetFocus()
-[System.Windows.Forms.SendKeys]::SendWait('^t')
+# Invoke the installed app's accessible New tab button, not the host window.
+Invoke-Element (Find-Element '^New tab( \(|$)' 'ControlType.Button') 'New tab'
 if (-not (Find-Element '^Studio(,|$)' 'ControlType.ListItem')) { throw 'New tab did not expose synthetic Home' }
 Invoke-Element (Find-Element '^Studio(,|$)' 'ControlType.ListItem') 'Studio folder in new tab'
 $studio=Find-Element '^Studio(,|$)' 'ControlType.ListItem'
 # Folder item activation follows the same UIA pattern as the installed file-action test.
 $studio.SetFocus()
-Add-Type -AssemblyName System.Windows.Forms
 [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
 if (-not (Find-Element '^Archive(,|$)' 'ControlType.ListItem')) { throw 'New tab did not open Studio' }
 Invoke-Element (Find-Element '^Archive(,|$)' 'ControlType.ListItem') 'Archive folder'
 (Find-Element '^Archive(,|$)' 'ControlType.ListItem').SetFocus()
 [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
 if (-not (Find-Element '^Archive$' 'ControlType.Text')) { throw 'New tab did not open Archive' }
-$tabs=@($root.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition) | Where-Object {$_.Current.ControlType.ProgrammaticName -eq 'ControlType.TabItem'})
-if ($tabs.Count -lt 2) { throw 'Installed WebView did not expose both tabs through UIA' }
-Invoke-Element $tabs[0] 'first tab'
+Activate-Tab (Find-Element '^Studio$' 'ControlType.TabItem') 'Studio tab'
 if (-not (Find-Element '^Studio$' 'ControlType.Text')) { throw 'First tab lost its location' }
 Invoke-Element (Find-Element '^Back \(') 'Back in first tab'
 if (-not (Find-Element '^Studio(,|$)' 'ControlType.ListItem')) { throw 'First tab Back did not show its parent' }
-$tabs=@($root.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition) | Where-Object {$_.Current.ControlType.ProgrammaticName -eq 'ControlType.TabItem'})
-Invoke-Element $tabs[1] 'second tab'
+Activate-Tab (Find-Element '^Archive$' 'ControlType.TabItem') 'Archive tab'
 if (-not (Find-Element '^Archive$' 'ControlType.Text')) { throw 'Second tab lost Archive after first Back' }
 Write-Host 'PASS: installed Windows UIA opened a second tab, browsed Archive, and kept Back independent'
