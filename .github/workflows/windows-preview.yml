@@ -3,6 +3,9 @@ name: Windows preview and release
 on:
   pull_request:
     branches: [main]
+  push:
+    branches: [main]
+    paths: [CHANGELOG.md]
   workflow_dispatch:
     inputs:
       publish_release:
@@ -47,7 +50,7 @@ jobs:
         shell: pwsh
         run: ./scripts/verify_windows_installer.ps1
       - name: Prepare exact-commit private artifact
-        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -61,7 +64,7 @@ jobs:
           [IO.File]::WriteAllText((Join-Path $PWD "private-preview/SHA256SUMS.txt"), "$hash  $name`n", [Text.Encoding]::ASCII)
           Write-Host "SHA256 $name $hash"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         with:
           name: wanderer-windows-x64-${{ github.sha }}
           path: private-preview/
@@ -69,11 +72,12 @@ jobs:
           retention-days: 14
 
   publish:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_release
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_release))
     needs: windows-x64
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      statuses: write
     concurrency:
       group: publish-wanderer
       cancel-in-progress: false
@@ -123,3 +127,9 @@ jobs:
           gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir staged-release
           for file in "$installer" SHA256SUMS.txt CHANGELOG.md; do cmp "dist-release/$file" "staged-release/$file"; done
           gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false
+          mkdir published-release
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir published-release
+          for file in "$installer" SHA256SUMS.txt CHANGELOG.md; do cmp "dist-release/$file" "published-release/$file"; done
+          release_url=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json url --jq .url)
+          gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" \
+            -f state=success -f context='release/windows-x64' -f description="Wanderer $tag and installer verified" -f "target_url=$release_url" >/dev/null
