@@ -250,6 +250,10 @@ mod tests {
             std::process::id(), std::thread::current().id()));
         fs::create_dir_all(dir.join("From")).unwrap();
         fs::create_dir_all(dir.join("To")).unwrap();
+        #[cfg(unix)] {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        }
         dir
     }
 
