@@ -6,6 +6,8 @@ import { demoPreview, type PreviewResult } from "./preview";
 import "./App.css";
 
 type IconName = "sidebar" | "back" | "forward" | "down" | "up" | "search" | "list" | "grid" | "info" | "settings" | "folder" | "file" | "image" | "pdf" | "code" | "archive" | "home" | "documents" | "downloads" | "close" | "eye" | "eyeOff" | "link";
+type ActionKind = "rename" | "move" | "trash";
+type ActionDialog = { kind: ActionKind; item: Entry; name: string; destination: Folder | null; error: string | null; pending: boolean; browsing: boolean };
 const paths: Record<IconName, React.ReactNode> = {
   sidebar: <><rect x="2.5" y="3" width="19" height="18" rx="2.5"/><path d="M8.5 3v18"/></>,
   back: <path d="m14.5 5-7 7 7 7"/>, forward: <path d="m9.5 5 7 7-7 7"/>,
@@ -72,6 +74,8 @@ function App() {
   const [error, setError] = useState<string | null>(null);
   const [openError, setOpenError] = useState<string | null>(null);
   const [quickPreview, setQuickPreview] = useState<{ item: Entry; result: PreviewResult | null; error: string | null } | null>(null);
+  const [fileActionsAvailable, setFileActionsAvailable] = useState(false);
+  const [actionDialog, setActionDialog] = useState<ActionDialog | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const settingsButtonRef = useRef<HTMLButtonElement>(null);
   const settingsDialogRef = useRef<HTMLElement>(null);
@@ -83,6 +87,9 @@ function App() {
   const previewRequestId = useRef(0);
   const previewOpenerRef = useRef<HTMLElement | null>(null);
   const previewDialogRef = useRef<HTMLElement>(null);
+  const actionDialogRef = useRef<HTMLElement>(null);
+  const actionOpenerRef = useRef<HTMLElement | null>(null);
+  const actionBrowseRequestId = useRef(0);
   const visible = useMemo(() => (folder?.entries || []).filter(item => (showHidden || !item.hidden) && item.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())), [folder, showHidden, query]);
   const selectedEntry = folder?.entries.find(item => item.path === selected) || null;
   const palette = appearance.theme === "system" ? (systemDark ? "dark" : "light") : appearance.theme;
@@ -129,6 +136,7 @@ function App() {
   useEffect(() => {
     if (!native) { void navigate(demoStart); return; }
     let active = true;
+    void invoke<boolean>("file_actions_available").then(value => { if (active) setFileActionsAvailable(value); }).catch(() => {});
     invoke<Place[]>("list_places").then(items => {
       if (!active) return;
       setPlaces(items);
@@ -170,13 +178,70 @@ function App() {
   }, [choose, showPreview]);
   const open = useCallback((item: Entry) => { if (item.kind === "folder") void navigate(item.path); else openFile(item); }, [navigate, openFile]);
 
+  const closeAction = useCallback(() => {
+    ++actionBrowseRequestId.current;
+    setActionDialog(null);
+    requestAnimationFrame(() => (actionOpenerRef.current?.isConnected ? actionOpenerRef.current : canvasRef.current)?.focus());
+  }, []);
+  const beginAction = useCallback((kind: ActionKind, item: Entry) => {
+    if (!native || !fileActionsAvailable || item.kind !== "file") return;
+    actionOpenerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : canvasRef.current;
+    setActionDialog({ kind, item, name: item.name, destination: kind === "move" ? folderRef.current : null, error: null, pending: false, browsing: false });
+  }, [fileActionsAvailable]);
+  const browseMoveFolder = useCallback((path: string) => {
+    const id = ++actionBrowseRequestId.current;
+    setActionDialog(current => current ? { ...current, browsing: true, error: null } : null);
+    void invoke<Folder>("list_folder", { path }).then(next => {
+      if (id === actionBrowseRequestId.current) setActionDialog(current => current ? { ...current, destination: next, browsing: false } : null);
+    }).catch(cause => {
+      if (id === actionBrowseRequestId.current) setActionDialog(current => current ? { ...current, browsing: false, error: String(cause) } : null);
+    });
+  }, []);
+  const submitAction = useCallback(async () => {
+    if (!actionDialog || actionDialog.pending) return;
+    const { kind, item, name, destination } = actionDialog;
+    setActionDialog(current => current ? { ...current, pending: true, error: null } : null);
+    let resultingPath: string | null = null;
+    try {
+      if (kind === "rename") resultingPath = await invoke<string>("rename_file", { path: item.path, newName: name });
+      else if (kind === "move") resultingPath = await invoke<string>("move_file", { path: item.path, targetFolder: destination?.path });
+      else await invoke<void>("trash_file", { path: item.path });
+    } catch (cause) {
+      setActionDialog(current => current ? { ...current, pending: false, error: String(cause) } : null);
+      return;
+    }
+    closeAction();
+    const currentFolder = folderRef.current;
+    if (!currentFolder) return;
+    try {
+      const next = await invoke<Folder>("list_folder", { path: currentFolder.path });
+      if (folderRef.current?.path !== currentFolder.path) return;
+      folderRef.current = next;
+      setFolder(next);
+      const keep = resultingPath && next.entries.some(entry => entry.path === resultingPath) ? resultingPath : "";
+      choose(keep);
+      requestAnimationFrame(() => {
+        const selectedButton = Array.from(canvasRef.current?.querySelectorAll<HTMLButtonElement>(".file-item") || [])
+          .find(button => button.dataset.path === keep);
+        (selectedButton || canvasRef.current)?.focus();
+      });
+    } catch {
+      choose("");
+      setOpenError("The file action completed, but this folder could not refresh.");
+    }
+  }, [actionDialog, choose, closeAction]);
+
   useEffect(() => {
     if (quickPreview) requestAnimationFrame(() => previewDialogRef.current?.querySelector<HTMLButtonElement>(".preview-close")?.focus());
   }, [quickPreview?.item.path]);
+  useEffect(() => {
+    if (actionDialog) requestAnimationFrame(() => (actionDialogRef.current?.querySelector<HTMLElement>(".action-initial-focus") || actionDialogRef.current?.querySelector<HTMLElement>("button"))?.focus());
+  }, [actionDialog?.kind]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const command = event.metaKey || event.ctrlKey;
+      if (actionDialog) { if (event.key === "Escape" && !actionDialog.pending) { event.preventDefault(); closeAction(); } return; }
       if (quickPreview) { if (event.key === "Escape") { event.preventDefault(); closePreview(); } return; }
       if (command && event.code === "Comma") { event.preventDefault(); if (settingsOpen) closeSettings(); else setSettingsOpen(true); return; }
       if (settingsOpen) { if (event.key === "Escape") { event.preventDefault(); closeSettings(); } return; }
@@ -192,7 +257,7 @@ function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [goHistory, goUp, choose, settingsOpen, closeSettings, quickPreview, closePreview]);
+  }, [goHistory, goUp, choose, settingsOpen, closeSettings, quickPreview, closePreview, actionDialog, closeAction]);
 
   const onSettingsKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
     if (event.key !== "Tab") return;
@@ -221,6 +286,9 @@ function App() {
       event.preventDefault();
       const item = visible.find(item => item.path === selectedRef.current);
       if (item) open(item);
+    } else if ((event.key === "F2" || event.key === "Delete") && selectedRef.current) {
+      const item = visible.find(entry => entry.path === selectedRef.current);
+      if (item?.kind === "file" && fileActionsAvailable) { event.preventDefault(); beginAction(event.key === "F2" ? "rename" : "trash", item); }
     } else if (event.key === "Backspace" && !(event.target instanceof HTMLInputElement)) { event.preventDefault(); goUp(); }
   };
 
@@ -233,7 +301,7 @@ function App() {
   ] : [];
   const status = loading ? "Loading folder…" : error ? error : query ? `${visible.length} of ${folder?.entries.filter(item => showHidden || !item.hidden).length || 0} items` : `${visible.length} ${visible.length === 1 ? "item" : "items"}`;
   return <div className={`app-shell ${appearance.islands ? "islands" : ""} ${sidebarOpen ? "" : "sidebar-collapsed"} ${inspectorOpen ? "" : "inspector-collapsed"}`} data-palette={palette} data-theme={appearance.theme} data-islands={appearance.islands}>
-    <header className="toolbar" inert={settingsOpen || Boolean(quickPreview)}>
+    <header className="toolbar" inert={settingsOpen || Boolean(quickPreview) || Boolean(actionDialog)}>
       <div className="toolbar-leading">
         <IconButton icon="sidebar" label={sidebarOpen ? "Hide sidebar (⌘B)" : "Show sidebar (⌘B)"} pressed={sidebarOpen} onClick={() => setSidebarOpen(value => !value)}/>
         <span className="toolbar-divider"/>
@@ -254,7 +322,7 @@ function App() {
         <button type="button" className="settings-button" ref={settingsButtonRef} aria-haspopup="dialog" aria-expanded={settingsOpen} aria-label={`Settings (${shortcut})`} title={`Settings (${shortcut})`} onClick={() => setSettingsOpen(true)}><Icon name="settings" size={17}/><span>Settings</span></button>
       </div>
     </header>
-    <div className="workspace" inert={settingsOpen || Boolean(quickPreview)}>
+    <div className="workspace" inert={settingsOpen || Boolean(quickPreview) || Boolean(actionDialog)}>
       <aside className="sidebar" aria-label="Places" aria-hidden={!sidebarOpen}>
         <div className="sidebar-inner">
           <div className="sidebar-heading"><span>Places</span><span className="sidebar-rule"/></div>
@@ -267,11 +335,11 @@ function App() {
         <div className="content-header"><div><div className="content-kicker">{native ? "LOCAL FILES" : "SAMPLE WORKSPACE · SYNTHETIC FILES"}</div><h1>{folder?.name || "Your files"}</h1><p>{native ? "Browse your home folder" : "Explore a sample folder. Open the desktop app for local files."}</p></div><div className="content-actions"><IconButton icon={showHidden ? "eye" : "eyeOff"} label={showHidden ? "Hide hidden files" : "Show hidden files"} pressed={showHidden} onClick={() => setShowHidden(value => !value)}/></div></div>
         <div className="file-canvas" ref={canvasRef} tabIndex={0} onKeyDown={onCanvasKey} aria-label={`${folder?.name || "Files"} contents`} aria-busy={loading}>
           {view === "list" && !loading && !error && visible.length > 0 && <div className="file-columns" aria-hidden="true"><span>Name</span><span>Date modified</span><span>Size</span></div>}
-          {loading ? <div className="state-view"><div className="loading-mark"/><h2>Opening folder</h2><p>Reading names and details on this device.</p></div> : error ? <div className="state-view"><div className="state-icon"><Icon name="folder" size={30}/></div><h2>Unable to open folder</h2><p>{error}</p><button className="state-action" onClick={goUp} disabled={!folder?.parent}>Go to parent folder</button></div> : !visible.length ? <div className="state-view"><div className="state-icon"><Icon name={query ? "search" : "folder"} size={30}/></div><h2>{query ? "No matching files" : "This folder is empty"}</h2><p>{query ? `Nothing in this folder matches “${query}”.` : "Files added here will appear in this space."}</p>{query && <button className="state-action" onClick={() => { setQuery(""); canvasRef.current?.focus(); }}>Clear search</button>}</div> : <div className={`file-items ${view}`} role="listbox" aria-label="Files and folders">{visible.map((item, index) => <button type="button" role="option" tabIndex={selected === item.path ? 0 : -1} data-file-index={index} className={`file-item ${selected === item.path ? "selected" : ""}`} key={item.path} onClick={() => choose(item.path)} onDoubleClick={() => open(item)} aria-label={`${item.name}, ${typeLabel(item)}`} aria-selected={selected === item.path}><span className={`file-symbol ${fileIcon(item)}`}><Icon name={fileIcon(item)} size={view === "grid" ? 32 : 21}/></span><span className="file-name" title={item.name}>{item.name}</span><span className="file-date">{dateLabel(item.modified)}</span><span className="file-size">{sizeLabel(item.size)}</span>{item.kind === "folder" && <span className="file-disclosure"><Icon name="forward" size={14}/></span>}</button>)}</div>}
+          {loading ? <div className="state-view"><div className="loading-mark"/><h2>Opening folder</h2><p>Reading names and details on this device.</p></div> : error ? <div className="state-view"><div className="state-icon"><Icon name="folder" size={30}/></div><h2>Unable to open folder</h2><p>{error}</p><button className="state-action" onClick={goUp} disabled={!folder?.parent}>Go to parent folder</button></div> : !visible.length ? <div className="state-view"><div className="state-icon"><Icon name={query ? "search" : "folder"} size={30}/></div><h2>{query ? "No matching files" : "This folder is empty"}</h2><p>{query ? `Nothing in this folder matches “${query}”.` : "Files added here will appear in this space."}</p>{query && <button className="state-action" onClick={() => { setQuery(""); canvasRef.current?.focus(); }}>Clear search</button>}</div> : <div className={`file-items ${view}`} role="listbox" aria-label="Files and folders">{visible.map((item, index) => <button type="button" role="option" tabIndex={selected === item.path ? 0 : -1} data-file-index={index} data-path={item.path} className={`file-item ${selected === item.path ? "selected" : ""}`} key={item.path} onClick={() => choose(item.path)} onDoubleClick={() => open(item)} aria-label={`${item.name}, ${typeLabel(item)}`} aria-selected={selected === item.path}><span className={`file-symbol ${fileIcon(item)}`}><Icon name={fileIcon(item)} size={view === "grid" ? 32 : 21}/></span><span className="file-name" title={item.name}>{item.name}</span><span className="file-date">{dateLabel(item.modified)}</span><span className="file-size">{sizeLabel(item.size)}</span>{item.kind === "folder" && <span className="file-disclosure"><Icon name="forward" size={14}/></span>}</button>)}</div>}
         </div>
-        <div className="statusbar"><span>{status}</span><span>{native ? "No file changes · Home folder" : "Demo mode · No local files shown"}</span></div>
+        <div className="statusbar"><span>{status}</span><span>{native ? (fileActionsAvailable ? "Local file actions · Home folder" : "Home folder · Read only actions") : "Demo mode · No local files shown"}</span></div>
       </main>
-      <aside className="inspector" aria-label="Details" aria-hidden={!inspectorOpen}><div className="inspector-inner"><div className="inspector-top"><span>Details</span><IconButton icon="close" label="Close details" onClick={() => setInspectorOpen(false)}/></div>{selectedEntry ? <><div className={`preview-symbol ${fileIcon(selectedEntry)}`}><Icon name={fileIcon(selectedEntry)} size={48}/></div><h2 title={selectedEntry.name}>{selectedEntry.name}</h2><div className="inspector-subtitle">{typeLabel(selectedEntry)}</div>{selectedEntry.kind === "file" && <div className="file-actions"><button type="button" className="file-action primary" onClick={() => showPreview(selectedEntry)}>Quick Preview <span>Space</span></button>{native && <button type="button" className="file-action" onClick={() => openFile(selectedEntry)}>Open with default app</button>}{openError && <p className="file-action-error" role="alert">{openError}</p>}</div>}<div className="metadata"><div><span>Kind</span><strong>{typeLabel(selectedEntry)}</strong></div><div><span>Size</span><strong>{sizeLabel(selectedEntry.size)}</strong></div><div><span>Modified</span><strong>{dateLabel(selectedEntry.modified)}</strong></div><div><span>Location</span><strong title={folder?.path}>{folder?.name}</strong></div></div><p className="inspector-foot">{native ? "Preview reads a small text excerpt on this device. Opening hands a file to its default app." : "Sample preview only. Open the desktop app for local files."}</p></> : <div className="inspector-empty"><div className="empty-symbol"><Icon name="info" size={28}/></div><h2>Nothing selected</h2><p>Choose a file or folder to see its details here.</p></div>}</div></aside>
+      <aside className="inspector" aria-label="Details" aria-hidden={!inspectorOpen}><div className="inspector-inner"><div className="inspector-top"><span>Details</span><IconButton icon="close" label="Close details" onClick={() => setInspectorOpen(false)}/></div>{selectedEntry ? <><div className={`preview-symbol ${fileIcon(selectedEntry)}`}><Icon name={fileIcon(selectedEntry)} size={48}/></div><h2 title={selectedEntry.name}>{selectedEntry.name}</h2><div className="inspector-subtitle">{typeLabel(selectedEntry)}</div>{selectedEntry.kind === "file" && <div className="file-actions"><button type="button" className="file-action primary" onClick={() => showPreview(selectedEntry)}>Quick Preview <span>Space</span></button>{native && <button type="button" className="file-action" onClick={() => openFile(selectedEntry)}>Open with default app</button>}{fileActionsAvailable && <div className="file-action-pair"><button type="button" className="file-action" onClick={() => beginAction("rename", selectedEntry)}>Rename</button><button type="button" className="file-action" onClick={() => beginAction("move", selectedEntry)}>Move…</button></div>}{fileActionsAvailable && <button type="button" className="file-action trash-action" onClick={() => beginAction("trash", selectedEntry)}>Move to Trash…</button>}{openError && <p className="file-action-error" role="alert">{openError}</p>}</div>}<div className="metadata"><div><span>Kind</span><strong>{typeLabel(selectedEntry)}</strong></div><div><span>Size</span><strong>{sizeLabel(selectedEntry.size)}</strong></div><div><span>Modified</span><strong>{dateLabel(selectedEntry.modified)}</strong></div><div><span>Location</span><strong title={folder?.path}>{folder?.name}</strong></div></div><p className="inspector-foot">{native ? "Preview reads a small text excerpt on this device. Opening hands a file to its default app." : "Sample preview only. Open the desktop app for local files."}</p></> : <div className="inspector-empty"><div className="empty-symbol"><Icon name="info" size={28}/></div><h2>Nothing selected</h2><p>Choose a file or folder to see its details here.</p></div>}</div></aside>
     </div>
     {settingsOpen && <div className="settings-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) closeSettings(); }}>
       <section className="settings-dialog" ref={settingsDialogRef} role="dialog" aria-modal="true" aria-labelledby="settings-title" aria-describedby="settings-description" onKeyDown={onSettingsKeyDown}>
@@ -299,6 +367,22 @@ function App() {
         <div className="quick-preview-header"><div><span className="quick-preview-eyebrow">{native ? "QUICK PREVIEW" : "SYNTHETIC SAMPLE PREVIEW"}</span><h2 id="quick-preview-title">{quickPreview.item.name}</h2><p id="quick-preview-description">{typeLabel(quickPreview.item)} · {sizeLabel(quickPreview.item.size)}</p></div><IconButton icon="close" label="Close preview (Escape)" className="preview-close" onClick={closePreview}/></div>
         <div className="quick-preview-content" aria-live="polite">{quickPreview.error ? <div className="quick-preview-state"><strong>Preview unavailable</strong><span>{quickPreview.error}</span></div> : !quickPreview.result ? <div className="quick-preview-state"><div className="loading-mark"/><span>Reading a small text preview…</span></div> : quickPreview.result.status === "text" ? <pre className="quick-preview-text">{quickPreview.result.text || "This file is empty."}</pre> : <div className="quick-preview-state"><Icon name={fileIcon(quickPreview.item)} size={36}/><strong>{quickPreview.result.status === "too_large" ? "Too large to preview" : "No text preview available"}</strong><span>{quickPreview.result.status === "too_large" ? "Text previews are limited to 64 KB." : "This file type or encoding is not supported yet."}</span></div>}</div>
         <div className="quick-preview-footer"><span>Contents stay on this device.</span><span>Escape to close</span></div>
+      </section>
+    </div>}
+    {actionDialog && <div className="action-backdrop" onMouseDown={event => { if (event.target === event.currentTarget && !actionDialog.pending) closeAction(); }}>
+      <section className="action-dialog" ref={actionDialogRef} role="dialog" aria-modal="true" aria-labelledby="action-title" aria-describedby="action-description" onKeyDown={event => {
+        if (event.key !== "Tab") return;
+        const focusable = Array.from(actionDialogRef.current?.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled)") || []);
+        if (!focusable.length) return;
+        if (event.shiftKey && document.activeElement === focusable[0]) { event.preventDefault(); focusable[focusable.length - 1].focus(); }
+        else if (!event.shiftKey && document.activeElement === focusable[focusable.length - 1]) { event.preventDefault(); focusable[0].focus(); }
+      }}>
+        <div className="action-heading"><div><span className="action-eyebrow">LOCAL FILE ACTION</span><h2 id="action-title">{actionDialog.kind === "rename" ? "Rename file" : actionDialog.kind === "move" ? "Move file" : "Move to Trash"}</h2></div><IconButton icon="close" label="Cancel file action" onClick={closeAction} disabled={actionDialog.pending}/></div>
+        <p id="action-description" className="action-description">{actionDialog.kind === "trash" ? <>Move <strong>{actionDialog.item.name}</strong> to your system Trash? You can restore it there.</> : <>Choose a new {actionDialog.kind === "rename" ? "name" : "folder"} for <strong>{actionDialog.item.name}</strong>. Existing files will never be replaced.</>}</p>
+        {actionDialog.kind === "rename" && <label className="action-label">File name<input className="action-input action-initial-focus" value={actionDialog.name} disabled={actionDialog.pending} onChange={event => setActionDialog(current => current ? { ...current, name: event.target.value, error: null } : null)} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); void submitAction(); } }}/></label>}
+        {actionDialog.kind === "move" && <div className="destination-picker"><div className="destination-heading"><span>Destination</span><button type="button" onClick={() => homePath && browseMoveFolder(homePath)} disabled={actionDialog.pending || actionDialog.browsing}>Home</button></div><div className="destination-path" title={actionDialog.destination?.path}>{actionDialog.destination?.path || "Opening folder…"}</div><div className="destination-list">{actionDialog.destination?.parent && <button type="button" className="destination-row action-initial-focus" onClick={() => browseMoveFolder(actionDialog.destination!.parent!)} disabled={actionDialog.pending || actionDialog.browsing}><Icon name="up" size={16}/> Parent folder</button>}{actionDialog.destination?.entries.filter(entry => entry.kind === "folder").map(entry => <button type="button" className="destination-row" key={entry.path} onClick={() => browseMoveFolder(entry.path)} disabled={actionDialog.pending || actionDialog.browsing}><Icon name="folder" size={16}/><span>{entry.name}</span><Icon name="forward" size={13}/></button>)}{!actionDialog.destination?.entries.some(entry => entry.kind === "folder") && !actionDialog.destination?.parent && <p className="destination-empty">No folders here.</p>}</div></div>}
+        {actionDialog.error && <p className="action-error" role="alert">{actionDialog.error}</p>}
+        <div className="action-footer"><button type="button" className="action-cancel" onClick={closeAction} disabled={actionDialog.pending}>Cancel</button><button type="button" className={`action-submit ${actionDialog.kind === "trash" ? "action-submit-trash" : ""} ${actionDialog.kind === "trash" ? "action-initial-focus" : ""}`} onClick={() => void submitAction()} disabled={actionDialog.pending || actionDialog.browsing || (actionDialog.kind === "rename" && (!actionDialog.name.trim() || actionDialog.name === actionDialog.item.name)) || (actionDialog.kind === "move" && (!actionDialog.destination || actionDialog.destination.path === folder?.path))}>{actionDialog.pending ? "Working…" : actionDialog.kind === "rename" ? "Rename" : actionDialog.kind === "move" ? "Move here" : "Move to Trash"}</button></div>
       </section>
     </div>}
   </div>;
