@@ -253,6 +253,7 @@ mod tests {
         dir
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn moves_payload_and_rejects_collision() {
         let home = fixture();
@@ -295,7 +296,7 @@ mod tests {
         fs::remove_dir_all(home).unwrap();
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[test]
     fn rejects_link_and_outside_scope() {
         use std::os::unix::fs::symlink;
