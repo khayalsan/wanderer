@@ -20,7 +20,7 @@ function Invoke-Element($element,[string]$label) {
   if (-not $element.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern,[ref]$pattern)) { throw "UIA $label lacks Invoke" }
   $pattern.Invoke()
 }
-# The installed action test leaves the second tab's synthetic Studio folder open.
+# The installed action test leaves the synthetic Studio folder open in the first tab.
 Invoke-Element (Find-Element '^New tab \(') 'New tab'
 Invoke-Element (Find-Element '^Studio(,|$)' 'ControlType.ListItem') 'Studio folder in new tab'
 $studio=Find-Element '^Studio(,|$)' 'ControlType.ListItem'
@@ -38,7 +38,7 @@ if ($tabs.Count -lt 2) { throw 'Installed WebView did not expose both tabs throu
 Invoke-Element $tabs[0] 'first tab'
 if (-not (Find-Element '^Studio$' 'ControlType.Text')) { throw 'First tab lost its location' }
 Invoke-Element (Find-Element '^Back \(') 'Back in first tab'
-if (-not (Find-Element '^Studio(,|$)')) { throw 'First tab Back did not show its parent' }
+if (-not (Find-Element '^Studio(,|$)' 'ControlType.ListItem')) { throw 'First tab Back did not show its parent' }
 $tabs=@($root.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition) | Where-Object {$_.Current.ControlType.ProgrammaticName -eq 'ControlType.TabItem'})
 Invoke-Element $tabs[1] 'second tab'
 if (-not (Find-Element '^Archive$' 'ControlType.Text')) { throw 'Second tab lost Archive after first Back' }
