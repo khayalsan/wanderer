@@ -10,12 +10,14 @@ mock = mock.replace('name: "Archive", parent: home, entries: []', 'name: "Archiv
 url = os.environ.get("WANDERER_DEMO_URL", "http://127.0.0.1:1423/")
 evidence = Path(os.environ.get("WANDERER_EVIDENCE_DIR", "/tmp/wanderer-multiselect-evidence"))
 evidence.mkdir(parents=True, exist_ok=True)
+badge = """() => { const label = document.createElement('div'); label.textContent = 'SYNTHETIC BROWSER FIXTURE'; label.style.cssText = 'position:fixed;z-index:40;top:65px;right:14px;padding:7px 10px;border-radius:6px;background:#162c45;color:white;font:700 10px system-ui;letter-spacing:.08em'; document.body.append(label); }"""
 with sync_playwright() as playwright:
     browser = playwright.chromium.launch(executable_path="/usr/bin/chromium" if Path("/usr/bin/chromium").exists() else None, headless=True, args=["--no-sandbox"])
     page = browser.new_page(viewport={"width": 1100, "height": 720})
     page.add_init_script(mock)
     page.goto(url)
     page.get_by_role("heading", name="home", exact=True).wait_for()
+    page.evaluate(badge)
     novel = page.get_by_role("option", name="Novel draft.txt, TXT file")
     existing = page.get_by_role("option", name="Existing.txt, TXT file")
     failed = page.get_by_role("option", name="failed.txt, TXT file")
@@ -65,6 +67,7 @@ with sync_playwright() as playwright:
     trash_page.add_init_script(mock)
     trash_page.goto(url)
     trash_page.get_by_role("heading", name="home", exact=True).wait_for()
+    trash_page.evaluate(badge)
     trash_page.get_by_role("option", name="Existing.txt, TXT file").click()
     trash_page.get_by_role("option", name="failed.txt, TXT file").click(modifiers=["Control"])
     trash_page.get_by_role("button", name="Move 2 files to Trash…").click()
