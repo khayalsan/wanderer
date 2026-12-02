@@ -14,7 +14,7 @@ const folders = {
 window.isTauri = true;
 window.__TAURI_INTERNALS__ = {invoke: async (command, args = {}) => {
   if (command === "list_places") return [{name: "Home", path: home}];
-  if (command === "file_actions_available") return true;
+  if (command === "file_actions_available") return {renameMove: true, trash: true};
   if (command === "list_folder") {if (!folders[args.path]) throw "Outside synthetic home"; return {...folders[args.path], entries: [...folders[args.path].entries]};}
   if (["rename_file", "move_file", "trash_file"].includes(command)) {
     const source = Object.values(folders).flatMap(folder => folder.entries).find(item => item.path === args.path);
@@ -97,4 +97,16 @@ with sync_playwright() as playwright:
     page.get_by_role("dialog", name="Move to Trash").get_by_role("button", name="Move to Trash", exact=True).click()
     page.get_by_role("option", name="Existing.txt, TXT file").wait_for(state="detached")
     print("PASS: synthetic action UI, collision, modal isolation, focus, rename, move, Trash failure and success")
+    windows_page = browser.new_page(viewport={"width": 1100, "height": 720})
+    windows_page.add_init_script(mock.replace("{renameMove: true, trash: true}", "{renameMove: true, trash: false}"))
+    windows_page.goto(os.environ.get("WANDERER_DEMO_URL", "http://127.0.0.1:1423/"))
+    windows_page.get_by_role("heading", name="home", exact=True).wait_for()
+    windows_page.get_by_role("option", name="Novel draft.txt, TXT file").click()
+    assert windows_page.get_by_role("button", name="Rename", exact=True).is_visible()
+    assert windows_page.get_by_role("button", name="Move…").is_visible()
+    assert windows_page.get_by_role("button", name="Move to Trash…").count() == 0
+    windows_page.get_by_role("option", name="Novel draft.txt, TXT file").press("Delete")
+    assert windows_page.get_by_role("dialog", name="Move to Trash").count() == 0
+    windows_page.screenshot(path=str(evidence / "file-actions-windows-capabilities.png"))
+    print("PASS: synthetic Windows capability gate keeps Trash and Delete disabled")
     browser.close()
