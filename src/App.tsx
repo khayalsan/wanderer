@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { demoFolder, demoPlaces, demoStart, type Entry, type Folder, type Place } from "./demo";
+import { readAppearance, saveAppearance, type Theme } from "./appearance";
 import "./App.css";
 
-type IconName = "sidebar" | "back" | "forward" | "down" | "up" | "search" | "list" | "grid" | "info" | "folder" | "file" | "image" | "pdf" | "code" | "archive" | "home" | "documents" | "downloads" | "close" | "eye" | "eyeOff" | "link";
+type IconName = "sidebar" | "back" | "forward" | "down" | "up" | "search" | "list" | "grid" | "info" | "settings" | "folder" | "file" | "image" | "pdf" | "code" | "archive" | "home" | "documents" | "downloads" | "close" | "eye" | "eyeOff" | "link";
 const paths: Record<IconName, React.ReactNode> = {
   sidebar: <><rect x="2.5" y="3" width="19" height="18" rx="2.5"/><path d="M8.5 3v18"/></>,
   back: <path d="m14.5 5-7 7 7 7"/>, forward: <path d="m9.5 5 7 7-7 7"/>,
@@ -12,6 +13,7 @@ const paths: Record<IconName, React.ReactNode> = {
   list: <><path d="M8 5h13M8 12h13M8 19h13"/><path d="M3 5h.01M3 12h.01M3 19h.01" strokeLinecap="round" strokeWidth="3"/></>,
   grid: <><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></>,
   info: <><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01" strokeLinecap="round" strokeWidth="2.6"/></>,
+  settings: <><circle cx="12" cy="12" r="3.2"/><path d="M10 2.7h4l.5 2.2 1.8.8 1.9-1.1 2.8 2.8-1.1 1.9.8 1.8 2.2.5v4l-2.2.5-.8 1.8 1.1 1.9-2.8 2.8-1.9-1.1-1.8.8-.5 2.2h-4l-.5-2.2-1.8-.8-1.9 1.1-2.8-2.8 1.1-1.9-.8-1.8-2.2-.5v-4l2.2-.5.8-1.8-1.1-1.9 2.8-2.8 1.9 1.1 1.8-.8z"/></>,
   folder: <path d="M2.5 7.5A2.5 2.5 0 0 1 5 5h4.1l2.1 2H19a2.5 2.5 0 0 1 2.5 2.5v9A2.5 2.5 0 0 1 19 21H5a2.5 2.5 0 0 1-2.5-2.5z"/>,
   file: <><path d="M6 2.5h7l5 5V21H6a2 2 0 0 1-2-2V4.5a2 2 0 0 1 2-2Z"/><path d="M13 2.5V8h5"/></>,
   image: <><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m4 17 5-5 3 3 3-4 6 7"/></>,
@@ -44,7 +46,17 @@ function IconButton({ icon, label, onClick, disabled, pressed, className = "" }:
   return <button type="button" className={`icon-button ${className}`} aria-label={label} title={label} aria-pressed={pressed} onClick={onClick} disabled={disabled}><Icon name={icon}/></button>;
 }
 const native = isTauri();
+const themeChoices: { id: Theme; label: string; description: string }[] = [
+  { id: "system", label: "System", description: "Follow device" },
+  { id: "light", label: "Light", description: "Cool and clear" },
+  { id: "dark", label: "Dark", description: "Quiet charcoal" },
+  { id: "linen", label: "Linen", description: "Warm paper" },
+  { id: "lagoon", label: "Lagoon", description: "Deep sea" },
+];
 function App() {
+  const [appearance, setAppearance] = useState(readAppearance);
+  const [systemDark, setSystemDark] = useState(() => window.matchMedia("(prefers-color-scheme: dark)").matches);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [places, setPlaces] = useState<Place[]>(native ? [] : demoPlaces);
   const [folder, setFolder] = useState<Folder | null>(null);
   const [history, setHistory] = useState<string[]>([]);
@@ -58,6 +70,8 @@ function App() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  const settingsButtonRef = useRef<HTMLButtonElement>(null);
+  const settingsDialogRef = useRef<HTMLElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
   const requestId = useRef(0);
   const historyRef = useRef({ paths: [] as string[], index: -1 });
@@ -65,6 +79,23 @@ function App() {
   const selectedRef = useRef<string | null>(null);
   const visible = useMemo(() => (folder?.entries || []).filter(item => (showHidden || !item.hidden) && item.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())), [folder, showHidden, query]);
   const selectedEntry = folder?.entries.find(item => item.path === selected) || null;
+  const palette = appearance.theme === "system" ? (systemDark ? "dark" : "light") : appearance.theme;
+  const shortcut = navigator.platform.toLowerCase().includes("mac") ? "⌘," : "Ctrl+,";
+
+  useEffect(() => saveAppearance(appearance), [appearance]);
+  useEffect(() => {
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const update = () => setSystemDark(media.matches);
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, []);
+  useEffect(() => {
+    if (settingsOpen) requestAnimationFrame(() => settingsDialogRef.current?.querySelector<HTMLInputElement>('input[name="appearance-theme"]:checked')?.focus());
+  }, [settingsOpen]);
+  const closeSettings = useCallback(() => {
+    setSettingsOpen(false);
+    requestAnimationFrame(() => settingsButtonRef.current?.focus());
+  }, []);
 
   const navigate = useCallback(async (path: string, mode: "push" | "back" | "forward" = "push") => {
     const id = ++requestId.current;
@@ -113,6 +144,8 @@ function App() {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const command = event.metaKey || event.ctrlKey;
+      if (command && event.code === "Comma") { event.preventDefault(); if (settingsOpen) closeSettings(); else setSettingsOpen(true); return; }
+      if (settingsOpen) { if (event.key === "Escape") { event.preventDefault(); closeSettings(); } return; }
       if (command && event.key.toLowerCase() === "f") { event.preventDefault(); searchRef.current?.focus(); searchRef.current?.select(); }
       else if (command && event.key.toLowerCase() === "b") { event.preventDefault(); setSidebarOpen(value => !value); }
       else if (command && event.key.toLowerCase() === "i") { event.preventDefault(); setInspectorOpen(value => !value); }
@@ -125,7 +158,16 @@ function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [goHistory, goUp, choose]);
+  }, [goHistory, goUp, choose, settingsOpen, closeSettings]);
+
+  const onSettingsKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
+    if (event.key !== "Tab") return;
+    const focusable = Array.from(settingsDialogRef.current?.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled)") || []);
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
+    else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+  };
 
   const onCanvasKey = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.target instanceof HTMLInputElement || !visible.length) return;
@@ -153,7 +195,7 @@ function App() {
     ...relativeParts.map((label, index) => ({ label, path: `${homePath}${homePath.endsWith(separator) ? "" : separator}${relativeParts.slice(0, index + 1).join(separator)}` })),
   ] : [];
   const status = loading ? "Loading folder…" : error ? error : query ? `${visible.length} of ${folder?.entries.filter(item => showHidden || !item.hidden).length || 0} items` : `${visible.length} ${visible.length === 1 ? "item" : "items"}`;
-  return <div className={`app-shell ${sidebarOpen ? "" : "sidebar-collapsed"} ${inspectorOpen ? "" : "inspector-collapsed"}`}>
+  return <div className={`app-shell ${appearance.islands ? "islands" : ""} ${sidebarOpen ? "" : "sidebar-collapsed"} ${inspectorOpen ? "" : "inspector-collapsed"}`} data-palette={palette} data-theme={appearance.theme} data-islands={appearance.islands}>
     <header className="toolbar">
       <div className="toolbar-leading">
         <IconButton icon="sidebar" label={sidebarOpen ? "Hide sidebar (⌘B)" : "Show sidebar (⌘B)"} pressed={sidebarOpen} onClick={() => setSidebarOpen(value => !value)}/>
@@ -172,6 +214,7 @@ function App() {
         <span className="toolbar-divider optional"/>
         <div className="view-switch" aria-label="View mode"><IconButton icon="list" label="List view (⌘1)" pressed={view === "list"} onClick={() => setView("list")}/><IconButton icon="grid" label="Grid view (⌘2)" pressed={view === "grid"} onClick={() => setView("grid")}/></div>
         <IconButton icon="info" label={inspectorOpen ? "Hide details (⌘I)" : "Show details (⌘I)"} pressed={inspectorOpen} onClick={() => setInspectorOpen(value => !value)}/>
+        <button type="button" className="settings-button" ref={settingsButtonRef} aria-haspopup="dialog" aria-expanded={settingsOpen} aria-label={`Settings (${shortcut})`} title={`Settings (${shortcut})`} onClick={() => setSettingsOpen(true)}><Icon name="settings" size={17}/><span>Settings</span></button>
       </div>
     </header>
     <div className="workspace">
@@ -193,6 +236,21 @@ function App() {
       </main>
       <aside className="inspector" aria-label="Details" aria-hidden={!inspectorOpen}><div className="inspector-inner"><div className="inspector-top"><span>Details</span><IconButton icon="close" label="Close details" onClick={() => setInspectorOpen(false)}/></div>{selectedEntry ? <><div className={`preview-symbol ${fileIcon(selectedEntry)}`}><Icon name={fileIcon(selectedEntry)} size={48}/></div><h2 title={selectedEntry.name}>{selectedEntry.name}</h2><div className="inspector-subtitle">{typeLabel(selectedEntry)}</div><div className="metadata"><div><span>Kind</span><strong>{typeLabel(selectedEntry)}</strong></div><div><span>Size</span><strong>{sizeLabel(selectedEntry.size)}</strong></div><div><span>Modified</span><strong>{dateLabel(selectedEntry.modified)}</strong></div><div><span>Location</span><strong title={folder?.path}>{folder?.name}</strong></div></div><p className="inspector-foot">Only file details are shown. Contents stay untouched.</p></> : <div className="inspector-empty"><div className="empty-symbol"><Icon name="info" size={28}/></div><h2>Nothing selected</h2><p>Choose a file or folder to see its details here.</p></div>}</div></aside>
     </div>
+    {settingsOpen && <div className="settings-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) closeSettings(); }}>
+      <section className="settings-dialog" ref={settingsDialogRef} role="dialog" aria-modal="true" aria-labelledby="settings-title" aria-describedby="settings-description" onKeyDown={onSettingsKeyDown}>
+        <div className="settings-header"><div><h2 id="settings-title">Appearance</h2><p id="settings-description">Make the workspace comfortable for your eyes.</p></div><IconButton icon="close" label="Close settings" onClick={closeSettings}/></div>
+        <fieldset className="theme-fieldset"><legend>Theme</legend><div className="theme-options">
+          {themeChoices.map(choice => <label className={`theme-option ${appearance.theme === choice.id ? "chosen" : ""}`} key={choice.id}>
+            <input type="radio" name="appearance-theme" value={choice.id} checked={appearance.theme === choice.id} onChange={() => setAppearance(current => ({ ...current, theme: choice.id }))}/>
+            <span className={`theme-swatch theme-swatch-${choice.id}`} aria-hidden="true"><span/><span/><span/></span>
+            <span className="theme-label">{choice.label}</span><span className="theme-description">{choice.description}</span>
+          </label>)}
+        </div></fieldset>
+        <div className="settings-rule"/>
+        <label className="islands-setting"><span className="islands-copy"><strong>Islands</strong><span>Separate Places, files, and Details into calm surfaces.</span></span><input type="checkbox" role="switch" checked={appearance.islands} onChange={event => setAppearance(current => ({ ...current, islands: event.target.checked }))}/><span className="switch-track" aria-hidden="true"><span/></span></label>
+        <p className="settings-footnote">Changes are saved on this device.</p>
+      </section>
+    </div>}
   </div>;
 }
 export default App;
