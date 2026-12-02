@@ -17,6 +17,7 @@ pub struct FolderTarget {
 
 pub fn describe(root: &Path, requested: &Path) -> Result<FolderTarget, String> {
     let identity = filesystem::scoped_path(root, requested)?;
+    if !identity.is_dir() { return Err("This path is not a folder".into()); }
     let relative = identity.strip_prefix(root)
         .map_err(|_| "Wanderer only browses folders in your home directory")?;
     let mut ancestors = vec![Ancestor { label: "Home".into(), path: root.to_path_buf() }];
@@ -87,6 +88,9 @@ mod tests {
         assert_eq!(resolve_input(&root, &current.identity, "~").unwrap().identity, root);
         assert!(resolve_input(&root, &root, "").is_err());
         assert!(resolve_input(&root, &root, "../").is_err());
+        let regular = root.join("note.txt");
+        fs::write(&regular, "fixture").unwrap();
+        assert!(resolve_input(&root, &root, "note.txt").is_err());
         let saved_pin = current.identity.clone();
         fs::remove_dir_all(&nested).unwrap();
         assert!(describe(&root, &saved_pin).is_err());
