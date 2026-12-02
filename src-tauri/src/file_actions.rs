@@ -106,6 +106,7 @@ mod windows_move {
             SetFileInformationByHandle, FileRenameInfo, FILE_RENAME_INFO, FILE_RENAME_INFO_0,
             FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
             FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
+            FILE_TRAVERSE,
             DELETE,
         },
     };
@@ -114,7 +115,7 @@ mod windows_move {
     // directory from being renamed out of Home before the handle-relative move.
     fn open_component(path: &Path, directory: bool) -> Result<fs::File, String> {
         let file = OpenOptions::new()
-            .access_mode(FILE_READ_ATTRIBUTES | (if directory { 0 } else { DELETE }))
+            .access_mode(FILE_READ_ATTRIBUTES | (if directory { FILE_TRAVERSE } else { DELETE }))
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | (if directory { FILE_FLAG_BACKUP_SEMANTICS } else { 0 }))
             .open(path).map_err(|_| "File or folder is unavailable or access is denied")?;
@@ -153,7 +154,9 @@ mod windows_move {
             || name.chars().any(|c| c.is_control() || "\\/:*?\"<>|".contains(c))
             || matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9" | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9")
         { return Err("Choose a Windows file name without reserved characters".into()); }
-        Ok(std::ffi::OsStr::new(name).encode_wide().collect())
+        let wide: Vec<u16> = std::ffi::OsStr::new(name).encode_wide().collect();
+        if wide.len() > 255 { return Err("File name is too long".into()); }
+        Ok(wide)
     }
 
     pub(super) fn move_no_replace(home: &Path, source: &Path, target: &Path) -> Result<(), String> {
@@ -194,7 +197,9 @@ mod windows_move {
             let success = SetFileInformationByHandle(source_file.as_raw_handle(), FileRenameInfo,
                 info.cast(), bytes as u32);
             if success == 0 {
-                return match std::io::Error::last_os_error().raw_os_error().map(|v| v as u32) {
+                let error = std::io::Error::last_os_error();
+                #[cfg(test)] eprintln!("Windows no-replace rename failed: {error}");
+                return match error.raw_os_error().map(|v| v as u32) {
                     Some(ERROR_ALREADY_EXISTS | ERROR_FILE_EXISTS) => Err("A file with that name already exists".into()),
                     Some(ERROR_NOT_SAME_DEVICE) => Err("Moving between volumes is not supported".into()),
                     _ => Err("The file could not be moved; the original remains in place".into()),
@@ -505,6 +510,9 @@ mod tests {
         fs::hard_link(&source, home.join("To/hardlink.txt")).unwrap();
         assert!(move_file_no_replace(&home, &source, &home.join("To"), "hardlink.txt").is_err());
         assert!(move_file_no_replace(&home, &source, &home.join("To"), "../escape.txt").is_err());
+        for name in ["CON.txt", "bad:name.txt", "trailing."] {
+            assert!(move_file_no_replace(&home, &source, &home.join("To"), name).is_err());
+        }
         if symlink_file(&outside, home.join("From/linked.txt")).is_ok() {
             assert!(move_file_no_replace(&home, &home.join("From/linked.txt"), &home.join("To"), "linked.txt").is_err());
             assert!(move_file_no_replace(&home, &source, &home.join("From"), "linked.txt").is_err());
