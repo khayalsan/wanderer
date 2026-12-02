@@ -146,7 +146,7 @@ function App() {
     if (!token) return;
     commitTabs(started);
     const isActive = tabWorkspaceRef.current.active === tabId;
-    const restoreFocus = isActive && (document.activeElement === canvasRef.current || canvasRef.current?.contains(document.activeElement));
+    const restoreFocus = isActive && (document.activeElement === document.body || document.activeElement === canvasRef.current || canvasRef.current?.contains(document.activeElement));
     if (isActive && intent.mode !== "refresh") {
       setSelection([]); selectionRef.current = []; anchorRef.current = null; setFocusPath(null); selectedRef.current = null; setQuery(""); setOpenError(null);
       tabUiRef.current.set(tabId, { selection: [], focusPath: null, anchor: null, query: "", scroll: 0 });
@@ -159,7 +159,7 @@ function App() {
       commitTabs(finished);
       if (finished.active === tabId) {
         folderRef.current = next; setFolder(next); setError(null);
-        if (restoreFocus) requestAnimationFrame(() => { if (tabWorkspaceRef.current.active === tabId && document.activeElement === canvasRef.current) canvasRef.current?.focus(); });
+        if (restoreFocus) requestAnimationFrame(() => { if (tabWorkspaceRef.current.active === tabId && (document.activeElement === document.body || document.activeElement === canvasRef.current)) canvasRef.current?.focus(); });
       }
     } catch (cause) {
       const current = tabWorkspaceRef.current;
@@ -465,7 +465,16 @@ function App() {
         <button type="button" className="settings-button" ref={settingsButtonRef} aria-haspopup="dialog" aria-expanded={settingsOpen} aria-label={`Settings (${shortcut})`} title={`Settings (${shortcut})`} onClick={() => setSettingsOpen(true)}><Icon name="settings" size={17}/><span>Settings</span></button>
       </div>
     </header>
-    <div className="tab-strip" role="tablist" aria-label="Folder tabs" inert={settingsOpen || Boolean(quickPreview) || Boolean(actionDialog)}>
+    <div className="tab-strip" role="tablist" aria-label="Folder tabs" inert={settingsOpen || Boolean(quickPreview) || Boolean(actionDialog)} onKeyDown={event => {
+      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key) || event.metaKey || event.ctrlKey) return;
+      event.preventDefault();
+      const tabs = tabWorkspaceRef.current.tabs;
+      const index = tabs.findIndex(tab => tab.id === tabWorkspaceRef.current.active);
+      const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : (index + (event.key === "ArrowLeft" ? -1 : 1) + tabs.length) % tabs.length;
+      const id = tabs[next].id;
+      switchTab(id);
+      requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(`[data-tab-id="${id}"]`)?.focus());
+    }}>
       {tabWorkspace.tabs.map(tab => <div className={`tab-shell ${tab.id === tabWorkspace.active ? "active" : ""}`} key={tab.id}>
         <button type="button" role="tab" data-tab-id={tab.id} aria-selected={tab.id === tabWorkspace.active} tabIndex={tab.id === tabWorkspace.active ? 0 : -1} title={tab.folder?.path || "Opening Home"} onClick={() => switchTab(tab.id)}>{tab.pending && <span className="tab-loading" aria-hidden="true"/>}<Icon name="folder" size={15}/><span className="tab-label">{tab.folder?.name || "Home"}</span></button>
         {tabWorkspace.tabs.length > 1 && <button type="button" className="tab-close" aria-label={`Close ${tab.folder?.name || "Home"} tab`} onClick={() => removeTab(tab.id)}><Icon name="close" size={12}/></button>}

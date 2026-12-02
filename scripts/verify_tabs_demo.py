@@ -67,8 +67,16 @@ with sync_playwright() as playwright:
  assert page.get_by_role('heading',name='Archive').is_visible()
  assert page.get_by_role('tab',name='Projects').count()==0
  page.evaluate('window.pendingReads.filter(x => x.path.endsWith("Archive")).at(-1)?.resolve()')
+ page.get_by_role('tab',name='Archive').focus()
+ page.keyboard.press('ArrowLeft')
+ assert page.get_by_role('tab',name='Home').get_attribute('aria-selected') == 'true'
+ page.keyboard.press('ArrowRight')
+ assert page.get_by_role('tab',name='Archive').get_attribute('aria-selected') == 'true'
  page.screenshot(path='/tmp/wanderer-tabs-synthetic.png')
  page.get_by_role('button',name='Settings',exact=False).click()
+ before=page.get_by_role('tab').count()
+ page.keyboard.press('Control+t')
+ assert page.get_by_role('tab').count() == before, 'tab shortcut acted behind Settings'
  page.locator('.theme-option input[value="dark"]').check()
  page.locator('.islands-setting input').check()
  page.get_by_role('button',name='Close settings').click()
