@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { demoFolder, demoPlaces, demoStart, type Entry, type Folder, type Place } from "./demo";
 import { readAppearance, saveAppearance, type Theme } from "./appearance";
+import { demoPreview, type PreviewResult } from "./preview";
 import "./App.css";
 
 type IconName = "sidebar" | "back" | "forward" | "down" | "up" | "search" | "list" | "grid" | "info" | "settings" | "folder" | "file" | "image" | "pdf" | "code" | "archive" | "home" | "documents" | "downloads" | "close" | "eye" | "eyeOff" | "link";
@@ -69,6 +70,8 @@ function App() {
   const [showHidden, setShowHidden] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [openError, setOpenError] = useState<string | null>(null);
+  const [quickPreview, setQuickPreview] = useState<{ item: Entry; result: PreviewResult | null; error: string | null } | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const settingsButtonRef = useRef<HTMLButtonElement>(null);
   const settingsDialogRef = useRef<HTMLElement>(null);
@@ -77,6 +80,9 @@ function App() {
   const historyRef = useRef({ paths: [] as string[], index: -1 });
   const folderRef = useRef<Folder | null>(null);
   const selectedRef = useRef<string | null>(null);
+  const previewRequestId = useRef(0);
+  const previewOpenerRef = useRef<HTMLElement | null>(null);
+  const previewDialogRef = useRef<HTMLElement>(null);
   const visible = useMemo(() => (folder?.entries || []).filter(item => (showHidden || !item.hidden) && item.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())), [folder, showHidden, query]);
   const selectedEntry = folder?.entries.find(item => item.path === selected) || null;
   const palette = appearance.theme === "system" ? (systemDark ? "dark" : "light") : appearance.theme;
@@ -99,7 +105,7 @@ function App() {
 
   const navigate = useCallback(async (path: string, mode: "push" | "back" | "forward" = "push") => {
     const id = ++requestId.current;
-    setLoading(true); setError(null); setSelected(null); selectedRef.current = null; setQuery("");
+    setLoading(true); setError(null); setOpenError(null); setSelected(null); selectedRef.current = null; setQuery("");
     try {
       const next = native ? await invoke<Folder>("list_folder", { path }) : demoFolder(path);
       if (id !== requestId.current) return;
@@ -138,12 +144,40 @@ function App() {
     if (target) void navigate(target, direction === -1 ? "back" : "forward");
   }, [navigate]);
   const goUp = useCallback(() => { if (folderRef.current?.parent) void navigate(folderRef.current.parent); }, [navigate]);
-  const choose = useCallback((path: string) => { selectedRef.current = path; setSelected(path); }, []);
-  const open = useCallback((item: Entry) => { if (item.kind === "folder") void navigate(item.path); else choose(item.path); }, [navigate, choose]);
+  const choose = useCallback((path: string) => { selectedRef.current = path; setSelected(path); setOpenError(null); }, []);
+  const closePreview = useCallback(() => {
+    ++previewRequestId.current;
+    setQuickPreview(null);
+    requestAnimationFrame(() => (previewOpenerRef.current?.isConnected ? previewOpenerRef.current : canvasRef.current)?.focus());
+  }, []);
+  const showPreview = useCallback((item: Entry) => {
+    if (item.kind !== "file") return;
+    previewOpenerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : canvasRef.current;
+    const id = ++previewRequestId.current;
+    setQuickPreview({ item, result: null, error: null });
+    const work = native ? invoke<PreviewResult>("preview_file", { path: item.path }) : Promise.resolve(demoPreview(item));
+    void work.then(result => {
+      if (id === previewRequestId.current) setQuickPreview(current => current ? { ...current, result } : null);
+    }).catch(cause => {
+      if (id === previewRequestId.current) setQuickPreview(current => current ? { ...current, error: String(cause) } : null);
+    });
+  }, []);
+  const openFile = useCallback((item: Entry) => {
+    if (item.kind !== "file") return;
+    choose(item.path);
+    if (!native) { showPreview(item); return; }
+    void invoke<void>("open_file", { path: item.path }).catch(cause => setOpenError(String(cause)));
+  }, [choose, showPreview]);
+  const open = useCallback((item: Entry) => { if (item.kind === "folder") void navigate(item.path); else openFile(item); }, [navigate, openFile]);
+
+  useEffect(() => {
+    if (quickPreview) requestAnimationFrame(() => previewDialogRef.current?.querySelector<HTMLButtonElement>(".preview-close")?.focus());
+  }, [quickPreview?.item.path]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const command = event.metaKey || event.ctrlKey;
+      if (quickPreview) { if (event.key === "Escape") { event.preventDefault(); closePreview(); } return; }
       if (command && event.code === "Comma") { event.preventDefault(); if (settingsOpen) closeSettings(); else setSettingsOpen(true); return; }
       if (settingsOpen) { if (event.key === "Escape") { event.preventDefault(); closeSettings(); } return; }
       if (command && event.key.toLowerCase() === "f") { event.preventDefault(); searchRef.current?.focus(); searchRef.current?.select(); }
@@ -158,7 +192,7 @@ function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [goHistory, goUp, choose, settingsOpen, closeSettings]);
+  }, [goHistory, goUp, choose, settingsOpen, closeSettings, quickPreview, closePreview]);
 
   const onSettingsKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
     if (event.key !== "Tab") return;
@@ -180,6 +214,9 @@ function App() {
       else next = Math.max(0, Math.min(visible.length - 1, at + (["ArrowDown", "ArrowRight"].includes(event.key) ? 1 : -1)));
       choose(visible[next].path);
       document.querySelector<HTMLElement>(`[data-file-index="${next}"]`)?.focus();
+    } else if (event.key === " " && selectedRef.current && !event.metaKey && !event.ctrlKey) {
+      const item = visible.find(entry => entry.path === selectedRef.current);
+      if (item?.kind === "file") { event.preventDefault(); showPreview(item); }
     } else if (event.key === "Enter" && selectedRef.current) {
       event.preventDefault();
       const item = visible.find(item => item.path === selectedRef.current);
@@ -196,7 +233,7 @@ function App() {
   ] : [];
   const status = loading ? "Loading folder…" : error ? error : query ? `${visible.length} of ${folder?.entries.filter(item => showHidden || !item.hidden).length || 0} items` : `${visible.length} ${visible.length === 1 ? "item" : "items"}`;
   return <div className={`app-shell ${appearance.islands ? "islands" : ""} ${sidebarOpen ? "" : "sidebar-collapsed"} ${inspectorOpen ? "" : "inspector-collapsed"}`} data-palette={palette} data-theme={appearance.theme} data-islands={appearance.islands}>
-    <header className="toolbar">
+    <header className="toolbar" inert={settingsOpen || Boolean(quickPreview)}>
       <div className="toolbar-leading">
         <IconButton icon="sidebar" label={sidebarOpen ? "Hide sidebar (⌘B)" : "Show sidebar (⌘B)"} pressed={sidebarOpen} onClick={() => setSidebarOpen(value => !value)}/>
         <span className="toolbar-divider"/>
@@ -217,7 +254,7 @@ function App() {
         <button type="button" className="settings-button" ref={settingsButtonRef} aria-haspopup="dialog" aria-expanded={settingsOpen} aria-label={`Settings (${shortcut})`} title={`Settings (${shortcut})`} onClick={() => setSettingsOpen(true)}><Icon name="settings" size={17}/><span>Settings</span></button>
       </div>
     </header>
-    <div className="workspace">
+    <div className="workspace" inert={settingsOpen || Boolean(quickPreview)}>
       <aside className="sidebar" aria-label="Places" aria-hidden={!sidebarOpen}>
         <div className="sidebar-inner">
           <div className="sidebar-heading"><span>Places</span><span className="sidebar-rule"/></div>
@@ -232,9 +269,9 @@ function App() {
           {view === "list" && !loading && !error && visible.length > 0 && <div className="file-columns" aria-hidden="true"><span>Name</span><span>Date modified</span><span>Size</span></div>}
           {loading ? <div className="state-view"><div className="loading-mark"/><h2>Opening folder</h2><p>Reading names and details on this device.</p></div> : error ? <div className="state-view"><div className="state-icon"><Icon name="folder" size={30}/></div><h2>Unable to open folder</h2><p>{error}</p><button className="state-action" onClick={goUp} disabled={!folder?.parent}>Go to parent folder</button></div> : !visible.length ? <div className="state-view"><div className="state-icon"><Icon name={query ? "search" : "folder"} size={30}/></div><h2>{query ? "No matching files" : "This folder is empty"}</h2><p>{query ? `Nothing in this folder matches “${query}”.` : "Files added here will appear in this space."}</p>{query && <button className="state-action" onClick={() => { setQuery(""); canvasRef.current?.focus(); }}>Clear search</button>}</div> : <div className={`file-items ${view}`} role="listbox" aria-label="Files and folders">{visible.map((item, index) => <button type="button" role="option" tabIndex={selected === item.path ? 0 : -1} data-file-index={index} className={`file-item ${selected === item.path ? "selected" : ""}`} key={item.path} onClick={() => choose(item.path)} onDoubleClick={() => open(item)} aria-label={`${item.name}, ${typeLabel(item)}`} aria-selected={selected === item.path}><span className={`file-symbol ${fileIcon(item)}`}><Icon name={fileIcon(item)} size={view === "grid" ? 32 : 21}/></span><span className="file-name" title={item.name}>{item.name}</span><span className="file-date">{dateLabel(item.modified)}</span><span className="file-size">{sizeLabel(item.size)}</span>{item.kind === "folder" && <span className="file-disclosure"><Icon name="forward" size={14}/></span>}</button>)}</div>}
         </div>
-        <div className="statusbar"><span>{status}</span><span>{native ? "Read only · Home folder" : "Demo mode · No local files shown"}</span></div>
+        <div className="statusbar"><span>{status}</span><span>{native ? "No file changes · Home folder" : "Demo mode · No local files shown"}</span></div>
       </main>
-      <aside className="inspector" aria-label="Details" aria-hidden={!inspectorOpen}><div className="inspector-inner"><div className="inspector-top"><span>Details</span><IconButton icon="close" label="Close details" onClick={() => setInspectorOpen(false)}/></div>{selectedEntry ? <><div className={`preview-symbol ${fileIcon(selectedEntry)}`}><Icon name={fileIcon(selectedEntry)} size={48}/></div><h2 title={selectedEntry.name}>{selectedEntry.name}</h2><div className="inspector-subtitle">{typeLabel(selectedEntry)}</div><div className="metadata"><div><span>Kind</span><strong>{typeLabel(selectedEntry)}</strong></div><div><span>Size</span><strong>{sizeLabel(selectedEntry.size)}</strong></div><div><span>Modified</span><strong>{dateLabel(selectedEntry.modified)}</strong></div><div><span>Location</span><strong title={folder?.path}>{folder?.name}</strong></div></div><p className="inspector-foot">Only file details are shown. Contents stay untouched.</p></> : <div className="inspector-empty"><div className="empty-symbol"><Icon name="info" size={28}/></div><h2>Nothing selected</h2><p>Choose a file or folder to see its details here.</p></div>}</div></aside>
+      <aside className="inspector" aria-label="Details" aria-hidden={!inspectorOpen}><div className="inspector-inner"><div className="inspector-top"><span>Details</span><IconButton icon="close" label="Close details" onClick={() => setInspectorOpen(false)}/></div>{selectedEntry ? <><div className={`preview-symbol ${fileIcon(selectedEntry)}`}><Icon name={fileIcon(selectedEntry)} size={48}/></div><h2 title={selectedEntry.name}>{selectedEntry.name}</h2><div className="inspector-subtitle">{typeLabel(selectedEntry)}</div>{selectedEntry.kind === "file" && <div className="file-actions"><button type="button" className="file-action primary" onClick={() => showPreview(selectedEntry)}>Quick Preview <span>Space</span></button>{native && <button type="button" className="file-action" onClick={() => openFile(selectedEntry)}>Open with default app</button>}{openError && <p className="file-action-error" role="alert">{openError}</p>}</div>}<div className="metadata"><div><span>Kind</span><strong>{typeLabel(selectedEntry)}</strong></div><div><span>Size</span><strong>{sizeLabel(selectedEntry.size)}</strong></div><div><span>Modified</span><strong>{dateLabel(selectedEntry.modified)}</strong></div><div><span>Location</span><strong title={folder?.path}>{folder?.name}</strong></div></div><p className="inspector-foot">{native ? "Preview reads a small text excerpt on this device. Opening hands a file to its default app." : "Sample preview only. Open the desktop app for local files."}</p></> : <div className="inspector-empty"><div className="empty-symbol"><Icon name="info" size={28}/></div><h2>Nothing selected</h2><p>Choose a file or folder to see its details here.</p></div>}</div></aside>
     </div>
     {settingsOpen && <div className="settings-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) closeSettings(); }}>
       <section className="settings-dialog" ref={settingsDialogRef} role="dialog" aria-modal="true" aria-labelledby="settings-title" aria-describedby="settings-description" onKeyDown={onSettingsKeyDown}>
@@ -249,6 +286,19 @@ function App() {
         <div className="settings-rule"/>
         <label className="islands-setting"><span className="islands-copy"><strong>Islands</strong><span>Separate Places, files, and Details into calm surfaces.</span></span><input type="checkbox" role="switch" checked={appearance.islands} onChange={event => setAppearance(current => ({ ...current, islands: event.target.checked }))}/><span className="switch-track" aria-hidden="true"><span/></span></label>
         <p className="settings-footnote">Changes are saved on this device.</p>
+      </section>
+    </div>}
+    {quickPreview && <div className="quick-preview-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) closePreview(); }}>
+      <section className="quick-preview-dialog" ref={previewDialogRef} role="dialog" aria-modal="true" aria-labelledby="quick-preview-title" aria-describedby="quick-preview-description" onKeyDown={event => {
+        if (event.key !== "Tab") return;
+        const focusable = Array.from(previewDialogRef.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") || []);
+        if (!focusable.length) return;
+        if (event.shiftKey && document.activeElement === focusable[0]) { event.preventDefault(); focusable[focusable.length - 1].focus(); }
+        else if (!event.shiftKey && document.activeElement === focusable[focusable.length - 1]) { event.preventDefault(); focusable[0].focus(); }
+      }}>
+        <div className="quick-preview-header"><div><span className="quick-preview-eyebrow">{native ? "QUICK PREVIEW" : "SYNTHETIC SAMPLE PREVIEW"}</span><h2 id="quick-preview-title">{quickPreview.item.name}</h2><p id="quick-preview-description">{typeLabel(quickPreview.item)} · {sizeLabel(quickPreview.item.size)}</p></div><IconButton icon="close" label="Close preview (Escape)" className="preview-close" onClick={closePreview}/></div>
+        <div className="quick-preview-content" aria-live="polite">{quickPreview.error ? <div className="quick-preview-state"><strong>Preview unavailable</strong><span>{quickPreview.error}</span></div> : !quickPreview.result ? <div className="quick-preview-state"><div className="loading-mark"/><span>Reading a small text preview…</span></div> : quickPreview.result.status === "text" ? <pre className="quick-preview-text">{quickPreview.result.text || "This file is empty."}</pre> : <div className="quick-preview-state"><Icon name={fileIcon(quickPreview.item)} size={36}/><strong>{quickPreview.result.status === "too_large" ? "Too large to preview" : "No text preview available"}</strong><span>{quickPreview.result.status === "too_large" ? "Text previews are limited to 64 KB." : "This file type or encoding is not supported yet."}</span></div>}</div>
+        <div className="quick-preview-footer"><span>Contents stay on this device.</span><span>Escape to close</span></div>
       </section>
     </div>}
   </div>;

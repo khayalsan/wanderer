@@ -1,8 +1,16 @@
 use std::{
     fs,
+    io::Read,
     path::{Path, PathBuf},
     time::UNIX_EPOCH,
 };
+
+pub const MAX_PREVIEW_BYTES: u64 = 64 * 1024;
+
+pub struct Preview {
+    pub status: &'static str,
+    pub text: Option<String>,
+}
 
 pub struct Entry {
     pub name: String,
@@ -39,6 +47,128 @@ pub fn scoped_path(root: &Path, requested: &Path) -> Result<PathBuf, String> {
         return Err("This item is not a folder".into());
     }
     Ok(resolved)
+}
+
+pub fn scoped_file(root: &Path, requested: &Path) -> Result<PathBuf, String> {
+    let metadata = fs::symlink_metadata(requested).map_err(|error| match error.kind() {
+        std::io::ErrorKind::PermissionDenied => "Permission denied for this file".to_string(),
+        _ => "This file is no longer available".to_string(),
+    })?;
+    if metadata.file_type().is_symlink() {
+        return Err("Symbolic links cannot be opened or previewed".into());
+    }
+    let path = fs::canonicalize(requested).map_err(|_| "This file is no longer available")?;
+    if !path.starts_with(root) {
+        return Err("Wanderer only accesses files in your home directory".into());
+    }
+    if !metadata.is_file() {
+        return Err("Choose a regular file".into());
+    }
+    Ok(path)
+}
+
+fn extension(path: &Path) -> String {
+    path.extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+}
+
+pub fn preview(root: &Path, requested: &Path) -> Result<Preview, String> {
+    let path = scoped_file(root, requested)?;
+    let ext = extension(&path);
+    if !matches!(
+        ext.as_str(),
+        "txt"
+            | "md"
+            | "csv"
+            | "json"
+            | "toml"
+            | "yaml"
+            | "yml"
+            | "xml"
+            | "html"
+            | "svg"
+            | "css"
+            | "js"
+            | "ts"
+            | "tsx"
+            | "rs"
+            | "py"
+            | "sh"
+            | "log"
+    ) {
+        return Ok(Preview {
+            status: "unsupported",
+            text: None,
+        });
+    }
+    let file = fs::File::open(&path).map_err(|error| match error.kind() {
+        std::io::ErrorKind::PermissionDenied => "Permission denied for this file".to_string(),
+        _ => "This file could not be previewed".to_string(),
+    })?;
+    if file
+        .metadata()
+        .map_err(|_| "This file could not be previewed")?
+        .len()
+        > MAX_PREVIEW_BYTES
+    {
+        return Ok(Preview {
+            status: "too_large",
+            text: None,
+        });
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_PREVIEW_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "This file could not be previewed")?;
+    if bytes.len() as u64 > MAX_PREVIEW_BYTES {
+        return Ok(Preview {
+            status: "too_large",
+            text: None,
+        });
+    }
+    let Ok(text) = String::from_utf8(bytes) else {
+        return Ok(Preview {
+            status: "unsupported",
+            text: None,
+        });
+    };
+    if text
+        .chars()
+        .any(|ch| ch == '\0' || (ch.is_control() && !matches!(ch, '\n' | '\r' | '\t')))
+    {
+        return Ok(Preview {
+            status: "unsupported",
+            text: None,
+        });
+    }
+    Ok(Preview {
+        status: "text",
+        text: Some(text),
+    })
+}
+
+pub fn openable_file(root: &Path, requested: &Path) -> Result<PathBuf, String> {
+    let path = scoped_file(root, requested)?;
+    let ext = extension(&path);
+    if !matches!(
+        ext.as_str(),
+        "txt" | "md" | "csv" | "json" | "pdf" | "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp"
+    ) {
+        return Err("Wanderer cannot open this file type with another app".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let permissions = fs::metadata(&path)
+            .map_err(|_| "This file is no longer available")?
+            .permissions();
+        if permissions.mode() & 0o111 != 0 {
+            return Err("Executable files cannot be opened from Wanderer".into());
+        }
+    }
+    Ok(path)
 }
 
 pub fn browse(root: &Path, requested: &Path) -> Result<Folder, String> {
@@ -126,6 +256,39 @@ mod tests {
         let found = browse(&root, &root).unwrap();
         assert_eq!(found.entries[0].kind, "link");
         assert!(scoped_path(&root, &root.join("outside")).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn previews_bounded_text_and_only_opens_allowed_regular_files() {
+        let root = std::env::temp_dir().join(format!("wanderer-preview-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let root = fs::canonicalize(root).unwrap();
+        let note = root.join("notes élan & ideas.txt");
+        let markup = "<script>alert('inert')</script>\n";
+        fs::write(&note, markup).unwrap();
+        let result = preview(&root, &note).unwrap();
+        assert_eq!(result.status, "text");
+        assert_eq!(result.text.as_deref(), Some(markup));
+        assert_eq!(openable_file(&root, &note).unwrap(), note);
+
+        let oversized = root.join("large.md");
+        fs::write(&oversized, vec![b'a'; MAX_PREVIEW_BYTES as usize + 1]).unwrap();
+        assert_eq!(preview(&root, &oversized).unwrap().status, "too_large");
+        let binary = root.join("raw.txt");
+        fs::write(&binary, [0, 1, 2]).unwrap();
+        assert_eq!(preview(&root, &binary).unwrap().status, "unsupported");
+        let script = root.join("run.sh");
+        fs::write(&script, b"#!/bin/sh\nexit 0\n").unwrap();
+        assert!(openable_file(&root, &script).is_err());
+        assert!(scoped_file(&root, root.parent().unwrap()).is_err());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&note, fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(openable_file(&root, &note).is_err());
+        }
         fs::remove_dir_all(root).unwrap();
     }
 }

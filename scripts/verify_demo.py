@@ -12,7 +12,7 @@ with sync_playwright() as playwright:
     page = browser.new_page(viewport={"width": 1280, "height": 800}, device_scale_factor=1, color_scheme="light")
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
-    page.goto("http://127.0.0.1:1420/", wait_until="networkidle")
+    page.goto(os.environ.get("WANDERER_DEMO_URL", "http://127.0.0.1:1420/"), wait_until="networkidle")
     page.get_by_role("heading", name="Northstar", exact=True).wait_for()
     assert page.get_by_text("SAMPLE WORKSPACE · SYNTHETIC FILES").is_visible()
     assert page.get_by_role("option").count() == 6
