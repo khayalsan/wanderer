@@ -112,7 +112,7 @@ mod windows_move {
     };
 
     // Keeping every ancestor open without FILE_SHARE_DELETE prevents a checked
-    // directory from being renamed out of Home before the handle-relative move.
+    // directory from being renamed out of Home before the handle-based move.
     fn open_component(path: &Path, directory: bool) -> Result<fs::File, String> {
         let file = OpenOptions::new()
             .access_mode(FILE_READ_ATTRIBUTES | (if directory { FILE_TRAVERSE } else { DELETE }))
@@ -163,12 +163,22 @@ mod windows_move {
         let source_name = source.file_name().ok_or("Source name is unavailable")?;
         let target_name = target.file_name().ok_or("Destination name is unavailable")?;
         safe_name(source_name)?;
-        let target_wide = safe_name(target_name)?;
+        safe_name(target_name)?;
         let source_parent = source.parent().ok_or("Source folder is unavailable")?;
         let target_parent = target.parent().ok_or("Destination folder is unavailable")?;
         let source_dirs = guarded_path(home, source_parent, true)?;
         let target_dirs = guarded_path(home, target_parent, true)?;
         let source_file = open_component(source, false)?;
+        // FILE_RENAME_INFO's Win32 entry point accepts a fully qualified
+        // destination with a null RootDirectory. The held ancestor handles
+        // prevent its absolute path from being redirected during the call.
+        let absolute = target.to_str().ok_or("Destination path is unavailable")?;
+        let dos_path = absolute.strip_prefix("\\\\?\\").unwrap_or(absolute);
+        let bytes = dos_path.as_bytes();
+        if bytes.len() < 3 || bytes[1] != b':' || bytes[2] != b'\\' {
+            return Err("Safe moves require a local Windows home volume".into());
+        }
+        let target_wide: Vec<u16> = std::ffi::OsStr::new(dos_path).encode_wide().collect();
 
         // A pre-existing target is rejected even when it is a hard link to the
         // source. This check is only a helpful early rejection: the Windows
@@ -188,7 +198,7 @@ mod windows_move {
         unsafe {
             std::ptr::write(info, FILE_RENAME_INFO {
                 Anonymous: FILE_RENAME_INFO_0 { ReplaceIfExists: false },
-                RootDirectory: target_dirs.last().unwrap().as_raw_handle(),
+                RootDirectory: std::ptr::null_mut(),
                 FileNameLength: (target_wide.len() * size_of::<u16>()) as u32,
                 FileName: [0],
             });
