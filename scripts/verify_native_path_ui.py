@@ -28,8 +28,9 @@ def main(binary):
             key(session,field,r'Client\Archive')
             key(session,field,'\ue007')
             wait_for(lambda: text(session,'h1')==r'Client\Archive','literal backslash path opened')
-            assert text(session,'.crumb-wrap:last-child .crumb')==r'Client\Archive'
+            wait_for(lambda: text(session,'.crumb-wrap:last-child .crumb')==r'Client\Archive','native ancestor label')
             assert attribute(session,'.crumb-wrap:last-child .crumb','title')==str(literal.resolve())
+            wait_for(lambda: web_request('POST',f'/session/{session}/execute/sync',{'script':'return !document.querySelector(".pin-add").disabled','args':[]}), 'pin current folder available')
             click(session,'.pin-add')
             wait_for(lambda: attribute(session,'.pin-place','aria-label')==r'Client\Archive','current folder pinned')
             image=web_request('GET',f'/session/{session}/screenshot')
