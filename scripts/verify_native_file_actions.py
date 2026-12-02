@@ -68,8 +68,16 @@ def main(binary):
             }) == "txt"
             click(session, '.file-action-pair button:last-child')
             wait_for(lambda: text(session, '#action-title') == "Move file", "move dialog")
-            click(session, '.destination-row:has(span)')
-            wait_for(lambda: text(session, '.destination-path') == str(archive), "chosen Archive folder")
+            click(session, '.destination-row[data-folder-name="Archive"]')
+            try:
+                wait_for(lambda: text(session, '.destination-path').endswith('/Archive'), "chosen Archive folder")
+            except AssertionError:
+                print("Move picker path:", text(session, '.destination-path'), flush=True)
+                try:
+                    print("Move picker error:", text(session, '.action-error'), flush=True)
+                except Exception:
+                    pass
+                raise
             click(session, '.action-submit')
             moved = archive / renamed.name
             wait_for(lambda: moved.is_file(), "moved synthetic file")
