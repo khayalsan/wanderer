@@ -1,10 +1,14 @@
 //! Narrow, non-overwriting file moves. This module is intentionally limited to
 //! regular files; UI commands and recoverable Trash are separate follow-ups.
 
-use std::{fs, io::Write, path::{Component, Path, PathBuf}, sync::atomic::{AtomicU64, Ordering}};
+use std::{fs, path::{Component, Path, PathBuf}};
+#[cfg(target_os = "linux")]
+use std::{io::Write, sync::atomic::{AtomicU64, Ordering}};
 
+#[cfg(target_os = "linux")]
 static TRASH_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(target_os = "linux")]
 fn regular_file_in_home(home: &Path, requested: &Path) -> Result<PathBuf, String> {
     reject_links_in_path(home, requested)?;
     let metadata = fs::symlink_metadata(requested).map_err(|_| "Source file is unavailable")?;
@@ -110,9 +114,9 @@ mod windows_move {
     // directory from being renamed out of Home before the handle-relative move.
     fn open_component(path: &Path, directory: bool) -> Result<fs::File, String> {
         let file = OpenOptions::new()
-            .access_mode(FILE_READ_ATTRIBUTES | if directory { 0 } else { DELETE })
+            .access_mode(FILE_READ_ATTRIBUTES | (if directory { 0 } else { DELETE }))
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | if directory { FILE_FLAG_BACKUP_SEMANTICS } else { 0 })
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | (if directory { FILE_FLAG_BACKUP_SEMANTICS } else { 0 }))
             .open(path).map_err(|_| "File or folder is unavailable or access is denied")?;
         let attrs = file.metadata().map_err(|_| "File or folder is unavailable")?.file_attributes();
         if attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
@@ -383,14 +387,14 @@ mod tests {
     #[test]
     fn moves_payload_and_rejects_collision() {
         let home = fixture();
-        let from = home.join("From/first.txt");
+        let from = home.join("From/first élan.txt");
         fs::write(&from, b"first payload").unwrap();
-        let to = move_file_no_replace(&home, &from, &home.join("To"), "notes.txt").unwrap();
+        let to = move_file_no_replace(&home, &from, &home.join("To"), "notes élan.txt").unwrap();
         assert_eq!(fs::read(&to).unwrap(), b"first payload");
         assert!(!from.exists());
         let other = home.join("From/second.txt");
         fs::write(&other, b"second payload").unwrap();
-        assert!(move_file_no_replace(&home, &other, &home.join("To"), "notes.txt").is_err());
+        assert!(move_file_no_replace(&home, &other, &home.join("To"), "notes élan.txt").is_err());
         assert_eq!(fs::read(&to).unwrap(), b"first payload");
         assert_eq!(fs::read(&other).unwrap(), b"second payload");
         fs::remove_dir_all(home).unwrap();
@@ -465,13 +469,14 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn case_only_rename_and_permission_failure() {
+        use std::fs::OpenOptions;
         use std::os::windows::fs::OpenOptionsExt;
         let home = fixture();
         let source = home.join("From/Case.txt");
         fs::write(&source, b"case bytes").unwrap();
         let renamed = move_file_no_replace(&home, &source, &home.join("From"), "case.txt").unwrap();
         assert_eq!(fs::read(&renamed).unwrap(), b"case bytes");
-        assert!(fs::read_dir(home.join("From")).unwrap().any(|entry| entry.unwrap().file_name() == "case.txt"));
+        assert!(fs::read_dir(home.join("From")).unwrap().any(|entry| entry.unwrap().file_name().to_string_lossy() == "case.txt"));
 
         // A handle that denies deletion simulates another app holding the file.
         // A failed rename must leave the original bytes and path intact.
@@ -504,17 +509,19 @@ mod tests {
             assert!(move_file_no_replace(&home, &home.join("From/linked.txt"), &home.join("To"), "linked.txt").is_err());
             assert!(move_file_no_replace(&home, &source, &home.join("From"), "linked.txt").is_err());
         }
+        // cmd.exe's mklink does not accept Rust's extended-length \\?\ path.
+        let cmd_path = |path: &Path| path.to_string_lossy().trim_start_matches("\\\\?\\").to_owned();
         let junction = home.join("LinkedTo");
         let status = std::process::Command::new("cmd")
             .args(["/C", "mklink", "/J"])
-            .arg(&junction).arg(home.join("To"))
+            .arg(cmd_path(&junction)).arg(cmd_path(&home.join("To")))
             .status().unwrap();
         assert!(status.success(), "Windows junction fixture could not be created");
         assert!(move_file_no_replace(&home, &source, &junction, "new.txt").is_err());
         let source_junction = home.join("LinkedFrom");
         let status = std::process::Command::new("cmd")
             .args(["/C", "mklink", "/J"])
-            .arg(&source_junction).arg(home.join("From"))
+            .arg(cmd_path(&source_junction)).arg(cmd_path(&home.join("From")))
             .status().unwrap();
         assert!(status.success(), "Windows source junction fixture could not be created");
         assert!(move_file_no_replace(&home, &source_junction.join("inside.txt"), &home.join("To"), "new.txt").is_err());

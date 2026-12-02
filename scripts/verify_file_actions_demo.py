@@ -100,6 +100,7 @@ with sync_playwright() as playwright:
     windows_page = browser.new_page(viewport={"width": 1100, "height": 720})
     windows_page.add_init_script(mock.replace("{renameMove: true, trash: true}", "{renameMove: true, trash: false}"))
     windows_page.goto(os.environ.get("WANDERER_DEMO_URL", "http://127.0.0.1:1423/"))
+    windows_page.evaluate("""() => { const badge = document.createElement('div'); badge.textContent = 'SYNTHETIC WINDOWS CAPABILITY TEST'; badge.style.cssText = 'position:fixed;z-index:50;top:70px;right:14px;padding:7px 10px;border-radius:6px;background:#162c45;color:white;font:700 10px system-ui;letter-spacing:.08em'; document.body.append(badge); }""")
     windows_page.get_by_role("heading", name="home", exact=True).wait_for()
     windows_page.get_by_role("option", name="Novel draft.txt, TXT file").click()
     assert windows_page.get_by_role("button", name="Rename", exact=True).is_visible()

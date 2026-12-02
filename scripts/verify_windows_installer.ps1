@@ -21,6 +21,11 @@ if (-not $installDirectory) { throw 'Could not resolve installed application dir
 $installedExe = Join-Path $installDirectory 'Wanderer.exe'
 if (-not (Test-Path -LiteralPath $installedExe -PathType Leaf)) { throw "Installed executable not found: $installedExe" }
 
+$fixture = Join-Path $env:TEMP ('WandererInstalled-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path (Join-Path $fixture 'Studio') -Force | Out-Null
+[IO.File]::WriteAllText((Join-Path $fixture 'Studio\fictional élan.txt'), 'synthetic installed-app fixture')
+$previousHome = $env:HOME
+$env:HOME = $fixture
 $app = Start-Process -FilePath $installedExe -PassThru
 try {
   $deadline = (Get-Date).AddSeconds(45)
@@ -36,6 +41,8 @@ try {
   Write-Host "PASS: installed executable opened a window titled $($app.MainWindowTitle)"
 } finally {
   if (-not $app.HasExited) { & taskkill.exe /PID $app.Id /T /F | Out-Null }
+  $env:HOME = $previousHome
+  Remove-Item -LiteralPath $fixture -Recurse -Force
 }
 
 
