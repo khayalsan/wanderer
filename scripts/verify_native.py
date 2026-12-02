@@ -53,6 +53,10 @@ def text(session, selector):
     element = find(session, selector)
     return web_request("GET", f"/session/{session}/element/{element}/text")
 
+def attribute(session, selector, name):
+    element = find(session, selector)
+    return web_request("GET", f"/session/{session}/element/{element}/attribute/{name}")
+
 
 def click(session, selector):
     element = find(session, selector)
@@ -62,6 +66,20 @@ def click(session, selector):
 
 def key(session, element, value):
     web_request("POST", f"/session/{session}/element/{element}/value", {"text": value})
+
+def stop_driver(driver):
+    try:
+        os.killpg(driver.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    try:
+        driver.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(driver.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        driver.wait(timeout=5)
 
 
 def main(binary):
@@ -103,25 +121,39 @@ def main(binary):
             print("Inspected synthetic file", flush=True)
             screenshot = web_request("GET", f"/session/{session}/screenshot")
             Path("native-fixture.png").write_bytes(base64.b64decode(screenshot))
-            print("PASS: real Tauri window listed an ephemeral home fixture, opened two folders, and inspected its synthetic file")
+            click(session, ".settings-button")
+            wait_for(lambda: text(session, ".settings-header h2") == "Appearance", "native Appearance settings")
+            click(session, ".theme-option:nth-child(5)")  # Lagoon
+            click(session, ".islands-setting")
+            wait_for(lambda: attribute(session, ".app-shell", "data-theme") == "lagoon" and attribute(session, ".app-shell", "data-islands") == "true", "live native Appearance")
+            click(session, ".settings-header .icon-button")
+            wait_for(lambda: text(session, ".inspector h2") == "fixture-note.txt", "selection after Appearance change")
+            screenshot = web_request("GET", f"/session/{session}/screenshot")
+            Path("native-appearance.png").write_bytes(base64.b64decode(screenshot))
+            print("Native theme and Islands switched without losing the selected file", flush=True)
+
+            web_request("DELETE", f"/session/{session}")
+            session = None
+            stop_driver(driver)  # End the app process as well as the WebDriver session.
+            driver = subprocess.Popen(["tauri-driver"], start_new_session=True)
+            wait_for(lambda: web_request("GET", "/status"), "restarted tauri-driver readiness")
+            result = web_request("POST", "/session", {
+                "capabilities": {"alwaysMatch": {
+                    "browserName": "wry",
+                    "tauri:options": {"application": str(binary)},
+                }}
+            }, timeout=90)
+            session = result["sessionId"]
+            wait_for(lambda: text(session, ".content-kicker") == "LOCAL FILES", "relaunched native file canvas")
+            wait_for(lambda: attribute(session, ".app-shell", "data-theme") == "lagoon" and attribute(session, ".app-shell", "data-islands") == "true", "Appearance after native relaunch")
+            print("PASS: real Tauri window browsed an ephemeral fixture, switched Appearance, and retained it after app relaunch", flush=True)
         finally:
             if session:
                 try:
                     web_request("DELETE", f"/session/{session}")
                 except Exception:
                     pass
-            try:
-                os.killpg(driver.pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-            try:
-                driver.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                try:
-                    os.killpg(driver.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                driver.wait(timeout=5)
+            stop_driver(driver)
 
 
 if __name__ == "__main__":

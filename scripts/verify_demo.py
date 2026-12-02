@@ -4,8 +4,8 @@ import os
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parent.parent
-OUT = ROOT / "artifacts"
-OUT.mkdir(exist_ok=True)
+OUT = Path(os.environ.get("WANDERER_ARTIFACTS_DIR", str(ROOT / "artifacts")))
+OUT.mkdir(parents=True, exist_ok=True)
 
 with sync_playwright() as playwright:
     browser = playwright.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM", "/usr/bin/chromium") if Path(os.environ.get("PLAYWRIGHT_CHROMIUM", "/usr/bin/chromium")).exists() else None, headless=True, args=["--no-sandbox"])
