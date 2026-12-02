@@ -13,7 +13,7 @@
 
 ## A closer look
 
-- **Browse your way.** Jump between Places and breadcrumbs, switch between list and grid, and search the current folder.
+- **Browse your way.** Jump between Places and breadcrumbs, switch between list and grid, and search the current folder. Tabs with independent history, selection, and search are in development on main for the next preview.
 - **Preview without leaving the folder.** Select a file to see its details. Press Space to preview supported plain text, or open a supported document or image in its default app.
 - **Make it yours.** Choose System, Light, Dark, Linen, or Lagoon. Turn on Islands to give the sidebar, file canvas, and inspector more separation.
 - **Manage files safely.** On Linux, rename and move regular files without replacing an existing file, or send them to the system Trash. On Windows, rename and move regular files inside your home folder; Recycle Bin remains unavailable. Select multiple regular files for batch Move on both systems, or batch Trash on Linux, with individual results. File actions remain disabled on macOS.
