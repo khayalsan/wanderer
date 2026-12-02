@@ -1,0 +1,40 @@
+name: Installed Windows UIA check
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/windows-installed-uia.yml
+      - scripts/verify_windows_installer.ps1
+      - scripts/verify_windows_uia_actions.ps1
+
+permissions:
+  contents: read
+
+jobs:
+  installed-uia:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Download exact published v0.3.0 installer
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = 'Wanderer-0.3.0-windows-x64-setup.exe'
+          $expected = 'fc6fcf5122fdcef85f5fa9bcff1113c62c6e02e3f11aabff4609fe2c0ce7849f'
+          gh release download v0.3.0 --repo "$env:GITHUB_REPOSITORY" --pattern $name --pattern SHA256SUMS.txt --dir released-installer
+          if ($LASTEXITCODE -ne 0) { throw 'Could not download the published installer' }
+          $installer = Join-Path 'released-installer' $name
+          $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $installer).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "Published installer hash mismatch: $actual" }
+          $checksum = (Get-Content -LiteralPath 'released-installer/SHA256SUMS.txt' -Raw).Trim()
+          if ($checksum -ne "$expected  $name") { throw 'Published checksum file mismatch' }
+          Write-Host "Verified published v0.3.0 installer SHA256 $actual"
+      - name: Verify installed Rename and Move with synthetic home
+        shell: pwsh
+        run: ./scripts/verify_windows_installer.ps1 -InstallerPath 'released-installer/Wanderer-0.3.0-windows-x64-setup.exe' -RequireUiaActions

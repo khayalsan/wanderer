@@ -1,6 +1,10 @@
+param([string]$InstallerPath, [switch]$RequireUiaActions)
+
 $ErrorActionPreference = 'Stop'
 
-$bundle = @(Get-ChildItem 'src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe' -ErrorAction Stop)
+$bundle = if ($InstallerPath) { @(Get-Item -LiteralPath $InstallerPath -ErrorAction Stop) } else {
+  @(Get-ChildItem 'src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe' -ErrorAction Stop)
+}
 if ($bundle.Count -ne 1) { throw "Expected one NSIS installer, found $($bundle.Count)" }
 $installer = $bundle[0]
 Write-Host "Installing $($installer.Name) silently for the current runner user"
@@ -45,7 +49,8 @@ try {
   Write-Host "PASS: installed executable opened a window titled $($app.MainWindowTitle)"
   & node scripts/verify_windows_installed_actions.mjs $fixture 9222
   if ($LASTEXITCODE -eq 2) {
-    Write-Warning 'Installed Windows file actions remain unverified: WebView2 CDP target unavailable'
+    if ($RequireUiaActions) { Write-Host 'WebView2 CDP unavailable; verifying installed file actions through UI Automation' }
+    else { Write-Warning 'Installed Windows file actions remain unverified: WebView2 CDP target unavailable' }
     try {
       Add-Type -AssemblyName UIAutomationClient
       Add-Type -AssemblyName UIAutomationTypes
@@ -59,10 +64,16 @@ try {
         }
         if (-not $seen) { Start-Sleep -Milliseconds 300 }
       } while (-not $seen -and (Get-Date) -lt $uiDeadline)
-      if ($seen) { Write-Host 'PASS: installed Windows UI displayed the synthetic Studio folder through UI Automation' }
+      if ($seen) {
+        Write-Host 'PASS: installed Windows UI displayed the synthetic Studio folder through UI Automation'
+      }
       else { Write-Warning 'Installed UI Automation did not expose the synthetic folder' }
     } catch {
       Write-Warning "Installed UI Automation was unavailable on this runner: $_"
+    }
+    if ($RequireUiaActions) {
+      if (-not $seen) { throw 'Installed UIA file-action check cannot locate the synthetic Studio folder' }
+      & "$PSScriptRoot/verify_windows_uia_actions.ps1" -WindowHandle $app.MainWindowHandle -FixturePath $fixture
     }
   } elseif ($LASTEXITCODE -ne 0) {
     throw "Installed Windows UI check failed with exit code $LASTEXITCODE"
