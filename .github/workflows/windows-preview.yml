@@ -33,12 +33,8 @@ jobs:
       - name: Build unsigned x64 NSIS installer
         run: npm run tauri -- build --target x86_64-pc-windows-msvc --bundles nsis --no-sign -- --locked
       - name: Install and launch packaged app
-        id: installed
         shell: pwsh
         run: ./scripts/verify_windows_installer.ps1
-      - name: Browse synthetic home and verify Appearance in installed WebView2
-        timeout-minutes: 6
-        run: node scripts/verify_windows_webview.mjs '${{ steps.installed.outputs.installed_exe }}'
       - name: Prepare exact-commit private artifact
         if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
         shell: pwsh

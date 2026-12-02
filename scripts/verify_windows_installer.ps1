@@ -38,5 +38,4 @@ try {
   if (-not $app.HasExited) { & taskkill.exe /PID $app.Id /T /F | Out-Null }
 }
 
-"installed_exe=$installedExe" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
