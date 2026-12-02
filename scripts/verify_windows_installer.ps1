@@ -1,4 +1,4 @@
-param([string]$InstallerPath)
+param([string]$InstallerPath, [switch]$RequireUiaActions)
 
 $ErrorActionPreference = 'Stop'
 
@@ -65,11 +65,14 @@ try {
       } while (-not $seen -and (Get-Date) -lt $uiDeadline)
       if ($seen) {
         Write-Host 'PASS: installed Windows UI displayed the synthetic Studio folder through UI Automation'
-        & "$PSScriptRoot/inspect_windows_uia.ps1" -WindowHandle $app.MainWindowHandle
       }
       else { Write-Warning 'Installed UI Automation did not expose the synthetic folder' }
     } catch {
       Write-Warning "Installed UI Automation was unavailable on this runner: $_"
+    }
+    if ($RequireUiaActions) {
+      if (-not $seen) { throw 'Installed UIA file-action check cannot locate the synthetic Studio folder' }
+      & "$PSScriptRoot/verify_windows_uia_actions.ps1" -WindowHandle $app.MainWindowHandle -FixturePath $fixture
     }
   } elseif ($LASTEXITCODE -ne 0) {
     throw "Installed Windows UI check failed with exit code $LASTEXITCODE"

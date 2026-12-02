@@ -6,7 +6,7 @@ on:
     paths:
       - .github/workflows/windows-installed-uia.yml
       - scripts/verify_windows_installer.ps1
-      - scripts/inspect_windows_uia.ps1
+      - scripts/verify_windows_uia_actions.ps1
 
 permissions:
   contents: read
@@ -35,6 +35,6 @@ jobs:
           $checksum = (Get-Content -LiteralPath 'released-installer/SHA256SUMS.txt' -Raw).Trim()
           if ($checksum -ne "$expected  $name") { throw 'Published checksum file mismatch' }
           Write-Host "Verified published v0.3.0 installer SHA256 $actual"
-      - name: Probe installed app with synthetic home
+      - name: Verify installed Rename and Move with synthetic home
         shell: pwsh
-        run: ./scripts/verify_windows_installer.ps1 -InstallerPath 'released-installer/Wanderer-0.3.0-windows-x64-setup.exe'
+        run: ./scripts/verify_windows_installer.ps1 -InstallerPath 'released-installer/Wanderer-0.3.0-windows-x64-setup.exe' -RequireUiaActions
