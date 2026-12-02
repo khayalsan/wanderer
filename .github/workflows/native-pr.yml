@@ -26,6 +26,8 @@ jobs:
             webkit2gtk-driver xvfb
       - name: Install frontend dependencies
         run: npm ci
+      - name: Test independent tab navigation
+        run: node scripts/verify_tab_navigation.mjs
       - name: Build frontend
         run: npm run build
       - name: Test Rust folder logic and commands
@@ -49,6 +51,9 @@ jobs:
       - name: Resolve synthetic paths through native command
         timeout-minutes: 9
         run: xvfb-run --auto-servernum python3 scripts/verify_native_path_model.py src-tauri/target/debug/wanderer
+      - name: Navigate synthetic folders in tabs in native window
+        timeout-minutes: 9
+        run: xvfb-run --auto-servernum python3 scripts/verify_native_tabs.py src-tauri/target/debug/wanderer
       - name: Upload synthetic native capture
         if: always()
         uses: actions/upload-artifact@v4
