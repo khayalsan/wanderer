@@ -1,4 +1,4 @@
-param([string]$InstallerPath, [switch]$RequireUiaActions)
+param([string]$InstallerPath, [switch]$RequireUiaActions, [switch]$RequireBatchActions)
 
 $ErrorActionPreference = 'Stop'
 
@@ -30,6 +30,10 @@ New-Item -ItemType Directory -Path (Join-Path $fixture 'Studio') -Force | Out-Nu
 [IO.Directory]::CreateDirectory((Join-Path $fixture 'Studio\Archive')) | Out-Null
 [IO.File]::WriteAllText((Join-Path $fixture 'Studio\fictional élan.txt'), 'synthetic installed-app fixture')
 [IO.File]::WriteAllText((Join-Path $fixture 'Studio\Existing.txt'), 'existing bytes')
+[IO.File]::WriteAllText((Join-Path $fixture 'Studio\batch-one.txt'), 'one synthetic bytes')
+[IO.File]::WriteAllText((Join-Path $fixture 'Studio\batch-Existing.txt'), 'collision source bytes')
+[IO.File]::WriteAllText((Join-Path $fixture 'Studio\batch-three.txt'), 'three synthetic bytes')
+[IO.File]::WriteAllText((Join-Path $fixture 'Studio\Archive\batch-Existing.txt'), 'collision destination bytes')
 $previousHome = $env:HOME
 $previousWebViewArgs = $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
 $env:HOME = $fixture
@@ -77,6 +81,9 @@ try {
     }
   } elseif ($LASTEXITCODE -ne 0) {
     throw "Installed Windows UI check failed with exit code $LASTEXITCODE"
+  }
+  if ($RequireBatchActions) {
+    & "$PSScriptRoot/verify_windows_uia_batch.ps1" -WindowHandle $app.MainWindowHandle -FixturePath $fixture
   }
 } finally {
   if (-not $app.HasExited) { & taskkill.exe /PID $app.Id /T /F | Out-Null }
