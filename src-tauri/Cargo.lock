@@ -3994,7 +3994,7 @@ dependencies = [
 
 [[package]]
 name = "wanderer"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "libc",
@@ -4003,6 +4003,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-opener",
  "trash",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

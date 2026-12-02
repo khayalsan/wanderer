@@ -1,10 +1,14 @@
 //! Narrow, non-overwriting file moves. This module is intentionally limited to
 //! regular files; UI commands and recoverable Trash are separate follow-ups.
 
-use std::{fs, io::Write, path::{Component, Path, PathBuf}, sync::atomic::{AtomicU64, Ordering}};
+use std::{fs, path::{Component, Path, PathBuf}};
+#[cfg(target_os = "linux")]
+use std::{io::Write, sync::atomic::{AtomicU64, Ordering}};
 
+#[cfg(target_os = "linux")]
 static TRASH_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(target_os = "linux")]
 fn regular_file_in_home(home: &Path, requested: &Path) -> Result<PathBuf, String> {
     reject_links_in_path(home, requested)?;
     let metadata = fs::symlink_metadata(requested).map_err(|_| "Source file is unavailable")?;
@@ -58,10 +62,20 @@ pub fn move_file_no_replace(
     target_directory: &Path,
     new_name: &str,
 ) -> Result<PathBuf, String> {
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
         let _ = (home, source, target_directory, new_name);
         return Err("Safe file actions are unavailable on this platform".into());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let home = fs::canonicalize(home).map_err(|_| "Home folder is unavailable")?;
+        // Inspect the user-supplied directory before canonicalization could
+        // hide a junction that happens to point back inside Home.
+        let _raw_destination = windows_move::guard_directory(&home, target_directory)?;
+        let target = destination(&home, target_directory, new_name)?;
+        windows_move::move_no_replace(&home, source, &target)?;
+        Ok(target)
     }
     #[cfg(target_os = "linux")]
     {
@@ -79,6 +93,131 @@ pub fn move_file_no_replace(
 
     atomic_move_no_replace(&home, &source, &target)?;
     Ok(target)
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod windows_move {
+    use super::*;
+    use std::{fs::OpenOptions, mem::{offset_of, size_of}, os::windows::{fs::{MetadataExt, OpenOptionsExt}, io::AsRawHandle, ffi::OsStrExt}};
+    use windows_sys::Win32::{
+        Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_NOT_SAME_DEVICE},
+        Storage::FileSystem::{
+            SetFileInformationByHandle, FileRenameInfo, FILE_RENAME_INFO, FILE_RENAME_INFO_0,
+            FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
+            FILE_TRAVERSE,
+            DELETE,
+        },
+    };
+
+    // Keeping every ancestor open without FILE_SHARE_DELETE prevents a checked
+    // directory from being renamed out of Home before the handle-based move.
+    fn open_component(path: &Path, directory: bool) -> Result<fs::File, String> {
+        let file = OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES | (if directory { FILE_TRAVERSE } else { DELETE }))
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | (if directory { FILE_FLAG_BACKUP_SEMANTICS } else { 0 }))
+            .open(path).map_err(|_| "File or folder is unavailable or access is denied")?;
+        let attrs = file.metadata().map_err(|_| "File or folder is unavailable")?.file_attributes();
+        if attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err("Links and reparse points cannot be used for file actions".into());
+        }
+        if (attrs & FILE_ATTRIBUTE_DIRECTORY != 0) != directory {
+            return Err("Choose a regular file and a destination folder".into());
+        }
+        Ok(file)
+    }
+
+    fn guarded_path(home: &Path, path: &Path, directory: bool) -> Result<Vec<fs::File>, String> {
+        let relative = path.strip_prefix(home).map_err(|_| "Path must be inside your home folder")?;
+        let mut handles = vec![open_component(home, true)?];
+        let mut current = home.to_path_buf();
+        let parts: Vec<_> = relative.components().collect();
+        for (index, part) in parts.iter().enumerate() {
+            let Component::Normal(name) = part else { return Err("Choose a path inside your home folder".into()) };
+            current.push(name);
+            handles.push(open_component(&current, directory || index + 1 < parts.len())?);
+        }
+        if !directory && parts.is_empty() { return Err("Choose a regular file".into()); }
+        Ok(handles)
+    }
+
+    pub(super) fn guard_directory(home: &Path, path: &Path) -> Result<Vec<fs::File>, String> {
+        guarded_path(home, path, true)
+    }
+
+    fn safe_name(name: &std::ffi::OsStr) -> Result<Vec<u16>, String> {
+        let name = name.to_str().ok_or("Invalid file name")?;
+        let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
+        if name.is_empty() || name.ends_with('.') || name.ends_with(' ')
+            || name.chars().any(|c| c.is_control() || "\\/:*?\"<>|".contains(c))
+            || matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9" | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9")
+        { return Err("Choose a Windows file name without reserved characters".into()); }
+        let wide: Vec<u16> = std::ffi::OsStr::new(name).encode_wide().collect();
+        if wide.len() > 255 { return Err("File name is too long".into()); }
+        Ok(wide)
+    }
+
+    pub(super) fn move_no_replace(home: &Path, source: &Path, target: &Path) -> Result<(), String> {
+        let source_name = source.file_name().ok_or("Source name is unavailable")?;
+        let target_name = target.file_name().ok_or("Destination name is unavailable")?;
+        safe_name(source_name)?;
+        safe_name(target_name)?;
+        let source_parent = source.parent().ok_or("Source folder is unavailable")?;
+        let target_parent = target.parent().ok_or("Destination folder is unavailable")?;
+        let source_dirs = guarded_path(home, source_parent, true)?;
+        let target_dirs = guarded_path(home, target_parent, true)?;
+        let source_file = open_component(source, false)?;
+        // FILE_RENAME_INFO's Win32 entry point accepts a fully qualified
+        // destination with a null RootDirectory. The held ancestor handles
+        // prevent its absolute path from being redirected during the call.
+        let absolute = target.to_str().ok_or("Destination path is unavailable")?;
+        let dos_path = absolute.strip_prefix("\\\\?\\").unwrap_or(absolute);
+        let bytes = dos_path.as_bytes();
+        if bytes.len() < 3 || bytes[1] != b':' || bytes[2] != b'\\' {
+            return Err("Safe moves require a local Windows home volume".into());
+        }
+        let target_wide: Vec<u16> = std::ffi::OsStr::new(dos_path).encode_wide().collect();
+
+        // A pre-existing target is rejected even when it is a hard link to the
+        // source. This check is only a helpful early rejection: the Windows
+        // rename call below is the authority for racing target creation.
+        let case_only = source_parent == target_parent
+            && source_name != target_name
+            && source_name.to_string_lossy().eq_ignore_ascii_case(&target_name.to_string_lossy());
+        if !case_only && fs::symlink_metadata(target).is_ok() {
+            return Err("A file with that name already exists".into());
+        }
+        if source == target { return Err("Choose a different name or destination".into()); }
+
+        let header_bytes = offset_of!(FILE_RENAME_INFO, FileName);
+        let bytes = header_bytes + (target_wide.len() + 1) * size_of::<u16>();
+        let mut storage = vec![0u64; bytes.div_ceil(size_of::<u64>())];
+        let info = storage.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+        unsafe {
+            std::ptr::write(info, FILE_RENAME_INFO {
+                Anonymous: FILE_RENAME_INFO_0 { ReplaceIfExists: false },
+                RootDirectory: std::ptr::null_mut(),
+                FileNameLength: (target_wide.len() * size_of::<u16>()) as u32,
+                FileName: [0],
+            });
+            std::ptr::copy_nonoverlapping(target_wide.as_ptr(),
+                std::ptr::addr_of_mut!((*info).FileName).cast::<u16>(), target_wide.len());
+            let success = SetFileInformationByHandle(source_file.as_raw_handle(), FileRenameInfo,
+                info.cast(), bytes as u32);
+            if success == 0 {
+                let error = std::io::Error::last_os_error();
+                #[cfg(test)] eprintln!("Windows no-replace rename failed: {error}");
+                return match error.raw_os_error().map(|v| v as u32) {
+                    Some(ERROR_ALREADY_EXISTS | ERROR_FILE_EXISTS) => Err("A file with that name already exists".into()),
+                    Some(ERROR_NOT_SAME_DEVICE) => Err("Moving between volumes is not supported".into()),
+                    _ => Err("The file could not be moved; the original remains in place".into()),
+                };
+            }
+        }
+        let _ = (source_dirs, target_dirs);
+        Ok(())
     }
 }
 
@@ -256,27 +395,27 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
         }
-        dir
+        fs::canonicalize(dir).unwrap()
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     #[test]
     fn moves_payload_and_rejects_collision() {
         let home = fixture();
-        let from = home.join("From/first.txt");
+        let from = home.join("From/first élan.txt");
         fs::write(&from, b"first payload").unwrap();
-        let to = move_file_no_replace(&home, &from, &home.join("To"), "notes.txt").unwrap();
+        let to = move_file_no_replace(&home, &from, &home.join("To"), "notes élan.txt").unwrap();
         assert_eq!(fs::read(&to).unwrap(), b"first payload");
         assert!(!from.exists());
         let other = home.join("From/second.txt");
         fs::write(&other, b"second payload").unwrap();
-        assert!(move_file_no_replace(&home, &other, &home.join("To"), "notes.txt").is_err());
+        assert!(move_file_no_replace(&home, &other, &home.join("To"), "notes élan.txt").is_err());
         assert_eq!(fs::read(&to).unwrap(), b"first payload");
         assert_eq!(fs::read(&other).unwrap(), b"second payload");
         fs::remove_dir_all(home).unwrap();
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     #[test]
     fn competing_sources_cannot_replace_one_another() {
         let home = fixture();
@@ -330,7 +469,7 @@ mod tests {
         fs::remove_dir_all(home).unwrap();
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     #[test]
     fn unsupported_platform_leaves_source_intact() {
         let home = fixture();
@@ -339,6 +478,76 @@ mod tests {
         assert!(move_file_no_replace(&home, &source, &home.join("To"), "case.txt").is_err());
         assert!(trash_file(&home, &source).is_err());
         assert_eq!(fs::read(&source).unwrap(), b"synthetic payload");
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn case_only_rename_and_permission_failure() {
+        use std::fs::OpenOptions;
+        use std::os::windows::fs::OpenOptionsExt;
+        let home = fixture();
+        let source = home.join("From/Case.txt");
+        fs::write(&source, b"case bytes").unwrap();
+        let renamed = move_file_no_replace(&home, &source, &home.join("From"), "case.txt").unwrap();
+        assert_eq!(fs::read(&renamed).unwrap(), b"case bytes");
+        assert!(fs::read_dir(home.join("From")).unwrap().any(|entry| entry.unwrap().file_name().to_string_lossy() == "case.txt"));
+
+        // A handle that denies deletion simulates another app holding the file.
+        // A failed rename must leave the original bytes and path intact.
+        let blocked = home.join("From/blocked.txt");
+        fs::write(&blocked, b"blocked bytes").unwrap();
+        let hold = OpenOptions::new().read(true).share_mode(1).open(&blocked).unwrap();
+        assert!(move_file_no_replace(&home, &blocked, &home.join("To"), "moved.txt").is_err());
+        assert_eq!(fs::read(&blocked).unwrap(), b"blocked bytes");
+        assert!(!home.join("To/moved.txt").exists());
+        drop(hold);
+        assert!(trash_file(&home, &blocked).is_err());
+        assert_eq!(fs::read(&blocked).unwrap(), b"blocked bytes");
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn rejects_reparse_points_outside_scope_and_hardlink_collision() {
+        use std::os::windows::fs::symlink_file;
+        let home = fixture();
+        let outside = home.parent().unwrap().join(format!("wanderer-outside-{}", std::process::id()));
+        fs::write(&outside, b"outside bytes").unwrap();
+        let source = home.join("From/inside.txt");
+        fs::write(&source, b"inside bytes").unwrap();
+        assert!(move_file_no_replace(&home, &outside, &home.join("To"), "outside.txt").is_err());
+        fs::hard_link(&source, home.join("To/hardlink.txt")).unwrap();
+        assert!(move_file_no_replace(&home, &source, &home.join("To"), "hardlink.txt").is_err());
+        assert!(move_file_no_replace(&home, &source, &home.join("To"), "../escape.txt").is_err());
+        for name in ["CON.txt", "bad:name.txt", "trailing."] {
+            assert!(move_file_no_replace(&home, &source, &home.join("To"), name).is_err());
+        }
+        if symlink_file(&outside, home.join("From/linked.txt")).is_ok() {
+            assert!(move_file_no_replace(&home, &home.join("From/linked.txt"), &home.join("To"), "linked.txt").is_err());
+            assert!(move_file_no_replace(&home, &source, &home.join("From"), "linked.txt").is_err());
+        }
+        // cmd.exe's mklink does not accept Rust's extended-length \\?\ path.
+        let cmd_path = |path: &Path| path.to_string_lossy().trim_start_matches("\\\\?\\").to_owned();
+        let junction = home.join("LinkedTo");
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(cmd_path(&junction)).arg(cmd_path(&home.join("To")))
+            .status().unwrap();
+        assert!(status.success(), "Windows junction fixture could not be created");
+        assert!(move_file_no_replace(&home, &source, &junction, "new.txt").is_err());
+        let source_junction = home.join("LinkedFrom");
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(cmd_path(&source_junction)).arg(cmd_path(&home.join("From")))
+            .status().unwrap();
+        assert!(status.success(), "Windows source junction fixture could not be created");
+        assert!(move_file_no_replace(&home, &source_junction.join("inside.txt"), &home.join("To"), "new.txt").is_err());
+        assert_eq!(fs::read(&source).unwrap(), b"inside bytes");
+        assert_eq!(fs::read(&outside).unwrap(), b"outside bytes");
+        fs::remove_dir(junction).unwrap();
+        fs::remove_dir(source_junction).unwrap();
+        fs::remove_file(outside).unwrap();
         fs::remove_dir_all(home).unwrap();
     }
 

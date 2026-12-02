@@ -2,6 +2,12 @@
 
 Before 1.0, GitHub releases are marked as prereleases.
 
+## [0.3.0] - 2026-12-02
+
+- Enable regular-file Rename and Move within the home folder on Windows. Moves use an operating-system no-replace operation and reject links, junctions, and unsupported paths.
+- Keep Windows Recycle Bin actions disabled. Linux Rename, Move, and recoverable Trash remain available; macOS file actions remain disabled.
+- Check Windows file operations with isolated synthetic fixtures, and launch the installed Windows app against a synthetic home. Installed Windows file-action interactions are not yet covered by automation.
+
 ## [0.2.1] - 2026-12-02
 
 - Fix the Settings gear so it stays centered and readable at toolbar size.

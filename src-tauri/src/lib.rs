@@ -46,6 +46,13 @@ impl From<filesystem::Folder> for Folder {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FileActionCapabilities {
+    rename_move: bool,
+    trash: bool,
+}
+
+#[derive(Serialize)]
 struct Place {
     name: &'static str,
     path: String,
@@ -102,8 +109,11 @@ fn open_file(path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn file_actions_available() -> bool {
-    cfg!(target_os = "linux")
+fn file_actions_available() -> FileActionCapabilities {
+    FileActionCapabilities {
+        rename_move: cfg!(any(target_os = "linux", target_os = "windows")),
+        trash: cfg!(target_os = "linux"),
+    }
 }
 
 #[tauri::command]
