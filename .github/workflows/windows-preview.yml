@@ -40,6 +40,8 @@ jobs:
           "WANDERER_VERSION=$version" >> $env:GITHUB_ENV
       - name: Install JavaScript dependencies
         run: npm ci
+      - name: Test independent tab navigation
+        run: node scripts/verify_tab_navigation.mjs
       - name: Build frontend
         run: npm run build
       - name: Test Windows file actions with synthetic fixtures
@@ -50,7 +52,7 @@ jobs:
         run: npm run tauri -- build --target x86_64-pc-windows-msvc --bundles nsis --no-sign -- --locked
       - name: Install and launch packaged app
         shell: pwsh
-        run: ./scripts/verify_windows_installer.ps1 -RequireUiaActions -RequireBatchActions
+        run: ./scripts/verify_windows_installer.ps1 -RequireUiaActions -RequireBatchActions -RequireTabs
       - name: Prepare exact-commit private artifact
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         shell: pwsh

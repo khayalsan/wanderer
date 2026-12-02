@@ -1,4 +1,4 @@
-param([string]$InstallerPath, [switch]$RequireUiaActions, [switch]$RequireBatchActions)
+param([string]$InstallerPath, [switch]$RequireUiaActions, [switch]$RequireBatchActions, [switch]$RequireTabs)
 
 $ErrorActionPreference = 'Stop'
 
@@ -84,6 +84,9 @@ try {
   }
   if ($RequireBatchActions) {
     & "$PSScriptRoot/verify_windows_uia_batch.ps1" -WindowHandle $app.MainWindowHandle -FixturePath $fixture
+  }
+  if ($RequireTabs) {
+    & "$PSScriptRoot/verify_windows_uia_tabs.ps1" -WindowHandle $app.MainWindowHandle -FixturePath $fixture
   }
 } finally {
   if (-not $app.HasExited) { & taskkill.exe /PID $app.Id /T /F | Out-Null }

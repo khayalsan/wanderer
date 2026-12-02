@@ -3,6 +3,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { demoFolder, demoPlaces, demoStart, type Entry, type Folder, type Place } from "./demo";
 import { readAppearance, saveAppearance, type Theme } from "./appearance";
 import { demoPreview, type PreviewResult } from "./preview";
+import { createWorkspace, addTab, activateTab, closeTab, beginRead, finishRead, type Workspace, type TabId } from "./tabNavigation";
 import "./App.css";
 
 type IconName = "sidebar" | "back" | "forward" | "down" | "up" | "search" | "list" | "grid" | "info" | "settings" | "folder" | "file" | "image" | "pdf" | "code" | "archive" | "home" | "documents" | "downloads" | "close" | "eye" | "eyeOff" | "link";
@@ -64,8 +65,11 @@ function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [places, setPlaces] = useState<Place[]>(native ? [] : demoPlaces);
   const [folder, setFolder] = useState<Folder | null>(null);
-  const [history, setHistory] = useState<string[]>([]);
-  const [historyIndex, setHistoryIndex] = useState(-1);
+  const [tabWorkspace, setTabWorkspace] = useState<Workspace<Folder>>(createWorkspace);
+  const tabWorkspaceRef = useRef(tabWorkspace);
+  const activeTab = tabWorkspace.tabs.find(tab => tab.id === tabWorkspace.active)!;
+  const history = activeTab.history.paths;
+  const historyIndex = activeTab.history.index;
   const [selection, setSelection] = useState<string[]>([]);
   const [focusPath, setFocusPath] = useState<string | null>(null);
   const [query, setQuery] = useState("");
@@ -73,7 +77,6 @@ function App() {
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [view, setView] = useState<"list" | "grid">("list");
   const [showHidden, setShowHidden] = useState(false);
-  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [openError, setOpenError] = useState<string | null>(null);
   const [quickPreview, setQuickPreview] = useState<{ item: Entry; result: PreviewResult | null; error: string | null } | null>(null);
@@ -83,8 +86,8 @@ function App() {
   const settingsButtonRef = useRef<HTMLButtonElement>(null);
   const settingsDialogRef = useRef<HTMLElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
-  const requestId = useRef(0);
-  const historyRef = useRef({ paths: [] as string[], index: -1 });
+  const tabUiRef = useRef(new Map<TabId, { selection: string[]; focusPath: string | null; anchor: string | null; query: string; scroll: number }>());
+  const openErrorsRef = useRef(new Map<TabId, string | null>());
   const folderRef = useRef<Folder | null>(null);
   const selectedRef = useRef<string | null>(null);
   const selectionRef = useRef<string[]>([]);
@@ -128,28 +131,90 @@ function App() {
     requestAnimationFrame(() => settingsButtonRef.current?.focus());
   }, []);
 
-  const navigate = useCallback(async (path: string, mode: "push" | "back" | "forward" = "push") => {
-    const id = ++requestId.current;
-    setLoading(true); setError(null); setOpenError(null); setSelection([]); selectionRef.current = []; anchorRef.current = null; setFocusPath(null); selectedRef.current = null; setQuery("");
-    try {
-      const next = native ? await invoke<Folder>("list_folder", { path }) : demoFolder(path);
-      if (id !== requestId.current) return;
-      folderRef.current = next; setFolder(next);
-      if (mode === "push") {
-        const current = historyRef.current;
-        const paths = current.paths[current.index] === next.path ? current.paths : [...current.paths.slice(0, current.index + 1), next.path];
-        const index = paths.indexOf(next.path, Math.max(0, current.index));
-        historyRef.current = { paths, index }; setHistory(paths); setHistoryIndex(index);
-      } else {
-        const index = historyRef.current.index + (mode === "back" ? -1 : 1);
-        historyRef.current.index = index; setHistoryIndex(index);
-      }
-      requestAnimationFrame(() => canvasRef.current?.focus());
-    } catch (cause) {
-      if (id !== requestId.current) return;
-      setError(typeof cause === "string" ? cause : cause instanceof Error ? cause.message : "This folder could not be opened");
-    } finally { if (id === requestId.current) setLoading(false); }
+  const commitTabs = useCallback((next: Workspace<Folder>) => { tabWorkspaceRef.current = next; setTabWorkspace(next); }, []);
+  const saveTabUi = useCallback((id: TabId) => {
+    tabUiRef.current.set(id, { selection: selectionRef.current, focusPath: selectedRef.current, anchor: anchorRef.current, query, scroll: canvasRef.current?.scrollTop || 0 });
+    openErrorsRef.current.set(id, openError);
+  }, [query, openError]);
+  const loadTabUi = useCallback((id: TabId) => {
+    const ui = tabUiRef.current.get(id);
+    selectionRef.current = ui?.selection || []; setSelection(selectionRef.current);
+    selectedRef.current = ui?.focusPath || null; setFocusPath(selectedRef.current);
+    anchorRef.current = ui?.anchor || null; setQuery(ui?.query || ""); setOpenError(openErrorsRef.current.get(id) || null);
+    requestAnimationFrame(() => { if (tabWorkspaceRef.current.active === id && canvasRef.current) canvasRef.current.scrollTop = ui?.scroll || 0; });
   }, []);
+  const navigateTab = useCallback(async (tabId: TabId, intent: { mode: "push" | "refresh"; path: string } | { mode: "back" | "forward" }) => {
+    const [started, token] = beginRead(tabWorkspaceRef.current, tabId, intent);
+    if (!token) return;
+    commitTabs(started);
+    const isActive = tabWorkspaceRef.current.active === tabId;
+    const restoreFocus = isActive && (document.activeElement === document.body || document.activeElement === canvasRef.current || canvasRef.current?.contains(document.activeElement));
+    if (isActive && intent.mode !== "refresh") {
+      setSelection([]); selectionRef.current = []; anchorRef.current = null; setFocusPath(null); selectedRef.current = null; setQuery(""); setOpenError(null); openErrorsRef.current.set(tabId, null);
+      tabUiRef.current.set(tabId, { selection: [], focusPath: null, anchor: null, query: "", scroll: 0 });
+    }
+    try {
+      const next = native ? await invoke<Folder>("list_folder", { path: token.target }) : await Promise.resolve().then(() => demoFolder(token.target));
+      const current = tabWorkspaceRef.current;
+      const finished = finishRead(current, token, { folder: next });
+      if (finished === current) return;
+      commitTabs(finished);
+      if (finished.active === tabId) {
+        folderRef.current = next; setFolder(next); setError(null);
+        if (restoreFocus) requestAnimationFrame(() => { if (tabWorkspaceRef.current.active === tabId && (document.activeElement === document.body || document.activeElement === canvasRef.current)) canvasRef.current?.focus(); });
+      }
+    } catch (cause) {
+      const current = tabWorkspaceRef.current;
+      const message = typeof cause === "string" ? cause : cause instanceof Error ? cause.message : "This folder could not be opened";
+      const finished = finishRead(current, token, { error: message });
+      if (finished === current) return;
+      commitTabs(finished);
+      if (finished.active === tabId) setError(message);
+    }
+  }, [commitTabs]);
+  const navigate = useCallback((path: string, mode: "push" | "back" | "forward" = "push") => {
+    const id = tabWorkspaceRef.current.active;
+    return navigateTab(id, mode === "push" ? { mode, path } : { mode });
+  }, [navigateTab]);
+  const switchTab = useCallback((id: TabId) => {
+    if (id === tabWorkspaceRef.current.active || settingsOpen || quickPreview || actionDialog) return;
+    const restoreCanvasFocus = document.activeElement === canvasRef.current || Boolean(canvasRef.current?.contains(document.activeElement));
+    saveTabUi(tabWorkspaceRef.current.active);
+    const next = activateTab(tabWorkspaceRef.current, id);
+    commitTabs(next); loadTabUi(id);
+    const tab = next.tabs.find(item => item.id === id)!;
+    folderRef.current = tab.folder; setFolder(tab.folder); setError(tab.error);
+    if (tab.folder && !tab.pending && !tab.error) void navigateTab(id, { mode: "refresh", path: tab.folder.path });
+    if (restoreCanvasFocus) requestAnimationFrame(() => {
+      if (tabWorkspaceRef.current.active !== id) return;
+      const path = tabUiRef.current.get(id)?.focusPath;
+      const item = Array.from(canvasRef.current?.querySelectorAll<HTMLButtonElement>(".file-item") || []).find(button => button.dataset.path === path);
+      (item || canvasRef.current)?.focus();
+    });
+  }, [settingsOpen, quickPreview, actionDialog, saveTabUi, commitTabs, loadTabUi, navigateTab]);
+  const newTab = useCallback(() => {
+    if (settingsOpen || quickPreview || actionDialog) return;
+    saveTabUi(tabWorkspaceRef.current.active);
+    const next = addTab(tabWorkspaceRef.current); commitTabs(next); loadTabUi(next.active);
+    folderRef.current = null; setFolder(null); setError(null);
+    const home = places[0]?.path || demoStart;
+    void navigateTab(next.active, { mode: "push", path: home });
+    requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(`[data-tab-id="${next.active}"]`)?.focus());
+  }, [settingsOpen, quickPreview, actionDialog, saveTabUi, commitTabs, loadTabUi, navigateTab, places]);
+  const removeTab = useCallback((id: TabId) => {
+    if (settingsOpen || quickPreview || actionDialog) return;
+    const current = tabWorkspaceRef.current;
+    if (current.tabs.length === 1) return;
+    if (current.active === id) saveTabUi(id);
+    const next = closeTab(current, id); commitTabs(next); tabUiRef.current.delete(id); openErrorsRef.current.delete(id);
+    if (current.active === id) {
+      loadTabUi(next.active);
+      const tab = next.tabs.find(item => item.id === next.active)!;
+      folderRef.current = tab.folder; setFolder(tab.folder); setError(tab.error);
+      if (tab.folder && !tab.pending && !tab.error) void navigateTab(next.active, { mode: "refresh", path: tab.folder.path });
+      requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(`[data-tab-id="${next.active}"]`)?.focus());
+    }
+  }, [settingsOpen, quickPreview, actionDialog, saveTabUi, commitTabs, loadTabUi, navigateTab]);
 
   useEffect(() => {
     if (!native) { void navigate(demoStart); return; }
@@ -159,18 +224,16 @@ function App() {
       if (!active) return;
       setPlaces(items);
       if (items.length) void navigate(items[0].path);
-      else { setError("Your home folder is unavailable"); setLoading(false); }
-    }).catch(() => { if (active) { setError("Your home folder is unavailable"); setLoading(false); } });
+      else { setError("Your home folder is unavailable"); }
+    }).catch(() => { if (active) { setError("Your home folder is unavailable"); } });
     return () => { active = false; };
   }, [navigate]);
 
   const goHistory = useCallback((direction: -1 | 1) => {
-    const current = historyRef.current;
-    const target = current.paths[current.index + direction];
-    if (target) void navigate(target, direction === -1 ? "back" : "forward");
-  }, [navigate]);
+    void navigateTab(tabWorkspaceRef.current.active, { mode: direction === -1 ? "back" : "forward" });
+  }, [navigateTab]);
   const goUp = useCallback(() => { if (folderRef.current?.parent) void navigate(folderRef.current.parent); }, [navigate]);
-  const choose = useCallback((path: string) => { const paths = path ? [path] : []; selectionRef.current = paths; setSelection(paths); selectedRef.current = path || null; setFocusPath(path || null); anchorRef.current = path || null; setOpenError(null); }, []);
+  const choose = useCallback((path: string) => { const paths = path ? [path] : []; selectionRef.current = paths; setSelection(paths); selectedRef.current = path || null; setFocusPath(path || null); anchorRef.current = path || null; setOpenError(null); openErrorsRef.current.set(tabWorkspaceRef.current.active, null); }, []);
   const selectPaths = useCallback((paths: string[], focus: string | null, nextAnchor: string | null) => {
     selectionRef.current = paths; setSelection(paths); selectedRef.current = focus; setFocusPath(focus); anchorRef.current = nextAnchor; setOpenError(null);
   }, []);
@@ -205,9 +268,15 @@ function App() {
   }, []);
   const openFile = useCallback((item: Entry) => {
     if (item.kind !== "file") return;
+    const originTabId = tabWorkspaceRef.current.active;
     choose(item.path);
     if (!native) { showPreview(item); return; }
-    void invoke<void>("open_file", { path: item.path }).catch(cause => setOpenError(String(cause)));
+    void invoke<void>("open_file", { path: item.path }).catch(cause => {
+      if (!tabWorkspaceRef.current.tabs.some(tab => tab.id === originTabId)) return;
+      const message = String(cause);
+      openErrorsRef.current.set(originTabId, message);
+      if (tabWorkspaceRef.current.active === originTabId) setOpenError(message);
+    });
   }, [choose, showPreview]);
   const open = useCallback((item: Entry) => { if (item.kind === "folder") void navigate(item.path); else openFile(item); }, [navigate, openFile]);
 
@@ -239,6 +308,7 @@ function App() {
   }, []);
   const submitAction = useCallback(async () => {
     if (!actionDialog || actionDialog.pending) return;
+    const originTabId = tabWorkspaceRef.current.active;
     const { kind, item, items, name, destination } = actionDialog;
     if (kind === "rename" && (!name.trim() || name === item.name)) return;
     if (kind === "move" && (!destination || destination.path === folderRef.current?.path)) return;
@@ -257,11 +327,11 @@ function App() {
       if (currentFolder) {
         try {
           const next = await invoke<Folder>("list_folder", { path: currentFolder.path });
-          if (folderRef.current?.path === currentFolder.path) { folderRef.current = next; setFolder(next); }
-        } catch { setError("The file actions completed, but this folder could not refresh."); }
+          if (tabWorkspaceRef.current.active === originTabId && folderRef.current?.path === currentFolder.path) { folderRef.current = next; setFolder(next); }
+        } catch { if (tabWorkspaceRef.current.active === originTabId) setError("The file actions completed, but this folder could not refresh."); }
       }
       const failed = items.filter((_, index) => !results[index].ok).map(source => source.path);
-      selectPaths(failed, failed[0] || null, failed[0] || null);
+      if (tabWorkspaceRef.current.active === originTabId) selectPaths(failed, failed[0] || null, failed[0] || null);
       setActionDialog(current => current ? { ...current, pending: false, results } : null);
       return;
     }
@@ -277,23 +347,43 @@ function App() {
     closeAction();
     const currentFolder = folderRef.current;
     if (!currentFolder) return;
+    const [started, refreshToken] = beginRead(tabWorkspaceRef.current, originTabId, { mode: "refresh", path: currentFolder.path });
+    if (!refreshToken) return;
+    commitTabs(started);
     try {
       const next = await invoke<Folder>("list_folder", { path: currentFolder.path });
+      const current = tabWorkspaceRef.current;
+      const finished = finishRead(current, refreshToken, { folder: next });
+      if (finished === current) return;
+      commitTabs(finished);
+      const keep = resultingPath && next.entries.some(entry => entry.path === resultingPath) ? resultingPath : "";
+      if (finished.active !== originTabId) {
+        const saved = tabUiRef.current.get(originTabId);
+        tabUiRef.current.set(originTabId, { selection: keep ? [keep] : [], focusPath: keep || null, anchor: keep || null, query: saved?.query || "", scroll: saved?.scroll || 0 });
+        return;
+      }
       if (folderRef.current?.path !== currentFolder.path) return;
       folderRef.current = next;
       setFolder(next);
-      const keep = resultingPath && next.entries.some(entry => entry.path === resultingPath) ? resultingPath : "";
       choose(keep);
       requestAnimationFrame(() => {
+        if (tabWorkspaceRef.current.active !== originTabId || ![document.body, canvasRef.current].includes(document.activeElement as HTMLElement) && !canvasRef.current?.contains(document.activeElement)) return;
         const selectedButton = Array.from(canvasRef.current?.querySelectorAll<HTMLButtonElement>(".file-item") || [])
           .find(button => button.dataset.path === keep);
         (selectedButton || canvasRef.current)?.focus();
       });
     } catch {
-      choose("");
-      setError("The file action completed, but this folder could not refresh.");
+      const current = tabWorkspaceRef.current;
+      const finished = finishRead(current, refreshToken, { error: "The file action completed, but this folder could not refresh." });
+      if (finished === current) return;
+      commitTabs(finished);
+      if (finished.active === originTabId) { choose(""); setError("The file action completed, but this folder could not refresh."); }
+      else {
+        const saved = tabUiRef.current.get(originTabId);
+        tabUiRef.current.set(originTabId, { selection: [], focusPath: null, anchor: null, query: saved?.query || "", scroll: saved?.scroll || 0 });
+      }
     }
-  }, [actionDialog, choose, closeAction, selectPaths]);
+  }, [actionDialog, choose, closeAction, selectPaths, commitTabs]);
 
   useEffect(() => {
     if (quickPreview) requestAnimationFrame(() => previewDialogRef.current?.querySelector<HTMLButtonElement>(".preview-close")?.focus());
@@ -312,6 +402,13 @@ function App() {
       if (quickPreview) { if (event.key === "Escape") { event.preventDefault(); closePreview(); } return; }
       if (command && event.code === "Comma") { event.preventDefault(); if (settingsOpen) closeSettings(); else setSettingsOpen(true); return; }
       if (settingsOpen) { if (event.key === "Escape") { event.preventDefault(); closeSettings(); } return; }
+      if (command && event.key.toLowerCase() === "t") { event.preventDefault(); newTab(); return; }
+      if (command && event.key.toLowerCase() === "w") { event.preventDefault(); removeTab(tabWorkspaceRef.current.active); return; }
+      if ((event.ctrlKey && event.key === "Tab") || (event.metaKey && event.shiftKey && ["[", "]"].includes(event.key))) {
+        event.preventDefault(); const tabs = tabWorkspaceRef.current.tabs; const index = tabs.findIndex(tab => tab.id === tabWorkspaceRef.current.active);
+        const delta = event.shiftKey && event.ctrlKey || event.key === "[" ? -1 : 1;
+        switchTab(tabs[(index + delta + tabs.length) % tabs.length].id); return;
+      }
       if (command && event.key.toLowerCase() === "f") { event.preventDefault(); searchRef.current?.focus(); searchRef.current?.select(); }
       else if (command && event.key.toLowerCase() === "b") { event.preventDefault(); setSidebarOpen(value => !value); }
       else if (command && event.key.toLowerCase() === "i") { event.preventDefault(); setInspectorOpen(value => !value); }
@@ -324,7 +421,7 @@ function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [goHistory, goUp, choose, settingsOpen, closeSettings, quickPreview, closePreview, actionDialog, closeAction]);
+  }, [goHistory, goUp, choose, settingsOpen, closeSettings, quickPreview, closePreview, actionDialog, closeAction, newTab, removeTab, switchTab]);
 
   const onSettingsKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
     if (event.key !== "Tab") return;
@@ -373,6 +470,7 @@ function App() {
     { label: native ? "Home" : "Sample", path: homePath },
     ...relativeParts.map((label, index) => ({ label, path: `${homePath}${homePath.endsWith(separator) ? "" : separator}${relativeParts.slice(0, index + 1).join(separator)}` })),
   ] : [];
+  const loading = Boolean(activeTab.pending && activeTab.pending.mode !== "refresh");
   const status = loading ? "Loading folder…" : error ? error : query ? `${visible.length} of ${folder?.entries.filter(item => showHidden || !item.hidden).length || 0} items` : `${visible.length} ${visible.length === 1 ? "item" : "items"}`;
   return <div className={`app-shell ${appearance.islands ? "islands" : ""} ${sidebarOpen ? "" : "sidebar-collapsed"} ${inspectorOpen ? "" : "inspector-collapsed"}`} data-palette={palette} data-theme={appearance.theme} data-islands={appearance.islands}>
     <header className="toolbar" inert={settingsOpen || Boolean(quickPreview) || Boolean(actionDialog)}>
@@ -396,6 +494,22 @@ function App() {
         <button type="button" className="settings-button" ref={settingsButtonRef} aria-haspopup="dialog" aria-expanded={settingsOpen} aria-label={`Settings (${shortcut})`} title={`Settings (${shortcut})`} onClick={() => setSettingsOpen(true)}><Icon name="settings" size={17}/><span>Settings</span></button>
       </div>
     </header>
+    <div className="tab-strip" role="tablist" aria-label="Folder tabs" inert={settingsOpen || Boolean(quickPreview) || Boolean(actionDialog)} onKeyDown={event => {
+      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key) || event.metaKey || event.ctrlKey) return;
+      event.preventDefault();
+      const tabs = tabWorkspaceRef.current.tabs;
+      const index = tabs.findIndex(tab => tab.id === tabWorkspaceRef.current.active);
+      const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : (index + (event.key === "ArrowLeft" ? -1 : 1) + tabs.length) % tabs.length;
+      const id = tabs[next].id;
+      switchTab(id);
+      requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(`[data-tab-id="${id}"]`)?.focus());
+    }}>
+      {tabWorkspace.tabs.map(tab => <div className={`tab-shell ${tab.id === tabWorkspace.active ? "active" : ""}`} key={tab.id}>
+        <button type="button" role="tab" data-tab-id={tab.id} aria-selected={tab.id === tabWorkspace.active} tabIndex={tab.id === tabWorkspace.active ? 0 : -1} title={tab.folder?.path || "Opening Home"} onClick={() => switchTab(tab.id)}>{tab.pending && <span className="tab-loading" aria-hidden="true"/>}<Icon name="folder" size={15}/><span className="tab-label">{tab.folder?.name || "Home"}</span></button>
+        {tabWorkspace.tabs.length > 1 && <button type="button" className="tab-close" aria-label={`Close ${tab.folder?.name || "Home"} tab`} onClick={() => removeTab(tab.id)}><Icon name="close" size={12}/></button>}
+      </div>)}
+      <button type="button" className="tab-new" aria-label="New tab (Ctrl+T or Command+T)" title="New tab" onClick={newTab}>+</button>
+    </div>
     <div className="workspace" inert={settingsOpen || Boolean(quickPreview) || Boolean(actionDialog)}>
       <aside className="sidebar" aria-label="Places" aria-hidden={!sidebarOpen}>
         <div className="sidebar-inner">
