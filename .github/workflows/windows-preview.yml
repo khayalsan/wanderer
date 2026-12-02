@@ -84,7 +84,8 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          persist-credentials: false
+          # Use the publisher job token for the exact tag push.
+          persist-credentials: true
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: wanderer-windows-x64-${{ github.sha }}
@@ -112,11 +113,20 @@ jobs:
             echo "Release $tag already exists. Won't overwrite it." >&2
             exit 1
           fi
-          tag_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha 2>/dev/null || true)
-          if [[ -z "$tag_sha" ]]; then
-            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$tag" -f "sha=$GITHUB_SHA" >/dev/null
+          # Push only the verified installer commit, without force.
+          ref="refs/tags/$tag"
+          remote_tag=$(git ls-remote --refs origin "$ref")
+          if [[ -z "$remote_tag" ]]; then
+            echo "Creating $tag at $GITHUB_SHA"
+            git push origin "$GITHUB_SHA:$ref"
           fi
-          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)" = "$GITHUB_SHA"
+          remote_tag=$(git ls-remote --refs origin "$ref")
+          expected_tag=$(printf '%s\t%s' "$GITHUB_SHA" "$ref")
+          if [[ "$remote_tag" != "$expected_tag" ]]; then
+            echo "Tag $tag does not identify the installer commit." >&2
+            exit 1
+          fi
+
           flags=()
           case "$version" in 0.*) flags+=(--prerelease --latest=false);; esac
           cp CHANGELOG.md dist-release/CHANGELOG.md
