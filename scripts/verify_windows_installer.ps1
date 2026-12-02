@@ -23,9 +23,13 @@ if (-not (Test-Path -LiteralPath $installedExe -PathType Leaf)) { throw "Install
 
 $fixture = Join-Path $env:TEMP ('WandererInstalled-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path (Join-Path $fixture 'Studio') -Force | Out-Null
+[IO.Directory]::CreateDirectory((Join-Path $fixture 'Studio\Archive')) | Out-Null
 [IO.File]::WriteAllText((Join-Path $fixture 'Studio\fictional élan.txt'), 'synthetic installed-app fixture')
+[IO.File]::WriteAllText((Join-Path $fixture 'Studio\Existing.txt'), 'existing bytes')
 $previousHome = $env:HOME
+$previousWebViewArgs = $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
 $env:HOME = $fixture
+$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9222 --remote-allow-origins=*'
 $app = Start-Process -FilePath $installedExe -PassThru
 try {
   $deadline = (Get-Date).AddSeconds(45)
@@ -39,9 +43,16 @@ try {
     throw "Installed app did not show the expected Wanderer window (observed '$($app.MainWindowTitle)')"
   }
   Write-Host "PASS: installed executable opened a window titled $($app.MainWindowTitle)"
+  & node scripts/verify_windows_installed_actions.mjs $fixture 9222
+  if ($LASTEXITCODE -eq 2) {
+    Write-Warning 'Installed Windows file actions remain unverified: WebView2 CDP target unavailable'
+  } elseif ($LASTEXITCODE -ne 0) {
+    throw "Installed Windows UI check failed with exit code $LASTEXITCODE"
+  }
 } finally {
   if (-not $app.HasExited) { & taskkill.exe /PID $app.Id /T /F | Out-Null }
   $env:HOME = $previousHome
+  $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $previousWebViewArgs
   Remove-Item -LiteralPath $fixture -Recurse -Force
 }
 
