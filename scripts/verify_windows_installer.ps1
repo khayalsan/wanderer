@@ -12,6 +12,7 @@ $entry = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Unins
 if (-not $entry) { throw 'Installed Wanderer is missing from the current-user uninstall registry' }
 Write-Host "Registered product name: $($entry.DisplayName)"
 $installDirectory = $entry.InstallLocation
+if ($installDirectory) { $installDirectory = $installDirectory.Trim('"') }
 if (-not $installDirectory -and $entry.UninstallString) {
   $uninstaller = $entry.UninstallString.Trim('"')
   $installDirectory = Split-Path $uninstaller -Parent
