@@ -33,7 +33,7 @@ with sync_playwright() as playwright:
     browser = playwright.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM", "/usr/bin/chromium") if Path(os.environ.get("PLAYWRIGHT_CHROMIUM", "/usr/bin/chromium")).exists() else None, headless=True, args=["--no-sandbox"])
     page = browser.new_page(viewport={"width": 1100, "height": 700})
     page.add_init_script(mock)
-    page.goto("http://127.0.0.1:1420/")
+    page.goto(os.environ.get("WANDERER_DEMO_URL", "http://127.0.0.1:1420/"))
     page.get_by_role("heading", name="home", exact=True).wait_for()
     assert page.get_by_text("LOCAL FILES").is_visible()
     assert page.get_by_role("navigation", name="Current folder").get_by_role("button").count() == 1

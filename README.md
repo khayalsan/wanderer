@@ -1,6 +1,6 @@
 # Wanderer
 
-A quiet desktop file browser built with Tauri v2, React, and TypeScript. This first milestone browses folders inside the current user's home directory with ordinary user permissions. It reads names, kind, size, and modified time; it does not read file contents.
+A quiet desktop file browser built with Tauri v2, React, and TypeScript. Wanderer browses folders inside the current user's home directory with ordinary user permissions. It reads names and metadata, and reads a bounded text excerpt only when you request Quick Preview.
 
 ## Run
 
@@ -14,6 +14,7 @@ A regular browser at the Vite dev URL runs a **clearly labeled synthetic sample 
 ## Controls
 
 - Click a file once to inspect its metadata. Double-click a folder, or select it and press Enter, to open it.
+- Select a file and press Space, or use **Quick Preview** in Details, to view up to 64 KB of inert plain text. Escape closes the preview and returns focus. Enter or double-click a supported file, or use **Open with default app**, to hand it to the operating system. The browser demo shows synthetic previews and never opens local files.
 - Use the toolbar for Back, Forward, Parent, breadcrumbs, list/grid views, scoped find, sidebar, and details.
 - Open **Settings** in the toolbar or press `⌘,` on macOS / `Ctrl+,` elsewhere. Appearance offers System, Light, Dark, Linen, and Lagoon. The separate **Islands** switch adds spacing and rounded surfaces around Places, files, and Details; it starts off. Changes apply immediately and are stored locally in the webview. Escape closes Settings and returns focus to its toolbar button.
 - Arrow keys move selection; Enter opens a selected folder; Backspace visits its parent. `⌘F` focuses find. `⌘[` and `⌘]` navigate history. `⌘↑` visits the parent. `⌘B` and `⌘I` toggle the side panes. `⌘1` and `⌘2` switch views. Control is also accepted in the web demo.
@@ -21,7 +22,7 @@ A regular browser at the Vite dev URL runs a **clearly labeled synthetic sample 
 
 ## Scope
 
-The backend canonicalizes requested paths and rejects anything outside the user's canonical home directory, including symlink escapes. It never opens file contents. There are no delete, rename, move, or file-write features, indexing, sync, or telemetry, and no filesystem plugin grant. Only Appearance preferences use local webview storage. Directory errors are shown in the canvas. The app uses the operating system's window controls.
+The backend canonicalizes requested paths and rejects anything outside the user's canonical home directory, including symlink escapes. File preview reads at most 64 KB of UTF-8 text and renders it literally; unsupported, binary, and oversized files have clear states. OS opening requires an explicit action on a regular file with an allowed document or image extension; scripts and executables are blocked. The Rust backend calls the opener library directly, with no frontend opener grant. There are no delete, rename, move, or file-write features, indexing, sync, or telemetry, and no filesystem plugin grant. Only Appearance preferences use local webview storage. Directory and file errors are shown in the workspace. The app uses the operating system's window controls.
 
 ## Verification
 
@@ -30,13 +31,14 @@ npm run build
 python scripts/verify_demo.py
 python scripts/verify_appearance.py
 python scripts/verify_native_bridge.py
+python scripts/verify_preview_demo.py
 rustc --edition=2024 --test src-tauri/src/filesystem.rs -o /tmp/wanderer-filesystem-tests
 /tmp/wanderer-filesystem-tests
 ```
 
-The Python browser checks need Playwright and Chromium, plus a running Vite server at `127.0.0.1:1420`. Set `PLAYWRIGHT_CHROMIUM` if Chromium lives elsewhere. `verify_appearance.py` covers themes, Islands, settings focus, OS preference overrides, narrow panes, reduced motion, and reload persistence using synthetic files. The bridge check uses synthetic Tauri responses; it does **not** prove a native desktop run. Full `cargo test` / `tauri dev` need the platform's Tauri system libraries. This Cloud workspace lacks GLib/GTK/WebKit development packages, so native builds run in CI.
+The Python browser checks need Playwright and Chromium, plus a running Vite server at `127.0.0.1:1420`. Set `PLAYWRIGHT_CHROMIUM` if Chromium lives elsewhere. `verify_appearance.py` covers themes, Islands, settings focus, OS preference overrides, narrow panes, reduced motion, and reload persistence using synthetic files. `verify_preview_demo.py` uses `WANDERER_DEMO_URL` if the Vite port differs. The bridge check uses synthetic Tauri responses; it does **not** prove a native desktop run. Full `cargo test` / `tauri dev` need the platform's Tauri system libraries. This Cloud workspace lacks GLib/GTK/WebKit development packages, so native builds run in CI.
 
-The pull request's **Native PR check** installs those system libraries on an Ubuntu runner, compiles the Tauri binary, and runs `scripts/verify_native.py` under Xvfb with `tauri-driver`. That check creates a temporary synthetic folder under the runner's ephemeral home, opens it through the actual desktop window, inspects a synthetic file, switches Appearance, relaunches the native app to check preference persistence, captures the synthetic folder only, then removes the fixture. It does not use a browser bridge mock.
+The pull request's **Native PR check** installs those system libraries on an Ubuntu runner, compiles the Tauri binary, and runs `scripts/verify_native.py` under Xvfb with `tauri-driver`. That check creates a temporary synthetic folder under the runner's ephemeral home, opens it through the actual desktop window, inspects a synthetic file, switches Appearance, relaunches the native app to check preference persistence, captures the synthetic folder only, then removes the fixture. `verify_native_open_preview.py` additionally checks literal markup, bounded previews, selection and focus, and the exact non-ASCII OS handoff path using an isolated launcher receipt. It does not open a real editor or use a browser bridge mock.
 
 ## Private Windows x64 preview
 

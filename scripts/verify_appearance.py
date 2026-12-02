@@ -4,9 +4,9 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parent.parent
-OUT = ROOT / "artifacts"
+OUT = Path(os.environ.get("WANDERER_ARTIFACTS_DIR", str(ROOT / "artifacts")))
 OUT.mkdir(exist_ok=True)
-URL = "http://127.0.0.1:1420/"
+URL = os.environ.get("WANDERER_DEMO_URL", "http://127.0.0.1:1420/")
 
 
 def css(page, selector, property_name):
