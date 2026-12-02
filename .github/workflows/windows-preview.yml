@@ -1,9 +1,17 @@
-name: Private Windows preview
+name: Windows preview and release
 
 on:
   pull_request:
     branches: [main]
+  push:
+    branches: [main]
+    paths: [CHANGELOG.md]
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: Publish the version on main to GitHub Releases
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -24,6 +32,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           targets: x86_64-pc-windows-msvc
+      - name: Verify version and changelog
+        shell: pwsh
+        run: |
+          $version = python scripts/release_version.py
+          if ($LASTEXITCODE -ne 0) { throw "Version validation failed" }
+          "WANDERER_VERSION=$version" >> $env:GITHUB_ENV
       - name: Install JavaScript dependencies
         run: npm ci
       - name: Build frontend
@@ -36,23 +50,96 @@ jobs:
         shell: pwsh
         run: ./scripts/verify_windows_installer.ps1
       - name: Prepare exact-commit private artifact
-        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $bundle = @(Get-ChildItem 'src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe')
           if ($bundle.Count -ne 1) { throw "Expected one NSIS installer, found $($bundle.Count)" }
           New-Item -ItemType Directory -Path private-preview -Force | Out-Null
-          $name = "Wanderer-$($env:GITHUB_SHA.Substring(0, 12))-windows-x64-setup.exe"
+          $name = "Wanderer-$env:WANDERER_VERSION-windows-x64-setup.exe"
           $output = Join-Path private-preview $name
           Copy-Item -LiteralPath $bundle[0].FullName -Destination $output
           $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $output).Hash.ToLowerInvariant()
-          "$hash  $name" | Set-Content -Path private-preview/SHA256SUMS.txt -Encoding ascii
+          [IO.File]::WriteAllText((Join-Path $PWD "private-preview/SHA256SUMS.txt"), "$hash  $name`n", [Text.Encoding]::ASCII)
           Write-Host "SHA256 $name $hash"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         with:
           name: wanderer-windows-x64-${{ github.sha }}
           path: private-preview/
           if-no-files-found: error
           retention-days: 14
+
+  publish:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_release))
+    needs: windows-x64
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      statuses: write
+    concurrency:
+      group: publish-wanderer
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          # Use the publisher job token for the exact tag push.
+          persist-credentials: true
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: wanderer-windows-x64-${{ github.sha }}
+          path: dist-release
+      - name: Publish checked installer and changelog
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(python3 scripts/release_version.py --notes release-notes.md)
+          tag="v$version"
+          installer="Wanderer-$version-windows-x64-setup.exe"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -f "dist-release/$installer"
+          (
+            cd dist-release
+            read -r checksum filename < SHA256SUMS.txt
+            test "$filename" = "$installer"
+            test -z "$(sed -n '2,$p' SHA256SUMS.txt)"
+            sha256sum --check --strict SHA256SUMS.txt
+          )
+
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $tag already exists. Won't overwrite it." >&2
+            exit 1
+          fi
+          # Push only the verified installer commit, without force.
+          ref="refs/tags/$tag"
+          remote_tag=$(git ls-remote --refs origin "$ref")
+          if [[ -z "$remote_tag" ]]; then
+            echo "Creating $tag at $GITHUB_SHA"
+            git push origin "$GITHUB_SHA:$ref"
+          fi
+          remote_tag=$(git ls-remote --refs origin "$ref")
+          expected_tag=$(printf '%s\t%s' "$GITHUB_SHA" "$ref")
+          if [[ "$remote_tag" != "$expected_tag" ]]; then
+            echo "Tag $tag does not identify the installer commit." >&2
+            exit 1
+          fi
+
+          flags=()
+          case "$version" in 0.*) flags+=(--prerelease --latest=false);; esac
+          cp CHANGELOG.md dist-release/CHANGELOG.md
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Wanderer $version" \
+            --notes-file release-notes.md --draft "${flags[@]}" \
+            "dist-release/$installer" dist-release/SHA256SUMS.txt dist-release/CHANGELOG.md
+          mkdir staged-release
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir staged-release
+          for file in "$installer" SHA256SUMS.txt CHANGELOG.md; do cmp "dist-release/$file" "staged-release/$file"; done
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false
+          mkdir published-release
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir published-release
+          for file in "$installer" SHA256SUMS.txt CHANGELOG.md; do cmp "dist-release/$file" "published-release/$file"; done
+          release_url=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json url --jq .url)
+          gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" \
+            -f state=success -f context='release/windows-x64' -f description="Wanderer $tag and installer verified" -f "target_url=$release_url" >/dev/null
