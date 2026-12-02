@@ -5,7 +5,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from verify_native import click, find, key, stop_driver, text, wait_for, web_request
+from verify_native import attribute, click, find, key, stop_driver, text, wait_for, web_request
 
 
 def modifier_click(session, selector):
@@ -43,7 +43,14 @@ def main(binary):
             click(session, '.multi-details .file-action.primary')
             wait_for(lambda: text(session, '#action-title') == 'Move files', 'batch Move dialog')
             click(session, '.destination-row[data-folder-name="Archive"]')
-            wait_for(lambda: text(session, '.destination-path') == str(archive), 'Archive target')
+            try:
+                wait_for(lambda: attribute(session, '.destination-path', 'title') == str(archive), 'Archive target')
+            except AssertionError:
+                print('Batch destination DOM:', web_request('POST', f'/session/{session}/execute/sync', {
+                    'script': "return {path: document.querySelector('.destination-path')?.textContent, title: document.querySelector('.destination-path')?.title, rows: [...document.querySelectorAll('.destination-row')].map(x => x.textContent), error: document.querySelector('.action-error')?.textContent}",
+                    'args': [],
+                }), flush=True)
+                raise
             click(session, '.action-submit')
             wait_for(lambda: '2 of 3 completed' in text(session, '.action-description'), 'complete batch results')
             assert (archive / 'one.txt').read_bytes() == original['one.txt']
