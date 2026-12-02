@@ -28,8 +28,20 @@ def main(binary):
             key(session,field,r'Client\Archive')
             key(session,field,'\ue007')
             wait_for(lambda: text(session,'h1')==r'Client\Archive','literal backslash path opened')
-            wait_for(lambda: text(session,'.crumb-wrap:last-child .crumb')==r'Client\Archive','native ancestor label')
-            assert attribute(session,'.crumb-wrap:last-child .crumb','title')==str(literal.resolve())
+            def read_ancestors():
+                return web_request('POST',f'/session/{session}/execute/sync',{
+                    'script':'return [...document.querySelectorAll(".breadcrumbs .crumb")].map(button=>({label:button.textContent,path:button.title}))',
+                    'args':[],
+                })
+            def expected_ancestors():
+                items=read_ancestors()
+                return items if items and items[-1]['label']==r'Client\Archive' else None
+            try:
+                ancestors = wait_for(expected_ancestors,'native ancestor label')
+            except AssertionError:
+                print(f'Observed native ancestors: {read_ancestors()}',flush=True)
+                raise
+            assert ancestors[-1]=={'label':r'Client\Archive','path':str(literal.resolve())}, ancestors
             wait_for(lambda: web_request('POST',f'/session/{session}/execute/sync',{'script':'return !document.querySelector(".pin-add").disabled','args':[]}), 'pin current folder available')
             click(session,'.pin-add')
             wait_for(lambda: attribute(session,'.pin-place','aria-label')==r'Client\Archive','current folder pinned')
