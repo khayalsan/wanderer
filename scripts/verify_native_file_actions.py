@@ -29,7 +29,7 @@ def main(binary):
         failed = studio / "failed.txt"
         failed.write_bytes(b"safe on failure")
         data_home = fixture / "data-home"
-        data_home.write_bytes(b"not a directory")
+        data_home.mkdir()
         environment = os.environ.copy()
         environment["XDG_DATA_HOME"] = str(data_home)
         driver = subprocess.Popen(["tauri-driver"], env=environment, start_new_session=True)
@@ -85,7 +85,6 @@ def main(binary):
             click(session, '.action-submit')
             wait_for(lambda: "System Trash is unavailable" in text(session, '.action-error'), "Trash failure")
             assert failed.read_bytes() == b"safe on failure"
-            data_home.unlink()
             (data_home / "Trash" / "files").mkdir(parents=True)
             (data_home / "Trash" / "info").mkdir()
             (data_home / "Trash").chmod(0o700)

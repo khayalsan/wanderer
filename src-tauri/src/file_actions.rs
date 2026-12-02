@@ -126,7 +126,10 @@ fn trash_file_in(home: &Path, source: &Path, data_home: &Path) -> Result<(), Str
         let observed = fs::canonicalize(format!("/proc/self/fd/{}", dir.as_raw_fd()))
             .map_err(|_| "System Trash changed during access")?;
         let metadata = dir.metadata().map_err(|_| "System Trash is unavailable")?;
-        if observed != folder || !metadata.is_dir() || metadata.uid() != unsafe { libc::geteuid() }
+        if observed != folder || !metadata.is_dir() {
+            return Err("System Trash is unavailable".into());
+        }
+        if metadata.uid() != unsafe { libc::geteuid() }
             || metadata.mode() & (if folder == trash { 0o077 } else { 0o022 }) != 0 {
             return Err("System Trash is not a private folder owned by you".into());
         }
@@ -302,9 +305,11 @@ mod tests {
         let link = home.join("From/link.txt");
         symlink(&outside, &link).unwrap();
         assert!(move_file_no_replace(&home, &link, &home.join("To"), "link.txt").is_err());
-        assert!(move_file_no_replace(&home, &outside, &home.join("To"), "outside.txt").is_err());
         let inside = home.join("From/inside.txt");
         fs::write(&inside, b"inside").unwrap();
+        symlink(home.join("From"), home.join("AliasedFrom")).unwrap();
+        assert!(move_file_no_replace(&home, &home.join("AliasedFrom/inside.txt"), &home.join("To"), "alias.txt").is_err());
+        assert!(move_file_no_replace(&home, &outside, &home.join("To"), "outside.txt").is_err());
         let linked_destination = home.join("To/linked.txt");
         symlink(&outside, &linked_destination).unwrap();
         assert!(move_file_no_replace(&home, &inside, &home.join("To"), "linked.txt").is_err());
