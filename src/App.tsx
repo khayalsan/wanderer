@@ -182,7 +182,7 @@ function App() {
     commitTabs(next); loadTabUi(id);
     const tab = next.tabs.find(item => item.id === id)!;
     folderRef.current = tab.folder; setFolder(tab.folder); setError(tab.error);
-    if (tab.folder && !tab.pending) void navigateTab(id, { mode: "refresh", path: tab.folder.path });
+    if (tab.folder && !tab.pending && !tab.error) void navigateTab(id, { mode: "refresh", path: tab.folder.path });
     if (restoreCanvasFocus) requestAnimationFrame(() => {
       if (tabWorkspaceRef.current.active !== id) return;
       const path = tabUiRef.current.get(id)?.focusPath;
@@ -209,7 +209,7 @@ function App() {
       loadTabUi(next.active);
       const tab = next.tabs.find(item => item.id === next.active)!;
       folderRef.current = tab.folder; setFolder(tab.folder); setError(tab.error);
-      if (tab.folder && !tab.pending) void navigateTab(next.active, { mode: "refresh", path: tab.folder.path });
+      if (tab.folder && !tab.pending && !tab.error) void navigateTab(next.active, { mode: "refresh", path: tab.folder.path });
       requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(`[data-tab-id="${next.active}"]`)?.focus());
     }
   }, [settingsOpen, quickPreview, actionDialog, saveTabUi, commitTabs, loadTabUi, navigateTab]);
@@ -300,6 +300,7 @@ function App() {
   }, []);
   const submitAction = useCallback(async () => {
     if (!actionDialog || actionDialog.pending) return;
+    const originTabId = tabWorkspaceRef.current.active;
     const { kind, item, items, name, destination } = actionDialog;
     if (kind === "rename" && (!name.trim() || name === item.name)) return;
     if (kind === "move" && (!destination || destination.path === folderRef.current?.path)) return;
@@ -318,11 +319,11 @@ function App() {
       if (currentFolder) {
         try {
           const next = await invoke<Folder>("list_folder", { path: currentFolder.path });
-          if (folderRef.current?.path === currentFolder.path) { folderRef.current = next; setFolder(next); }
-        } catch { setError("The file actions completed, but this folder could not refresh."); }
+          if (tabWorkspaceRef.current.active === originTabId && folderRef.current?.path === currentFolder.path) { folderRef.current = next; setFolder(next); }
+        } catch { if (tabWorkspaceRef.current.active === originTabId) setError("The file actions completed, but this folder could not refresh."); }
       }
       const failed = items.filter((_, index) => !results[index].ok).map(source => source.path);
-      selectPaths(failed, failed[0] || null, failed[0] || null);
+      if (tabWorkspaceRef.current.active === originTabId) selectPaths(failed, failed[0] || null, failed[0] || null);
       setActionDialog(current => current ? { ...current, pending: false, results } : null);
       return;
     }
@@ -338,23 +339,43 @@ function App() {
     closeAction();
     const currentFolder = folderRef.current;
     if (!currentFolder) return;
+    const [started, refreshToken] = beginRead(tabWorkspaceRef.current, originTabId, { mode: "refresh", path: currentFolder.path });
+    if (!refreshToken) return;
+    commitTabs(started);
     try {
       const next = await invoke<Folder>("list_folder", { path: currentFolder.path });
+      const current = tabWorkspaceRef.current;
+      const finished = finishRead(current, refreshToken, { folder: next });
+      if (finished === current) return;
+      commitTabs(finished);
+      const keep = resultingPath && next.entries.some(entry => entry.path === resultingPath) ? resultingPath : "";
+      if (finished.active !== originTabId) {
+        const saved = tabUiRef.current.get(originTabId);
+        tabUiRef.current.set(originTabId, { selection: keep ? [keep] : [], focusPath: keep || null, anchor: keep || null, query: saved?.query || "", scroll: saved?.scroll || 0 });
+        return;
+      }
       if (folderRef.current?.path !== currentFolder.path) return;
       folderRef.current = next;
       setFolder(next);
-      const keep = resultingPath && next.entries.some(entry => entry.path === resultingPath) ? resultingPath : "";
       choose(keep);
       requestAnimationFrame(() => {
+        if (tabWorkspaceRef.current.active !== originTabId || ![document.body, canvasRef.current].includes(document.activeElement as HTMLElement) && !canvasRef.current?.contains(document.activeElement)) return;
         const selectedButton = Array.from(canvasRef.current?.querySelectorAll<HTMLButtonElement>(".file-item") || [])
           .find(button => button.dataset.path === keep);
         (selectedButton || canvasRef.current)?.focus();
       });
     } catch {
-      choose("");
-      setError("The file action completed, but this folder could not refresh.");
+      const current = tabWorkspaceRef.current;
+      const finished = finishRead(current, refreshToken, { error: "The file action completed, but this folder could not refresh." });
+      if (finished === current) return;
+      commitTabs(finished);
+      if (finished.active === originTabId) { choose(""); setError("The file action completed, but this folder could not refresh."); }
+      else {
+        const saved = tabUiRef.current.get(originTabId);
+        tabUiRef.current.set(originTabId, { selection: [], focusPath: null, anchor: null, query: saved?.query || "", scroll: saved?.scroll || 0 });
+      }
     }
-  }, [actionDialog, choose, closeAction, selectPaths]);
+  }, [actionDialog, choose, closeAction, selectPaths, commitTabs]);
 
   useEffect(() => {
     if (quickPreview) requestAnimationFrame(() => previewDialogRef.current?.querySelector<HTMLButtonElement>(".preview-close")?.focus());
