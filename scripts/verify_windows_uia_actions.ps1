@@ -85,10 +85,10 @@ if (-not $file) { throw 'UIA could not open the synthetic Studio folder' }
 Write-Host 'PASS: installed Windows UIA opened the synthetic Studio folder'
 
 Invoke-KnownElement $file 'synthetic file'
-$file.SetFocus()
-[System.Windows.Forms.SendKeys]::SendWait('{F2}')
+$renameAction = Find-KnownElement '^Rename$' 'ControlType.Button'
+Invoke-KnownElement $renameAction 'Rename action'
 if (-not (Find-KnownElement '^Rename file$' 'ControlType.Text')) {
-  throw 'UIA F2 did not open the Rename dialog'
+  throw 'UIA Rename action did not open the Rename dialog'
 }
 Enter-FileName 'Existing.txt'
 [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
