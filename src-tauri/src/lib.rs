@@ -1,5 +1,6 @@
 mod filesystem;
 mod file_actions;
+mod path_navigation;
 use serde::Serialize;
 use std::path::Path;
 
@@ -85,6 +86,29 @@ fn list_folder(path: String) -> Result<Folder, String> {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+struct FolderLocation {
+    path: String,
+    display_path: String,
+    ancestors: Vec<FolderAncestor>,
+}
+
+#[derive(Serialize)]
+struct FolderAncestor { label: String, path: String }
+
+impl From<path_navigation::FolderTarget> for FolderLocation {
+    fn from(target: path_navigation::FolderTarget) -> Self {
+        Self { path: target.identity.to_string_lossy().into_owned(), display_path: target.display_path, ancestors: target.ancestors.into_iter().map(|item| FolderAncestor { label: item.label, path: item.path.to_string_lossy().into_owned() }).collect() }
+    }
+}
+
+#[tauri::command]
+fn resolve_folder_path(base_path: String, input: String) -> Result<FolderLocation, String> {
+    let root = filesystem::home()?;
+    path_navigation::resolve_input(&root, Path::new(&base_path), &input).map(Into::into)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct Preview {
     status: &'static str,
     text: Option<String>,
@@ -147,6 +171,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             list_places,
             list_folder,
+            resolve_folder_path,
             preview_file,
             open_file,
             file_actions_available,
