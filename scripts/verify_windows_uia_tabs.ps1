@@ -20,8 +20,12 @@ function Invoke-Element($element,[string]$label) {
   if (-not $element.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern,[ref]$pattern)) { throw "UIA $label lacks Invoke" }
   $pattern.Invoke()
 }
-# The installed action test leaves the synthetic Studio folder open in the first tab.
-Invoke-Element (Find-Element '^New tab \(') 'New tab'
+# The batch test leaves its results dialog open; close it before tab shortcuts.
+Invoke-Element (Find-Element '^Done$' 'ControlType.Button') 'batch results Done'
+Add-Type -AssemblyName System.Windows.Forms
+$root.SetFocus()
+[System.Windows.Forms.SendKeys]::SendWait('^t')
+if (-not (Find-Element '^Studio(,|$)' 'ControlType.ListItem')) { throw 'New tab did not expose synthetic Home' }
 Invoke-Element (Find-Element '^Studio(,|$)' 'ControlType.ListItem') 'Studio folder in new tab'
 $studio=Find-Element '^Studio(,|$)' 'ControlType.ListItem'
 # Folder item activation follows the same UIA pattern as the installed file-action test.
