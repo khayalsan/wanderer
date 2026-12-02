@@ -1,6 +1,10 @@
+param([string]$InstallerPath)
+
 $ErrorActionPreference = 'Stop'
 
-$bundle = @(Get-ChildItem 'src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe' -ErrorAction Stop)
+$bundle = if ($InstallerPath) { @(Get-Item -LiteralPath $InstallerPath -ErrorAction Stop) } else {
+  @(Get-ChildItem 'src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe' -ErrorAction Stop)
+}
 if ($bundle.Count -ne 1) { throw "Expected one NSIS installer, found $($bundle.Count)" }
 $installer = $bundle[0]
 Write-Host "Installing $($installer.Name) silently for the current runner user"
@@ -59,7 +63,10 @@ try {
         }
         if (-not $seen) { Start-Sleep -Milliseconds 300 }
       } while (-not $seen -and (Get-Date) -lt $uiDeadline)
-      if ($seen) { Write-Host 'PASS: installed Windows UI displayed the synthetic Studio folder through UI Automation' }
+      if ($seen) {
+        Write-Host 'PASS: installed Windows UI displayed the synthetic Studio folder through UI Automation'
+        & "$PSScriptRoot/inspect_windows_uia.ps1" -WindowHandle $app.MainWindowHandle
+      }
       else { Write-Warning 'Installed UI Automation did not expose the synthetic folder' }
     } catch {
       Write-Warning "Installed UI Automation was unavailable on this runner: $_"
