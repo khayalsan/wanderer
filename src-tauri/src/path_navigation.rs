@@ -32,8 +32,7 @@ pub fn describe(root: &Path, requested: &Path) -> Result<FolderTarget, String> {
 }
 
 pub fn resolve_input(root: &Path, base: &Path, input: &str) -> Result<FolderTarget, String> {
-    let input = input.trim();
-    if input.is_empty() { return Err("Enter a folder path".into()); }
+    if input.trim().is_empty() { return Err("Enter a folder path".into()); }
     let base = filesystem::scoped_path(root, base)?;
     let requested = if input == "~" { root.to_path_buf() }
         else if let Some(tail) = input.strip_prefix("~/") { root.join(tail) }
@@ -106,6 +105,9 @@ mod tests {
         assert_eq!(target.identity, path);
         assert_eq!(target.ancestors.len(), 2);
         assert_eq!(target.ancestors[1].label, r"Client\Archive");
+        let spaced = temp.join(" Leading ");
+        fs::create_dir(&spaced).unwrap();
+        assert_eq!(resolve_input(&root, &root, " Leading ").unwrap().identity, spaced);
         fs::remove_dir_all(temp).unwrap();
     }
 
