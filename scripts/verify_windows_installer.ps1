@@ -35,7 +35,7 @@ try {
   }
   Write-Host "PASS: installed executable opened a window titled $($app.MainWindowTitle)"
 } finally {
-  if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force }
+  if (-not $app.HasExited) { & taskkill.exe /PID $app.Id /T /F | Out-Null }
 }
 
 "installed_exe=$installedExe" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8

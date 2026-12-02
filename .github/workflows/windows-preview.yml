@@ -36,18 +36,9 @@ jobs:
         id: installed
         shell: pwsh
         run: ./scripts/verify_windows_installer.ps1
-      - name: Install direct native WebDriver tools
-        shell: pwsh
-        run: |
-          cargo install tauri-driver --locked
-          cargo install --git https://github.com/chippers/msedgedriver-tool --rev 8c4b34f51b45f5cf08013366d703de464ab871d1 --locked
-          & "$HOME/.cargo/bin/msedgedriver-tool.exe"
-      - name: Browse synthetic home and verify Appearance in installed app
-        shell: pwsh
-        timeout-minutes: 10
-        env:
-          WANDERER_NATIVE_DRIVER: ${{ github.workspace }}\msedgedriver.exe
-        run: python scripts/verify_native.py '${{ steps.installed.outputs.installed_exe }}'
+      - name: Browse synthetic home and verify Appearance in installed WebView2
+        timeout-minutes: 6
+        run: node scripts/verify_windows_webview.mjs '${{ steps.installed.outputs.installed_exe }}'
       - name: Prepare exact-commit private artifact
         if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
         shell: pwsh
