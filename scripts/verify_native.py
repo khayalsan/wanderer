@@ -27,8 +27,12 @@ def web_request(method, path, payload=None, timeout=10):
         headers={"Content-Type": "application/json"},
     )
     # Loopback traffic must not pass through a CI proxy.
-    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=timeout) as response:
-        return json.load(response).get("value")
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=timeout) as response:
+            return json.load(response).get("value")
+    except urllib.error.HTTPError as error:
+        details = error.read().decode("utf-8", errors="replace")[:2000]
+        raise RuntimeError(f"WebDriver {method} {path} returned HTTP {error.code}: {details}") from error
 
 
 def wait_for(predicate, description, seconds=25):
@@ -39,7 +43,7 @@ def wait_for(predicate, description, seconds=25):
             result = predicate()
             if result:
                 return result
-        except (urllib.error.URLError, KeyError, ValueError) as error:
+        except (urllib.error.URLError, KeyError, ValueError, RuntimeError) as error:
             last_error = error
         time.sleep(0.2)
     raise AssertionError(f"Timed out waiting for {description}: {last_error}")
