@@ -22,7 +22,7 @@ A regular browser at the Vite dev URL runs a **clearly labeled synthetic sample 
 
 ## Scope
 
-The backend canonicalizes requested paths and rejects anything outside the user's canonical home directory, including symlink escapes. File preview reads at most 64 KB of UTF-8 text and renders it literally; unsupported, binary, and oversized files have clear states. OS opening requires an explicit action on a regular file with an allowed document or image extension; scripts and executables are blocked. The opener plugin has no frontend grant. There are no delete, rename, move, or file-write features, indexing, sync, or telemetry, and no filesystem plugin grant. Only Appearance preferences use local webview storage. Directory and file errors are shown in the workspace. The app uses the operating system's window controls.
+The backend canonicalizes requested paths and rejects anything outside the user's canonical home directory, including symlink escapes. File preview reads at most 64 KB of UTF-8 text and renders it literally; unsupported, binary, and oversized files have clear states. OS opening requires an explicit action on a regular file with an allowed document or image extension; scripts and executables are blocked. The Rust backend calls the opener library directly, with no frontend opener grant. There are no delete, rename, move, or file-write features, indexing, sync, or telemetry, and no filesystem plugin grant. Only Appearance preferences use local webview storage. Directory and file errors are shown in the workspace. The app uses the operating system's window controls.
 
 ## Verification
 

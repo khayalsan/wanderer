@@ -285,6 +285,20 @@ mod tests {
 
         #[cfg(unix)]
         {
+            use std::os::unix::fs::symlink;
+            let outside = root.parent().unwrap().join(format!(
+                "wanderer-outside-preview-{}.txt",
+                std::process::id()
+            ));
+            fs::write(&outside, b"outside").unwrap();
+            symlink(&outside, root.join("outside.txt")).unwrap();
+            assert!(scoped_file(&root, &outside).is_err());
+            assert!(scoped_file(&root, &root.join("outside.txt")).is_err());
+            fs::remove_file(outside).unwrap();
+        }
+
+        #[cfg(unix)]
+        {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&note, fs::Permissions::from_mode(0o755)).unwrap();
             assert!(openable_file(&root, &note).is_err());

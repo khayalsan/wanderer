@@ -1,7 +1,6 @@
 mod filesystem;
 use serde::Serialize;
 use std::path::Path;
-use tauri_plugin_opener::OpenerExt;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -94,18 +93,16 @@ fn preview_file(path: String) -> Result<Preview, String> {
 }
 
 #[tauri::command]
-fn open_file(app: tauri::AppHandle, path: String) -> Result<(), String> {
+fn open_file(path: String) -> Result<(), String> {
     let root = filesystem::home()?;
     let file = filesystem::openable_file(&root, Path::new(&path))?;
-    app.opener()
-        .open_path(file.to_string_lossy(), None::<&str>)
+    tauri_plugin_opener::open_path(file, None::<&str>)
         .map_err(|_| "The default app could not open this file".into())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             list_places,
             list_folder,
