@@ -9,6 +9,8 @@ const literal=home+'/Client\\Archive';
 const projects=home+'/Projects';
 const entry=(name,parent,kind='folder')=>({name,path:parent+'/'+name,kind,size:null,modified:null,hidden:false});
 window.isTauri=true;
+window.deferProject=false;
+window.pendingProject=[];
 window.syntheticFolders={
  [home]:{path:home,name:'Home',parent:null,entries:[entry('Client\\Archive',home),entry('Projects',home)]},
  [literal]:{path:literal,name:'Client\\Archive',parent:home,entries:[]},
@@ -19,6 +21,7 @@ window.__TAURI_INTERNALS__={invoke:async(command,args={})=>{
  if(command==='file_actions_available')return {renameMove:false,trash:false};
  if(command==='list_folder'){
   if(!window.syntheticFolders[args.path])throw 'Folder unavailable';
+  if(window.deferProject&&args.path===projects)return new Promise(resolve=>window.pendingProject.push(()=>resolve(window.syntheticFolders[projects])));
   return window.syntheticFolders[args.path];
  }
  if(command==='resolve_folder_path'){
@@ -81,6 +84,23 @@ with sync_playwright() as playwright:
     page.get_by_role('alert').filter(has_text='Folder unavailable').first.wait_for()
     assert page.get_by_role('heading',name='Home').is_visible()
     page.screenshot(path='/tmp/wanderer-path-pins-light.png')
+    page.evaluate('window.deferProject=true')
+    page.get_by_role('button',name='Edit path (Ctrl+L or Command+L)').click()
+    path.fill('Projects')
+    path.press('Enter')
+    page.wait_for_function('window.pendingProject.length===1')
+    page.keyboard.press('Escape')
+    page.evaluate('window.pendingProject.shift()()')
+    assert page.get_by_role('heading',name='Home').is_visible()
+    page.get_by_role('button',name='Edit path (Ctrl+L or Command+L)').click()
+    path.fill('Projects')
+    path.press('Enter')
+    page.wait_for_function('window.pendingProject.length===1')
+    page.get_by_role('button',name='New tab (Ctrl+T or Command+T)').click()
+    page.get_by_role('heading',name='Home').wait_for()
+    page.evaluate('window.pendingProject.shift()()')
+    assert page.get_by_role('heading',name='Home').is_visible()
+    assert page.get_by_role('tab',name='Home').count()==2
     page.get_by_role('button',name='Settings',exact=False).click()
     page.locator('.theme-option input[value="dark"]').check()
     page.locator('.islands-setting input').check()

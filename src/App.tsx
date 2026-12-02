@@ -219,6 +219,7 @@ function App() {
     return { target, next };
   }, [resolveLocation]);
   const commitPreparedFolder = useCallback((tabId: TabId, next: Folder) => {
+    if (tabWorkspaceRef.current.active === tabId && folderRef.current?.path === next.path) { setError(null); return; }
     const [started, token] = beginRead(tabWorkspaceRef.current, tabId, { mode: "push", path: next.path });
     if (!token) return;
     const finished = finishRead(started, token, { folder: next });
