@@ -35,10 +35,17 @@ def main(binary):
             wait_for(lambda: attribute(session,'.pin-place','aria-label')==r'Client\Archive','current folder pinned')
             image=web_request('GET',f'/session/{session}/screenshot')
             Path('native-path-pins.png').write_bytes(base64.b64decode(image))
-            click(session,'.place[aria-label="Home"]')
-            wait_for(lambda: text(session,'h1')==Path.home().name,'home restored')
+            web_request('DELETE',f'/session/{session}')
+            session=None
+            stop_driver(driver)
+            driver=subprocess.Popen(['tauri-driver'], env=os.environ.copy(), start_new_session=True)
+            wait_for(lambda: web_request('GET','/status'),'restarted tauri-driver')
+            result=web_request('POST','/session',{'capabilities':{'alwaysMatch':{'browserName':'wry','tauri:options':{'application':str(binary)}}}},timeout=90)
+            session=result['sessionId']
+            wait_for(lambda: attribute(session,'.pin-place','aria-label')==r'Client\Archive','pin persisted after native relaunch')
+            wait_for(lambda: text(session,'h1')==Path.home().name,'home after native relaunch')
             click(session,'.pin-place')
-            wait_for(lambda: text(session,'h1')==r'Client\Archive','pin reopened literal folder')
+            wait_for(lambda: text(session,'h1')==r'Client\Archive','persisted pin reopened folder')
             click(session,'.place[aria-label="Home"]')
             wait_for(lambda: text(session,'h1')==Path.home().name,'home before removed pin')
             literal.rmdir()
@@ -55,7 +62,7 @@ def main(binary):
             key(session,field,'\ue00c')  # Escape closes only the path field.
             wait_for(lambda: not web_request('POST',f'/session/{session}/execute/sync',{'script':'return Boolean(document.querySelector(".path-entry"))','args':[]}), 'path entry closed')
             assert text(session,'h1')==Path.home().name
-            print('PASS: native Tauri typed literal backslash path, ancestor target, pin, removed pin survival, invalid path and Escape',flush=True)
+            print('PASS: native Tauri typed literal backslash path, ancestor target, pin after relaunch, removed pin survival, invalid path and Escape',flush=True)
         finally:
             if session:
                 try:web_request('DELETE',f'/session/{session}')
