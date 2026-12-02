@@ -121,7 +121,9 @@ fn trash_file_in(home: &Path, source: &Path, data_home: &Path) -> Result<(), Str
     // directories through a path that might be swapped for a link.
     let mut opened = Vec::new();
     for folder in [data_home, trash.as_path(), files.as_path(), info.as_path()] {
-        reject_links_in_path(&home, folder)?;
+        reject_links_in_path(&home, folder).map_err(|error| {
+            if error == "Path is unavailable" { "System Trash is unavailable".into() } else { error }
+        })?;
         let dir = fs::File::open(folder).map_err(|_| "System Trash is unavailable")?;
         let observed = fs::canonicalize(format!("/proc/self/fd/{}", dir.as_raw_fd()))
             .map_err(|_| "System Trash changed during access")?;
@@ -372,6 +374,10 @@ mod tests {
             Some(value) => unsafe { std::env::set_var("XDG_DATA_HOME", value) },
             None => unsafe { std::env::remove_var("XDG_DATA_HOME") },
         }
+        assert_eq!(fs::read(&source).unwrap(), b"synthetic payload");
+        let missing_trash = home.join("empty-data-home");
+        fs::create_dir(&missing_trash).unwrap();
+        assert_eq!(trash_file_in(&home, &source, &missing_trash).unwrap_err(), "System Trash is unavailable");
         assert_eq!(fs::read(&source).unwrap(), b"synthetic payload");
         let bad_data_home = home.join("From/unavailable-trash");
         fs::write(&bad_data_home, b"not a folder").unwrap();
