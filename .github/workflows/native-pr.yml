@@ -40,6 +40,9 @@ jobs:
       - name: Preview synthetic file and verify OS handoff
         timeout-minutes: 9
         run: xvfb-run --auto-servernum python3 scripts/verify_native_open_preview.py src-tauri/target/debug/wanderer
+      - name: Rename, move, and Trash synthetic files in native window
+        timeout-minutes: 9
+        run: xvfb-run --auto-servernum python3 scripts/verify_native_file_actions.py src-tauri/target/debug/wanderer
       - name: Upload synthetic native capture
         if: always()
         uses: actions/upload-artifact@v4
@@ -49,4 +52,6 @@ jobs:
             native-fixture.png
             native-appearance.png
             native-preview.png
+            native-actions-move.png
+            native-actions-trash-confirm.png
           if-no-files-found: ignore

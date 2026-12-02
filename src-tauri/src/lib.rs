@@ -1,4 +1,5 @@
 mod filesystem;
+mod file_actions;
 use serde::Serialize;
 use std::path::Path;
 
@@ -100,6 +101,36 @@ fn open_file(path: String) -> Result<(), String> {
         .map_err(|_| "The default app could not open this file".into())
 }
 
+#[tauri::command]
+fn file_actions_available() -> bool {
+    cfg!(target_os = "linux")
+}
+
+#[tauri::command]
+fn rename_file(path: String, new_name: String) -> Result<String, String> {
+    let root = filesystem::home()?;
+    let source = Path::new(&path);
+    let parent = source.parent().ok_or("Source folder is unavailable")?;
+    file_actions::move_file_no_replace(&root, source, parent, &new_name)
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+fn move_file(path: String, target_folder: String) -> Result<String, String> {
+    let root = filesystem::home()?;
+    let source = Path::new(&path);
+    let name = source.file_name().and_then(|value| value.to_str())
+        .ok_or("Source name is unavailable")?;
+    file_actions::move_file_no_replace(&root, source, Path::new(&target_folder), name)
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+fn trash_file(path: String) -> Result<(), String> {
+    let root = filesystem::home()?;
+    file_actions::trash_file(&root, Path::new(&path))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -107,7 +138,11 @@ pub fn run() {
             list_places,
             list_folder,
             preview_file,
-            open_file
+            open_file,
+            file_actions_available,
+            rename_file,
+            move_file,
+            trash_file
         ])
         .run(tauri::generate_context!())
         .expect("error while running Wanderer");
