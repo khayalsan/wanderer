@@ -71,6 +71,11 @@ pub fn move_file_no_replace(
     if source == target {
         return Err("Choose a different name or destination".into());
     }
+    // Also reject an existing hard link to the source. Linux rename can treat
+    // two names for one inode as a no-op; the atomic flag still decides races.
+    if fs::symlink_metadata(&target).is_ok() {
+        return Err("A file with that name already exists".into());
+    }
 
     atomic_move_no_replace(&home, &source, &target)?;
     Ok(target)
@@ -159,6 +164,11 @@ fn trash_file_in(home: &Path, source: &Path, data_home: &Path) -> Result<(), Str
         if prepared.is_err() {
             unsafe { libc::unlinkat(info_dir.as_raw_fd(), info_name.as_ptr(), 0) };
             return Err("System Trash metadata could not be written".into());
+        }
+        if fs::canonicalize(format!("/proc/self/fd/{}", info_dir.as_raw_fd())).ok().as_deref()
+            != Some(info.as_path()) {
+            unsafe { libc::unlinkat(info_dir.as_raw_fd(), info_name.as_ptr(), 0) };
+            return Err("System Trash changed during access".into());
         }
         match move_file_no_replace(&home, &source, &files, &name) {
             Ok(_) => return Ok(()),
@@ -298,6 +308,8 @@ mod tests {
         let linked_destination = home.join("To/linked.txt");
         symlink(&outside, &linked_destination).unwrap();
         assert!(move_file_no_replace(&home, &inside, &home.join("To"), "linked.txt").is_err());
+        fs::hard_link(&inside, home.join("To/same-inode.txt")).unwrap();
+        assert!(move_file_no_replace(&home, &inside, &home.join("To"), "same-inode.txt").is_err());
         assert!(move_file_no_replace(&home, &inside, &home.join("To"), "../escape.txt").is_err());
         assert!(move_file_no_replace(&home, &home.join("From"), &home.join("To"), "folder").is_err());
         assert_eq!(fs::read(&inside).unwrap(), b"inside");

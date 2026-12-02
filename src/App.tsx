@@ -200,6 +200,8 @@ function App() {
   const submitAction = useCallback(async () => {
     if (!actionDialog || actionDialog.pending) return;
     const { kind, item, name, destination } = actionDialog;
+    if (kind === "rename" && (!name.trim() || name === item.name)) return;
+    if (kind === "move" && (!destination || destination.path === folderRef.current?.path)) return;
     setActionDialog(current => current ? { ...current, pending: true, error: null } : null);
     let resultingPath: string | null = null;
     try {
@@ -227,7 +229,7 @@ function App() {
       });
     } catch {
       choose("");
-      setOpenError("The file action completed, but this folder could not refresh.");
+      setError("The file action completed, but this folder could not refresh.");
     }
   }, [actionDialog, choose, closeAction]);
 
