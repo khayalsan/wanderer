@@ -103,6 +103,16 @@ function App() {
   const palette = appearance.theme === "system" ? (systemDark ? "dark" : "light") : appearance.theme;
   const shortcut = navigator.platform.toLowerCase().includes("mac") ? "⌘," : "Ctrl+,";
 
+  useEffect(() => {
+    const allowed = new Set(visible.map(item => item.path));
+    if (selectionRef.current.every(path => allowed.has(path))) return;
+    const kept = selectionRef.current.filter(path => allowed.has(path));
+    selectionRef.current = kept; setSelection(kept);
+    const focus = selectedRef.current && allowed.has(selectedRef.current) ? selectedRef.current : kept[0] || null;
+    selectedRef.current = focus; setFocusPath(focus);
+    if (!anchorRef.current || !allowed.has(anchorRef.current)) anchorRef.current = focus;
+  }, [visible]);
+
   useEffect(() => saveAppearance(appearance), [appearance]);
   useEffect(() => {
     const media = window.matchMedia("(prefers-color-scheme: dark)");

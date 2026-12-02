@@ -53,7 +53,7 @@ with sync_playwright() as playwright:
     assert page.get_by_role("heading", name="Nothing selected").is_visible()
     page.get_by_role("option", name="Projects, Folder").click()
     page.get_by_role("option", name="Archive, Folder").press("Shift+ArrowDown")
-    assert page.get_by_role("option", name="Novel draft.txt, TXT file").count() == 0
+    assert page.get_by_role("heading", name="3 items selected").is_visible(), "Shift+Arrow did not extend the keyboard range"
     page.locator(".settings-button").click()
     page.locator('.theme-option input[value="dark"]').check()
     page.locator('.islands-setting input').check()
