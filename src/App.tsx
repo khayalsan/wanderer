@@ -87,6 +87,7 @@ function App() {
   const settingsDialogRef = useRef<HTMLElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
   const tabUiRef = useRef(new Map<TabId, { selection: string[]; focusPath: string | null; anchor: string | null; query: string; scroll: number }>());
+  const openErrorsRef = useRef(new Map<TabId, string | null>());
   const folderRef = useRef<Folder | null>(null);
   const selectedRef = useRef<string | null>(null);
   const selectionRef = useRef<string[]>([]);
@@ -133,12 +134,13 @@ function App() {
   const commitTabs = useCallback((next: Workspace<Folder>) => { tabWorkspaceRef.current = next; setTabWorkspace(next); }, []);
   const saveTabUi = useCallback((id: TabId) => {
     tabUiRef.current.set(id, { selection: selectionRef.current, focusPath: selectedRef.current, anchor: anchorRef.current, query, scroll: canvasRef.current?.scrollTop || 0 });
-  }, [query]);
+    openErrorsRef.current.set(id, openError);
+  }, [query, openError]);
   const loadTabUi = useCallback((id: TabId) => {
     const ui = tabUiRef.current.get(id);
     selectionRef.current = ui?.selection || []; setSelection(selectionRef.current);
     selectedRef.current = ui?.focusPath || null; setFocusPath(selectedRef.current);
-    anchorRef.current = ui?.anchor || null; setQuery(ui?.query || ""); setOpenError(null);
+    anchorRef.current = ui?.anchor || null; setQuery(ui?.query || ""); setOpenError(openErrorsRef.current.get(id) || null);
     requestAnimationFrame(() => { if (tabWorkspaceRef.current.active === id && canvasRef.current) canvasRef.current.scrollTop = ui?.scroll || 0; });
   }, []);
   const navigateTab = useCallback(async (tabId: TabId, intent: { mode: "push" | "refresh"; path: string } | { mode: "back" | "forward" }) => {
@@ -148,7 +150,7 @@ function App() {
     const isActive = tabWorkspaceRef.current.active === tabId;
     const restoreFocus = isActive && (document.activeElement === document.body || document.activeElement === canvasRef.current || canvasRef.current?.contains(document.activeElement));
     if (isActive && intent.mode !== "refresh") {
-      setSelection([]); selectionRef.current = []; anchorRef.current = null; setFocusPath(null); selectedRef.current = null; setQuery(""); setOpenError(null);
+      setSelection([]); selectionRef.current = []; anchorRef.current = null; setFocusPath(null); selectedRef.current = null; setQuery(""); setOpenError(null); openErrorsRef.current.set(tabId, null);
       tabUiRef.current.set(tabId, { selection: [], focusPath: null, anchor: null, query: "", scroll: 0 });
     }
     try {
@@ -204,7 +206,7 @@ function App() {
     const current = tabWorkspaceRef.current;
     if (current.tabs.length === 1) return;
     if (current.active === id) saveTabUi(id);
-    const next = closeTab(current, id); commitTabs(next); tabUiRef.current.delete(id);
+    const next = closeTab(current, id); commitTabs(next); tabUiRef.current.delete(id); openErrorsRef.current.delete(id);
     if (current.active === id) {
       loadTabUi(next.active);
       const tab = next.tabs.find(item => item.id === next.active)!;
@@ -231,7 +233,7 @@ function App() {
     void navigateTab(tabWorkspaceRef.current.active, { mode: direction === -1 ? "back" : "forward" });
   }, [navigateTab]);
   const goUp = useCallback(() => { if (folderRef.current?.parent) void navigate(folderRef.current.parent); }, [navigate]);
-  const choose = useCallback((path: string) => { const paths = path ? [path] : []; selectionRef.current = paths; setSelection(paths); selectedRef.current = path || null; setFocusPath(path || null); anchorRef.current = path || null; setOpenError(null); }, []);
+  const choose = useCallback((path: string) => { const paths = path ? [path] : []; selectionRef.current = paths; setSelection(paths); selectedRef.current = path || null; setFocusPath(path || null); anchorRef.current = path || null; setOpenError(null); openErrorsRef.current.set(tabWorkspaceRef.current.active, null); }, []);
   const selectPaths = useCallback((paths: string[], focus: string | null, nextAnchor: string | null) => {
     selectionRef.current = paths; setSelection(paths); selectedRef.current = focus; setFocusPath(focus); anchorRef.current = nextAnchor; setOpenError(null);
   }, []);
@@ -266,9 +268,15 @@ function App() {
   }, []);
   const openFile = useCallback((item: Entry) => {
     if (item.kind !== "file") return;
+    const originTabId = tabWorkspaceRef.current.active;
     choose(item.path);
     if (!native) { showPreview(item); return; }
-    void invoke<void>("open_file", { path: item.path }).catch(cause => setOpenError(String(cause)));
+    void invoke<void>("open_file", { path: item.path }).catch(cause => {
+      if (!tabWorkspaceRef.current.tabs.some(tab => tab.id === originTabId)) return;
+      const message = String(cause);
+      openErrorsRef.current.set(originTabId, message);
+      if (tabWorkspaceRef.current.active === originTabId) setOpenError(message);
+    });
   }, [choose, showPreview]);
   const open = useCallback((item: Entry) => { if (item.kind === "folder") void navigate(item.path); else openFile(item); }, [navigate, openFile]);
 
