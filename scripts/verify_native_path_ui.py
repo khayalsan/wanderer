@@ -1,9 +1,11 @@
 """Exercise typed paths and Pins in the real Tauri window with synthetic home data."""
 import base64
+import json
 import os
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from verify_native import attribute, click, find, key, stop_driver, text, wait_for, web_request
 
@@ -45,8 +47,15 @@ def main(binary):
             wait_for(lambda: web_request('POST',f'/session/{session}/execute/sync',{'script':'return !document.querySelector(".pin-add").disabled','args':[]}), 'pin current folder available')
             click(session,'.pin-add')
             wait_for(lambda: attribute(session,'.pin-place','aria-label')==r'Client\Archive','current folder pinned')
+            def saved_pins():
+                stored=web_request('POST',f'/session/{session}/execute/sync',{
+                    'script':'return localStorage.getItem("wanderer.pins.native.v1")','args':[],
+                })
+                return json.loads(stored) if stored else []
+            assert str(literal.resolve()) in saved_pins(), 'Native pin was not stored locally'
             image=web_request('GET',f'/session/{session}/screenshot')
             Path('native-path-pins.png').write_bytes(base64.b64decode(image))
+            time.sleep(1)  # Let WebKit commit its local storage before terminating the process.
             web_request('DELETE',f'/session/{session}')
             session=None
             stop_driver(driver)
@@ -54,8 +63,10 @@ def main(binary):
             wait_for(lambda: web_request('GET','/status'),'restarted tauri-driver')
             result=web_request('POST','/session',{'capabilities':{'alwaysMatch':{'browserName':'wry','tauri:options':{'application':str(binary)}}}},timeout=90)
             session=result['sessionId']
-            wait_for(lambda: attribute(session,'.pin-place','aria-label')==r'Client\Archive','pin persisted after native relaunch')
             wait_for(lambda: text(session,'h1')==Path.home().name,'home after native relaunch')
+            print(f'Pin paths after native relaunch: {saved_pins()}',flush=True)
+            assert str(literal.resolve()) in saved_pins(), 'Native pin did not persist across relaunch'
+            wait_for(lambda: attribute(session,'.pin-place','aria-label')==r'Client\Archive','pin persisted after native relaunch')
             click(session,'.pin-place')
             wait_for(lambda: text(session,'h1')==r'Client\Archive','persisted pin reopened folder')
             click(session,'.place[aria-label="Home"]')
