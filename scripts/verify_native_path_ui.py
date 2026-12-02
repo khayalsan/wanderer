@@ -1,0 +1,66 @@
+"""Exercise typed paths and Pins in the real Tauri window with synthetic home data."""
+import base64
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from verify_native import attribute, click, find, key, stop_driver, text, wait_for, web_request
+
+
+def main(binary):
+    with tempfile.TemporaryDirectory(prefix='WandererPathUI-', dir=Path.home()) as directory:
+        fixture=Path(directory)
+        literal=fixture / r'Client\Archive'
+        literal.mkdir()
+        driver=subprocess.Popen(['tauri-driver'], env=os.environ.copy(), start_new_session=True)
+        session=None
+        try:
+            wait_for(lambda: web_request('GET','/status'),'tauri-driver readiness')
+            result=web_request('POST','/session',{'capabilities':{'alwaysMatch':{'browserName':'wry','tauri:options':{'application':str(binary)}}}},timeout=90)
+            session=result['sessionId']
+            wait_for(lambda: find(session,f'.file-item[aria-label^="{fixture.name}, Folder"]'),'synthetic fixture in home')
+            key(session,click(session,f'.file-item[aria-label^="{fixture.name}, Folder"]'),'\ue007')
+            wait_for(lambda: text(session,'h1')==fixture.name,'fixture opened')
+            click(session,'.path-edit-button')
+            field=find(session,'.path-entry input')
+            web_request('POST',f'/session/{session}/element/{field}/clear',{})
+            key(session,field,r'Client\Archive')
+            key(session,field,'\ue007')
+            wait_for(lambda: text(session,'h1')==r'Client\Archive','literal backslash path opened')
+            assert text(session,'.crumb-wrap:last-child .crumb')==r'Client\Archive'
+            assert attribute(session,'.crumb-wrap:last-child .crumb','title')==str(literal.resolve())
+            click(session,'.pin-add')
+            wait_for(lambda: find(session,'.pin-place[aria-label="Client\\Archive"]'),'current folder pinned')
+            image=web_request('GET',f'/session/{session}/screenshot')
+            Path('native-path-pins.png').write_bytes(base64.b64decode(image))
+            click(session,'.place[aria-label="Home"]')
+            wait_for(lambda: text(session,'h1')==Path.home().name,'home restored')
+            click(session,'.pin-place[aria-label="Client\\Archive"]')
+            wait_for(lambda: text(session,'h1')==r'Client\Archive','pin reopened literal folder')
+            click(session,'.place[aria-label="Home"]')
+            wait_for(lambda: text(session,'h1')==Path.home().name,'home before removed pin')
+            literal.rmdir()
+            click(session,'.pin-place[aria-label="Client\\Archive"]')
+            wait_for(lambda: find(session,'.pin-error'),'removed pin error')
+            assert text(session,'h1')==Path.home().name
+            click(session,'.path-edit-button')
+            field=find(session,'.path-entry input')
+            web_request('POST',f'/session/{session}/element/{field}/clear',{})
+            key(session,field,'Missing folder')
+            key(session,field,'\ue007')
+            wait_for(lambda: find(session,'.path-entry-error'),'typed path error')
+            assert text(session,'h1')==Path.home().name
+            key(session,field,'\ue00c')  # Escape closes only the path field.
+            wait_for(lambda: not web_request('POST',f'/session/{session}/execute/sync',{'script':'return Boolean(document.querySelector(".path-entry"))','args':[]}), 'path entry closed')
+            assert text(session,'h1')==Path.home().name
+            print('PASS: native Tauri typed literal backslash path, ancestor target, pin, removed pin survival, invalid path and Escape',flush=True)
+        finally:
+            if session:
+                try:web_request('DELETE',f'/session/{session}')
+                except Exception:pass
+            stop_driver(driver)
+
+if __name__=='__main__':
+    if len(sys.argv)!=2:raise SystemExit('Usage: verify_native_path_ui.py /absolute/path/to/wanderer')
+    main(Path(sys.argv[1]).resolve())

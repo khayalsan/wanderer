@@ -54,6 +54,9 @@ jobs:
       - name: Navigate synthetic folders in tabs in native window
         timeout-minutes: 9
         run: xvfb-run --auto-servernum python3 scripts/verify_native_tabs.py src-tauri/target/debug/wanderer
+      - name: Navigate typed paths and Pins in native window
+        timeout-minutes: 9
+        run: xvfb-run --auto-servernum python3 scripts/verify_native_path_ui.py src-tauri/target/debug/wanderer
       - name: Upload synthetic native capture
         if: always()
         uses: actions/upload-artifact@v4
@@ -66,4 +69,5 @@ jobs:
             native-actions-move.png
             native-actions-trash-confirm.png
             native-batch-results.png
+            native-path-pins.png
           if-no-files-found: ignore
