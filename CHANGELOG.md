@@ -1,5 +1,7 @@
 # Changelog
 
+Before 1.0, GitHub releases are marked as prereleases.
+
 ## [0.2.0] - 2026-12-02
 
 - Browse folders in your home directory with a folding Places sidebar, list and grid views, search, and an inspector.
