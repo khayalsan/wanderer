@@ -1,7 +1,7 @@
 """Drive a real Tauri window via tauri-driver and an ephemeral synthetic fixture.
 
-Run under Xvfb after building src-tauri/target/debug/wanderer and installing
-Tauri's Linux WebDriver prerequisites. No browser or IPC mock is used here.
+Linux CI runs this under Xvfb. Windows CI passes the installed NSIS executable.
+No browser or IPC mock is used here.
 """
 
 import base64
@@ -68,6 +68,15 @@ def key(session, element, value):
     web_request("POST", f"/session/{session}/element/{element}/value", {"text": value})
 
 def stop_driver(driver):
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/PID", str(driver.pid), "/T", "/F"],
+                       capture_output=True, check=False)
+        try:
+            driver.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            driver.kill()
+            driver.wait(timeout=5)
+        return
     try:
         os.killpg(driver.pid, signal.SIGTERM)
     except ProcessLookupError:
@@ -92,7 +101,10 @@ def main(binary):
         (studio / "fixture-note.txt").write_text("Synthetic native navigation fixture.\n")
         # Inherit CI logs instead of piping output: the launched app may keep the
         # driver's stdout fd open after the driver exits.
-        driver = subprocess.Popen(["tauri-driver"], start_new_session=True)
+        driver_command = ["tauri-driver"]
+        if os.environ.get("WANDERER_NATIVE_DRIVER"):
+            driver_command += ["--native-driver", os.environ["WANDERER_NATIVE_DRIVER"]]
+        driver = subprocess.Popen(driver_command, start_new_session=True)
         session = None
         try:
             wait_for(lambda: web_request("GET", "/status"), "tauri-driver readiness")
@@ -135,7 +147,7 @@ def main(binary):
             web_request("DELETE", f"/session/{session}")
             session = None
             stop_driver(driver)  # End the app process as well as the WebDriver session.
-            driver = subprocess.Popen(["tauri-driver"], start_new_session=True)
+            driver = subprocess.Popen(driver_command, start_new_session=True)
             wait_for(lambda: web_request("GET", "/status"), "restarted tauri-driver readiness")
             result = web_request("POST", "/session", {
                 "capabilities": {"alwaysMatch": {

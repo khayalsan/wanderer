@@ -1,0 +1,71 @@
+name: Private Windows preview
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-x64:
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Install JavaScript dependencies
+        run: npm ci
+      - name: Build frontend
+        run: npm run build
+      - name: Test Rust folder logic
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked
+      - name: Build unsigned x64 NSIS installer
+        run: npm run tauri -- build --target x86_64-pc-windows-msvc --bundles nsis --no-sign -- --locked
+      - name: Install and launch packaged app
+        id: installed
+        shell: pwsh
+        run: ./scripts/verify_windows_installer.ps1
+      - name: Install direct native WebDriver tools
+        shell: pwsh
+        run: |
+          cargo install tauri-driver --locked
+          cargo install --git https://github.com/chippers/msedgedriver-tool --rev 8c4b34f51b45f5cf08013366d703de464ab871d1 --locked
+          & "$HOME/.cargo/bin/msedgedriver-tool.exe"
+      - name: Browse synthetic home and verify Appearance in installed app
+        shell: pwsh
+        timeout-minutes: 10
+        env:
+          WANDERER_NATIVE_DRIVER: ${{ github.workspace }}\msedgedriver.exe
+        run: python scripts/verify_native.py '${{ steps.installed.outputs.installed_exe }}'
+      - name: Prepare exact-commit private artifact
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bundle = @(Get-ChildItem 'src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe')
+          if ($bundle.Count -ne 1) { throw "Expected one NSIS installer, found $($bundle.Count)" }
+          New-Item -ItemType Directory -Path private-preview -Force | Out-Null
+          $name = "Wanderer-$($env:GITHUB_SHA.Substring(0, 12))-windows-x64-setup.exe"
+          $output = Join-Path private-preview $name
+          Copy-Item -LiteralPath $bundle[0].FullName -Destination $output
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $output).Hash.ToLowerInvariant()
+          "$hash  $name" | Set-Content -Path private-preview/SHA256SUMS.txt -Encoding ascii
+          Write-Host "SHA256 $name $hash"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+        with:
+          name: wanderer-windows-x64-${{ github.sha }}
+          path: private-preview/
+          if-no-files-found: error
+          retention-days: 14
