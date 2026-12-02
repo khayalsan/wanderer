@@ -16,7 +16,7 @@
 - **Browse your way.** Jump between Places and breadcrumbs, switch between list and grid, and search the current folder.
 - **Preview without leaving the folder.** Select a file to see its details. Press Space to preview supported plain text, or open a supported document or image in its default app.
 - **Make it yours.** Choose System, Light, Dark, Linen, or Lagoon. Turn on Islands to give the sidebar, file canvas, and inspector more separation.
-- **Manage files safely.** On Linux, rename and move regular files without replacing an existing file, or send them to the system Trash. On Windows, rename and move regular files inside your home folder; Recycle Bin remains unavailable. File actions remain disabled on macOS.
+- **Manage files safely.** On Linux, rename and move regular files without replacing an existing file, or send them to the system Trash. On Windows, rename and move regular files inside your home folder; Recycle Bin remains unavailable. Select multiple regular files for batch Move on both systems, or batch Trash on Linux, with individual results. File actions remain disabled on macOS.
 
 <details>
   <summary>See Islands in Lagoon</summary>
@@ -29,7 +29,7 @@
 1. Open [GitHub Releases](https://github.com/khayalsan/wanderer/releases) and choose a prerelease.
 2. Download `Wanderer-<version>-windows-x64-setup.exe`. The release includes its SHA-256 checksum in `SHA256SUMS.txt` and a changelog. Compare the checksum before running the installer.
 
-The Windows installer is unsigned. Windows CI tests file actions against synthetic fixtures and checks installation and startup; it also attempts installed UI interactions when WebView2 exposes a local debugging target. Ubuntu CI exercises the native app, including browsing, preview, Settings, and Linux file actions. There’s no automatic updater yet.
+The Windows installer is unsigned. Windows CI tests file actions against synthetic fixtures and checks installation and startup; it verifies installed Rename, Move, and batch Move through Windows UI Automation when WebView2 debugging is unavailable. Ubuntu CI exercises the native app, including browsing, preview, Settings, and Linux file actions. There’s no automatic updater yet.
 
 ## What Wanderer can access
 

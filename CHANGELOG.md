@@ -2,6 +2,12 @@
 
 Before 1.0, GitHub releases are marked as prereleases.
 
+## [0.4.0] - 2026-12-02
+
+- Select multiple files in list or grid view using Shift ranges, Ctrl/Command toggles, keyboard range selection, and Select All. The Details pane shows batch actions for eligible regular files.
+- Move selected files within the home folder with individual no-overwrite results. Linux also offers confirmed batch system Trash; failed files stay selected. Windows Recycle Bin remains disabled because a recovery-only guarantee is not established.
+- Test batch Move through the native desktop app on Linux and the installed Windows app with synthetic files.
+
 ## [0.3.0] - 2026-12-02
 
 - Enable regular-file Rename and Move within the home folder on Windows. Moves use an operating-system no-replace operation and reject links, junctions, and unsupported paths.
