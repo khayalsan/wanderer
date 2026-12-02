@@ -5,7 +5,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from verify_native import click, find, key, stop_driver, text, wait_for, web_request
+from verify_native import attribute, click, find, key, stop_driver, text, wait_for, web_request
 
 
 def replace_text(session, selector, value):
@@ -70,9 +70,12 @@ def main(binary):
             wait_for(lambda: text(session, '#action-title') == "Move file", "move dialog")
             click(session, '.destination-row[data-folder-name="Archive"]')
             try:
-                wait_for(lambda: text(session, '.destination-path').endswith('/Archive'), "chosen Archive folder")
+                wait_for(lambda: attribute(session, '.destination-path', 'title') == str(archive), "chosen Archive folder")
             except AssertionError:
-                print("Move picker path:", text(session, '.destination-path'), flush=True)
+                print("Move picker title:", attribute(session, '.destination-path', 'title'), flush=True)
+                print("Move picker DOM:", web_request("POST", f"/session/{session}/execute/sync", {
+                    "script": "return {path: document.querySelector('.destination-path')?.textContent, rows: [...document.querySelectorAll('.destination-row')].map(x => x.textContent), error: document.querySelector('.action-error')?.textContent}", "args": [],
+                }), flush=True)
                 try:
                     print("Move picker error:", text(session, '.action-error'), flush=True)
                 except Exception:
