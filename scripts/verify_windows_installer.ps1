@@ -49,7 +49,8 @@ try {
   Write-Host "PASS: installed executable opened a window titled $($app.MainWindowTitle)"
   & node scripts/verify_windows_installed_actions.mjs $fixture 9222
   if ($LASTEXITCODE -eq 2) {
-    Write-Warning 'Installed Windows file actions remain unverified: WebView2 CDP target unavailable'
+    if ($RequireUiaActions) { Write-Host 'WebView2 CDP unavailable; verifying installed file actions through UI Automation' }
+    else { Write-Warning 'Installed Windows file actions remain unverified: WebView2 CDP target unavailable' }
     try {
       Add-Type -AssemblyName UIAutomationClient
       Add-Type -AssemblyName UIAutomationTypes
