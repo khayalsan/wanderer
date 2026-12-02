@@ -99,6 +99,8 @@ mod tests {
         let root = std::env::temp_dir().join(format!("wanderer-test-{}", std::process::id()));
         let nested = root.join("Studio");
         fs::create_dir_all(&nested).unwrap();
+        let root = fs::canonicalize(root).unwrap();
+        let nested = root.join("Studio");
         fs::write(nested.join("notes.txt"), b"fixture").unwrap();
         fs::write(nested.join(".hidden"), b"x").unwrap();
         let found = browse(&root, &nested).unwrap();
