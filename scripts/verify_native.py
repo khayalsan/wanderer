@@ -5,6 +5,7 @@ Tauri's Linux WebDriver prerequisites. No browser or IPC mock is used here.
 """
 
 import base64
+import http.client
 import json
 import os
 import signal
@@ -39,7 +40,8 @@ def wait_for(predicate, description, seconds=25):
             result = predicate()
             if result:
                 return result
-        except (urllib.error.URLError, KeyError, ValueError) as error:
+        except (urllib.error.URLError, http.client.RemoteDisconnected,
+                ConnectionError, TimeoutError, KeyError, ValueError) as error:
             last_error = error
         time.sleep(0.2)
     raise AssertionError(f"Timed out waiting for {description}: {last_error}")
