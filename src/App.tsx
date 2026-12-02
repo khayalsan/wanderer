@@ -605,12 +605,12 @@ function App() {
       </div>
       <div className={`path-area ${pathEditing ? "editing" : ""}`}>
         {pathEditing ? <form className="path-entry" onSubmit={event => { event.preventDefault(); void submitPath(); }}>
-          <input ref={pathInputRef} aria-label="Folder path" aria-invalid={Boolean(pathError)} aria-describedby={pathError ? "path-entry-error" : undefined} value={pathDraft} onChange={event => { setPathDraft(event.target.value); setPathError(null); }} spellCheck={false} autoComplete="off" disabled={pathPending}/>
+          <input ref={pathInputRef} aria-label="Folder path" aria-invalid={Boolean(pathError)} aria-describedby={pathError ? "path-entry-error" : undefined} value={pathDraft} onChange={event => { setPathDraft(event.target.value); setPathError(null); }} spellCheck={false} autoComplete="off" readOnly={pathPending}/>
           <button type="submit" disabled={pathPending} aria-label="Open folder">{pathPending ? "Opening…" : "Go"}</button>
           <button type="button" aria-label="Cancel path editing" onClick={() => closePath()}><Icon name="close" size={14}/></button>
           {pathError && <span className="path-entry-error" id="path-entry-error" role="alert">{pathError}</span>}
         </form> : <><nav className="breadcrumbs" aria-label="Current folder">
-          {crumbs.map((crumb, index) => <span className="crumb-wrap" key={crumb.path}>{index > 0 && <Icon name="forward" size={12}/>}<button className={index === crumbs.length - 1 ? "crumb current" : "crumb"} onClick={() => { if (index !== crumbs.length - 1) void navigate(crumb.path); }} disabled={index === crumbs.length - 1} title={crumb.path}>{crumb.label}</button></span>)}
+          {crumbs.map((crumb, index) => <span className="crumb-wrap" key={crumb.path}>{index > 0 && <Icon name="forward" size={12}/>}<button className={index === crumbs.length - 1 ? "crumb current" : "crumb"} onClick={() => { if (index !== crumbs.length - 1) void navigate(crumb.path); }} disabled={index === crumbs.length - 1} title={index === crumbs.length - 1 ? location?.displayPath || crumb.label : crumb.label}>{crumb.label}</button></span>)}
         </nav><button type="button" className="path-edit-button" aria-label="Edit path (Ctrl+L or Command+L)" title={location?.displayPath || "Edit path"} onClick={editPath}><Icon name="folder" size={15}/><span>Path</span></button></>}
       </div>
       <div className="toolbar-trailing">
@@ -644,7 +644,7 @@ function App() {
           <nav>{places.map(place => <button key={place.path} className={`place ${folder?.path === place.path ? "active" : ""}`} onClick={() => void navigate(place.path)} title={place.path} aria-label={place.name} tabIndex={sidebarOpen ? 0 : -1}><Icon name={place.name === "Home" ? "home" : place.name === "Documents" ? "documents" : place.name === "Downloads" ? "downloads" : "folder"} size={18}/><span>{place.name}</span></button>)}</nav>
           <div className="sidebar-heading pins-heading"><span>Pinned</span><span className="sidebar-rule"/><button type="button" className="pin-add" onClick={pinCurrent} disabled={!location || location.path !== folder?.path || pins.some(pin => pin.path === location?.path) || pins.length >= maxPins} title="Pin current folder" aria-label="Pin current folder" tabIndex={sidebarOpen ? 0 : -1}>+</button></div>
           <nav aria-label="Pinned folders">{pins.length ? pins.map(pin => <div className={`pin-row ${pin.available ? "" : "unavailable"}`} key={pin.path}>
-            <button type="button" className={`place pin-place ${folder?.path === pin.path ? "active" : ""}`} onClick={() => void openPin(pin)} title={pin.path} aria-label={`${pin.label}${pin.available ? "" : ", unavailable"}`} tabIndex={sidebarOpen ? 0 : -1}><Icon name="pin" size={16}/><span>{pin.label}</span></button>
+            <button type="button" className={`place pin-place ${folder?.path === pin.path ? "active" : ""}`} onClick={() => void openPin(pin)} title={pin.label} aria-label={`${pin.label}${pin.available ? "" : ", unavailable"}`} tabIndex={sidebarOpen ? 0 : -1}><Icon name="pin" size={16}/><span>{pin.label}</span></button>
             <button type="button" className="pin-remove" aria-label={`Remove ${pin.label} pin`} title="Remove pin" onClick={() => removePin(pin.path)} tabIndex={sidebarOpen ? 0 : -1}><Icon name="close" size={12}/></button>
           </div>) : <p className="pins-empty">Pin a folder to keep it here.</p>}</nav>
           {pinError && <p className="pin-error" role="alert">{pinError}</p>}

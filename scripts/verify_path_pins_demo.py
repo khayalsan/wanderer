@@ -72,6 +72,7 @@ with sync_playwright() as playwright:
     path.press('Enter')
     page.get_by_role('alert').filter(has_text='Folder unavailable').first.wait_for()
     assert page.get_by_role('heading',name='Projects').is_visible()
+    assert page.evaluate('document.activeElement?.getAttribute("aria-label")')=='Folder path'
     page.keyboard.press('Escape')
     assert page.get_by_role('textbox',name='Folder path').count()==0
     assert page.get_by_role('textbox',name='Find in this folder').input_value()=='note'
