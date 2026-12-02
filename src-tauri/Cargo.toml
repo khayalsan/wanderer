@@ -1,6 +1,6 @@
 [package]
 name = "wanderer"
-version = "0.2.0"
+version = "0.2.1"
 description = "A quiet local file browser"
 authors = ["Khayal Alizada"]
 edition = "2024"
