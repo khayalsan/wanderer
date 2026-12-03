@@ -1,5 +1,7 @@
 """Check that hosted workflows require an explicit, exact-commit dispatch."""
 from pathlib import Path
+import json
+import subprocess
 
 import yaml
 
@@ -23,6 +25,34 @@ assert "github.ref == 'refs/heads/main'" in publish["if"]
 assert "inputs.publish_release" in publish["if"]
 assert "needs.windows-x64.result == 'success'" in publish["if"]
 assert publish["permissions"] == {"actions": "read", "contents": "write", "statuses": "write"}
+
+guard = ROOT / "scripts" / "verify_release_run.jq"
+assert "-f scripts/verify_release_run.jq" in (WORKFLOWS / "windows-preview.yml").read_text()
+good = {
+    "repository": {"full_name": "khayalsan/wanderer"},
+    "head_sha": "a" * 40,
+    "head_branch": "main",
+    "event": "workflow_dispatch",
+    "status": "completed",
+    "conclusion": "success",
+    "workflow_id": 123,
+}
+
+def accepts(run):
+    result = subprocess.run(
+        ["jq", "-e", "--arg", "sha", "a" * 40, "--arg", "repo", "khayalsan/wanderer",
+         "--argjson", "workflow_id", "123", "-f", str(guard)],
+        input=json.dumps(run), text=True, capture_output=True, check=False,
+    )
+    return result.returncode == 0
+
+assert accepts(good)
+for field, value in (
+    ("repository", {"full_name": "someone/else"}), ("head_sha", "b" * 40),
+    ("head_branch", "feature"), ("event", "pull_request"),
+    ("status", "in_progress"), ("conclusion", "failure"), ("workflow_id", 999),
+):
+    assert not accepts({**good, field: value}), field
 
 for event in ("draft open", "draft synchronize", "ready", "reopen", "main push", "tag push", "release"):
     # There is no matching automatic event in any hosted workflow.

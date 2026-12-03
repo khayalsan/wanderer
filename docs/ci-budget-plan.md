@@ -36,7 +36,7 @@ Publication requires an explicit `windows-preview.yml` dispatch on `main`
 with `publish_release=true` and the exact main SHA. To reuse an unchanged
 installer, provide `reuse_installer_run_id` from a successful preview run of
 the **same SHA on main**. The publisher checks the prior run's repository,
-workflow ID, branch, result, and commit, then downloads the commit-named
+workflow ID, branch, completed success result, and commit, then downloads the commit-named
 artifact. It independently checks the version, tag, installer filename,
 `SHA256SUMS.txt`, asset bytes, and changelog before and after publishing.
 Without a reuse ID, the publication run builds, installs, tests, and checksums
@@ -45,7 +45,9 @@ a different commit. The existing release job's narrow write permissions
 remain confined to publication.
 
 Local validation: `python3 scripts/verify_ci_events.py` parses every workflow
-and asserts the trigger matrix, exact-SHA input, and release guard. It cannot
+and asserts the trigger matrix, exact-SHA input, and release guard. It also
+rejects synthetic stale and malicious run metadata (wrong repository, SHA,
+branch, event, status, result, or workflow ID). It cannot
 execute GitHub expressions or prove a Windows/Ubuntu runner will pass; the
 first deliberate hosted run remains the native verification gate. No hosted
 run is part of this patch preparation.

@@ -113,11 +113,8 @@ jobs:
             [[ "$REUSE_RUN_ID" =~ ^[0-9]+$ ]]
             run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$REUSE_RUN_ID")
             workflow_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/windows-preview.yml" --jq .id)
-            jq -e --arg sha "$EXPECTED_SHA" --argjson workflow_id "$workflow_id" '
-              .head_sha == $sha and .head_branch == "main" and
-              .event == "workflow_dispatch" and .conclusion == "success" and
-              .workflow_id == $workflow_id
-            ' <<<"$run" >/dev/null
+            jq -e --arg sha "$EXPECTED_SHA" --arg repo "$GITHUB_REPOSITORY" \
+              --argjson workflow_id "$workflow_id" -f scripts/verify_release_run.jq <<<"$run" >/dev/null
           fi
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         if: inputs.reuse_installer_run_id == ''
