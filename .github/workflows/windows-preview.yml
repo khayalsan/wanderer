@@ -51,6 +51,8 @@ jobs:
         run: npm ci
       - name: Test independent tab navigation
         run: node scripts/verify_tab_navigation.mjs
+      - name: Test stable folder sorting
+        run: node scripts/verify_sort_entries.mjs
       - name: Build frontend
         run: npm run build
       - name: Test Windows file actions with synthetic fixtures
