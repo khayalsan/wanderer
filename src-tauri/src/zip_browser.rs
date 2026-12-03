@@ -64,7 +64,7 @@ fn parse(mut file: File, name: String) -> Result<ZipListing, String> {
             return Err("ZIP directory is malformed".into());
         }
         let flags = u16_at(&bytes, cursor + 8);
-        if flags & 1 != 0 { return Err("Encrypted ZIP entries are unavailable".into()); }
+        if flags & (1 | (1 << 6) | (1 << 13)) != 0 { return Err("Encrypted ZIP entries are unavailable".into()); }
         let method = u16_at(&bytes, cursor + 10);
         let compressed = u32_at(&bytes, cursor + 20) as u64;
         let uncompressed = u32_at(&bytes, cursor + 24) as u64;
@@ -72,6 +72,9 @@ fn parse(mut file: File, name: String) -> Result<ZipListing, String> {
         let extra_len = u16_at(&bytes, cursor + 30) as usize;
         let comment_len = u16_at(&bytes, cursor + 32) as usize;
         let local = u32_at(&bytes, cursor + 42) as u64;
+        if u16_at(&bytes, cursor + 34) != 0 || compressed == 0xffff_ffff || uncompressed == 0xffff_ffff || local == 0xffff_ffff {
+            return Err("Multi-disk and ZIP64 entries are unavailable".into());
+        }
         let end = cursor.checked_add(46).and_then(|v| v.checked_add(name_len)).and_then(|v| v.checked_add(extra_len)).and_then(|v| v.checked_add(comment_len))
             .filter(|end| *end <= bytes.len()).ok_or("ZIP directory is malformed")?;
         if local >= start || uncompressed > MAX_MEMBER || (compressed == 0 && uncompressed > 0) || (compressed > 0 && uncompressed > compressed.saturating_mul(1000)) {
