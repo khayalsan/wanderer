@@ -60,6 +60,7 @@ with sync_playwright() as playwright:
  dialog.get_by_role('button',name='Create folder').click()
  assert 'already exists' in dialog.get_by_role('alert').inner_text()
  dialog.get_by_role('textbox',name='Folder name').fill('Client élan')
+ page.screenshot(path='/tmp/wanderer-new-folder-dialog.png')
  page.evaluate('window.delayRefresh=true')
  dialog.get_by_role('button',name='Create folder').click()
  page.wait_for_function('window.pendingRefresh.length===1')
