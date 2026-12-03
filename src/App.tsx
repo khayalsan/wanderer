@@ -270,11 +270,17 @@ function App() {
   }, [tabWorkspace]);
   useEffect(() => {
     if (!sessionReady) return;
-    const kept = tabWorkspace.tabs.map((tab, index) => ({ path: tab.folder?.path || tab.restore?.path, index }))
-      .filter((item): item is { path: string; index: number } => Boolean(item.path)).slice(0, maxSessionTabs);
+    const candidates = tabWorkspace.tabs.map((tab, index) => ({ path: tab.folder?.path || tab.restore?.path, index }))
+      .filter((item): item is { path: string; index: number } => Boolean(item.path));
+    const activeIndex = tabWorkspace.tabs.findIndex(tab => tab.id === tabWorkspace.active);
+    const activeCandidate = candidates.find(item => item.index === activeIndex);
+    const kept = candidates.slice(0, maxSessionTabs);
+    if (activeCandidate && !kept.includes(activeCandidate)) {
+      kept[maxSessionTabs - 1] = activeCandidate; // Later active tab replaces only the last saved slot; order stays intact.
+    }
     if (!kept.length) return;
-    const active = kept.findIndex(item => tabWorkspace.tabs[item.index].id === tabWorkspace.active);
-    saveSession(native, { paths: kept.map(item => item.path), active: active >= 0 ? active : nearestSurvivingIndex(tabWorkspace.tabs.findIndex(tab => tab.id === tabWorkspace.active), kept.map(item => item.index)) });
+    const active = kept.findIndex(item => item.index === activeIndex);
+    saveSession(native, { paths: kept.map(item => item.path), active: active >= 0 ? active : nearestSurvivingIndex(activeIndex, kept.map(item => item.index)) });
   }, [sessionReady, tabWorkspace]);
   const changeSort = useCallback((next: SortOrder) => { sortRef.current = next; setSort(next); }, []);
   const saveTabUi = useCallback((id: TabId) => {
@@ -525,6 +531,8 @@ function App() {
   }, [prepareFolder, commitPreparedFolder]);
 
   const goHistory = useCallback((direction: -1 | 1) => {
+    const tab = tabWorkspaceRef.current.tabs.find(item => item.id === tabWorkspaceRef.current.active);
+    if (!tab?.history.paths[tab.history.index + direction]) return;
     ++sessionRevisionRef.current;
     void navigateTab(tabWorkspaceRef.current.active, { mode: direction === -1 ? "back" : "forward" });
   }, [navigateTab]);
