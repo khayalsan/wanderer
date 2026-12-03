@@ -195,6 +195,11 @@ button:disabled { cursor: default; }
 .sort-column:last-child { text-align: right; padding-right: 18px; }
 .sort-indicator { margin-left: 4px; color: var(--accent); font-size: 12px; }
 .file-items.list { display: flex; flex-direction: column; gap: 2px; }
+.file-items.virtualized { position: relative; display: block; flex: none; }
+.file-items.grid.virtualized { padding: 5px 6px; }
+.virtual-window { position: absolute; left: 0; right: 0; }
+.virtual-window.list { display: flex; flex-direction: column; gap: 2px; }
+.virtual-window.grid { left: 6px; right: 6px; display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 12px; }
 .file-item { font-size: 13px; color: var(--ink); border: 0; background: transparent; text-align: left; transition: background-color .13s, color .13s, transform .13s; outline: 0; }
 .file-item:active { transform: scale(.994); }
 .file-item:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }

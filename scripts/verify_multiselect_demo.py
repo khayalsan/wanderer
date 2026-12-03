@@ -27,8 +27,8 @@ with sync_playwright() as playwright:
     assert page.get_by_role("heading", name="2 items selected").is_visible()
     existing.click(modifiers=["Control"])
     assert existing.get_attribute("aria-selected") == "false"
-    novel.click()
-    failed.click(modifiers=["Shift"])
+    existing.click()
+    novel.click(modifiers=["Shift"])
     assert page.get_by_role("heading", name="3 items selected").is_visible()
     page.keyboard.press("Control+2")
     assert page.locator(".file-items.grid").is_visible()
@@ -53,8 +53,9 @@ with sync_playwright() as playwright:
     assert page.get_by_role("button", name="Move 3 files…").count() == 0, "mixed folders exposed batch Move"
     page.keyboard.press("Escape")
     assert page.get_by_role("heading", name="Nothing selected").is_visible()
-    page.get_by_role("option", name="Projects, Folder").click()
-    page.get_by_role("option", name="Archive, Folder").press("Shift+ArrowDown")
+    page.get_by_role("option", name="Archive, Folder").click()
+    page.keyboard.press("Shift+ArrowDown")
+    page.keyboard.press("Shift+ArrowDown")
     assert page.get_by_role("heading", name="3 items selected").is_visible(), "Shift+Arrow did not extend the keyboard range"
     page.locator(".settings-button").click()
     page.locator('.theme-option input[value="dark"]').check()
