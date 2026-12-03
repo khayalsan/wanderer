@@ -13,6 +13,8 @@ pub struct ZipMember { pub name: String, pub directory: bool, pub size: u64, pub
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ZipListing { pub name: String, pub members: Vec<ZipMember> }
+pub(crate) struct MemberRecord { pub name: String, pub directory: bool, pub size: u64, pub compressed: u64, pub method: u16, pub flags: u16, pub crc: u32, pub local: u64 }
+pub(crate) struct ParsedZip { pub listing: ZipListing, pub records: Vec<MemberRecord>, pub directory_start: u64 }
 
 fn u16_at(bytes: &[u8], at: usize) -> u16 { u16::from_le_bytes([bytes[at], bytes[at + 1]]) }
 fn u32_at(bytes: &[u8], at: usize) -> u32 { u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]) }
@@ -32,7 +34,7 @@ pub(crate) fn safe_member(raw: &[u8], directory: bool) -> Result<String, String>
     Ok(path.to_string())
 }
 
-fn parse(mut file: File, name: String) -> Result<ZipListing, String> {
+fn parse(file: &mut File, name: String) -> Result<ParsedZip, String> {
     let length = file.metadata().map_err(|_| "Archive is unavailable")?.len();
     if length < 22 { return Err("This is not a ZIP archive".into()); }
     let tail_len = length.min(22 + 65_535) as usize;
@@ -59,6 +61,7 @@ fn parse(mut file: File, name: String) -> Result<ZipListing, String> {
     let mut total = 0u64;
     let mut seen = HashSet::new();
     let mut members = Vec::with_capacity(count);
+    let mut records = Vec::with_capacity(count);
     for _ in 0..count {
         if cursor.checked_add(46).is_none_or(|end| end > bytes.len()) || u32_at(&bytes, cursor) != 0x0201_4b50 {
             return Err("ZIP directory is malformed".into());
@@ -72,6 +75,7 @@ fn parse(mut file: File, name: String) -> Result<ZipListing, String> {
         let extra_len = u16_at(&bytes, cursor + 30) as usize;
         let comment_len = u16_at(&bytes, cursor + 32) as usize;
         let local = u32_at(&bytes, cursor + 42) as u64;
+        let crc = u32_at(&bytes, cursor + 16);
         if u16_at(&bytes, cursor + 34) != 0 || compressed == 0xffff_ffff || uncompressed == 0xffff_ffff || local == 0xffff_ffff {
             return Err("Multi-disk and ZIP64 entries are unavailable".into());
         }
@@ -86,13 +90,26 @@ fn parse(mut file: File, name: String) -> Result<ZipListing, String> {
         let member_name = safe_member(raw, directory)?;
         // Reject Unix symlink entries. Never turn archive names into filesystem paths here.
         let unix_mode = u32_at(&bytes, cursor + 38) >> 16;
-        if unix_mode & 0o170000 == 0o120000 { return Err("ZIP links are unavailable".into()); }
+        let file_type = unix_mode & 0o170000;
+        if (file_type != 0 && file_type != (if directory { 0o040000 } else { 0o100000 })) || u32_at(&bytes, cursor + 38) & 0x400 != 0 {
+            return Err("ZIP links and special files are unavailable".into());
+        }
         if !seen.insert(member_name.to_lowercase()) { return Err("Archive contains colliding names".into()); }
+        records.push(MemberRecord { name: member_name.clone(), directory, size: uncompressed, compressed, method, flags, crc, local });
         members.push(ZipMember { name: member_name, directory, size: uncompressed, compressed_size: compressed, method });
         cursor = end;
     }
     if cursor != bytes.len() { return Err("ZIP directory contains trailing records".into()); }
-    Ok(ZipListing { name, members })
+    let files: HashSet<_> = records.iter().filter(|item| !item.directory).map(|item| item.name.to_lowercase()).collect();
+    for record in &records {
+        let mut prefix = String::new();
+        for part in record.name.split('/').take(record.name.matches('/').count()) {
+            if !prefix.is_empty() { prefix.push('/'); }
+            prefix.push_str(part);
+            if files.contains(&prefix.to_lowercase()) { return Err("Archive contains a file-directory conflict".into()); }
+        }
+    }
+    Ok(ParsedZip { listing: ZipListing { name, members }, records, directory_start: start })
 }
 
 #[cfg(target_os = "linux")]
@@ -159,8 +176,13 @@ fn open_home_file(_home: &Path, _requested: &Path) -> Result<(File, Vec<File>), 
 }
 
 pub fn browse(home: &Path, requested: &Path) -> Result<ZipListing, String> {
+    opened(home, requested).map(|(_, _, parsed)| parsed.listing)
+}
+
+pub(crate) fn opened(home: &Path, requested: &Path) -> Result<(File, Vec<File>, ParsedZip), String> {
     if !requested.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("zip")) { return Err("Choose a ZIP archive".into()); }
-    let (file, _held) = open_home_file(home, requested)?;
+    let (mut file, held) = open_home_file(home, requested)?;
     let name = requested.file_name().ok_or("Choose a ZIP archive")?.to_string_lossy().into_owned();
-    parse(file, name)
+    let parsed = parse(&mut file, name)?;
+    Ok((file, held, parsed))
 }

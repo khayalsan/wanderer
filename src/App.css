@@ -488,8 +488,16 @@ button:disabled { cursor: default; }
 .zip-list button:hover, .zip-list button:focus-visible { background: var(--control-hover); }
 .zip-member span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .zip-member small { flex: none; color: var(--muted); }
+.zip-member > button { width: auto; flex: none; padding: 4px 8px; background: var(--control-hover); font-size: 11px; }
 .zip-list p { padding: 0 10px; color: var(--muted); }
 .zip-foot { border-top: 1px solid var(--line); padding: 9px 19px; color: var(--muted); font-size: 11px; }
+.zip-extract { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; padding: 12px 19px; border-top: 1px solid var(--line); }
+.zip-extract label { flex: 1 1 200px; display: grid; gap: 5px; color: var(--muted); font-size: 12px; }
+.zip-extract input { width: 100%; padding: 7px 9px; border: 1px solid var(--line); border-radius: 7px; background: var(--control); color: var(--ink); }
+.zip-extract button { padding: 8px 10px; border: 0; border-radius: 7px; background: var(--control-hover); color: var(--ink); cursor: pointer; }
+.zip-extract button[type="submit"] { background: var(--accent); color: var(--canvas); }
+.zip-extract p { flex: 1 0 100%; margin: 0; color: var(--pdf); font-size: 12px; }
+.zip-result { margin: 0; padding: 7px 19px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .zip-create-dialog { width: min(440px, 100%); max-height: calc(100dvh - 36px); overflow: auto; padding: 22px; border: 1px solid var(--line); border-radius: 14px; background: var(--canvas); color: var(--ink); box-shadow: 0 22px 72px #0b182854; }
 .zip-create-dialog h2 { margin: 0 0 8px; font-size: 19px; }
 .zip-create-dialog p { color: var(--muted); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }

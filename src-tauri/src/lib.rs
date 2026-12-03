@@ -4,6 +4,8 @@ mod path_navigation;
 mod zip_browser;
 #[cfg(target_os = "linux")]
 mod zip_create;
+#[cfg(target_os = "linux")]
+mod zip_extract_one;
 use serde::Serialize;
 use std::path::Path;
 
@@ -140,6 +142,14 @@ fn compress_zip(paths: Vec<String>, archive_name: String) -> Result<String, Stri
     zip_create::create(&root, &paths, &archive_name).map(|path| path.to_string_lossy().into_owned())
 }
 
+#[cfg(target_os = "linux")]
+#[tauri::command]
+fn extract_zip_member(path: String, member_name: String, output_name: String) -> Result<String, String> {
+    let root = filesystem::home()?;
+    zip_extract_one::extract_as(&root, Path::new(&path), &member_name, &output_name)
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
 #[tauri::command]
 fn open_file(path: String) -> Result<(), String> {
     let root = filesystem::home()?;
@@ -187,7 +197,7 @@ pub fn run() {
     #[cfg(target_os = "linux")]
     let builder = builder.invoke_handler(tauri::generate_handler![
         list_places, list_folder, resolve_folder_path, preview_file, browse_zip,
-        open_file, file_actions_available, rename_file, move_file, trash_file, compress_zip
+        open_file, file_actions_available, rename_file, move_file, trash_file, compress_zip, extract_zip_member
     ]);
     #[cfg(not(target_os = "linux"))]
     let builder = builder
