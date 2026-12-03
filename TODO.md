@@ -1,5 +1,7 @@
 # To be tested
 
+- Linux terminal: explicit open, shell startup without profiles, resize, typed input, bounded output, close/window cleanup, focus and theme; Windows Bash remains unavailable.
+
 - Windows installer install, launch, and upgrade.
 - Home-folder browsing, tabs, typed paths, pins after restart, sorting, and keyboard navigation.
 - Large folders: scrolling, bulk selection, and focus after switching tabs, views, or window sizes.

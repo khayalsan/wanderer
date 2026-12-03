@@ -2,6 +2,10 @@
 
 Before 1.0, GitHub releases are marked as prereleases.
 
+## Unreleased — Linux terminal draft
+
+- Add an explicit Linux Bash terminal panel using one Home-started PTY. Windows and macOS terminal launch remain unavailable; this draft has not been built or run.
+
 ## [0.4.0] - 2026-12-02
 
 - Select multiple files in list or grid view using Shift ranges, Ctrl/Command toggles, keyboard range selection, and Select All. The Details pane shows batch actions for eligible regular files.
