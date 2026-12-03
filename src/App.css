@@ -165,6 +165,7 @@ button:disabled { cursor: default; }
 .place:hover { background: var(--control-hover); color: var(--ink); }
 .place:active { transform: scale(.985); }
 .place.active { background: var(--accent-soft); color: var(--accent-ink); font-weight: 650; }
+.place.drop-target { background: var(--accent-soft); color: var(--accent-ink); outline: 2px solid var(--focus); outline-offset: -2px; }
 .place svg { flex: none; }
 .pins-heading { margin-top: 28px; margin-bottom: 9px; }
 .pin-add { width: 22px; height: 22px; flex: none; display: grid; place-items: center; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: 18px; line-height: 1; }

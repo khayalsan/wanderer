@@ -813,6 +813,25 @@ function App() {
     if (!items.length || items.some(entry => entry.kind !== "file")) return;
     dragRef.current = { pointerId: event.pointerId, tabId: tabWorkspaceRef.current.active, folderPath: folderRef.current.path, source: canvasRef.current!, items, x: event.clientX, y: event.clientY, active: false, targetPath: null };
   };
+  const moveDropTarget = (x: number, y: number, drag: InternalDrag): { path: string; name: string } | null => {
+    const source = folderRef.current;
+    if (!source || source.path !== drag.folderPath || tabWorkspaceRef.current.active !== drag.tabId) return null;
+    const hit = document.elementFromPoint(x, y)?.closest<HTMLElement>(".file-item[data-path], .place[data-drop-folder]");
+    if (!hit) return null;
+    const path = hit.dataset.dropFolder || hit.dataset.path;
+    if (!path || path === source.path) return null;
+    if (hit.classList.contains("file-item")) {
+      const entry = source.entries.find(item => item.path === path && item.kind === "folder");
+      return entry ? { path, name: entry.name } : null;
+    }
+    if (!sidebarOpen) return null;
+    if (hit.dataset.dropKind === "pin") {
+      const pin = pins.find(item => item.path === path && item.available);
+      return pin ? { path, name: pin.label } : null;
+    }
+    const place = places.find(item => item.path === path);
+    return place ? { path, name: place.name } : null;
+  };
   const moveInternalDrag = (event: React.PointerEvent<HTMLDivElement>) => {
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
@@ -821,28 +840,32 @@ function App() {
     if (!drag.active && !selectionRef.current.includes(drag.items[0].path)) choose(drag.items[0].path);
     if (!drag.active) drag.source.setPointerCapture(drag.pointerId);
     drag.active = true;
-    const target = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>(".file-item[data-path]");
-    const entry = folderRef.current.entries.find(item => item.path === target?.dataset.path && item.kind === "folder");
-    drag.targetPath = entry?.path || null;
+    const target = moveDropTarget(event.clientX, event.clientY, drag);
+    drag.targetPath = target?.path || null;
     const canvasRight = canvasRef.current?.getBoundingClientRect().right || window.innerWidth;
-    setDragFeedback({ x: Math.max(8, Math.min(event.clientX + 14, canvasRight - 284)), y: Math.min(event.clientY + 18, window.innerHeight - 72), count: drag.items.length, name: drag.items[0].name, icon: fileIcon(drag.items[0]), targetPath: drag.targetPath, targetName: entry?.name || null });
+    setDragFeedback({ x: Math.max(8, Math.min(event.clientX + 14, canvasRight - 284)), y: Math.min(event.clientY + 18, window.innerHeight - 72), count: drag.items.length, name: drag.items[0].name, icon: fileIcon(drag.items[0]), targetPath: drag.targetPath, targetName: target?.name || null });
   };
   const endInternalDrag = (event: React.PointerEvent<HTMLDivElement>) => {
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
-    const target = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>(".file-item[data-path]");
-    const targetPath = drag.active && drag.tabId === tabWorkspaceRef.current.active && drag.folderPath === folderRef.current?.path && folderRef.current.entries.some(item => item.path === target?.dataset.path && item.kind === "folder") ? target!.dataset.path! : null;
+    const targetPath = drag.active ? moveDropTarget(event.clientX, event.clientY, drag)?.path : null;
+    const sourceStillValid = drag.items.every(item => folderRef.current?.entries.some(current => current.path === item.path && current.kind === "file"));
     if (drag.active) { event.preventDefault(); suppressDragClickRef.current = true; window.setTimeout(() => { suppressDragClickRef.current = false; }, 0); }
     cancelInternalDrag();
-    if (!targetPath) return;
+    if (!targetPath || !sourceStillValid) return;
     actionOpenerRef.current = Array.from(drag.source.querySelectorAll<HTMLElement>(".file-item"))
       .find(row => row.dataset.path === drag.items[0].path) || drag.source;
     setActionDialog({ kind: "move", item: drag.items[0], items: drag.items, name: "", destination: null, error: null, pending: false, browsing: true, results: null });
     const id = ++actionBrowseRequestId.current;
-    void invoke<Folder>("list_folder", { path: targetPath }).then(next => {
-      if (id === actionBrowseRequestId.current) setActionDialog(current => current ? { ...current, destination: next, browsing: false } : null);
+    const originActivation = tabActivationEpochRef.current;
+    void resolveLocation(drag.folderPath, targetPath).then(target => {
+      if (target.path !== targetPath || tabActivationEpochRef.current !== originActivation || tabWorkspaceRef.current.active !== drag.tabId || folderRef.current?.path !== drag.folderPath) throw new Error("Move destination is no longer available.");
+      return invoke<Folder>("list_folder", { path: target.path });
+    }).then(next => {
+      if (next.path !== targetPath || tabActivationEpochRef.current !== originActivation || tabWorkspaceRef.current.active !== drag.tabId || folderRef.current?.path !== drag.folderPath) throw new Error("Move destination changed. Choose it again.");
+      if (id === actionBrowseRequestId.current) setActionDialog(current => current?.kind === "move" ? { ...current, destination: next, browsing: false } : current);
     }).catch(cause => {
-      if (id === actionBrowseRequestId.current) setActionDialog(current => current ? { ...current, browsing: false, error: String(cause) } : null);
+      if (id === actionBrowseRequestId.current) setActionDialog(current => current?.kind === "move" ? { ...current, browsing: false, error: String(cause) } : current);
     });
   };
   const browseMoveFolder = useCallback((path: string) => {
@@ -1197,10 +1220,10 @@ function App() {
 
         <div className="sidebar-inner">
           <div className="sidebar-heading"><span>Places</span><span className="sidebar-rule"/></div>
-          <nav>{places.map(place => <button key={place.path} className={`place ${folder?.path === place.path ? "active" : ""}`} onClick={() => void navigate(place.path)} title={place.path} aria-label={place.name} tabIndex={sidebarOpen ? 0 : -1}><Icon name={place.name === "Home" ? "home" : place.name === "Documents" ? "documents" : place.name === "Downloads" ? "downloads" : "folder"} size={18}/><span>{place.name}</span></button>)}</nav>
+          <nav>{places.map(place => <button key={place.path} className={`place ${folder?.path === place.path ? "active" : ""} ${dragFeedback?.targetPath === place.path ? "drop-target" : ""}`} data-drop-folder={native ? place.path : undefined} data-drop-kind="place" onClick={() => void navigate(place.path)} title={place.path} aria-label={dragFeedback?.targetPath === place.path ? `Release to review moving ${dragFeedback.count} files to ${place.name}` : place.name} tabIndex={sidebarOpen ? 0 : -1}><Icon name={place.name === "Home" ? "home" : place.name === "Documents" ? "documents" : place.name === "Downloads" ? "downloads" : "folder"} size={18}/><span>{place.name}</span></button>)}</nav>
           <div className="sidebar-heading pins-heading"><span>Pinned</span><span className="sidebar-rule"/><button type="button" className="pin-add" onClick={pinCurrent} disabled={!location || location.path !== folder?.path || pins.some(pin => pin.path === location?.path) || pins.length >= maxPins} title="Pin current folder" aria-label="Pin current folder" tabIndex={sidebarOpen ? 0 : -1}>+</button></div>
           <nav aria-label="Pinned folders">{pins.length ? pins.map(pin => <div className={`pin-row ${pin.available ? "" : "unavailable"}`} key={pin.path}>
-            <button type="button" className={`place pin-place ${folder?.path === pin.path ? "active" : ""}`} onClick={() => void openPin(pin)} title={pin.label} aria-label={`${pin.label}${pin.available ? "" : ", unavailable"}`} tabIndex={sidebarOpen ? 0 : -1}><Icon name="pin" size={16}/><span>{pin.label}</span></button>
+            <button type="button" className={`place pin-place ${folder?.path === pin.path ? "active" : ""} ${dragFeedback?.targetPath === pin.path ? "drop-target" : ""}`} data-drop-folder={native && pin.available ? pin.path : undefined} data-drop-kind="pin" onClick={() => void openPin(pin)} title={pin.label} aria-label={dragFeedback?.targetPath === pin.path ? `Release to review moving ${dragFeedback.count} files to ${pin.label}` : `${pin.label}${pin.available ? "" : ", unavailable"}`} tabIndex={sidebarOpen ? 0 : -1}><Icon name="pin" size={16}/><span>{pin.label}</span></button>
             <button type="button" className="pin-remove" aria-label={`Remove ${pin.label} pin`} title="Remove pin" onClick={() => removePin(pin.path)} tabIndex={sidebarOpen ? 0 : -1}><Icon name="close" size={12}/></button>
           </div>) : <p className="pins-empty">Pin a folder to keep it here.</p>}</nav>
           {pinError && <p className="pin-error" role="alert">{pinError}</p>}
@@ -1217,7 +1240,7 @@ function App() {
           {inlineRenaming && <div className="inline-rename-layer" ref={renameLayerRef} onContextMenu={event => event.stopPropagation()}><input ref={renameInputRef} className="inline-rename-input" aria-label={`Rename ${actionDialog?.item.name || "file"}`} aria-invalid={Boolean(actionDialog?.error)} aria-describedby={actionDialog?.error ? "inline-rename-error" : undefined} value={actionDialog?.name || ""} readOnly={actionDialog?.pending} onChange={event => setActionDialog(current => current?.kind === "rename" ? { ...current, name: event.target.value, error: null } : current)} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); void submitAction(); } else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); if (!actionDialog?.pending) closeAction(); } }} onBlur={() => { if (!actionDialog?.pending) closeAction(); }}/>{actionDialog?.error && <span className="inline-rename-error" id="inline-rename-error" role="alert">{actionDialog.error}</span>}</div>}
         </div>
         <div className="statusbar"><span role={pinError ? "alert" : undefined}>{pinError || (selection.length ? `${selection.length} selected · ${status}` : status)}</span></div>
-        <div className="sr-only" role="status" aria-atomic="true">{folderAnnouncement}</div>
+        <div className="sr-only" role="status" aria-atomic="true">{folderAnnouncement}</div><div className="sr-only" role="status" aria-atomic="true">{dragFeedback?.targetPath ? `Release to review moving ${dragFeedback.count} ${dragFeedback.count === 1 ? "file" : "files"} to ${dragFeedback.targetName}` : ""}</div>
       </main>
 
       <aside className="inspector" ref={inspectorRef} aria-label="Details" aria-hidden={!inspectorOpen} inert={!inspectorOpen || inlineRenaming}><div className="inspector-inner"><div className="inspector-top"><span>Details</span><IconButton icon="close" label="Close details" onClick={toggleInspector}/></div>{selection.length > 1 ? <div className="multi-details"><div className="multi-symbol"><Icon name="file" size={36}/></div><h2>{selection.length} items selected</h2><p>{batchEligible ? "Choose a destination or review each item before moving it to system Trash." : "Batch actions require regular files only."}</p>{batchEligible && fileActions.renameMove && <button type="button" className="file-action primary" onClick={() => beginBatchAction("move")}>Move {selection.length} files…</button>}{batchEligible && fileActions.trash && <button type="button" className="file-action trash-action" onClick={() => beginBatchAction("trash")}>Move {selection.length} files to Trash…</button>}<p className="inspector-foot">Shift selects a range. Ctrl or Command toggles an item.</p></div> : selectedEntry ? <><div className={`preview-symbol ${fileIcon(selectedEntry)}`}><Icon name={fileIcon(selectedEntry)} size={48}/></div><h2 title={selectedEntry.name}>{selectedEntry.name}</h2><div className="inspector-subtitle">{typeLabel(selectedEntry)}</div>{selectedEntry.kind === "file" && <div className="file-actions"><button type="button" className="file-action primary" onClick={() => showPreview(selectedEntry)}>Quick Preview <span>Space</span></button>{native && <button type="button" className="file-action" onClick={() => openFile(selectedEntry)}>Open with default app</button>}{fileActions.renameMove && <div className="file-action-pair"><button type="button" className="file-action" onClick={() => beginAction("rename", selectedEntry)}>Rename</button><button type="button" className="file-action" onClick={() => beginAction("move", selectedEntry)}>Move…</button></div>}{fileActions.copy && <div className="file-action-pair"><button type="button" className="file-action" onClick={() => beginAction("copy", selectedEntry)}>Copy…</button><button type="button" className="file-action" onClick={() => beginAction("duplicate", selectedEntry)}>Duplicate</button></div>}{fileActions.trash && <button type="button" className="file-action trash-action" onClick={() => beginAction("trash", selectedEntry)}>Move to Trash…</button>}{openError && <p className="file-action-error" role="alert">{openError}</p>}</div>}<div className="metadata"><div><span>Kind</span><strong>{typeLabel(selectedEntry)}</strong></div><div><span>Size</span><strong>{sizeLabel(selectedEntry.size)}</strong></div><div><span>Modified</span><strong>{dateLabel(selectedEntry.modified)}</strong></div><div><span>Location</span><strong title={folder?.path}>{folder?.name}</strong></div></div></> : <div className="inspector-empty"><div className="empty-symbol"><Icon name="info" size={28}/></div><h2>Nothing selected</h2><p>Choose a file or folder to see its details here.</p></div>}</div></aside>
