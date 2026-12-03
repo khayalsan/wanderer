@@ -1,5 +1,6 @@
 # To be tested
 
+- Enlarged transparent icon at tiny Windows taskbar and macOS Dock sizes.
 - Windows installer install, launch, and upgrade.
 - Home-folder browsing, tabs, typed paths, pins after restart, sorting, and keyboard navigation.
 - Large folders: scrolling, bulk selection, and focus after switching tabs, views, or window sizes.
