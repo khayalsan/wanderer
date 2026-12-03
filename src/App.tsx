@@ -568,7 +568,16 @@ function App() {
     const origin = fileMenuOpenerRef.current?.isConnected ? fileMenuOpenerRef.current : canvasRef.current;
     setFileMenu(null);
     const first = current.items[0];
-    if (action === "open" && current.items.length === 1) { open(first); requestAnimationFrame(() => origin?.focus({ preventScroll: true })); }
+    if (action === "open" && current.items.length === 1 && first.kind === "folder") {
+      void navigate(first.path).then(() => requestAnimationFrame(() => {
+        if (tabWorkspaceRef.current.active === current.tabId && (document.activeElement === document.body || document.activeElement === canvasRef.current)) canvasRef.current?.focus({ preventScroll: true });
+      }));
+    }
+    else if (action === "open" && current.items.length === 1) {
+      openFile(first);
+      if (native) requestAnimationFrame(() => origin?.focus({ preventScroll: true }));
+      else previewOpenerRef.current = origin;
+    }
     else if (action === "preview" && current.items.length === 1) { showPreview(first); previewOpenerRef.current = origin; }
     else if (action === "move" && current.items.length > 1) { beginBatchAction("move"); actionOpenerRef.current = origin; }
     else if (action === "trash" && current.items.length > 1) { beginBatchAction("trash"); actionOpenerRef.current = origin; }
