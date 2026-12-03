@@ -51,6 +51,7 @@ impl From<filesystem::Folder> for Folder {
 struct FileActionCapabilities {
     rename_move: bool,
     trash: bool,
+    copy: bool,
 }
 
 #[derive(Serialize)]
@@ -137,6 +138,7 @@ fn file_actions_available() -> FileActionCapabilities {
     FileActionCapabilities {
         rename_move: cfg!(any(target_os = "linux", target_os = "windows")),
         trash: cfg!(target_os = "linux"),
+        copy: cfg!(any(target_os = "linux", target_os = "windows")),
     }
 }
 
@@ -165,6 +167,31 @@ fn trash_file(path: String) -> Result<(), String> {
     file_actions::trash_file(&root, Path::new(&path))
 }
 
+#[tauri::command]
+fn copy_file(path: String, target_folder: String, new_name: String) -> Result<String, String> {
+    let root = filesystem::home()?;
+    file_actions::copy_file_no_replace(&root, Path::new(&path), Path::new(&target_folder), &new_name)
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+fn duplicate_file(path: String) -> Result<String, String> {
+    let root = filesystem::home()?;
+    let source = Path::new(&path);
+    let parent = source.parent().ok_or("Source folder is unavailable")?;
+    let stem = source.file_stem().and_then(|name| name.to_str()).ok_or("Source name is unavailable")?;
+    let suffix = source.extension().and_then(|name| name.to_str()).map(|name| format!(".{name}")).unwrap_or_default();
+    for number in 1..=100 {
+        let name = if number == 1 { format!("{stem} copy{suffix}") } else { format!("{stem} copy {number}{suffix}") };
+        match file_actions::copy_file_no_replace(&root, source, parent, &name) {
+            Ok(path) => return Ok(path.to_string_lossy().into_owned()),
+            Err(error) if error == "A file or folder with that name already exists" => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err("No available duplicate name was found".into())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -177,7 +204,9 @@ pub fn run() {
             file_actions_available,
             rename_file,
             move_file,
-            trash_file
+            trash_file,
+            copy_file,
+            duplicate_file
         ])
         .run(tauri::generate_context!())
         .expect("error while running Wanderer");
