@@ -2,6 +2,10 @@
 
 Before 1.0, GitHub releases are marked as prereleases.
 
+## Unreleased — selected-root backend draft
+
+- Stage Windows-only native folder selection and opaque session-scoped read commands for folders outside Home. No UI access or write authority is enabled.
+
 ## [0.4.0] - 2026-12-02
 
 - Select multiple files in list or grid view using Shift ranges, Ctrl/Command toggles, keyboard range selection, and Select All. The Details pane shows batch actions for eligible regular files.

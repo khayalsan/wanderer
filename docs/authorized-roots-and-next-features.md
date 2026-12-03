@@ -1,6 +1,6 @@
 # Selected roots and the next desktop features
 
-This is a design draft. No non-Home browsing, terminal, editor, or ZIP capability is enabled here. Home remains the default and the only current write scope.
+The Windows backend now has a draft native folder picker and opaque, session-only read-root IDs. No UI invokes these commands yet, and they have not been compiled or tested. Terminal, editor, and ZIP capabilities are not enabled here. Home remains the default and the only current write scope.
 
 ## Read-only folders chosen outside Home
 
@@ -9,7 +9,7 @@ This is a design draft. No non-Home browsing, terminal, editor, or ZIP capabilit
 3. Existing `list_folder`, `resolve_folder_path`, `preview_file`, `open_file`, Rename, Move, Trash, New Folder, and Copy/Duplicate retain their Home scope. Selected-root reads must use separate commands/types, so adding a root cannot silently authorize mutations. Tab history, pins, and typed paths carry root identity; moving between roots requires a fresh picker selection. No credentials or persistent root capability are stored. Only a display label may survive relaunch, marked unavailable until selected again.
 4. Windows acceptance: cancel picker; select a folder outside Home; traverse children; reject junctions and reparse points into/out of root, `..`, drive-relative/UNC/device/ADS tricks, moved/replaced directories, stale IDs, and permission failure. Verify all existing Home write commands still reject selected-root paths. Recheck on Linux with native handles before enabling there.
 
-The current `filesystem::scoped_path` canonicalizes a string and is Home-bound; it cannot itself mint a safe external-root capability. A string path picker plus an in-memory prefix check would allow replacement races. This needs native handle-level implementation and installed-platform review before a UI advertises it.
+The draft holds inspected directory handles from the local drive root through the selected root and through each requested child, denying delete sharing and reparse traversal during reads. It uses the existing Home-scoped write commands unchanged. This handle protocol and the Windows Shell picker need native compilation, race fixtures, and installed review before any UI advertises broader access. Linux/macOS remain Home-only.
 
 ## Lightweight text editor
 

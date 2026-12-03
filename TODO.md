@@ -9,5 +9,5 @@
 - Rename, Move, batch Move, and drag-to-Move: confirmation, collisions, and partial results.
 - Trash: recoverable on Linux; unavailable on Windows.
 - New Folder and Copy/Duplicate (drafts): Home scope, links, collisions, and data preservation.
-- Selected-root picker and handle-scoped read authority on Windows; existing Home writes remain scoped.
+- Compile and exercise Windows selected-root picker/read handles: cancellation, junctions, path races, stale IDs, and unchanged Home writes. UI remains unwired.
 - Editor conflict-safe Save, explicit terminal PTY lifecycle, and bounded ZIP browse/extract/compress designs.
