@@ -63,7 +63,7 @@ jobs:
         run: npm run tauri -- build --target x86_64-pc-windows-msvc --bundles nsis --no-sign -- --locked
       - name: Install and launch packaged app
         shell: pwsh
-        run: ./scripts/verify_windows_installer.ps1 -RequireUiaActions -RequireBatchActions -RequireTabs
+        run: ./scripts/verify_windows_installer.ps1 -RequireUiaActions -RequireBatchActions -RequireTabs -RequireNavigation
       - name: Prepare exact-commit private artifact
         shell: pwsh
         run: |
