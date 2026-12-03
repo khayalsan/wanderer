@@ -1,6 +1,6 @@
 import type { Entry } from "./demo";
 
-export type PreviewResult = { status: "text" | "too_large" | "unsupported"; text: string | null };
+export type PreviewResult = { status: "text" | "truncated" | "unsupported"; text: string | null };
 
 const samples: Record<string, string> = {
   "Read me.md": "# Wanderer sample\n\nThis is a synthetic note for the browser demo.\n",

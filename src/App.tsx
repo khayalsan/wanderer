@@ -5,7 +5,7 @@ import { readAppearance, saveAppearance, type Theme } from "./appearance";
 import { demoPreview, type PreviewResult } from "./preview";
 import { createWorkspace, addTab, activateTab, closeTab, beginRead, finishRead, type Workspace, type TabId } from "./tabNavigation";
 import { defaultSort, nextSort, sortEntries, type SortKey, type SortOrder } from "./sortEntries";
-import { maxPins, readPinPaths, resolveDemoInput, savePinPaths, type FolderLocation, type Pin } from "./pathPlaces";
+import { maxPins, readPinPaths, resolveDemoInput, savePinPaths, unavailablePinLabel, type FolderLocation, type Pin } from "./pathPlaces";
 import "./App.css";
 
 type IconName = "sidebar" | "back" | "forward" | "down" | "up" | "pin" | "search" | "list" | "grid" | "info" | "settings" | "folder" | "file" | "image" | "pdf" | "code" | "archive" | "home" | "documents" | "downloads" | "close" | "eye" | "eyeOff" | "link";
@@ -333,8 +333,7 @@ function App() {
         const value = await resolveLocation(home, path);
         return { path: value.path, label: value.ancestors[value.ancestors.length - 1]?.label || "Home", available: true };
       } catch {
-        const parts = path.split(native && path.includes("\\") ? "\\" : "/").filter(Boolean);
-        return { path, label: parts[parts.length - 1] || "Missing folder", available: false };
+        return { path, label: unavailablePinLabel(path), available: false };
       }
     })).then(values => { if (current) setPins(values); });
     return () => { current = false; };
@@ -776,7 +775,7 @@ function App() {
         else if (!event.shiftKey && document.activeElement === focusable[focusable.length - 1]) { event.preventDefault(); focusable[0].focus(); }
       }}>
         <div className="quick-preview-header"><div><span className="quick-preview-eyebrow">{native ? "QUICK PREVIEW" : "SYNTHETIC SAMPLE PREVIEW"}</span><h2 id="quick-preview-title">{quickPreview.item.name}</h2><p id="quick-preview-description">{typeLabel(quickPreview.item)} · {sizeLabel(quickPreview.item.size)}</p></div><IconButton icon="close" label="Close preview (Escape)" className="preview-close" onClick={closePreview}/></div>
-        <div className="quick-preview-content" aria-live="polite">{quickPreview.error ? <div className="quick-preview-state"><strong>Preview unavailable</strong><span>{quickPreview.error}</span></div> : !quickPreview.result ? <div className="quick-preview-state"><div className="loading-mark"/><span>Reading a small text preview…</span></div> : quickPreview.result.status === "text" ? <pre className="quick-preview-text">{quickPreview.result.text || "This file is empty."}</pre> : <div className="quick-preview-state"><Icon name={fileIcon(quickPreview.item)} size={36}/><strong>{quickPreview.result.status === "too_large" ? "Too large to preview" : "No text preview available"}</strong><span>{quickPreview.result.status === "too_large" ? "Text previews are limited to 64 KB." : "This file type or encoding is not supported yet."}</span></div>}</div>
+        <div className="quick-preview-content" aria-live="polite">{quickPreview.error ? <div className="quick-preview-state"><strong>Preview unavailable</strong><span>{quickPreview.error}</span></div> : !quickPreview.result ? <div className="quick-preview-state"><div className="loading-mark"/><span>Reading a small text preview…</span></div> : (quickPreview.result.status === "text" || quickPreview.result.status === "truncated") ? <>{quickPreview.result.status === "truncated" && <div className="quick-preview-limit" role="status">Showing the first 64 KB. The rest stays unopened.</div>}<pre className="quick-preview-text">{quickPreview.result.text || "This file is empty."}</pre></> : <div className="quick-preview-state"><Icon name={fileIcon(quickPreview.item)} size={36}/><strong>No text preview available</strong><span>This file type or encoding is not supported yet.</span></div>}</div>
         <div className="quick-preview-footer"><span>Contents stay on this device.</span><span>Escape to close</span></div>
       </section>
     </div>}

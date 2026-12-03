@@ -6,6 +6,14 @@ export type Pin = { path: string; label: string; available: boolean };
 const storageKey = (native: boolean) => `wanderer.pins.${native ? "native" : "sample"}.v1`;
 export const maxPins = 16;
 
+// Persisted paths are canonical. A backslash in an absolute POSIX path is
+// part of the folder name, not a Windows separator.
+export function unavailablePinLabel(path: string): string {
+  const windowsPath = /^(?:[a-z]:[\\/]|\\\\)/i.test(path);
+  const parts = path.split(windowsPath ? /[\\/]/ : "/").filter(Boolean);
+  return parts[parts.length - 1] || "Missing folder";
+}
+
 export function readPinPaths(native: boolean): string[] {
   try {
     const value: unknown = JSON.parse(localStorage.getItem(storageKey(native)) || "[]");
