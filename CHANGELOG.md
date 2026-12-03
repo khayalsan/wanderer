@@ -4,7 +4,7 @@ Before 1.0, GitHub releases are marked as prereleases.
 
 ## Unreleased — text editor draft
 
-- Open a bounded plain-text draft editor from Details. Changes remain in memory; file saving is not available yet.
+- Open a bounded plain-text draft editor from Details. On Linux, explicit Save As can create a new private `.txt` beside the source without replacing any file. Replace-in-place and Windows/macOS saving remain unavailable; this draft is unbuilt and untested.
 
 ## [0.4.0] - 2026-12-02
 

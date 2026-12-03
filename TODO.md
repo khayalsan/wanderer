@@ -1,6 +1,7 @@
 # To be tested
 
-- Text draft: bounded UTF-8, unsupported/large files, dirty discard, keyboard focus, and no disk writes.
+- Text draft: bounded UTF-8, unsupported/large files, dirty discard, and keyboard focus.
+- Linux Save As: occupied name, competing creators, link-swapped parents, exact bytes, partial-write report and original preservation; Windows/macOS saving remains unavailable.
 - Conflict-safe native Save remains disabled until external edits and link swaps are guarded.
 - Windows installer install, launch, and upgrade.
 - Home-folder browsing, tabs, typed paths, pins after restart, sorting, and keyboard navigation.
