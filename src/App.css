@@ -11,6 +11,7 @@ body { margin: 0; min-width: 560px; }
 button, input { font: inherit; }
 button { cursor: pointer; }
 button:disabled { cursor: default; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 
 .app-shell {
   --side: 228px;
@@ -186,7 +187,7 @@ button:disabled { cursor: default; }
 .sort-select select { max-width: 95px; border: 0; outline: 0; background: transparent; color: var(--ink); font: inherit; font-size: 11px; font-weight: 650; cursor: pointer; }
 .sort-select:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }
 .file-canvas { flex: 1; min-height: 0; overflow: auto; padding: 0 24px 20px; outline: 0; scrollbar-color: var(--subtle) transparent; }
-.file-canvas:focus-visible { outline: 0; }
+.file-canvas:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .file-columns { display: grid; grid-template-columns: minmax(0, 1fr) 133px 76px; gap: 16px; color: var(--subtle); font-size: 11px; font-weight: 650; padding: 0 18px 11px; border-bottom: 1px solid var(--line); margin: 0 8px 6px; }
 .sort-column { border: 0; background: transparent; color: inherit; font: inherit; text-align: left; padding: 2px 3px; border-radius: 5px; white-space: nowrap; }
 .sort-column:hover, .sort-column.active { color: var(--ink); }
@@ -432,6 +433,7 @@ button:disabled { cursor: default; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation: none !important; transition-duration: .01ms !important; }
   .sidebar-inner, .inspector-inner { transform: none !important; }
+  .icon-button:active, .settings-button:active, .place:active, .file-item:active { transform: none !important; }
 }
 @media (prefers-reduced-transparency: reduce) {
   .settings-backdrop, .quick-preview-backdrop, .action-backdrop { background: var(--backdrop); }

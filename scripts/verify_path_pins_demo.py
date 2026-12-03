@@ -53,7 +53,7 @@ with sync_playwright() as playwright:
     page.get_by_role('button',name='Pin current folder').click()
     assert page.get_by_role('button',name=r'Client\Archive').count() >= 1
     page.screenshot(path='/tmp/wanderer-pins-light.png')
-    page.get_by_role('button',name='Back (⌘[)').click()
+    page.get_by_role('button',name='Back (',exact=False).click()
     page.get_by_role('heading',name='Home').wait_for()
     page.get_by_role('button',name=r'Client\Archive',exact=False).first.click()
     page.get_by_role('heading',name=r'Client\Archive').wait_for()
