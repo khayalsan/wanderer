@@ -2,6 +2,7 @@
 
 - Windows installer install, launch, and upgrade.
 - Home-folder browsing, tabs, typed paths, pins after restart, sorting, and keyboard navigation.
+- Session restore: duplicate tabs, missing folders, lazy loading, and relaunch.
 - Large folders: scrolling, bulk selection, and focus after switching tabs, views, or window sizes.
 - Themes, Islands, narrow layouts, reduced motion, and screen-reader navigation.
 - Open with default app and Quick Preview, including large text excerpts and focus return.
