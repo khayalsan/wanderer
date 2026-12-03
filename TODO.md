@@ -1,5 +1,7 @@
 # To be tested
 
+- Text draft: bounded UTF-8, unsupported/large files, dirty discard, keyboard focus, and no disk writes.
+- Conflict-safe native Save remains disabled until external edits and link swaps are guarded.
 - Windows installer install, launch, and upgrade.
 - Home-folder browsing, tabs, typed paths, pins after restart, sorting, and keyboard navigation.
 - Large folders: scrolling, bulk selection, and focus after switching tabs, views, or window sizes.

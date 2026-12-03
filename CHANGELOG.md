@@ -2,6 +2,10 @@
 
 Before 1.0, GitHub releases are marked as prereleases.
 
+## Unreleased — text editor draft
+
+- Open a bounded plain-text draft editor from Details. Changes remain in memory; file saving is not available yet.
+
 ## [0.4.0] - 2026-12-02
 
 - Select multiple files in list or grid view using Shift ranges, Ctrl/Command toggles, keyboard range selection, and Select All. The Details pane shows batch actions for eligible regular files.

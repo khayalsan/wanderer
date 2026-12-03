@@ -349,6 +349,17 @@ button:disabled { cursor: default; }
 .quick-preview-state svg { color: var(--symbol); margin-bottom: 8px; }
 .quick-preview-state strong { color: var(--ink); font-size: 14px; }
 .quick-preview-footer { display: flex; justify-content: space-between; gap: 12px; color: var(--subtle); font-size: 11px; padding: 14px 25px 17px; }
+.editor-backdrop { position: fixed; inset: 0; z-index: 32; display: grid; place-items: center; padding: 18px; background: var(--scrim); }
+.editor-dialog { width: min(850px, 100%); height: min(720px, calc(100dvh - 36px)); display: flex; flex-direction: column; gap: 12px; padding: 20px; border-radius: 15px; background: var(--canvas); color: var(--ink); box-shadow: 0 20px 60px #0b182854; }
+.editor-header, .editor-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.editor-header > div { min-width: 0; }
+.editor-header span { color: var(--muted); font-size: 10px; font-weight: 700; letter-spacing: .08em; }
+.editor-header h2 { margin: 5px 0 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 19px; }
+.editor-status { margin: 0; color: var(--muted); font-size: 12px; }
+.editor-dialog textarea { flex: 1; min-height: 0; width: 100%; resize: none; padding: 15px; border: 1px solid var(--line); border-radius: 9px; background: var(--preview); color: var(--ink); font: 12.5px/1.55 ui-monospace, SFMono-Regular, Consolas, monospace; }
+.editor-actions { color: var(--muted); font-size: 11px; flex-wrap: wrap; }
+.editor-actions button, .editor-header button { border: 0; border-radius: 7px; padding: 7px 11px; background: var(--control-hover); color: var(--ink); font: inherit; cursor: pointer; }
+.editor-actions button:disabled { opacity: .55; cursor: not-allowed; }
 .action-backdrop { position: fixed; inset: 0; z-index: 30; display: grid; place-items: center; padding: 18px; background: var(--scrim); animation: preview-dim .14s ease-out; }
 .action-dialog { width: min(460px, 100%); max-height: calc(100dvh - 36px); overflow: auto; border: 1px solid var(--line); border-radius: 16px; padding: 23px 24px 21px; background: var(--canvas); color: var(--ink); box-shadow: 0 22px 72px #0b182854; animation: preview-arrive .17s cubic-bezier(.22, 1, .36, 1); }
 .action-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
