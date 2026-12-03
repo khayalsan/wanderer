@@ -74,7 +74,8 @@ def main(binary: Path):
 
             click(session, '.file-item[aria-label="large.md, MD file"]')
             click(session, ".file-action.primary")
-            wait_for(lambda: text(session, ".quick-preview-state strong") == "Too large to preview", "bounded preview state")
+            wait_for(lambda: "first 64 KB" in text(session, ".quick-preview-limit"), "bounded excerpt state")
+            assert len(text(session, ".quick-preview-text")) == 64 * 1024
             click(session, ".preview-close")
             click(session, '.file-item[aria-label="run.sh, SH file"]')
             click(session, ".file-action:not(.primary)")
