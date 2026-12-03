@@ -2,6 +2,10 @@
 
 Before 1.0, GitHub releases are marked as prereleases.
 
+## Unreleased — folder tree draft
+
+- Add an optional Home-rooted tree of files and folders with lazy expansion and keyboard navigation.
+
 ## [0.4.0] - 2026-12-02
 
 - Select multiple files in list or grid view using Shift ranges, Ctrl/Command toggles, keyboard range selection, and Select All. The Details pane shows batch actions for eligible regular files.
