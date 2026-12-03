@@ -84,7 +84,9 @@ mod windows {
         let path = fs::canonicalize(path).map_err(|_| "Selected folder is unavailable")?;
         let label = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
         let id = state.next.fetch_add(1, Ordering::Relaxed) + 1;
-        state.roots.lock().map_err(|_| "Selected folders are unavailable")?.insert(id, Root { path, _ancestors: ancestors });
+        let mut roots = state.roots.lock().map_err(|_| "Selected folders are unavailable")?;
+        roots.clear(); // At most one session-only selected root and its held handles.
+        roots.insert(id, Root { path, _ancestors: ancestors });
         Ok(Some(SelectedRoot { id, label }))
     }
 
