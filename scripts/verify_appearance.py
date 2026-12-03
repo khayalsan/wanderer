@@ -101,7 +101,7 @@ with sync_playwright() as playwright:
     file.click()
     page.screenshot(path=str(OUT / "appearance-islands-linen.png"))
 
-    page.get_by_role("button", name="Grid view (⌘2)").click()
+    page.get_by_role("button", name="Grid view (Ctrl+2)").click()
     opener.click()
     dialog.get_by_role("radio", name="Lagoon").check()
     page.keyboard.press("Escape")
@@ -161,15 +161,15 @@ with sync_playwright() as playwright:
     assert page.locator(".app-shell").get_attribute("data-islands") == "true"
 
     wide = pane_width(page)
-    page.get_by_role("button", name="Hide sidebar (⌘B)").click()
+    page.get_by_role("button", name="Hide sidebar (Ctrl+B)").click()
     page.wait_for_timeout(300)
     assert pane_width(page) > wide + 200
-    page.get_by_role("button", name="Show sidebar (⌘B)").click()
+    page.get_by_role("button", name="Show sidebar (Ctrl+B)").click()
     page.wait_for_timeout(300)
-    page.get_by_role("button", name="Hide details (⌘I)").click()
+    page.get_by_role("button", name="Hide details (Ctrl+I)").click()
     page.wait_for_timeout(300)
     assert pane_width(page) > wide + 250
-    page.get_by_role("button", name="Show details (⌘I)").click()
+    page.get_by_role("button", name="Show details (Ctrl+I)").click()
     page.wait_for_timeout(300)
 
     page.set_viewport_size({"width": 560, "height": 460})
@@ -183,14 +183,14 @@ with sync_playwright() as playwright:
     assert dialog.get_by_role("switch", name="Islands").is_visible()
     page.keyboard.press("Escape")
     narrow = pane_width(page)
-    page.get_by_role("button", name="Hide sidebar (⌘B)").click()
+    page.get_by_role("button", name="Hide sidebar (Ctrl+B)").click()
     page.wait_for_timeout(300)
     assert pane_width(page) > narrow + 50
-    page.get_by_role("button", name="Hide details (⌘I)").click()
+    page.get_by_role("button", name="Hide details (Ctrl+I)").click()
     page.wait_for_timeout(300)
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     page.screenshot(path=str(OUT / "appearance-narrow-islands.png"))
-    page.get_by_role("button", name="Show details (⌘I)").click()
+    page.get_by_role("button", name="Show details (Ctrl+I)").click()
     page.wait_for_timeout(300)
     assert page.locator(".inspector").evaluate("el => el.getBoundingClientRect().right <= innerWidth")
     page.emulate_media(reduced_motion="reduce")

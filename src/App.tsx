@@ -48,8 +48,8 @@ function fileIcon(entry: Entry): IconName {
 function typeLabel(entry: Entry) { if (entry.kind === "folder") return "Folder"; if (entry.kind === "link") return "Symbolic link"; return (entry.name.split(".").pop() || "File").toUpperCase() + " file"; }
 function sizeLabel(size: number | null) { if (size === null) return "—"; if (size < 1000) return `${size} B`; const units = ["KB", "MB", "GB", "TB"]; let value = size / 1000; let unit = 0; while (value >= 1000 && unit < units.length - 1) { value /= 1000; unit++; } return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`; }
 function dateLabel(stamp: number | null) { return stamp ? new Date(stamp * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }) : "—"; }
-function IconButton({ icon, label, onClick, disabled, pressed, className = "" }: { icon: IconName; label: string; onClick: () => void; disabled?: boolean; pressed?: boolean; className?: string }) {
-  return <button type="button" className={`icon-button ${className}`} aria-label={label} title={label} aria-pressed={pressed} onClick={onClick} disabled={disabled}><Icon name={icon}/></button>;
+function IconButton({ icon, label, onClick, disabled, pressed, className = "", buttonRef }: { icon: IconName; label: string; onClick: () => void; disabled?: boolean; pressed?: boolean; className?: string; buttonRef?: React.Ref<HTMLButtonElement> }) {
+  return <button type="button" ref={buttonRef} className={`icon-button ${className}`} aria-label={label} title={label} aria-pressed={pressed} onClick={onClick} disabled={disabled}><Icon name={icon}/></button>;
 }
 const native = isTauri();
 const themeChoices: { id: Theme; label: string; description: string }[] = [
@@ -84,6 +84,10 @@ function App() {
   const [actionDialog, setActionDialog] = useState<ActionDialog | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const settingsButtonRef = useRef<HTMLButtonElement>(null);
+  const sidebarToggleRef = useRef<HTMLButtonElement>(null);
+  const inspectorToggleRef = useRef<HTMLButtonElement>(null);
+  const sidebarRef = useRef<HTMLElement>(null);
+  const inspectorRef = useRef<HTMLElement>(null);
   const settingsDialogRef = useRef<HTMLElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
   const tabUiRef = useRef(new Map<TabId, { selection: string[]; focusPath: string | null; anchor: string | null; query: string; scroll: number }>());
@@ -129,6 +133,14 @@ function App() {
   const closeSettings = useCallback(() => {
     setSettingsOpen(false);
     requestAnimationFrame(() => settingsButtonRef.current?.focus());
+  }, []);
+  const toggleSidebar = useCallback(() => {
+    if (sidebarRef.current?.contains(document.activeElement)) requestAnimationFrame(() => sidebarToggleRef.current?.focus());
+    setSidebarOpen(value => !value);
+  }, []);
+  const toggleInspector = useCallback(() => {
+    if (inspectorRef.current?.contains(document.activeElement)) requestAnimationFrame(() => inspectorToggleRef.current?.focus());
+    setInspectorOpen(value => !value);
   }, []);
 
   const commitTabs = useCallback((next: Workspace<Folder>) => { tabWorkspaceRef.current = next; setTabWorkspace(next); }, []);
@@ -410,8 +422,8 @@ function App() {
         switchTab(tabs[(index + delta + tabs.length) % tabs.length].id); return;
       }
       if (command && event.key.toLowerCase() === "f") { event.preventDefault(); searchRef.current?.focus(); searchRef.current?.select(); }
-      else if (command && event.key.toLowerCase() === "b") { event.preventDefault(); setSidebarOpen(value => !value); }
-      else if (command && event.key.toLowerCase() === "i") { event.preventDefault(); setInspectorOpen(value => !value); }
+      else if (command && event.key.toLowerCase() === "b") { event.preventDefault(); toggleSidebar(); }
+      else if (command && event.key.toLowerCase() === "i") { event.preventDefault(); toggleInspector(); }
       else if (command && event.key === "1") { event.preventDefault(); setView("list"); }
       else if (command && event.key === "2") { event.preventDefault(); setView("grid"); }
       else if (command && event.key === "[") { event.preventDefault(); goHistory(-1); }
@@ -421,7 +433,7 @@ function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [goHistory, goUp, choose, settingsOpen, closeSettings, quickPreview, closePreview, actionDialog, closeAction, newTab, removeTab, switchTab]);
+  }, [goHistory, goUp, choose, settingsOpen, closeSettings, quickPreview, closePreview, actionDialog, closeAction, newTab, removeTab, switchTab, toggleSidebar, toggleInspector]);
 
   const onSettingsKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
     if (event.key !== "Tab") return;
@@ -472,14 +484,16 @@ function App() {
   ] : [];
   const loading = Boolean(activeTab.pending && activeTab.pending.mode !== "refresh");
   const status = loading ? "Loading folder…" : error ? error : query ? `${visible.length} of ${folder?.entries.filter(item => showHidden || !item.hidden).length || 0} items` : `${visible.length} ${visible.length === 1 ? "item" : "items"}`;
+  const folderAnnouncement = loading ? "Opening folder" : error ? `Unable to open folder: ${error}` : query ? `${visible.length} matching ${visible.length === 1 ? "item" : "items"} in ${folder?.name || "Files"}` : `${folder?.name || "Files"}: ${status}`;
+  const keyModifier = navigator.platform.toLowerCase().includes("mac") ? "⌘" : "Ctrl+";
   return <div className={`app-shell ${appearance.islands ? "islands" : ""} ${sidebarOpen ? "" : "sidebar-collapsed"} ${inspectorOpen ? "" : "inspector-collapsed"}`} data-palette={palette} data-theme={appearance.theme} data-islands={appearance.islands}>
     <header className="toolbar" inert={settingsOpen || Boolean(quickPreview) || Boolean(actionDialog)}>
       <div className="toolbar-leading">
-        <IconButton icon="sidebar" label={sidebarOpen ? "Hide sidebar (⌘B)" : "Show sidebar (⌘B)"} pressed={sidebarOpen} onClick={() => setSidebarOpen(value => !value)}/>
+        <IconButton icon="sidebar" buttonRef={sidebarToggleRef} label={`${sidebarOpen ? "Hide" : "Show"} sidebar (${keyModifier}B)`} pressed={sidebarOpen} onClick={toggleSidebar}/>
         <span className="toolbar-divider"/>
-        <IconButton icon="back" label="Back (⌘[)" disabled={historyIndex <= 0} onClick={() => goHistory(-1)}/>
-        <IconButton icon="forward" label="Forward (⌘])" disabled={historyIndex >= history.length - 1} onClick={() => goHistory(1)}/>
-        <IconButton icon="up" label="Parent folder (⌘↑)" disabled={!folder?.parent} onClick={goUp}/>
+        <IconButton icon="back" label={`Back (${keyModifier}[)`} disabled={historyIndex <= 0} onClick={() => goHistory(-1)}/>
+        <IconButton icon="forward" label={`Forward (${keyModifier}])`} disabled={historyIndex >= history.length - 1} onClick={() => goHistory(1)}/>
+        <IconButton icon="up" label={`Parent folder (${keyModifier}↑)`} disabled={!folder?.parent} onClick={goUp}/>
       </div>
       <nav className="breadcrumbs" aria-label="Current folder">
         {crumbs.map((crumb, index) => {
@@ -489,13 +503,13 @@ function App() {
       <div className="toolbar-trailing">
         <label className="search-box"><Icon name="search" size={16}/><input ref={searchRef} value={query} onChange={event => { setQuery(event.target.value); choose(""); }} placeholder="Find in folder" aria-label="Find in this folder"/>{query && <button className="clear-search" aria-label="Clear search" onClick={() => setQuery("")}><Icon name="close" size={13}/></button>}</label>
         <span className="toolbar-divider optional"/>
-        <div className="view-switch" aria-label="View mode"><IconButton icon="list" label="List view (⌘1)" pressed={view === "list"} onClick={() => setView("list")}/><IconButton icon="grid" label="Grid view (⌘2)" pressed={view === "grid"} onClick={() => setView("grid")}/></div>
-        <IconButton icon="info" label={inspectorOpen ? "Hide details (⌘I)" : "Show details (⌘I)"} pressed={inspectorOpen} onClick={() => setInspectorOpen(value => !value)}/>
+        <div className="view-switch" aria-label="View mode"><IconButton icon="list" label={`List view (${keyModifier}1)`} pressed={view === "list"} onClick={() => setView("list")}/><IconButton icon="grid" label={`Grid view (${keyModifier}2)`} pressed={view === "grid"} onClick={() => setView("grid")}/></div>
+        <IconButton icon="info" buttonRef={inspectorToggleRef} label={`${inspectorOpen ? "Hide" : "Show"} details (${keyModifier}I)`} pressed={inspectorOpen} onClick={toggleInspector}/>
         <button type="button" className="settings-button" ref={settingsButtonRef} aria-haspopup="dialog" aria-expanded={settingsOpen} aria-label={`Settings (${shortcut})`} title={`Settings (${shortcut})`} onClick={() => setSettingsOpen(true)}><Icon name="settings" size={17}/><span>Settings</span></button>
       </div>
     </header>
     <div className="tab-strip" role="tablist" aria-label="Folder tabs" inert={settingsOpen || Boolean(quickPreview) || Boolean(actionDialog)} onKeyDown={event => {
-      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key) || event.metaKey || event.ctrlKey) return;
+      if (!(event.target instanceof HTMLElement) || event.target.getAttribute("role") !== "tab" || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key) || event.metaKey || event.ctrlKey) return;
       event.preventDefault();
       const tabs = tabWorkspaceRef.current.tabs;
       const index = tabs.findIndex(tab => tab.id === tabWorkspaceRef.current.active);
@@ -505,13 +519,14 @@ function App() {
       requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(`[data-tab-id="${id}"]`)?.focus());
     }}>
       {tabWorkspace.tabs.map(tab => <div className={`tab-shell ${tab.id === tabWorkspace.active ? "active" : ""}`} key={tab.id}>
-        <button type="button" role="tab" data-tab-id={tab.id} aria-selected={tab.id === tabWorkspace.active} tabIndex={tab.id === tabWorkspace.active ? 0 : -1} title={tab.folder?.path || "Opening Home"} onClick={() => switchTab(tab.id)}>{tab.pending && <span className="tab-loading" aria-hidden="true"/>}<Icon name="folder" size={15}/><span className="tab-label">{tab.folder?.name || "Home"}</span></button>
+        <button type="button" role="tab" id={`folder-tab-${tab.id}`} aria-controls={`folder-panel-${tab.id}`} data-tab-id={tab.id} aria-selected={tab.id === tabWorkspace.active} tabIndex={tab.id === tabWorkspace.active ? 0 : -1} title={tab.folder?.path || "Opening Home"} onClick={() => switchTab(tab.id)}>{tab.pending && <span className="tab-loading" aria-hidden="true"/>}<Icon name="folder" size={15}/><span className="tab-label">{tab.folder?.name || "Home"}</span></button>
         {tabWorkspace.tabs.length > 1 && <button type="button" className="tab-close" aria-label={`Close ${tab.folder?.name || "Home"} tab`} onClick={() => removeTab(tab.id)}><Icon name="close" size={12}/></button>}
       </div>)}
       <button type="button" className="tab-new" aria-label="New tab (Ctrl+T or Command+T)" title="New tab" onClick={newTab}>+</button>
     </div>
+    {tabWorkspace.tabs.filter(tab => tab.id !== tabWorkspace.active).map(tab => <div key={tab.id} id={`folder-panel-${tab.id}`} role="tabpanel" aria-labelledby={`folder-tab-${tab.id}`} hidden/>)}
     <div className="workspace" inert={settingsOpen || Boolean(quickPreview) || Boolean(actionDialog)}>
-      <aside className="sidebar" aria-label="Places" aria-hidden={!sidebarOpen}>
+      <aside className="sidebar" ref={sidebarRef} aria-label="Places" aria-hidden={!sidebarOpen} inert={!sidebarOpen}>
         <div className="sidebar-inner">
           <div className="sidebar-heading"><span>Places</span><span className="sidebar-rule"/></div>
           <nav>{places.map(place => <button key={place.path} className={`place ${folder?.path === place.path ? "active" : ""}`} onClick={() => void navigate(place.path)} title={place.path} aria-label={place.name} tabIndex={sidebarOpen ? 0 : -1}><Icon name={place.name === "Home" ? "home" : place.name === "Documents" ? "documents" : place.name === "Downloads" ? "downloads" : "folder"} size={18}/><span>{place.name}</span></button>)}</nav>
@@ -521,13 +536,14 @@ function App() {
       </aside>
       <main className="main-pane">
         <div className="content-header"><div><div className="content-kicker">{native ? "LOCAL FILES" : "SAMPLE WORKSPACE · SYNTHETIC FILES"}</div><h1>{folder?.name || "Your files"}</h1><p>{native ? "Browse your home folder" : "Explore a sample folder. Open the desktop app for local files."}</p></div><div className="content-actions"><IconButton icon={showHidden ? "eye" : "eyeOff"} label={showHidden ? "Hide hidden files" : "Show hidden files"} pressed={showHidden} onClick={() => setShowHidden(value => !value)}/></div></div>
-        <div className="file-canvas" ref={canvasRef} tabIndex={0} onKeyDown={onCanvasKey} aria-label={`${folder?.name || "Files"} contents`} aria-busy={loading}>
+        <div className="file-canvas" ref={canvasRef} id={`folder-panel-${tabWorkspace.active}`} role="tabpanel" aria-labelledby={`folder-tab-${tabWorkspace.active}`} tabIndex={0} onKeyDown={onCanvasKey} aria-busy={loading}>
           {view === "list" && !loading && !error && visible.length > 0 && <div className="file-columns" aria-hidden="true"><span>Name</span><span>Date modified</span><span>Size</span></div>}
           {loading ? <div className="state-view"><div className="loading-mark"/><h2>Opening folder</h2><p>Reading names and details on this device.</p></div> : error ? <div className="state-view"><div className="state-icon"><Icon name="folder" size={30}/></div><h2>Unable to open folder</h2><p>{error}</p><button className="state-action" onClick={goUp} disabled={!folder?.parent}>Go to parent folder</button></div> : !visible.length ? <div className="state-view"><div className="state-icon"><Icon name={query ? "search" : "folder"} size={30}/></div><h2>{query ? "No matching files" : "This folder is empty"}</h2><p>{query ? `Nothing in this folder matches “${query}”.` : "Files added here will appear in this space."}</p>{query && <button className="state-action" onClick={() => { setQuery(""); canvasRef.current?.focus(); }}>Clear search</button>}</div> : <div className={`file-items ${view}`} role="listbox" aria-multiselectable="true" aria-label="Files and folders">{visible.map((item, index) => <button type="button" role="option" tabIndex={focusPath === item.path || (!focusPath && index === 0) ? 0 : -1} data-file-index={index} data-path={item.path} className={`file-item ${selection.includes(item.path) ? "selected" : ""}`} key={item.path} onFocus={() => { selectedRef.current = item.path; setFocusPath(item.path); }} onClick={event => selectAt(item.path, event.shiftKey, event.metaKey || event.ctrlKey)} onDoubleClick={() => open(item)} aria-label={`${item.name}, ${typeLabel(item)}`} aria-selected={selection.includes(item.path)}><span className={`file-symbol ${fileIcon(item)}`}><Icon name={fileIcon(item)} size={view === "grid" ? 32 : 21}/></span><span className="file-name" title={item.name}>{item.name}</span><span className="file-date">{dateLabel(item.modified)}</span><span className="file-size">{sizeLabel(item.size)}</span>{item.kind === "folder" && <span className="file-disclosure"><Icon name="forward" size={14}/></span>}</button>)}</div>}
         </div>
         <div className="statusbar"><span>{selection.length ? `${selection.length} selected · ${status}` : status}</span><span>{native ? (fileActions.renameMove ? "Local file actions · Home folder" : "Home folder · Read only actions") : "Demo mode · No local files shown"}</span></div>
+        <div className="sr-only" role="status" aria-atomic="true">{folderAnnouncement}</div>
       </main>
-      <aside className="inspector" aria-label="Details" aria-hidden={!inspectorOpen}><div className="inspector-inner"><div className="inspector-top"><span>Details</span><IconButton icon="close" label="Close details" onClick={() => setInspectorOpen(false)}/></div>{selection.length > 1 ? <div className="multi-details"><div className="multi-symbol"><Icon name="file" size={36}/></div><h2>{selection.length} items selected</h2><p>{batchEligible ? "Choose a destination or review each item before moving it to system Trash." : "Batch actions require regular files only."}</p>{batchEligible && fileActions.renameMove && <button type="button" className="file-action primary" onClick={() => beginBatchAction("move")}>Move {selection.length} files…</button>}{batchEligible && fileActions.trash && <button type="button" className="file-action trash-action" onClick={() => beginBatchAction("trash")}>Move {selection.length} files to Trash…</button>}<p className="inspector-foot">Shift selects a range. Ctrl or Command toggles an item.</p></div> : selectedEntry ? <><div className={`preview-symbol ${fileIcon(selectedEntry)}`}><Icon name={fileIcon(selectedEntry)} size={48}/></div><h2 title={selectedEntry.name}>{selectedEntry.name}</h2><div className="inspector-subtitle">{typeLabel(selectedEntry)}</div>{selectedEntry.kind === "file" && <div className="file-actions"><button type="button" className="file-action primary" onClick={() => showPreview(selectedEntry)}>Quick Preview <span>Space</span></button>{native && <button type="button" className="file-action" onClick={() => openFile(selectedEntry)}>Open with default app</button>}{fileActions.renameMove && <div className="file-action-pair"><button type="button" className="file-action" onClick={() => beginAction("rename", selectedEntry)}>Rename</button><button type="button" className="file-action" onClick={() => beginAction("move", selectedEntry)}>Move…</button></div>}{fileActions.trash && <button type="button" className="file-action trash-action" onClick={() => beginAction("trash", selectedEntry)}>Move to Trash…</button>}{openError && <p className="file-action-error" role="alert">{openError}</p>}</div>}<div className="metadata"><div><span>Kind</span><strong>{typeLabel(selectedEntry)}</strong></div><div><span>Size</span><strong>{sizeLabel(selectedEntry.size)}</strong></div><div><span>Modified</span><strong>{dateLabel(selectedEntry.modified)}</strong></div><div><span>Location</span><strong title={folder?.path}>{folder?.name}</strong></div></div><p className="inspector-foot">{native ? "Preview reads a small text excerpt on this device. Opening hands a file to its default app." : "Sample preview only. Open the desktop app for local files."}</p></> : <div className="inspector-empty"><div className="empty-symbol"><Icon name="info" size={28}/></div><h2>Nothing selected</h2><p>Choose a file or folder to see its details here.</p></div>}</div></aside>
+      <aside className="inspector" ref={inspectorRef} aria-label="Details" aria-hidden={!inspectorOpen} inert={!inspectorOpen}><div className="inspector-inner"><div className="inspector-top"><span>Details</span><IconButton icon="close" label="Close details" onClick={toggleInspector}/></div>{selection.length > 1 ? <div className="multi-details"><div className="multi-symbol"><Icon name="file" size={36}/></div><h2>{selection.length} items selected</h2><p>{batchEligible ? "Choose a destination or review each item before moving it to system Trash." : "Batch actions require regular files only."}</p>{batchEligible && fileActions.renameMove && <button type="button" className="file-action primary" onClick={() => beginBatchAction("move")}>Move {selection.length} files…</button>}{batchEligible && fileActions.trash && <button type="button" className="file-action trash-action" onClick={() => beginBatchAction("trash")}>Move {selection.length} files to Trash…</button>}<p className="inspector-foot">Shift selects a range. Ctrl or Command toggles an item.</p></div> : selectedEntry ? <><div className={`preview-symbol ${fileIcon(selectedEntry)}`}><Icon name={fileIcon(selectedEntry)} size={48}/></div><h2 title={selectedEntry.name}>{selectedEntry.name}</h2><div className="inspector-subtitle">{typeLabel(selectedEntry)}</div>{selectedEntry.kind === "file" && <div className="file-actions"><button type="button" className="file-action primary" onClick={() => showPreview(selectedEntry)}>Quick Preview <span>Space</span></button>{native && <button type="button" className="file-action" onClick={() => openFile(selectedEntry)}>Open with default app</button>}{fileActions.renameMove && <div className="file-action-pair"><button type="button" className="file-action" onClick={() => beginAction("rename", selectedEntry)}>Rename</button><button type="button" className="file-action" onClick={() => beginAction("move", selectedEntry)}>Move…</button></div>}{fileActions.trash && <button type="button" className="file-action trash-action" onClick={() => beginAction("trash", selectedEntry)}>Move to Trash…</button>}{openError && <p className="file-action-error" role="alert">{openError}</p>}</div>}<div className="metadata"><div><span>Kind</span><strong>{typeLabel(selectedEntry)}</strong></div><div><span>Size</span><strong>{sizeLabel(selectedEntry.size)}</strong></div><div><span>Modified</span><strong>{dateLabel(selectedEntry.modified)}</strong></div><div><span>Location</span><strong title={folder?.path}>{folder?.name}</strong></div></div><p className="inspector-foot">{native ? "Preview reads a small text excerpt on this device. Opening hands a file to its default app." : "Sample preview only. Open the desktop app for local files."}</p></> : <div className="inspector-empty"><div className="empty-symbol"><Icon name="info" size={28}/></div><h2>Nothing selected</h2><p>Choose a file or folder to see its details here.</p></div>}</div></aside>
     </div>
     {settingsOpen && <div className="settings-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) closeSettings(); }}>
       <section className="settings-dialog" ref={settingsDialogRef} role="dialog" aria-modal="true" aria-labelledby="settings-title" aria-describedby="settings-description" onKeyDown={onSettingsKeyDown}>

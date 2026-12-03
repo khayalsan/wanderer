@@ -55,7 +55,7 @@ with sync_playwright() as playwright:
  page.get_by_role('tab',name='Projects').click()
  assert page.get_by_role('textbox',name='Find in this folder').input_value() == 'note'
  assert page.get_by_role('option',name='note.txt, TXT file').get_attribute('aria-selected') == 'true'
- page.get_by_role('button',name='Back (⌘[)').click()
+ page.get_by_role('button',name='Back (Ctrl+[)').click()
  page.get_by_role('heading',name='Home').wait_for()
  page.get_by_role('tab',name='Archive').click()
  assert page.get_by_role('heading',name='Archive').is_visible()
