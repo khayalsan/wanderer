@@ -5,7 +5,7 @@ import { readAppearance, saveAppearance, type Theme } from "./appearance";
 import { demoPreview, type PreviewResult } from "./preview";
 import { createWorkspace, addTab, activateTab, closeTab, beginRead, finishRead, type Workspace, type TabId } from "./tabNavigation";
 import { defaultSort, nextSort, sortEntries, type SortKey, type SortOrder } from "./sortEntries";
-import { maxPins, readPinPaths, resolveDemoInput, savePinPaths, type FolderLocation, type Pin } from "./pathPlaces";
+import { maxPins, readPinPaths, resolveDemoInput, savePinPaths, unavailablePinLabel, type FolderLocation, type Pin } from "./pathPlaces";
 import "./App.css";
 
 type IconName = "sidebar" | "back" | "forward" | "down" | "up" | "pin" | "search" | "list" | "grid" | "info" | "settings" | "folder" | "file" | "image" | "pdf" | "code" | "archive" | "home" | "documents" | "downloads" | "close" | "eye" | "eyeOff" | "link";
@@ -329,8 +329,7 @@ function App() {
         const value = await resolveLocation(home, path);
         return { path: value.path, label: value.ancestors[value.ancestors.length - 1]?.label || "Home", available: true };
       } catch {
-        const parts = path.split(native && path.includes("\\") ? "\\" : "/").filter(Boolean);
-        return { path, label: parts[parts.length - 1] || "Missing folder", available: false };
+        return { path, label: unavailablePinLabel(path), available: false };
       }
     })).then(values => { if (current) setPins(values); });
     return () => { current = false; };

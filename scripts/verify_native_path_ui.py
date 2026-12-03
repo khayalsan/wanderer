@@ -71,7 +71,16 @@ def main(binary):
             wait_for(lambda: text(session,'h1')==r'Client\Archive','persisted pin reopened folder')
             click(session,'.place[aria-label="Home"]')
             wait_for(lambda: text(session,'h1')==Path.home().name,'home before removed pin')
+            web_request('DELETE',f'/session/{session}')
+            session=None
+            stop_driver(driver)
             literal.rmdir()
+            driver=subprocess.Popen(['tauri-driver'], env=os.environ.copy(), start_new_session=True)
+            wait_for(lambda: web_request('GET','/status'),'tauri-driver after offline removal')
+            result=web_request('POST','/session',{'capabilities':{'alwaysMatch':{'browserName':'wry','tauri:options':{'application':str(binary)}}}},timeout=90)
+            session=result['sessionId']
+            wait_for(lambda: text(session,'h1')==Path.home().name,'home after offline removal')
+            wait_for(lambda: attribute(session,'.pin-place','aria-label')==r'Client\Archive, unavailable','unavailable pin retains literal label after relaunch')
             click(session,'.pin-place')
             wait_for(lambda: find(session,'.pin-error'),'removed pin error')
             assert text(session,'h1')==Path.home().name
