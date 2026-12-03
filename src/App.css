@@ -475,3 +475,11 @@ button:disabled { cursor: default; }
 .islands .tab-strip { background: var(--backdrop); border-bottom: 0; }
 .islands .tab-shell.active { border-radius: 9px 9px 0 0; }
 @media (max-width: 740px) { .tab-strip { padding-left: 8px; } .tab-shell { min-width: 96px; flex-basis: 130px; } }
+.terminal-backdrop { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; padding: 18px; background: var(--scrim); }
+.terminal-dialog { width: min(850px, 100%); height: min(620px, calc(100dvh - 36px)); min-height: 260px; display: flex; flex-direction: column; border-radius: 14px; overflow: hidden; background: var(--canvas); color: var(--ink); box-shadow: 0 22px 72px #0b182854; }
+.terminal-heading { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 13px 16px; border-bottom: 1px solid var(--line); }
+.terminal-heading h2 { margin: 0; font-size: 14px; }
+.terminal-heading span { display: block; max-width: 55vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 11px; }
+.terminal-heading button { border: 0; border-radius: 7px; padding: 7px 10px; background: var(--control-hover); color: var(--ink); cursor: pointer; }
+.terminal-screen { flex: 1; min-height: 0; padding: 8px 10px; overflow: hidden; }
+.terminal-status { min-height: 22px; margin: 0; padding: 3px 16px 8px; color: var(--muted); font-size: 11px; }

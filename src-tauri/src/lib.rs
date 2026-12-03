@@ -1,6 +1,10 @@
 mod filesystem;
 mod file_actions;
 mod path_navigation;
+#[cfg(target_os = "linux")]
+mod terminal;
+#[cfg(target_os = "linux")]
+use tauri::Manager;
 use serde::Serialize;
 use std::path::Path;
 
@@ -167,7 +171,22 @@ fn trash_file(path: String) -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "linux")]
+    let builder = builder.manage(terminal::TerminalState::default())
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                window.state::<terminal::TerminalState>().close_owner(window.label());
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            list_places, list_folder, resolve_folder_path, preview_file, open_file,
+            file_actions_available, rename_file, move_file, trash_file,
+            terminal::terminal_start, terminal::terminal_input, terminal::terminal_resize,
+            terminal::terminal_take_output, terminal::terminal_close
+        ]);
+    #[cfg(not(target_os = "linux"))]
+    let builder = builder
         .invoke_handler(tauri::generate_handler![
             list_places,
             list_folder,
@@ -178,7 +197,7 @@ pub fn run() {
             rename_file,
             move_file,
             trash_file
-        ])
-        .run(tauri::generate_context!())
+        ]);
+    builder.run(tauri::generate_context!())
         .expect("error while running Wanderer");
 }
