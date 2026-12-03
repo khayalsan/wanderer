@@ -138,7 +138,7 @@ fn file_actions_available() -> FileActionCapabilities {
     FileActionCapabilities {
         rename_move: cfg!(any(target_os = "linux", target_os = "windows")),
         trash: cfg!(target_os = "linux"),
-        copy: cfg!(target_os = "linux"),
+        copy: cfg!(any(target_os = "linux", target_os = "windows")),
     }
 }
 

@@ -33,6 +33,7 @@ New-Item -ItemType Directory -Path (Join-Path $fixture 'Studio') -Force | Out-Nu
 [IO.File]::WriteAllText((Join-Path $fixture 'Studio\batch-one.txt'), 'one synthetic bytes')
 [IO.File]::WriteAllText((Join-Path $fixture 'Studio\batch-Existing.txt'), 'collision source bytes')
 [IO.File]::WriteAllText((Join-Path $fixture 'Studio\batch-three.txt'), 'three synthetic bytes')
+[IO.File]::WriteAllText((Join-Path $fixture 'Studio\copy-fixture.txt'), 'exact synthetic copy bytes')
 [IO.File]::WriteAllText((Join-Path $fixture 'Studio\Archive\batch-Existing.txt'), 'collision destination bytes')
 $previousHome = $env:HOME
 $previousWebViewArgs = $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
@@ -51,6 +52,7 @@ try {
     throw "Installed app did not show the expected Wanderer window (observed '$($app.MainWindowTitle)')"
   }
   Write-Host "PASS: installed executable opened a window titled $($app.MainWindowTitle)"
+  & "$PSScriptRoot/verify_windows_uia_copy.ps1" -WindowHandle $app.MainWindowHandle -FixturePath $fixture
   & node scripts/verify_windows_installed_actions.mjs $fixture 9222
   if ($LASTEXITCODE -eq 2) {
     if ($RequireUiaActions) { Write-Host 'WebView2 CDP unavailable; verifying installed file actions through UI Automation' }
