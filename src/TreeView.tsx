@@ -1,0 +1,78 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { demoFolder, type Entry, type Folder } from "./demo";
+
+type Node = { item: Entry; level: number; parent: string | null };
+const maxChildren = 500;
+
+/** Read-only, lazy navigation rooted at Home. Opening a node is explicit. */
+export function TreeView({ root, enabled, native, showHidden, onOpen }: { root: string; enabled: boolean; native: boolean; showHidden: boolean; onOpen: (item: Entry) => void }) {
+  const [folders, setFolders] = useState<Map<string, Folder>>(new Map());
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const [pending, setPending] = useState<Set<string>>(new Set());
+  const [errors, setErrors] = useState<Map<string, string>>(new Map());
+  const [focused, setFocused] = useState(root);
+  const request = useRef(0);
+  const rows = useRef(new Map<string, HTMLElement>());
+  useEffect(() => {
+    ++request.current;
+    setFolders(new Map()); setExpanded(new Set()); setPending(new Set()); setErrors(new Map()); setFocused(root);
+  }, [root]);
+  const load = useCallback(async (path: string) => {
+    if (folders.has(path) || pending.has(path)) return;
+    const generation = request.current;
+    setPending(current => new Set(current).add(path));
+    try {
+      const folder = native ? await invoke<Folder>("list_folder", { path }) : demoFolder(path);
+      if (generation !== request.current || folder.path !== path) return;
+      setFolders(current => new Map(current).set(path, folder));
+      setErrors(current => { const next = new Map(current); next.delete(path); return next; });
+    } catch (cause) {
+      if (generation === request.current) setErrors(current => new Map(current).set(path, String(cause)));
+    } finally {
+      if (generation === request.current) setPending(current => { const next = new Set(current); next.delete(path); return next; });
+    }
+  }, [folders, pending, native]);
+  useEffect(() => { if (enabled && root) void load(root); }, [enabled, root, load]);
+  const nodes = useMemo(() => {
+    const result: Node[] = [];
+    const walk = (item: Entry, level: number, parent: string | null) => {
+      result.push({ item, level, parent });
+      if (item.kind !== "folder" || !expanded.has(item.path)) return;
+      const children = (folders.get(item.path)?.entries || []).filter(child => showHidden || !child.hidden);
+      for (const child of children.slice(0, maxChildren)) walk(child, level + 1, item.path);
+    };
+    if (root) walk({ name: "Home", path: root, kind: "folder", size: null, modified: null, hidden: false }, 1, null);
+    return result;
+  }, [root, folders, expanded, showHidden]);
+  const toggle = (path: string) => {
+    setExpanded(current => { const next = new Set(current); if (next.has(path)) next.delete(path); else next.add(path); return next; });
+    if (!folders.has(path)) void load(path);
+  };
+  const focusAt = (index: number) => {
+    const target = nodes[index];
+    if (!target) return;
+    setFocused(target.item.path);
+    requestAnimationFrame(() => rows.current.get(target.item.path)?.focus({ preventScroll: false }));
+  };
+  const onKey = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.target === event.currentTarget) { if (nodes.length && ["ArrowDown", "Home"].includes(event.key)) { event.preventDefault(); event.stopPropagation(); focusAt(0); } return; }
+    const index = nodes.findIndex(node => node.item.path === focused);
+    const node = nodes[index];
+    if (!node) return;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp" || event.key === "Home" || event.key === "End") {
+      event.preventDefault(); event.stopPropagation();
+      focusAt(event.key === "Home" ? 0 : event.key === "End" ? nodes.length - 1 : Math.max(0, Math.min(nodes.length - 1, index + (event.key === "ArrowDown" ? 1 : -1))));
+    } else if (event.key === "ArrowRight" && node.item.kind === "folder") {
+      event.preventDefault(); event.stopPropagation();
+      if (!expanded.has(node.item.path)) toggle(node.item.path); else if (nodes[index + 1]?.parent === node.item.path) focusAt(index + 1);
+    } else if (event.key === "ArrowLeft") {
+      event.preventDefault(); event.stopPropagation();
+      if (expanded.has(node.item.path)) toggle(node.item.path); else if (node.parent) focusAt(nodes.findIndex(item => item.item.path === node.parent));
+    } else if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); onOpen(node.item); }
+    else if (event.key === " " && node.item.kind === "folder") { event.preventDefault(); event.stopPropagation(); toggle(node.item.path); }
+  };
+  return <div className="folder-tree" role="tree" aria-label="Home folder tree" onKeyDown={onKey} hidden={!enabled}>
+    {nodes.map((node, index) => <div key={node.item.path} id={`tree-node-${index}`} ref={element => { if (element) rows.current.set(node.item.path, element); else rows.current.delete(node.item.path); }} role="treeitem" aria-level={node.level} aria-expanded={node.item.kind === "folder" ? expanded.has(node.item.path) : undefined} aria-busy={pending.has(node.item.path)} aria-label={`${node.item.name}, ${node.item.kind}`} tabIndex={focused === node.item.path ? 0 : -1} data-path={node.item.path} className="tree-row" style={{ paddingLeft: 12 + (node.level - 1) * 18 }} onFocus={() => setFocused(node.item.path)} onClick={() => { setFocused(node.item.path); if (node.item.kind === "folder") toggle(node.item.path); }} onDoubleClick={() => onOpen(node.item)}><span className="tree-disclosure" aria-hidden="true">{node.item.kind === "folder" ? expanded.has(node.item.path) ? "⌄" : "›" : ""}</span><span className="tree-glyph" aria-hidden="true">{node.item.kind === "folder" ? "▰" : "▤"}</span><span className="tree-name">{node.item.name}</span>{pending.has(node.item.path) && <span className="tree-note">Loading…</span>}{errors.has(node.item.path) && <span className="tree-note" role="alert">Unavailable</span>}{(folders.get(node.item.path)?.entries.length || 0) > maxChildren && <span className="tree-note">First {maxChildren} shown</span>}</div>)}
+  </div>;
+}
