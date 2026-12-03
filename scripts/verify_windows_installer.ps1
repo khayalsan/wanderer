@@ -1,4 +1,4 @@
-param([string]$InstallerPath, [switch]$RequireUiaActions, [switch]$RequireBatchActions, [switch]$RequireTabs)
+param([string]$InstallerPath, [switch]$RequireUiaActions, [switch]$RequireBatchActions, [switch]$RequireTabs, [switch]$RequireNavigation)
 
 $ErrorActionPreference = 'Stop'
 
@@ -34,6 +34,11 @@ New-Item -ItemType Directory -Path (Join-Path $fixture 'Studio') -Force | Out-Nu
 [IO.File]::WriteAllText((Join-Path $fixture 'Studio\batch-Existing.txt'), 'collision source bytes')
 [IO.File]::WriteAllText((Join-Path $fixture 'Studio\batch-three.txt'), 'three synthetic bytes')
 [IO.File]::WriteAllText((Join-Path $fixture 'Studio\Archive\batch-Existing.txt'), 'collision destination bytes')
+$sortLab = Join-Path $fixture 'Studio\Sort Lab'
+[IO.Directory]::CreateDirectory((Join-Path $sortLab 'Alpha')) | Out-Null
+[IO.Directory]::CreateDirectory((Join-Path $sortLab 'Bravo')) | Out-Null
+[IO.File]::WriteAllText((Join-Path $sortLab 'small.txt'), 'one')
+[IO.File]::WriteAllText((Join-Path $sortLab 'large.txt'), 'larger synthetic content')
 $previousHome = $env:HOME
 $previousWebViewArgs = $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
 $env:HOME = $fixture
@@ -87,6 +92,10 @@ try {
   }
   if ($RequireTabs) {
     & "$PSScriptRoot/verify_windows_uia_tabs.ps1" -WindowHandle $app.MainWindowHandle -FixturePath $fixture
+  }
+  if ($RequireNavigation) {
+    # Run last: this fixture gracefully relaunches the installed app to verify Pins.
+    & "$PSScriptRoot/verify_windows_uia_navigation.ps1" -WindowHandle $app.MainWindowHandle -AppProcessId $app.Id -InstalledExe $installedExe -FixturePath $fixture
   }
 } finally {
   if (-not $app.HasExited) { & taskkill.exe /PID $app.Id /T /F | Out-Null }

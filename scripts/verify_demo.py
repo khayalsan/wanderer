@@ -15,7 +15,8 @@ with sync_playwright() as playwright:
     page.goto(os.environ.get("WANDERER_DEMO_URL", "http://127.0.0.1:1420/"), wait_until="networkidle")
     page.get_by_role("heading", name="Northstar", exact=True).wait_for()
     assert page.get_by_text("SAMPLE WORKSPACE · SYNTHETIC FILES").is_visible()
-    assert page.get_by_role("option").count() == 6
+    files = page.get_by_role("listbox", name="Files and folders")
+    assert files.get_by_role("option").count() == 6
 
     page.get_by_role("option", name="Northstar brief.pdf, PDF file").click()
     assert page.get_by_role("heading", name="Northstar brief.pdf").is_visible()
@@ -26,13 +27,13 @@ with sync_playwright() as playwright:
     page.get_by_role("textbox", name="Find in this folder").fill("missing")
     assert page.get_by_role("heading", name="No matching files").is_visible()
     page.keyboard.press("Escape")
-    assert page.get_by_role("option").count() == 6
+    assert files.get_by_role("option").count() == 6
     page.locator(".file-canvas").focus()
     page.keyboard.press("ArrowDown")
     assert page.get_by_role("option", name="Assets, Folder").get_attribute("aria-selected") == "true"
     page.keyboard.press("Enter")
     page.get_by_role("heading", name="Assets", exact=True).wait_for()
-    assert page.get_by_role("option").count() == 3
+    assert files.get_by_role("option").count() == 3
     page.get_by_role("button", name="Back (Ctrl+[)").click()
     page.get_by_role("heading", name="Northstar", exact=True).wait_for()
 
