@@ -9,3 +9,5 @@
 - Rename, Move, batch Move, and drag-to-Move: confirmation, collisions, and partial results.
 - Trash: recoverable on Linux; unavailable on Windows.
 - New Folder and Copy/Duplicate (drafts): Home scope, links, collisions, and data preservation.
+- External changes: foreground refresh during menus/edits, inline Rename scrolling and focus, Narrator/NVDA semantics, and file/folder context menus.
+- Cross-app drag: safe outbound copy handoff and external drops remain deferred.

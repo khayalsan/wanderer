@@ -221,7 +221,9 @@ button:disabled { cursor: default; }
 .file-context-rule { height: 1px; margin: 5px 6px; background: var(--line); }
 .file-context-menu .file-context-danger { color: var(--pdf); }
 .file-context-empty { padding: 8px 10px 10px; font-size: 12px; color: var(--muted); }
-.internal-drag-feedback { position: fixed; z-index: 24; max-width: 210px; pointer-events: none; padding: 7px 11px; border-radius: 8px; background: var(--inspector); color: var(--ink); box-shadow: 0 6px 24px #0b18282a; font-size: 11.5px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.internal-drag-feedback { position: fixed; z-index: 24; max-width: 210px; pointer-events: none; padding: 7px 9px; border-radius: 8px; background: var(--inspector); color: var(--ink); box-shadow: 0 6px 24px #0b18282a; font-size: 11.5px; font-weight: 650; white-space: nowrap; display: flex; align-items: center; gap: 5px; }
+.internal-drag-feedback .drag-count { padding: 1px 5px; border-radius: 5px; background: var(--control-hover); font-variant-numeric: tabular-nums; }
+.internal-drag-feedback .drag-target { overflow: hidden; text-overflow: ellipsis; }
 .internal-drag-feedback.valid { background: var(--accent-soft); color: var(--accent-ink); }
 .file-symbol { display: grid; place-items: center; flex: none; color: var(--symbol); }
 .file-symbol.folder, .preview-symbol.folder { color: var(--folder); }
@@ -230,6 +232,12 @@ button:disabled { cursor: default; }
 .file-symbol.pdf, .preview-symbol.pdf { color: var(--pdf); }
 .file-symbol.archive, .preview-symbol.archive { color: var(--archive); }
 .file-name { font-weight: 560; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.file-item.renaming .file-name { visibility: hidden; }
+.inline-rename-layer { position: fixed; z-index: 25; visibility: hidden; min-width: 0; }
+.inline-rename-input { box-sizing: border-box; width: 100%; min-width: 0; padding: 5px 7px; border: 1px solid var(--focus); border-radius: 5px; background: var(--control); color: var(--ink); font: inherit; }
+.inline-rename-input:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.inline-rename-input[aria-invalid="true"] { border-color: var(--pdf); }
+.inline-rename-error { position: absolute; z-index: 2; top: 100%; left: 0; max-width: min(340px, 70vw); padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--control); color: var(--pdf); box-shadow: 0 5px 18px #0b18282a; font-size: 11px; white-space: normal; }
 .file-date, .file-size { font-size: 11.5px; color: var(--subtle); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .file-size { text-align: right; }
 .file-disclosure { color: var(--subtle); opacity: 0; }
