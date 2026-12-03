@@ -30,10 +30,11 @@ export function TerminalPanel({ onClose }: { onClose: () => void }) {
     fit.fit();
     terminal.focus();
     let closed = false;
+    let ended = false;
     let session: Started | null = null;
     let busy = false;
     const input = terminal.onData(value => {
-      if (!session || closed) return;
+      if (!session || closed || ended) return;
       void invoke("terminal_input", { id: session.id, bytes: Array.from(new TextEncoder().encode(value)) }).catch(() => setMessage("Terminal input failed"));
     });
     const resize = new ResizeObserver(() => {
@@ -42,14 +43,14 @@ export function TerminalPanel({ onClose }: { onClose: () => void }) {
     });
     resize.observe(host);
     const timer = window.setInterval(() => {
-      if (!session || closed || busy) return;
+      if (!session || closed || ended || busy) return;
       busy = true;
       void invoke<Chunk>("terminal_take_output", { id: session.id }).then(chunk => {
         if (closed) return;
         if (chunk.bytes.length) terminal.write(new Uint8Array(chunk.bytes));
         if (chunk.dropped) setMessage("Some output was skipped because the terminal was busy.");
-        if (chunk.ended) setMessage("Bash exited. Close this panel to end the session.");
-      }).catch(() => { if (!closed) setMessage("Terminal output is unavailable."); }).finally(() => { busy = false; });
+        if (chunk.ended) { ended = true; setMessage("Bash exited."); if (session) void invoke("terminal_close", { id: session.id }); }
+      }).catch(() => { if (!closed) { ended = true; setMessage("Terminal output is unavailable."); if (session) void invoke("terminal_close", { id: session.id }); } }).finally(() => { busy = false; });
     }, 40);
     void invoke<Started>("terminal_start").then(started => {
       if (closed) { void invoke("terminal_close", { id: started.id }); return; }
