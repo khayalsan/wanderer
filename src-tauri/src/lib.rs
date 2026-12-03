@@ -165,6 +165,13 @@ fn trash_file(path: String) -> Result<(), String> {
     file_actions::trash_file(&root, Path::new(&path))
 }
 
+#[tauri::command]
+fn create_folder(parent_path: String, name: String) -> Result<String, String> {
+    let root = filesystem::home()?;
+    file_actions::create_folder_no_replace(&root, Path::new(&parent_path), &name)
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -177,7 +184,8 @@ pub fn run() {
             file_actions_available,
             rename_file,
             move_file,
-            trash_file
+            trash_file,
+            create_folder
         ])
         .run(tauri::generate_context!())
         .expect("error while running Wanderer");

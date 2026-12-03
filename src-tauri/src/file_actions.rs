@@ -40,6 +40,55 @@ fn destination(home: &Path, directory: &Path, name: &str) -> Result<PathBuf, Str
     Ok(folder.join(name))
 }
 
+/// Create one direct child folder inside Home. The operating system decides
+/// name collisions atomically; existing files and folders are never replaced.
+pub fn create_folder_no_replace(home: &Path, directory: &Path, name: &str) -> Result<PathBuf, String> {
+    let home = fs::canonicalize(home).map_err(|_| "Home folder is unavailable")?;
+    #[cfg(target_os = "windows")]
+    // Hold and inspect the raw parent chain before canonicalization can hide
+    // a junction that points back inside Home.
+    let _raw_parent = windows_move::guard_directory(&home, directory)?;
+    let target = destination(&home, directory, name)?;
+    #[cfg(target_os = "linux")]
+    {
+        use std::{ffi::CString, os::{fd::{AsRawFd, FromRawFd}, unix::ffi::OsStrExt}};
+        let relative = target.parent().unwrap().strip_prefix(&home)
+            .map_err(|_| "Destination must be inside your home folder")?;
+        let home_name = CString::new(home.as_os_str().as_bytes()).map_err(|_| "Invalid home path")?;
+        let root_fd = unsafe { libc::open(home_name.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW) };
+        if root_fd < 0 { return Err("Home folder is unavailable".into()); }
+        let mut parent = unsafe { fs::File::from_raw_fd(root_fd) };
+        for part in relative.components() {
+            let Component::Normal(part) = part else { return Err("Choose a folder inside your home folder".into()) };
+            let name = CString::new(part.as_bytes()).map_err(|_| "Invalid folder path")?;
+            let fd = unsafe { libc::openat(parent.as_raw_fd(), name.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW) };
+            if fd < 0 { return Err("Destination folder is unavailable or is a link".into()); }
+            parent = unsafe { fs::File::from_raw_fd(fd) };
+        }
+        let name = CString::new(name.as_bytes()).map_err(|_| "Invalid folder name")?;
+        let result = unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o777) };
+        if result != 0 { return Err(create_folder_error(std::io::Error::last_os_error())); }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows_move::safe_name(std::ffi::OsStr::new(name))?;
+        let _held_ancestors = windows_move::guard_directory(&home, target.parent().unwrap())?;
+        fs::create_dir(&target).map_err(create_folder_error)?;
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    { let _ = target; return Err("New Folder is unavailable on this platform".into()); }
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    Ok(target)
+}
+
+fn create_folder_error(error: std::io::Error) -> String {
+    match error.kind() {
+        std::io::ErrorKind::AlreadyExists => "A file or folder with that name already exists".into(),
+        std::io::ErrorKind::PermissionDenied => "Permission denied for this folder".into(),
+        _ => "The folder could not be created; no existing item was changed".into(),
+    }
+}
+
 fn reject_links_in_path(home: &Path, requested: &Path) -> Result<(), String> {
     let relative = requested.strip_prefix(home)
         .map_err(|_| "Path must be inside your home folder")?;
@@ -147,7 +196,7 @@ mod windows_move {
         guarded_path(home, path, true)
     }
 
-    fn safe_name(name: &std::ffi::OsStr) -> Result<Vec<u16>, String> {
+    pub(super) fn safe_name(name: &std::ffi::OsStr) -> Result<Vec<u16>, String> {
         let name = name.to_str().ok_or("Invalid file name")?;
         let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
         if name.is_empty() || name.ends_with('.') || name.ends_with(' ')
@@ -438,6 +487,71 @@ mod tests {
         assert!(winner == b"AAAA" || winner == b"BBBB");
         let loser = if winner == b"AAAA" { b } else { a };
         assert_eq!(fs::read(loser).unwrap(), if winner == b"AAAA" { b"BBBB" } else { b"AAAA" });
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    #[test]
+    fn creates_only_one_child_and_preserves_collisions() {
+        let home = fixture();
+        let parent = home.join("From");
+        let made = create_folder_no_replace(&home, &parent, "Client élan").unwrap();
+        assert!(made.is_dir());
+        assert!(create_folder_no_replace(&home, &parent, "Client élan").is_err());
+        let existing = parent.join("existing.txt");
+        fs::write(&existing, b"original bytes").unwrap();
+        assert!(create_folder_no_replace(&home, &parent, "existing.txt").is_err());
+        assert_eq!(fs::read(&existing).unwrap(), b"original bytes");
+        for name in ["", ".", "..", "../escape", "nested/child", "bad\nname"] {
+            assert!(create_folder_no_replace(&home, &parent, name).is_err());
+        }
+        assert!(create_folder_no_replace(&home, home.parent().unwrap(), "escape").is_err());
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    #[test]
+    fn concurrent_creates_have_one_winner() {
+        let home = fixture();
+        let barrier = Arc::new(Barrier::new(3));
+        let handles: Vec<_> = (0..2).map(|_| {
+            let home = home.clone(); let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                barrier.wait();
+                create_folder_no_replace(&home, &home.join("From"), "shared")
+            })
+        }).collect();
+        barrier.wait();
+        let results: Vec<_> = handles.into_iter().map(|handle| handle.join().unwrap()).collect();
+        assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+        assert!(home.join("From/shared").is_dir());
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn new_folder_rejects_symlinked_parent() {
+        use std::os::unix::fs::symlink;
+        let home = fixture();
+        symlink(home.join("From"), home.join("Alias")).unwrap();
+        assert!(create_folder_no_replace(&home, &home.join("Alias"), "blocked").is_err());
+        assert!(!home.join("From/blocked").exists());
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn new_folder_rejects_junction_parent() {
+        let home = fixture();
+        let alias = home.join("Junction");
+        let real = home.join("From");
+        let status = std::process::Command::new("cmd")
+            .arg("/C").arg("mklink").arg("/J").arg(&alias).arg(&real)
+            .status().expect("cmd must be available on Windows");
+        assert!(status.success(), "could not create the synthetic junction fixture");
+        assert!(create_folder_no_replace(&home, &alias, "blocked").is_err());
+        assert!(!real.join("blocked").exists());
+        fs::remove_dir(&alias).unwrap();
         fs::remove_dir_all(home).unwrap();
     }
 
