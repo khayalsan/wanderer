@@ -1,7 +1,12 @@
-name: Native PR check
+name: Ubuntu native candidate check
 
 on:
-  pull_request:
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Exact candidate commit to verify
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -12,6 +17,16 @@ jobs:
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Require exact candidate commit
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          test "$GITHUB_SHA" = "$EXPECTED_SHA"
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
