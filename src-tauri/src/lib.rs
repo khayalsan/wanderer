@@ -1,6 +1,8 @@
 mod filesystem;
 mod file_actions;
 mod path_navigation;
+#[cfg(target_os = "linux")]
+mod editor_save_as;
 use serde::Serialize;
 use std::path::Path;
 
@@ -124,6 +126,13 @@ fn preview_file(path: String) -> Result<Preview, String> {
     })
 }
 
+#[cfg(target_os = "linux")]
+#[tauri::command]
+fn save_text_as(path: String, new_name: String, text: String) -> Result<String, String> {
+    let root = filesystem::home()?;
+    editor_save_as::save_as(&root, Path::new(&path), &new_name, &text)
+}
+
 #[tauri::command]
 fn open_file(path: String) -> Result<(), String> {
     let root = filesystem::home()?;
@@ -167,7 +176,14 @@ fn trash_file(path: String) -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "linux")]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        list_places, list_folder, resolve_folder_path, preview_file, open_file,
+        file_actions_available, rename_file, move_file, trash_file, save_text_as
+    ]);
+    #[cfg(not(target_os = "linux"))]
+    let builder = builder
         .invoke_handler(tauri::generate_handler![
             list_places,
             list_folder,
@@ -178,7 +194,7 @@ pub fn run() {
             rename_file,
             move_file,
             trash_file
-        ])
-        .run(tauri::generate_context!())
+        ]);
+    builder.run(tauri::generate_context!())
         .expect("error while running Wanderer");
 }
