@@ -2,6 +2,13 @@
 
 Before 1.0, GitHub releases are marked as prereleases.
 
+## Unreleased — native feedback draft
+
+- Make Copy and Duplicate easier to find, and add folder Pin/Unpin and current-folder actions to context menus.
+- Refresh the active folder when external contents change and offer inline Rename at the filename.
+- Show a larger file-specific drag preview and allow confirmed regular-file Move onto available sidebar folders.
+- Suggest scoped child folders in the Path Bar and use tonal keyboard focus with less redundant interface copy.
+
 ## [0.4.0] - 2026-12-02
 
 - Select multiple files in list or grid view using Shift ranges, Ctrl/Command toggles, keyboard range selection, and Select All. The Details pane shows batch actions for eligible regular files.
