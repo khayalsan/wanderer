@@ -64,15 +64,13 @@ function sameFolder(left: Folder, right: Folder) {
 function IconButton({ icon, label, onClick, disabled, pressed, className = "", buttonRef }: { icon: IconName; label: string; onClick: () => void; disabled?: boolean; pressed?: boolean; className?: string; buttonRef?: React.Ref<HTMLButtonElement> }) {
   return <button type="button" ref={buttonRef} className={`icon-button ${className}`} aria-label={label} title={label} aria-pressed={pressed} onClick={onClick} disabled={disabled}><Icon name={icon}/></button>;
 }
-const FileItem = memo(function FileItem({ item, index, total, view, selected, focused, dropTarget, locked, rename, onRenameChange, onRenameCommit, onRenameCancel, onFocus, onSelect, onOpen, onDragStart, onSuppressClick, onMenu }: {
-  item: Entry; index: number; total: number; view: "list" | "grid"; selected: boolean; focused: boolean; dropTarget: boolean; locked: boolean;
-  rename?: { name: string; pending: boolean; error: string | null };
-  onRenameChange: (name: string) => void; onRenameCommit: () => void; onRenameCancel: () => void;
+const FileItem = memo(function FileItem({ item, index, total, view, selected, focused, dropTarget, locked, renaming, onFocus, onSelect, onOpen, onDragStart, onSuppressClick, onMenu }: {
+  item: Entry; index: number; total: number; view: "list" | "grid"; selected: boolean; focused: boolean; dropTarget: boolean; locked: boolean; renaming: boolean;
   onDragStart: (event: React.PointerEvent<HTMLElement>, item: Entry) => void; onSuppressClick: (event: React.MouseEvent<HTMLElement>) => void;
   onFocus: (path: string) => void; onSelect: (path: string, extend: boolean, toggle: boolean) => void; onOpen: (item: Entry) => void;
   onMenu: (event: React.MouseEvent<HTMLElement>, item: Entry) => void;
 }) {
-  return <div role="option" tabIndex={rename || locked ? -1 : focused ? 0 : -1} data-file-index={index} data-path={item.path} className={`file-item ${selected ? "selected" : ""} ${dropTarget ? "drop-target" : ""} ${rename ? "renaming" : ""}`} onPointerDown={event => { if (!rename && !locked) onDragStart(event, item); }} onContextMenu={event => { if (!rename && !locked) onMenu(event, item); }} onClickCapture={onSuppressClick} onFocus={() => onFocus(item.path)} onClick={event => { if (!rename && !locked) onSelect(item.path, event.shiftKey, event.metaKey || event.ctrlKey); }} onDoubleClick={() => { if (!rename && !locked) onOpen(item); }} aria-label={`${item.name}, ${typeLabel(item)}`} aria-disabled={locked} aria-selected={selected} aria-posinset={index + 1} aria-setsize={total}><span className={`file-symbol ${fileIcon(item)}`}><Icon name={fileIcon(item)} size={view === "grid" ? 32 : 21}/></span>{rename ? <span className="inline-rename"><input className="inline-rename-input" aria-label={`Rename ${item.name}`} aria-invalid={Boolean(rename.error)} value={rename.name} disabled={rename.pending} onChange={event => onRenameChange(event.target.value)} onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()} onPointerDown={event => event.stopPropagation()} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); onRenameCommit(); } else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onRenameCancel(); } }} onBlur={() => { if (!rename.pending) onRenameCancel(); }}/>{rename.error && <span className="inline-rename-error" role="alert">{rename.error}</span>}</span> : <span className="file-name" title={item.name}>{item.name}</span>}<span className="file-date">{dateLabel(item.modified)}</span><span className="file-size">{sizeLabel(item.size)}</span>{item.kind === "folder" && <span className="file-disclosure"><Icon name="forward" size={14}/></span>}</div>;
+  return <div role="option" tabIndex={locked ? -1 : focused ? 0 : -1} data-file-index={index} data-path={item.path} className={`file-item ${selected ? "selected" : ""} ${dropTarget ? "drop-target" : ""} ${renaming ? "renaming" : ""}`} onPointerDown={event => { if (!locked) onDragStart(event, item); }} onContextMenu={event => { if (!locked) onMenu(event, item); }} onClickCapture={onSuppressClick} onFocus={() => onFocus(item.path)} onClick={event => { if (!locked) onSelect(item.path, event.shiftKey, event.metaKey || event.ctrlKey); }} onDoubleClick={() => { if (!locked) onOpen(item); }} aria-label={`${item.name}, ${typeLabel(item)}`} aria-disabled={locked} aria-selected={selected} aria-posinset={index + 1} aria-setsize={total}><span className={`file-symbol ${fileIcon(item)}`}><Icon name={fileIcon(item)} size={view === "grid" ? 32 : 21}/></span><span className="file-name" title={item.name}>{item.name}</span><span className="file-date">{dateLabel(item.modified)}</span><span className="file-size">{sizeLabel(item.size)}</span>{item.kind === "folder" && <span className="file-disclosure"><Icon name="forward" size={14}/></span>}</div>;
 });
 const native = isTauri();
 const themeChoices: { id: Theme; label: string; description: string }[] = [
@@ -127,6 +125,9 @@ function App() {
   const inspectorRef = useRef<HTMLElement>(null);
   const settingsDialogRef = useRef<HTMLElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
+  const renameLayerRef = useRef<HTMLDivElement>(null);
+  const renameInputRef = useRef<HTMLInputElement>(null);
+  const renameFocusedRef = useRef(false);
   const pendingRowFocusRef = useRef<{ tabId: TabId; path: string } | null>(null);
   const tabFocusRestoreRef = useRef<{ tabId: TabId; path: string; applied: boolean } | null>(null);
   const [tabRestoreTick, setTabRestoreTick] = useState(0);
@@ -598,6 +599,7 @@ function App() {
 
   const closeAction = useCallback(() => {
     ++actionBrowseRequestId.current;
+    renameFocusedRef.current = false;
     setActionDialog(null);
     requestAnimationFrame(() => (actionOpenerRef.current?.isConnected ? actionOpenerRef.current : canvasRef.current)?.focus());
   }, []);
@@ -654,6 +656,7 @@ function App() {
   const beginAction = useCallback((kind: ActionKind, item: Entry) => {
     if (!native || !(kind === "trash" ? fileActions.trash : kind === "copy" || kind === "duplicate" ? fileActions.copy : fileActions.renameMove) || item.kind !== "file") return;
     if (kind === "rename") {
+      renameFocusedRef.current = false;
       const index = visible.findIndex(entry => entry.path === item.path);
       if (index < 0) { setOpenError("Show this file in the current view before renaming it."); return; }
       if (virtualized && canvasRef.current) {
@@ -893,10 +896,47 @@ function App() {
   useEffect(() => {
     if (quickPreview) requestAnimationFrame(() => previewDialogRef.current?.querySelector<HTMLButtonElement>(".preview-close")?.focus());
   }, [quickPreview?.item.path]);
+  useLayoutEffect(() => {
+    if (actionDialog?.kind !== "rename") return;
+    const canvas = canvasRef.current;
+    const layer = renameLayerRef.current;
+    const input = renameInputRef.current;
+    if (!canvas || !layer || !input) return;
+    const index = visible.findIndex(item => item.path === actionDialog.item.path);
+    if (index < 0) { actionOpenerRef.current = canvas; closeAction(); return; }
+    const row = Array.from(canvas.querySelectorAll<HTMLElement>(".file-item")).find(item => item.dataset.path === actionDialog.item.path);
+    if (!row) {
+      if (renameFocusedRef.current) { actionOpenerRef.current = canvas; closeAction(); return; }
+      const top = Math.floor(index / columns) * rowHeight + (view === "list" ? 36 : 0);
+      canvas.scrollTop = Math.max(0, top - 36);
+      setCanvasMetrics(current => current.scroll === canvas.scrollTop ? current : { ...current, scroll: canvas.scrollTop });
+      return;
+    }
+    const name = row.querySelector<HTMLElement>(".file-name");
+    if (!name) return;
+    const bounds = name.getBoundingClientRect();
+    const viewport = canvas.getBoundingClientRect();
+    if (!renameFocusedRef.current && (bounds.bottom < viewport.top || bounds.top > viewport.bottom)) {
+      canvas.scrollTop = Math.max(0, Math.floor(index / columns) * rowHeight + (view === "list" ? 36 : 0) - 36);
+      setCanvasMetrics(current => current.scroll === canvas.scrollTop ? current : { ...current, scroll: canvas.scrollTop });
+      return;
+    }
+    if (renameFocusedRef.current && (bounds.bottom < viewport.top || bounds.top > viewport.bottom)) {
+      actionOpenerRef.current = canvas; closeAction(); return;
+    }
+    layer.style.left = `${bounds.left}px`;
+    layer.style.top = `${bounds.top + (bounds.height - input.offsetHeight) / 2}px`;
+    layer.style.width = `${bounds.width}px`;
+    layer.style.visibility = "visible";
+    if (!renameFocusedRef.current) {
+      renameFocusedRef.current = true;
+      input.focus({ preventScroll: true });
+      input.select();
+    }
+  }, [actionDialog?.kind, actionDialog?.item.path, canvasMetrics.scroll, canvasMetrics.height, virtualWindow, view, columns, rowHeight, visible, closeAction]);
   useEffect(() => {
-    if (actionDialog?.kind === "rename") requestAnimationFrame(() => { const input = canvasRef.current?.querySelector<HTMLInputElement>(".inline-rename-input"); input?.focus(); input?.select(); });
-    else if (actionDialog) requestAnimationFrame(() => (actionDialogRef.current?.querySelector<HTMLElement>(".action-initial-focus") || actionDialogRef.current?.querySelector<HTMLElement>("button"))?.focus());
-  }, [actionDialog?.kind, canvasMetrics.scroll]);
+    if (actionDialog && actionDialog.kind !== "rename") requestAnimationFrame(() => (actionDialogRef.current?.querySelector<HTMLElement>(".action-initial-focus") || actionDialogRef.current?.querySelector<HTMLElement>("button"))?.focus());
+  }, [actionDialog?.kind]);
   useEffect(() => {
     if (actionDialog?.results && !actionDialog.pending) requestAnimationFrame(() => actionDialogRef.current?.querySelector<HTMLButtonElement>(".action-cancel")?.focus());
   }, [actionDialog?.results?.length, actionDialog?.pending]);
@@ -1054,7 +1094,7 @@ function App() {
   const shown = virtualized ? visible.slice(virtualWindow.first, virtualWindow.last) : visible;
   const fileRows = shown.map((item, offset) => {
     const index = virtualized ? virtualWindow.first + offset : offset;
-    return <FileItem key={item.path} item={item} index={index} total={visible.length} view={view} selected={selectedSet.has(item.path)} dropTarget={dragFeedback?.targetPath === item.path} locked={Boolean(inlineRenaming && actionDialog?.item.path !== item.path)} rename={actionDialog?.kind === "rename" && actionDialog.item.path === item.path ? { name: actionDialog.name, pending: actionDialog.pending, error: actionDialog.error } : undefined} onRenameChange={name => setActionDialog(current => current?.kind === "rename" ? { ...current, name, error: null } : current)} onRenameCommit={() => void submitAction()} onRenameCancel={closeAction} onDragStart={beginInternalDrag} onSuppressClick={event => { if (suppressDragClickRef.current) { event.preventDefault(); event.stopPropagation(); suppressDragClickRef.current = false; } }} onMenu={onFileContextMenu} focused={focusPath === item.path || (!focusPath && index === 0)} onFocus={focusItem} onSelect={selectAt} onOpen={open}/>;
+    return <FileItem key={item.path} item={item} index={index} total={visible.length} view={view} selected={selectedSet.has(item.path)} dropTarget={dragFeedback?.targetPath === item.path} locked={inlineRenaming} renaming={actionDialog?.kind === "rename" && actionDialog.item.path === item.path} onDragStart={beginInternalDrag} onSuppressClick={event => { if (suppressDragClickRef.current) { event.preventDefault(); event.stopPropagation(); suppressDragClickRef.current = false; } }} onMenu={onFileContextMenu} focused={focusPath === item.path || (!focusPath && index === 0)} onFocus={focusItem} onSelect={selectAt} onOpen={open}/>;
   });
   return <div className={`app-shell ${appearance.islands ? "islands" : ""} ${sidebarOpen ? "" : "sidebar-collapsed"} ${inspectorOpen ? "" : "inspector-collapsed"}`} data-palette={palette} data-theme={appearance.theme} data-islands={appearance.islands} onPointerDownCapture={() => { ++interactionEpochRef.current; }} onKeyDownCapture={() => { ++interactionEpochRef.current; }}>
     <header className="toolbar" inert={settingsOpen || Boolean(quickPreview) || Boolean(actionDialog) || Boolean(newFolderDialog)}>
@@ -1126,6 +1166,7 @@ function App() {
 
           {view === "list" && !loading && !error && visible.length > 0 && <div className="file-columns">{([['name','Name'],['modified','Date modified'],['size','Size']] as const).map(([key,label]) => <button type="button" key={key} className={`sort-column ${sort.key === key ? "active" : ""}`} aria-label={`Sort by ${label}`} aria-pressed={sort.key === key} title={`Sort by ${label}${sort.key === key ? `, ${sort.direction}` : ""}`} onClick={() => chooseSort(key)}>{label}{sort.key === key && <span className="sort-indicator" aria-hidden="true">{sort.direction === "ascending" ? "↑" : "↓"}</span>}</button>)}</div>}
           {loading ? <div className="state-view"><div className="loading-mark"/><h2>Opening folder</h2><p>Reading names and details on this device.</p></div> : error ? <div className="state-view"><div className="state-icon"><Icon name="folder" size={30}/></div><h2>Unable to open folder</h2><p>{error}</p><button className="state-action" onClick={goUp} disabled={!folder?.parent}>Go to parent folder</button></div> : !visible.length ? <div className="state-view"><div className="state-icon"><Icon name={query ? "search" : "folder"} size={30}/></div><h2>{query ? "No matching files" : "This folder is empty"}</h2><p>{query ? `Nothing in this folder matches “${query}”.` : "Files added here will appear in this space."}</p>{query && <button className="state-action" onClick={() => { setQuery(""); canvasRef.current?.focus(); }}>Clear search</button>}</div> : <div className={`file-items ${view} ${virtualized ? "virtualized" : ""}`} role="listbox" aria-multiselectable="true" aria-label="Files and folders" style={virtualized ? { height: virtualWindow.height } : undefined}>{virtualized ? <div className={`virtual-window ${view}`} style={{ top: virtualWindow.top }}>{fileRows}</div> : fileRows}</div>}
+          {inlineRenaming && <div className="inline-rename-layer" ref={renameLayerRef} onContextMenu={event => event.stopPropagation()}><input ref={renameInputRef} className="inline-rename-input" aria-label={`Rename ${actionDialog?.item.name || "file"}`} aria-invalid={Boolean(actionDialog?.error)} aria-describedby={actionDialog?.error ? "inline-rename-error" : undefined} value={actionDialog?.name || ""} readOnly={actionDialog?.pending} onChange={event => setActionDialog(current => current?.kind === "rename" ? { ...current, name: event.target.value, error: null } : current)} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); void submitAction(); } else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); if (!actionDialog?.pending) closeAction(); } }} onBlur={() => { if (!actionDialog?.pending) closeAction(); }}/>{actionDialog?.error && <span className="inline-rename-error" id="inline-rename-error" role="alert">{actionDialog.error}</span>}</div>}
         </div>
         <div className="statusbar"><span role={pinError ? "alert" : undefined}>{pinError || (selection.length ? `${selection.length} selected · ${status}` : status)}</span><span>{native ? (fileActions.renameMove ? "Local file actions · Home folder" : "Home folder · Read only actions") : "Demo mode · No local files shown"}</span></div>
         <div className="sr-only" role="status" aria-atomic="true">{folderAnnouncement}</div>

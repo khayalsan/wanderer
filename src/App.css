@@ -232,7 +232,8 @@ button:disabled { cursor: default; }
 .file-symbol.pdf, .preview-symbol.pdf { color: var(--pdf); }
 .file-symbol.archive, .preview-symbol.archive { color: var(--archive); }
 .file-name { font-weight: 560; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
-.inline-rename { position: relative; min-width: 0; width: 100%; }
+.file-item.renaming .file-name { visibility: hidden; }
+.inline-rename-layer { position: fixed; z-index: 25; visibility: hidden; min-width: 0; }
 .inline-rename-input { box-sizing: border-box; width: 100%; min-width: 0; padding: 5px 7px; border: 1px solid var(--focus); border-radius: 5px; background: var(--control); color: var(--ink); font: inherit; }
 .inline-rename-input:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .inline-rename-input[aria-invalid="true"] { border-color: var(--pdf); }
