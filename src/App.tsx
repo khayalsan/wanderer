@@ -306,6 +306,17 @@ function App() {
       if (finished === current) return;
       commitTabs(finished);
       if (finished.active === tabId) {
+        if (intent.mode === "refresh" && folderRef.current?.path === next.path) {
+          const paths = new Set(next.entries.map(entry => entry.path));
+          const kept = selectionRef.current.filter(path => paths.has(path));
+          if (kept.length !== selectionRef.current.length) { selectionRef.current = kept; setSelection(kept); }
+          if (selectedRef.current && !paths.has(selectedRef.current)) {
+            const lost = selectedRef.current;
+            selectedRef.current = kept[0] || null; setFocusPath(selectedRef.current);
+            if (document.activeElement?.getAttribute("data-path") === lost) canvasRef.current?.focus({ preventScroll: true });
+          }
+          if (anchorRef.current && !paths.has(anchorRef.current)) anchorRef.current = kept[0] || null;
+        }
         folderRef.current = next; setFolder(next); setError(null);
         if (restoreFocus) requestAnimationFrame(() => { if (tabWorkspaceRef.current.active === tabId && (document.activeElement === document.body || document.activeElement === canvasRef.current)) canvasRef.current?.focus(); });
       }
@@ -318,6 +329,25 @@ function App() {
       if (finished.active === tabId) setError(message);
     }
   }, [commitTabs]);
+  useEffect(() => {
+    if (!native || !folder?.path || settingsOpen || quickPreview || actionDialog || newFolderDialog) return;
+    const tabId = tabWorkspace.active;
+    const path = folder.path;
+    let stopped = false;
+    let reading = false;
+    const refresh = async () => {
+      const tab = tabWorkspaceRef.current.tabs.find(item => item.id === tabId);
+      if (stopped || reading || document.hidden || !document.hasFocus() || dragRef.current || tabWorkspaceRef.current.active !== tabId || folderRef.current?.path !== path || tab?.pending) return;
+      reading = true;
+      try { await navigateTab(tabId, { mode: "refresh", path }); }
+      finally { reading = false; }
+    };
+    const interval = window.setInterval(() => { void refresh(); }, 3000);
+    const onFocus = () => { void refresh(); };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onFocus);
+    return () => { stopped = true; window.clearInterval(interval); window.removeEventListener("focus", onFocus); document.removeEventListener("visibilitychange", onFocus); };
+  }, [folder?.path, tabWorkspace.active, settingsOpen, quickPreview, actionDialog, newFolderDialog, navigateTab]);
   const navigate = useCallback((path: string, mode: "push" | "back" | "forward" = "push") => {
     const id = tabWorkspaceRef.current.active;
     return navigateTab(id, mode === "push" ? { mode, path } : { mode });
