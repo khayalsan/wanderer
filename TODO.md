@@ -1,5 +1,7 @@
 # To be tested
 
+- ZIP browser: native Linux and Windows scope/link races, malformed and ZIP64 cases, path collisions, size limits, nested navigation, keyboard focus, and narrow layouts. Extraction and compression stay unavailable.
+
 - Windows installer install, launch, and upgrade.
 - Home-folder browsing, tabs, typed paths, pins after restart, sorting, and keyboard navigation.
 - Large folders: scrolling, bulk selection, and focus after switching tabs, views, or window sizes.
