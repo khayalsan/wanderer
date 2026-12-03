@@ -5,7 +5,7 @@ import type { Entry } from "./demo";
 
 const maxDraftCharacters = 65536;
 
-/** In-session plain text editing; only exclusive Linux Save As creates a new file. */
+/** In-session plain text editing; Save As exclusively creates a new file. */
 export function TextEditor({ item, native, sessionDraft, onKeepDraft, onDiscard, onClose }: { item: Entry; native: boolean; sessionDraft: string | null; onKeepDraft: (value: string) => void; onDiscard: () => void; onClose: () => void }) {
   const [original, setOriginal] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
@@ -21,7 +21,7 @@ export function TextEditor({ item, native, sessionDraft, onKeepDraft, onDiscard,
   const input = useRef<HTMLTextAreaElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
   const dirty = original !== null && draft !== original && draft !== savedDraft;
-  const linuxSaveAs = native && navigator.platform.toLowerCase().includes("linux");
+  const saveAsAvailable = native && /linux|win/.test(navigator.platform.toLowerCase());
   useEffect(() => { requestAnimationFrame(() => closeButton.current?.focus()); }, []);
   useEffect(() => {
     let active = true;
@@ -36,7 +36,7 @@ export function TextEditor({ item, native, sessionDraft, onKeepDraft, onDiscard,
   }, [item.path, native, sessionDraft]);
   const requestClose = () => { if (saving) return; if (dirty) setDiscard(true); else onClose(); };
   const saveAs = async () => {
-    if (!linuxSaveAs || original === null || saving) return;
+    if (!saveAsAvailable || original === null || saving) return;
     setSaving(true); setSaveError(null);
     try {
       const path = await invoke<string>("save_text_as", { path: item.path, newName: saveName, text: draft });
@@ -56,7 +56,7 @@ export function TextEditor({ item, native, sessionDraft, onKeepDraft, onDiscard,
       <p id="editor-status" className="editor-status">{error || (original === null ? "Reading a bounded plain-text file…" : savedPath && draft === savedDraft ? `Created ${savedPath}. Original unchanged.` : dirty ? "Unsaved changes" : "Plain text · 64 KB maximum")}</p>
       {original !== null && <textarea ref={input} aria-label={`Edit ${item.name}`} spellCheck={false} value={draft} onChange={event => setDraft(event.target.value.slice(0, maxDraftCharacters))} />}
       {saveAsOpen && <form className="editor-save-as" onSubmit={event => { event.preventDefault(); void saveAs(); }}><label>New .txt file name<input value={saveName} onChange={event => { setSaveName(event.target.value); setSaveError(null); }} disabled={saving} autoFocus /></label><button type="submit" disabled={saving || !saveName.trim()}>{saving ? "Creating…" : "Create new file"}</button><button type="button" onClick={() => setSaveAsOpen(false)} disabled={saving}>Cancel</button>{saveError && <p role="alert">{saveError}</p>}</form>}
-      {discard ? <div className="editor-actions"><span>Keep this draft in session or discard it?</span><button type="button" onClick={() => { setDiscard(false); input.current?.focus(); }}>Keep editing</button><button type="button" onClick={() => { onKeepDraft(draft); onClose(); }}>Keep draft</button><button type="button" onClick={() => { onDiscard(); onClose(); }}>Discard edits</button></div> : <div className="editor-actions"><span>{dirty ? "Changes are in memory only." : "The original file is never replaced."}</span>{linuxSaveAs && original !== null && <button type="button" onClick={() => { setSaveAsOpen(true); setSavedPath(null); }}>Save As…</button>}<button type="button" disabled title="Replacing a file is not available">Replace unavailable</button><button type="button" onClick={requestClose}>Close</button></div>}
+      {discard ? <div className="editor-actions"><span>Keep this draft in session or discard it?</span><button type="button" onClick={() => { setDiscard(false); input.current?.focus(); }}>Keep editing</button><button type="button" onClick={() => { onKeepDraft(draft); onClose(); }}>Keep draft</button><button type="button" onClick={() => { onDiscard(); onClose(); }}>Discard edits</button></div> : <div className="editor-actions"><span>{dirty ? "Changes are in memory only." : "The original file is never replaced."}</span>{saveAsAvailable && original !== null && <button type="button" onClick={() => { setSaveAsOpen(true); setSavedPath(null); }}>Save As…</button>}<button type="button" disabled title="Replacing a file is not available">Replace unavailable</button><button type="button" onClick={requestClose}>Close</button></div>}
     </section>
   </div>;
 }

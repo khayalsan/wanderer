@@ -3,6 +3,8 @@ mod file_actions;
 mod path_navigation;
 #[cfg(target_os = "linux")]
 mod editor_save_as;
+#[cfg(target_os = "windows")]
+mod editor_save_as_windows;
 use serde::Serialize;
 use std::path::Path;
 
@@ -133,6 +135,13 @@ fn save_text_as(path: String, new_name: String, text: String) -> Result<String, 
     editor_save_as::save_as(&root, Path::new(&path), &new_name, &text)
 }
 
+#[cfg(target_os = "windows")]
+#[tauri::command]
+fn save_text_as(path: String, new_name: String, text: String) -> Result<String, String> {
+    let root = filesystem::home()?;
+    editor_save_as_windows::save_as(&root, Path::new(&path), &new_name, &text)
+}
+
 #[tauri::command]
 fn open_file(path: String) -> Result<(), String> {
     let root = filesystem::home()?;
@@ -177,12 +186,12 @@ fn trash_file(path: String) -> Result<(), String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     let builder = builder.invoke_handler(tauri::generate_handler![
         list_places, list_folder, resolve_folder_path, preview_file, open_file,
         file_actions_available, rename_file, move_file, trash_file, save_text_as
     ]);
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     let builder = builder
         .invoke_handler(tauri::generate_handler![
             list_places,
