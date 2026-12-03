@@ -2,7 +2,8 @@
 
 - ZIP browser: native Linux and Windows scope/link races, malformed and ZIP64 cases, path collisions, size limits, nested navigation, keyboard focus, and narrow layouts.
 - Linux Create ZIP: exact bytes/CRC, competing archive names, source changes, O_TMPFILE/procfd link support, no overwrite, original preservation, and disabled Windows/macOS write paths.
-- Linux ZIP Extract As: malformed headers, unsupported entries, CRC/truncation/size limits, exact bytes, occupied output, competing outputs, private staging, and disabled Windows/macOS extraction. Whole-archive directory publication remains unavailable.
+- Linux ZIP Extract As: malformed headers, unsupported entries, CRC/truncation/size limits, exact bytes, occupied output, competing outputs, private staging, and disabled Windows/macOS extraction.
+- Whole-archive extraction remains disabled: prove a restrictive staged directory keeps partial contents out of the destination, anchor every nested write, and use renameat2 RENAME_NOREPLACE without fallback. Verify staged-directory name swaps and failure cleanup against same-user interference; never unlink an uncertain replacement. Check unsupported filesystems and crash leftovers before enabling it.
 
 - Windows installer install, launch, and upgrade.
 - Home-folder browsing, tabs, typed paths, pins after restart, sorting, and keyboard navigation.
