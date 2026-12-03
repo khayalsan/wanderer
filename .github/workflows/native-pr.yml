@@ -51,6 +51,9 @@ jobs:
         run: npm run tauri -- build --debug --no-bundle
       - name: Install Tauri WebDriver bridge
         run: cargo install tauri-driver --locked
+      - name: Navigate typed paths and Pins in native window
+        timeout-minutes: 9
+        run: xvfb-run --auto-servernum python3 scripts/verify_native_path_ui.py src-tauri/target/debug/wanderer
       - name: Browse synthetic folder in native window
         timeout-minutes: 9
         run: xvfb-run --auto-servernum python3 scripts/verify_native.py src-tauri/target/debug/wanderer
@@ -81,4 +84,5 @@ jobs:
             native-actions-move.png
             native-actions-trash-confirm.png
             native-batch-results.png
+            native-path-pins.png
           if-no-files-found: ignore
