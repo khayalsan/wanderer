@@ -1,5 +1,6 @@
 # To be tested
 
+- Lazy Home tree: keyboard expansion/opening, hidden items, stale reads, and large folders on native Windows and Linux.
 - Windows installer install, launch, and upgrade.
 - Home-folder browsing, tabs, typed paths, pins after restart, sorting, and keyboard navigation.
 - Large folders: scrolling, bulk selection, and focus after switching tabs, views, or window sizes.
