@@ -61,5 +61,26 @@ with sync_playwright() as playwright:
   page.get_by_role('heading',name='Home').wait_for()
   return {'initial_ms':round(initial,1),'scroll_median_ms':round(statistics.median(costs['scroll']),1),'keyboard_median_ms':round(statistics.median(costs['keyboard']),1),'dom_items':costs['domItems']}
  results={'count':COUNT,'list':measure('list'),'grid':measure('grid')}
+ page.get_by_role('option',name='Large, Folder').dblclick()
+ page.get_by_role('heading',name='Large').wait_for()
+ page.locator('.file-item').first.focus()
+ page.keyboard.press('End')
+ last=page.locator('.file-item').last
+ assert last.get_attribute('aria-selected')=='true'
+ assert last.evaluate('(item)=>document.activeElement===item')
+ page.get_by_role('button',name='Grid view',exact=False).click()
+ page.set_viewport_size({'width':680,'height':520})
+ assert last.get_attribute('aria-selected')=='true'
+ last.focus()
+ page.keyboard.press('Home')
+ assert page.locator('.file-item').first.get_attribute('aria-selected')=='true'
+ page.evaluate('document.querySelector(".file-canvas").scrollTop=1500')
+ page.get_by_role('button',name='New tab (Ctrl+T or Command+T)').click()
+ page.get_by_role('heading',name='Home').wait_for()
+ page.get_by_role('tab',name='Large').click()
+ page.get_by_role('heading',name='Large').wait_for()
+ page.wait_for_timeout(100)
+ assert page.evaluate('document.querySelector(".file-canvas").scrollTop')>=1300
+ assert page.locator('.file-item').first.get_attribute('aria-selected')=='true'
  print(json.dumps(results,indent=2))
  browser.close()
