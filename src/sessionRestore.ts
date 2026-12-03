@@ -2,17 +2,18 @@
 export const maxSessionTabs = 12;
 const key = (native: boolean) => `wanderer.session.${native ? "native" : "sample"}.v1`;
 export type SavedSession = { paths: string[]; active: number };
+export type ReadSession = { paths: (string | null)[]; active: number };
 
-export function readSession(native: boolean): SavedSession | null {
+export function readSession(native: boolean): ReadSession | null {
   try {
     const raw = localStorage.getItem(key(native));
     if (!raw || raw.length > maxSessionTabs * 4096 + 256) return null;
     const value: unknown = JSON.parse(raw);
     if (!value || typeof value !== "object") return null;
     const record = value as Record<string, unknown>;
-    if (record.version !== 1 || !Array.isArray(record.paths) || record.paths.length < 1 || record.paths.length > maxSessionTabs
-      || !record.paths.every(path => typeof path === "string" && path.length > 0 && path.length <= 4096 && !/[\u0000-\u001f]/.test(path))) return null;
-    return { paths: record.paths as string[], active: Number.isInteger(record.active) && (record.active as number) >= 0 && (record.active as number) < record.paths.length ? record.active as number : 0 };
+    if (record.version !== 1 || !Array.isArray(record.paths) || record.paths.length < 1 || record.paths.length > maxSessionTabs) return null;
+    const paths = record.paths.map((path: unknown) => typeof path === "string" && path.length > 0 && path.length <= 4096 && !/[\u0000-\u001f]/.test(path) ? path : null);
+    return { paths, active: Number.isInteger(record.active) && (record.active as number) >= 0 && (record.active as number) < paths.length ? record.active as number : 0 };
   } catch { return null; }
 }
 

@@ -89,7 +89,9 @@ function App() {
   const [folder, setFolder] = useState<Folder | null>(null);
   const [tabWorkspace, setTabWorkspace] = useState<Workspace<Folder>>(createWorkspace);
   const tabWorkspaceRef = useRef(tabWorkspace);
+  const initialTabIdRef = useRef(tabWorkspace.active);
   const sessionRevisionRef = useRef(0);
+  const interruptedRestoreRef = useRef(false);
   const [sessionReady, setSessionReady] = useState(false);
   const activeTab = tabWorkspace.tabs.find(tab => tab.id === tabWorkspace.active)!;
   const history = activeTab.history.paths;
@@ -261,6 +263,12 @@ function App() {
 
   const commitTabs = useCallback((next: Workspace<Folder>) => { tabWorkspaceRef.current = next; setTabWorkspace(next); }, []);
   useEffect(() => {
+    if (interruptedRestoreRef.current && tabWorkspace.tabs.some(tab => tab.folder)) {
+      interruptedRestoreRef.current = false;
+      setSessionReady(true);
+    }
+  }, [tabWorkspace]);
+  useEffect(() => {
     if (!sessionReady) return;
     const kept = tabWorkspace.tabs.map((tab, index) => ({ path: tab.folder?.path || tab.restore?.path, index }))
       .filter((item): item is { path: string; index: number } => Boolean(item.path)).slice(0, maxSessionTabs);
@@ -422,6 +430,7 @@ function App() {
     const start = async (home: string, fallback: string) => {
       const saved = readSession(native);
       const validated = saved ? await Promise.all(saved.paths.map(async (path, index) => {
+        if (!path) return null;
         try {
           const target = await resolveLocation(home, path);
           if (target.path !== path) return null; // Saved identities must already be canonical and Home-scoped.
@@ -430,13 +439,23 @@ function App() {
         } catch { return null; }
       })) : [];
       if (!active) return;
-      if (sessionRevisionRef.current !== revision) { setSessionReady(true); return; }
+      if (sessionRevisionRef.current !== revision) {
+        const current = tabWorkspaceRef.current;
+        const placeholder = current.tabs.find(tab => tab.id === initialTabIdRef.current);
+        if (placeholder && !placeholder.folder && !placeholder.pending && !placeholder.restore) {
+          commitTabs({ ...current, tabs: current.tabs.map(tab => tab.id === placeholder.id ? { ...tab, restore: { path: home, label: "Home" } } : tab) });
+        }
+        if (current.tabs.some(tab => tab.folder)) setSessionReady(true);
+        else interruptedRestoreRef.current = true; // Wait for the user's pending navigation to commit before writing storage.
+        return;
+      }
       const kept = validated.filter((item): item is { index: number; path: string; label: string } => item !== null);
       if (kept.length) {
         const restored = restoreWorkspace<Folder>(kept.map(({ path, label }) => ({ path, label })), nearestSurvivingIndex(saved!.active, kept.map(item => item.index)));
         commitTabs(restored);
         setSessionReady(true);
-        void navigateTab(restored.active, { mode: "push", path: restored.tabs[restored.active - 1].restore!.path });
+        const activeTarget = restored.tabs.find(tab => tab.id === restored.active)?.restore;
+        if (activeTarget) void navigateTab(restored.active, { mode: "push", path: activeTarget.path });
       } else {
         setSessionReady(true);
         void navigateTab(tabWorkspaceRef.current.active, { mode: "push", path: fallback });
