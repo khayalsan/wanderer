@@ -44,6 +44,10 @@ fn destination(home: &Path, directory: &Path, name: &str) -> Result<PathBuf, Str
 /// name collisions atomically; existing files and folders are never replaced.
 pub fn create_folder_no_replace(home: &Path, directory: &Path, name: &str) -> Result<PathBuf, String> {
     let home = fs::canonicalize(home).map_err(|_| "Home folder is unavailable")?;
+    #[cfg(target_os = "windows")]
+    // Hold and inspect the raw parent chain before canonicalization can hide
+    // a junction that points back inside Home.
+    let _raw_parent = windows_move::guard_directory(&home, directory)?;
     let target = destination(&home, directory, name)?;
     #[cfg(target_os = "linux")]
     {
@@ -532,6 +536,22 @@ mod tests {
         symlink(home.join("From"), home.join("Alias")).unwrap();
         assert!(create_folder_no_replace(&home, &home.join("Alias"), "blocked").is_err());
         assert!(!home.join("From/blocked").exists());
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn new_folder_rejects_junction_parent() {
+        let home = fixture();
+        let alias = home.join("Junction");
+        let real = home.join("From");
+        let status = std::process::Command::new("cmd")
+            .arg("/C").arg("mklink").arg("/J").arg(&alias).arg(&real)
+            .status().expect("cmd must be available on Windows");
+        assert!(status.success(), "could not create the synthetic junction fixture");
+        assert!(create_folder_no_replace(&home, &alias, "blocked").is_err());
+        assert!(!real.join("blocked").exists());
+        fs::remove_dir(&alias).unwrap();
         fs::remove_dir_all(home).unwrap();
     }
 
