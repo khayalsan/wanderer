@@ -475,3 +475,18 @@ button:disabled { cursor: default; }
 .islands .tab-strip { background: var(--backdrop); border-bottom: 0; }
 .islands .tab-shell.active { border-radius: 9px 9px 0 0; }
 @media (max-width: 740px) { .tab-strip { padding-left: 8px; } .tab-shell { min-width: 96px; flex-basis: 130px; } }
+.zip-backdrop { position: fixed; inset: 0; z-index: 65; display: grid; place-items: center; padding: 18px; background: var(--scrim); }
+.zip-dialog { width: min(620px, 100%); max-height: calc(100dvh - 36px); min-height: min(320px, calc(100dvh - 36px)); display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--line); border-radius: 14px; background: var(--canvas); color: var(--ink); box-shadow: 0 22px 72px #0b182854; }
+.zip-heading { display: flex; justify-content: space-between; gap: 16px; align-items: center; padding: 17px 19px 10px; }
+.zip-heading h2 { max-width: 420px; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 18px; }
+.zip-heading p { margin: 4px 0 0; color: var(--muted); font-size: 12px; }
+.zip-heading button { border: 0; border-radius: 7px; padding: 7px 10px; background: var(--control-hover); color: var(--ink); cursor: pointer; }
+.zip-path { margin: 0 19px 12px; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.zip-list { min-height: 100px; overflow: auto; padding: 2px 10px 14px; }
+.zip-list button, .zip-member { display: flex; justify-content: space-between; gap: 10px; width: 100%; padding: 9px 10px; border: 0; border-radius: 8px; background: none; color: var(--ink); text-align: left; font: inherit; font-size: 13px; }
+.zip-list button { cursor: pointer; }
+.zip-list button:hover, .zip-list button:focus-visible { background: var(--control-hover); }
+.zip-member span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.zip-member small { flex: none; color: var(--muted); }
+.zip-list p { padding: 0 10px; color: var(--muted); }
+.zip-foot { border-top: 1px solid var(--line); padding: 9px 19px; color: var(--muted); font-size: 11px; }
