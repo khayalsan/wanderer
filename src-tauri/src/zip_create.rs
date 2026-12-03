@@ -35,7 +35,7 @@ fn write_zip(output: &mut File, inputs: Vec<Input>) -> Result<(), String> {
         let offset = position(output)?;
         let name = input.name.as_bytes();
         let name_len = u16::try_from(name.len()).map_err(|_| "File name is too long")?;
-        u32_to(output, 0x0403_4b50)?; u16_to(output, 20)?; u16_to(output, 8)?; u16_to(output, 8)?;
+        u32_to(output, 0x0403_4b50)?; u16_to(output, 20)?; u16_to(output, 0x0808)?; u16_to(output, 8)?;
         u16_to(output, 0)?; u16_to(output, 0)?; u32_to(output, 0)?; u32_to(output, 0)?; u32_to(output, 0)?;
         u16_to(output, name_len)?; u16_to(output, 0)?;
         output.write_all(name).map_err(|_| "ZIP write failed")?;
@@ -52,7 +52,7 @@ fn write_zip(output: &mut File, inputs: Vec<Input>) -> Result<(), String> {
     let directory_start = position(output)?;
     for item in &written {
         u32_to(output, 0x0201_4b50)?; u16_to(output, 0x0314)?; u16_to(output, 20)?;
-        u16_to(output, 8)?; u16_to(output, 8)?; u16_to(output, 0)?; u16_to(output, 0)?;
+        u16_to(output, 0x0808)?; u16_to(output, 8)?; u16_to(output, 0)?; u16_to(output, 0)?;
         u32_to(output, item.crc)?; u32_to(output, item.compressed)?; u32_to(output, item.size)?;
         u16_to(output, item.name.len() as u16)?; u16_to(output, 0)?; u16_to(output, 0)?;
         u16_to(output, 0)?; u16_to(output, 0)?; u32_to(output, 0o100600 << 16)?; u32_to(output, item.offset)?;
