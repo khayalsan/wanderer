@@ -2,9 +2,9 @@
 
 Before 1.0, GitHub releases are marked as prereleases.
 
-## Unreleased — selected-root backend draft
+## Unreleased — selected-root draft
 
-- Stage Windows-only native folder selection and opaque session-scoped read commands for folders outside Home. No UI access or write authority is enabled.
+- Stage a Windows-only folder picker and separate read-only browser for user-selected local folders outside Home. Existing file actions remain Home-scoped; this draft has not been compiled or run.
 
 ## [0.4.0] - 2026-12-02
 
