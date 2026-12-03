@@ -107,26 +107,26 @@ pub fn preview(root: &Path, requested: &Path) -> Result<Preview, String> {
         std::io::ErrorKind::PermissionDenied => "Permission denied for this file".to_string(),
         _ => "This file could not be previewed".to_string(),
     })?;
-    if file
-        .metadata()
-        .map_err(|_| "This file could not be previewed")?
-        .len()
-        > MAX_PREVIEW_BYTES
-    {
-        return Ok(Preview {
-            status: "too_large",
-            text: None,
-        });
-    }
     let mut bytes = Vec::new();
     file.take(MAX_PREVIEW_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| "This file could not be previewed")?;
-    if bytes.len() as u64 > MAX_PREVIEW_BYTES {
-        return Ok(Preview {
-            status: "too_large",
-            text: None,
-        });
+    let truncated = bytes.len() as u64 > MAX_PREVIEW_BYTES;
+    if truncated {
+        bytes.truncate(MAX_PREVIEW_BYTES as usize);
+    }
+    // A truncated prefix may end inside a UTF-8 codepoint. Drop only that
+    // incomplete suffix; malformed bytes within the prefix remain unsupported.
+    if truncated {
+        if let Err(error) = std::str::from_utf8(&bytes) {
+            if error.error_len().is_some() {
+                return Ok(Preview {
+                    status: "unsupported",
+                    text: None,
+                });
+            }
+            bytes.truncate(error.valid_up_to());
+        }
     }
     let Ok(text) = String::from_utf8(bytes) else {
         return Ok(Preview {
@@ -144,7 +144,7 @@ pub fn preview(root: &Path, requested: &Path) -> Result<Preview, String> {
         });
     }
     Ok(Preview {
-        status: "text",
+        status: if truncated { "truncated" } else { "text" },
         text: Some(text),
     })
 }
@@ -274,7 +274,25 @@ mod tests {
 
         let oversized = root.join("large.md");
         fs::write(&oversized, vec![b'a'; MAX_PREVIEW_BYTES as usize + 1]).unwrap();
-        assert_eq!(preview(&root, &oversized).unwrap().status, "too_large");
+        let excerpt = preview(&root, &oversized).unwrap();
+        assert_eq!(excerpt.status, "truncated");
+        assert_eq!(
+            excerpt.text.as_deref().unwrap().len(),
+            MAX_PREVIEW_BYTES as usize
+        );
+        let split = root.join("split.txt");
+        let mut split_bytes = vec![b'a'; MAX_PREVIEW_BYTES as usize - 1];
+        split_bytes.extend_from_slice("é continued".as_bytes());
+        fs::write(&split, split_bytes).unwrap();
+        let split_excerpt = preview(&root, &split).unwrap();
+        assert_eq!(split_excerpt.status, "truncated");
+        assert_eq!(
+            split_excerpt.text.as_deref().unwrap().len(),
+            MAX_PREVIEW_BYTES as usize - 1
+        );
+        let malformed = root.join("malformed.md");
+        fs::write(&malformed, [b'a', 0xff, b'b']).unwrap();
+        assert_eq!(preview(&root, &malformed).unwrap().status, "unsupported");
         let binary = root.join("raw.txt");
         fs::write(&binary, [0, 1, 2]).unwrap();
         assert_eq!(preview(&root, &binary).unwrap().status, "unsupported");
