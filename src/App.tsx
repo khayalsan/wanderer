@@ -14,7 +14,7 @@ type FileActionCapabilities = { renameMove: boolean; trash: boolean };
 type ActionResult = { name: string; ok: boolean; message: string };
 type ActionDialog = { kind: ActionKind; item: Entry; items: Entry[]; name: string; destination: Folder | null; error: string | null; pending: boolean; browsing: boolean; results: ActionResult[] | null };
 type InternalDrag = { pointerId: number; tabId: TabId; folderPath: string; source: HTMLElement; items: Entry[]; x: number; y: number; active: boolean; targetPath: string | null };
-type FileMenu = { x: number; y: number; tabId: TabId; items: Entry[] };
+type FileMenu = { x: number; y: number; tabId: TabId; folderPath: string; folderSnapshot: Folder; paths: string[]; items: Entry[] };
 type TabUi = { selection: string[]; focusPath: string | null; anchor: string | null; query: string; scroll: number; sort: SortOrder };
 const paths: Record<IconName, React.ReactNode> = {
   sidebar: <><rect x="2.5" y="3" width="19" height="18" rx="2.5"/><path d="M8.5 3v18"/></>,
@@ -532,20 +532,30 @@ function App() {
     actionOpenerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : canvasRef.current;
     setActionDialog({ kind, item: items[0], items, name: "", destination: kind === "move" ? folderRef.current : null, error: null, pending: false, browsing: false, results: null });
   }, [fileActions]);
+  const cancelInternalDrag = useCallback(() => {
+    const drag = dragRef.current;
+    if (drag?.source.hasPointerCapture(drag.pointerId)) drag.source.releasePointerCapture(drag.pointerId);
+    dragRef.current = null;
+    setDragFeedback(null);
+  }, []);
   const closeFileMenu = useCallback((restore = true) => {
     setFileMenu(null);
     if (restore) requestAnimationFrame(() => (fileMenuOpenerRef.current?.isConnected ? fileMenuOpenerRef.current : canvasRef.current)?.focus({ preventScroll: true }));
   }, []);
-  const openFileMenu = (item: Entry, x: number, y: number, source: HTMLElement) => {
+  const openFileMenu = useCallback((item: Entry, x: number, y: number, source: HTMLElement) => {
     if (settingsOpen || quickPreview || actionDialog || !folderRef.current) return;
     cancelInternalDrag();
     const paths = selectionRef.current.includes(item.path) ? selectionRef.current : [item.path];
     if (!selectionRef.current.includes(item.path)) choose(item.path);
-    const items = paths.map(path => folderRef.current?.entries.find(entry => entry.path === path)).filter((entry): entry is Entry => Boolean(entry));
-    if (!items.length) return;
+    const items = paths.map(path => entryByPath.get(path)).filter((entry): entry is Entry => Boolean(entry));
+    if (items.length !== paths.length) return;
     fileMenuOpenerRef.current = source;
-    setFileMenu({ x, y, tabId: tabWorkspaceRef.current.active, items });
-  };
+    setFileMenu({ x, y, tabId: tabWorkspaceRef.current.active, folderPath: folderRef.current.path, folderSnapshot: folderRef.current, paths: [...paths], items });
+  }, [settingsOpen, quickPreview, actionDialog, cancelInternalDrag, choose, entryByPath]);
+  const onFileContextMenu = useCallback((event: React.MouseEvent<HTMLButtonElement>, item: Entry) => {
+    event.preventDefault();
+    openFileMenu(item, event.clientX, event.clientY, event.currentTarget);
+  }, [openFileMenu]);
   useLayoutEffect(() => {
     const menu = fileMenuRef.current;
     if (!menu || !fileMenu) return;
@@ -556,6 +566,11 @@ function App() {
   useEffect(() => { setFileMenu(null); }, [tabWorkspace.active, folder?.path]);
   useEffect(() => {
     if (!fileMenu) return;
+    const visiblePaths = new Set(visible.map(item => item.path));
+    if (fileMenu.folderSnapshot !== folder || fileMenu.paths.length !== selection.length || fileMenu.paths.some((path, index) => path !== selection[index] || !entryByPath.has(path) || !visiblePaths.has(path))) closeFileMenu();
+  }, [fileMenu, folder, selection, visible, entryByPath, closeFileMenu]);
+  useEffect(() => {
+    if (!fileMenu) return;
     const dismiss = (event: PointerEvent) => { if (!fileMenuRef.current?.contains(event.target as Node)) setFileMenu(null); };
     const resize = () => setFileMenu(null);
     window.addEventListener("pointerdown", dismiss, true);
@@ -564,10 +579,12 @@ function App() {
   }, [fileMenu]);
   const activateFileMenu = (action: "open" | "preview" | "rename" | "move" | "trash") => {
     const current = fileMenu;
-    if (!current || current.tabId !== tabWorkspaceRef.current.active) return;
+    if (!current || current.tabId !== tabWorkspaceRef.current.active || current.folderSnapshot !== folderRef.current || current.folderSnapshot !== folder || current.paths.length !== selectionRef.current.length || current.paths.some((path, index) => path !== selectionRef.current[index])) { closeFileMenu(); return; }
+    const live = current.paths.map(path => entryByPath.get(path)).filter((item): item is Entry => Boolean(item));
+    if (live.length !== current.paths.length || live.some((item, index) => item.kind !== current.items[index].kind || !visible.some(entry => entry.path === item.path))) { closeFileMenu(); return; }
     const origin = fileMenuOpenerRef.current?.isConnected ? fileMenuOpenerRef.current : canvasRef.current;
     setFileMenu(null);
-    const first = current.items[0];
+    const first = live[0];
     if (action === "open" && current.items.length === 1 && first.kind === "folder") {
       void navigate(first.path).then(() => requestAnimationFrame(() => {
         if (tabWorkspaceRef.current.active === current.tabId && (document.activeElement === document.body || document.activeElement === canvasRef.current)) canvasRef.current?.focus({ preventScroll: true });
@@ -583,12 +600,6 @@ function App() {
     else if (action === "trash" && current.items.length > 1) { beginBatchAction("trash"); actionOpenerRef.current = origin; }
     else if (action === "rename" || action === "move" || action === "trash") { beginAction(action, first); actionOpenerRef.current = origin; }
   };
-  const cancelInternalDrag = useCallback(() => {
-    const drag = dragRef.current;
-    if (drag?.source.hasPointerCapture(drag.pointerId)) drag.source.releasePointerCapture(drag.pointerId);
-    dragRef.current = null;
-    setDragFeedback(null);
-  }, []);
   useEffect(() => { cancelInternalDrag(); }, [tabWorkspace.active, folder?.path, cancelInternalDrag]);
   const beginInternalDrag = (event: React.PointerEvent<HTMLButtonElement>, item: Entry) => {
     if (!native || !fileActions.renameMove || item.kind !== "file" || event.button !== 0 || event.pointerType === "touch" || settingsOpen || quickPreview || actionDialog || !folderRef.current) return;
@@ -869,7 +880,7 @@ function App() {
   const shown = virtualized ? visible.slice(virtualWindow.first, virtualWindow.last) : visible;
   const fileRows = shown.map((item, offset) => {
     const index = virtualized ? virtualWindow.first + offset : offset;
-    return <FileItem key={item.path} item={item} index={index} total={visible.length} view={view} selected={selectedSet.has(item.path)} dropTarget={dragFeedback?.targetPath === item.path} onDragStart={beginInternalDrag} onSuppressClick={event => { if (suppressDragClickRef.current) { event.preventDefault(); event.stopPropagation(); suppressDragClickRef.current = false; } }} onMenu={(event, entry) => { event.preventDefault(); openFileMenu(entry, event.clientX, event.clientY, event.currentTarget); }} focused={focusPath === item.path || (!focusPath && index === 0)} onFocus={focusItem} onSelect={selectAt} onOpen={open}/>;
+    return <FileItem key={item.path} item={item} index={index} total={visible.length} view={view} selected={selectedSet.has(item.path)} dropTarget={dragFeedback?.targetPath === item.path} onDragStart={beginInternalDrag} onSuppressClick={event => { if (suppressDragClickRef.current) { event.preventDefault(); event.stopPropagation(); suppressDragClickRef.current = false; } }} onMenu={onFileContextMenu} focused={focusPath === item.path || (!focusPath && index === 0)} onFocus={focusItem} onSelect={selectAt} onOpen={open}/>;
   });
   return <div className={`app-shell ${appearance.islands ? "islands" : ""} ${sidebarOpen ? "" : "sidebar-collapsed"} ${inspectorOpen ? "" : "inspector-collapsed"}`} data-palette={palette} data-theme={appearance.theme} data-islands={appearance.islands}>
     <header className="toolbar" inert={settingsOpen || Boolean(quickPreview) || Boolean(actionDialog)}>
@@ -943,7 +954,7 @@ function App() {
     </div>
     {dragFeedback && <div className={`internal-drag-feedback ${dragFeedback.targetPath ? "valid" : ""}`} style={{ left: dragFeedback.x, top: dragFeedback.y }} aria-hidden="true">{dragFeedback.targetName ? `Move ${dragFeedback.count} ${dragFeedback.count === 1 ? "file" : "files"} to ${dragFeedback.targetName}` : "Release over a folder to move"}</div>}
     {fileMenu && <div className="file-context-menu" ref={fileMenuRef} role="menu" aria-label={fileMenu.items.length > 1 ? `${fileMenu.items.length} selected items` : `Actions for ${fileMenu.items[0].name}`} onKeyDown={event => {
-      if (event.key === "Tab") { setFileMenu(null); return; }
+      if (event.key === "Tab") { event.preventDefault(); closeFileMenu(); return; }
       if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
       event.preventDefault();
       const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
@@ -956,7 +967,7 @@ function App() {
       {fileMenu.items.length === 1 && fileMenu.items[0].kind === "file" && <button type="button" role="menuitem" onClick={() => activateFileMenu("preview")}>Quick Preview <span>Space</span></button>}
       {fileMenu.items.every(item => item.kind === "file") && fileActions.renameMove && <><div className="file-context-rule" role="separator"/>{fileMenu.items.length === 1 && <button type="button" role="menuitem" onClick={() => activateFileMenu("rename")}>Rename <span>F2</span></button>}<button type="button" role="menuitem" onClick={() => activateFileMenu("move")}>{fileMenu.items.length > 1 ? `Move ${fileMenu.items.length} files…` : "Move…"}</button></>}
       {fileMenu.items.every(item => item.kind === "file") && fileActions.trash && <button type="button" role="menuitem" className="file-context-danger" onClick={() => activateFileMenu("trash")}>Move to Trash…</button>}
-      {(fileMenu.items.some(item => item.kind === "link") || fileMenu.items.length > 1 && fileMenu.items.some(item => item.kind !== "file")) && <div className="file-context-empty">No actions for this selection</div>}
+      {(fileMenu.items.some(item => item.kind === "link") || fileMenu.items.length > 1 && fileMenu.items.some(item => item.kind !== "file")) && <><div className="file-context-empty">No actions for this selection</div><button type="button" role="menuitem" onClick={() => closeFileMenu()}>Close menu</button></>}
     </div>}
     {settingsOpen && <div className="settings-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) closeSettings(); }}>
       <section className="settings-dialog" ref={settingsDialogRef} role="dialog" aria-modal="true" aria-labelledby="settings-title" aria-describedby="settings-description" onKeyDown={onSettingsKeyDown}>

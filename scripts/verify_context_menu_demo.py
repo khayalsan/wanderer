@@ -73,5 +73,12 @@ with sync_playwright() as p:
     assert 'Item 04999.txt' in large.get_by_role('menu').inner_text()
     large.keyboard.press('Escape')
     assert large.get_by_role('menu').count()==0 and large.locator('.file-canvas').evaluate('(node)=>document.activeElement===node')
+    large.keyboard.press('Control+a')
+    large.get_by_role('option',name='alpha.txt, TXT file').click(button='right')
+    assert '5003 selected' in large.get_by_role('menu').inner_text()
+    assert large.get_by_role('menuitem',name='Close menu').evaluate('(node)=>document.activeElement===node')
+    large.keyboard.press('Tab')
+    assert large.get_by_role('menu').count()==0
+    assert large.get_by_role('option',name='alpha.txt, TXT file').evaluate('(node)=>document.activeElement===node')
     print('PASS: selection, right-click, keyboard menu, clamping, Move/Preview dialogs, folder focus, tab switch and offscreen fallback')
     browser.close()
