@@ -7,6 +7,7 @@ import { createWorkspace, addTab, activateTab, closeTab, beginRead, finishRead, 
 import { defaultSort, nextSort, sortEntries, type SortKey, type SortOrder } from "./sortEntries";
 import { maxPins, readPinPaths, resolveDemoInput, savePinPaths, unavailablePinLabel, type FolderLocation, type Pin } from "./pathPlaces";
 import { ZipBrowser } from "./ZipBrowser";
+import { ZipCreateDialog } from "./ZipCreateDialog";
 import "./App.css";
 
 type IconName = "sidebar" | "back" | "forward" | "down" | "up" | "pin" | "search" | "list" | "grid" | "info" | "settings" | "folder" | "file" | "image" | "pdf" | "code" | "archive" | "home" | "documents" | "downloads" | "close" | "eye" | "eyeOff" | "link";
@@ -105,7 +106,9 @@ function App() {
   const [openError, setOpenError] = useState<string | null>(null);
   const [quickPreview, setQuickPreview] = useState<{ item: Entry; result: PreviewResult | null; error: string | null } | null>(null);
   const [zipItem, setZipItem] = useState<Entry | null>(null);
+  const [zipCreate, setZipCreate] = useState<{ items: Entry[]; tabId: TabId; folderPath: string } | null>(null);
   const zipOpenerRef = useRef<HTMLElement | null>(null);
+  const zipCreateButtonRef = useRef<HTMLButtonElement>(null);
   const [fileActions, setFileActions] = useState<FileActionCapabilities>({ renameMove: false, trash: false });
   const [actionDialog, setActionDialog] = useState<ActionDialog | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -184,7 +187,7 @@ function App() {
     const pending = tabFocusRestoreRef.current;
     const canvas = canvasRef.current;
     if (!pending || !pending.applied || !canvas || pending.tabId !== tabWorkspace.active) return;
-    if (settingsOpen || quickPreview || actionDialog || zipItem) { tabFocusRestoreRef.current = null; return; }
+    if (settingsOpen || quickPreview || actionDialog || zipItem || zipCreate) { tabFocusRestoreRef.current = null; return; }
     if (document.activeElement !== canvas && document.activeElement !== document.body) { tabFocusRestoreRef.current = null; return; }
     const index = visible.findIndex(item => item.path === pending.path);
     if (index < 0) { tabFocusRestoreRef.current = null; canvas.focus({ preventScroll: true }); return; }
@@ -201,11 +204,12 @@ function App() {
     const top = Math.floor(index / columns) * rowHeight + (view === "list" ? 36 : 0);
     canvas.scrollTop = Math.max(0, top - Math.max(0, (canvas.clientHeight - rowHeight) / 2));
     setCanvasMetrics(current => current.scroll === canvas.scrollTop ? current : { ...current, scroll: canvas.scrollTop });
-  }, [tabWorkspace.active, tabRestoreTick, canvasMetrics.scroll, virtualWindow, folder?.path, focusPath, visible, columns, rowHeight, view, settingsOpen, quickPreview, actionDialog, zipItem]);
+  }, [tabWorkspace.active, tabRestoreTick, canvasMetrics.scroll, virtualWindow, folder?.path, focusPath, visible, columns, rowHeight, view, settingsOpen, quickPreview, actionDialog, zipItem, zipCreate]);
   const selected = selection.length === 1 ? selection[0] : null;
   const selectedEntry = selected ? entryByPath.get(selected) || null : null;
   const selectedEntries = useMemo(() => selection.map(path => entryByPath.get(path)).filter((item): item is Entry => Boolean(item)), [selection, entryByPath]);
   const batchEligible = selectedEntries.length > 1 && selectedEntries.length === selection.length && selectedEntries.every(item => item.kind === "file");
+  const canCreateZip = native && navigator.platform.toLowerCase().includes("linux") && selection.length > 0 && selection.length <= 32 && selectedEntries.length === selection.length && selectedEntries.every(item => item.kind === "file");
   const palette = appearance.theme === "system" ? (systemDark ? "dark" : "light") : appearance.theme;
   const shortcut = navigator.platform.toLowerCase().includes("mac") ? "⌘," : "Ctrl+,";
 
@@ -751,7 +755,7 @@ function App() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (zipItem) { if (event.key === "Escape") { event.preventDefault(); setZipItem(null); requestAnimationFrame(() => zipOpenerRef.current?.focus()); } return; }
+      if (zipItem || zipCreate) { if (event.key === "Escape" && zipItem) { event.preventDefault(); setZipItem(null); requestAnimationFrame(() => zipOpenerRef.current?.focus()); } return; }
       if (dragRef.current) { cancelInternalDrag(); if (event.key === "Escape") { event.preventDefault(); return; } }
       const command = event.metaKey || event.ctrlKey;
       const tabShortcut = (event.ctrlKey && event.key === "Tab") || (command && ["t", "w"].includes(event.key.toLowerCase()));
@@ -786,7 +790,7 @@ function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [goHistory, goUp, choose, settingsOpen, closeSettings, quickPreview, closePreview, actionDialog, closeAction, pathEditing, closePath, editPath, newTab, removeTab, switchTab, cancelInternalDrag, toggleSidebar, toggleInspector, fileMenu, closeFileMenu, zipItem]);
+  }, [goHistory, goUp, choose, settingsOpen, closeSettings, quickPreview, closePreview, actionDialog, closeAction, pathEditing, closePath, editPath, newTab, removeTab, switchTab, cancelInternalDrag, toggleSidebar, toggleInspector, fileMenu, closeFileMenu, zipItem, zipCreate]);
 
   const onSettingsKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
     if (event.key !== "Tab") return;
@@ -884,6 +888,15 @@ function App() {
 
   const homePath = places[0]?.path;
   const closeZip = () => { setZipItem(null); requestAnimationFrame(() => (zipOpenerRef.current?.isConnected ? zipOpenerRef.current : canvasRef.current)?.focus()); };
+  const closeZipCreate = (createdPath: string | null) => {
+    const context = zipCreate;
+    setZipCreate(null);
+    requestAnimationFrame(() => zipCreateButtonRef.current?.focus());
+    if (createdPath && context) {
+      const tab = tabWorkspaceRef.current.tabs.find(tab => tab.id === context.tabId);
+      if (tabWorkspaceRef.current.active === context.tabId && tab?.folder?.path === context.folderPath) void navigateTab(context.tabId, { mode: "refresh", path: context.folderPath });
+    }
+  };
   const crumbs = location && location.path === folder?.path ? location.ancestors : homePath ? [{ label: native ? "Home" : "Sample", path: homePath }] : [];
   const loading = Boolean(activeTab.pending && activeTab.pending.mode !== "refresh");
   const status = loading ? "Loading folder…" : error ? error : query ? `${visible.length} of ${folder?.entries.filter(item => showHidden || !item.hidden).length || 0} items` : `${visible.length} ${visible.length === 1 ? "item" : "items"}`;
@@ -895,7 +908,7 @@ function App() {
     return <FileItem key={item.path} item={item} index={index} total={visible.length} view={view} selected={selectedSet.has(item.path)} dropTarget={dragFeedback?.targetPath === item.path} onDragStart={beginInternalDrag} onSuppressClick={event => { if (suppressDragClickRef.current) { event.preventDefault(); event.stopPropagation(); suppressDragClickRef.current = false; } }} onMenu={onFileContextMenu} focused={focusPath === item.path || (!focusPath && index === 0)} onFocus={focusItem} onSelect={selectAt} onOpen={open}/>;
   });
   return <div className={`app-shell ${appearance.islands ? "islands" : ""} ${sidebarOpen ? "" : "sidebar-collapsed"} ${inspectorOpen ? "" : "inspector-collapsed"}`} data-palette={palette} data-theme={appearance.theme} data-islands={appearance.islands}>
-    <header className="toolbar" inert={settingsOpen || Boolean(quickPreview) || Boolean(actionDialog) || Boolean(zipItem)}>
+    <header className="toolbar" inert={settingsOpen || Boolean(quickPreview) || Boolean(actionDialog) || Boolean(zipItem) || Boolean(zipCreate)}>
       <div className="toolbar-leading">
         <IconButton icon="sidebar" buttonRef={sidebarToggleRef} label={`${sidebarOpen ? "Hide" : "Show"} sidebar (${keyModifier}B)`} pressed={sidebarOpen} onClick={toggleSidebar}/>
         <span className="toolbar-divider"/>
@@ -918,10 +931,11 @@ function App() {
         <span className="toolbar-divider optional"/>
         <div className="view-switch" aria-label="View mode"><IconButton icon="list" label={`List view (${keyModifier}1)`} pressed={view === "list"} onClick={() => setView("list")}/><IconButton icon="grid" label={`Grid view (${keyModifier}2)`} pressed={view === "grid"} onClick={() => setView("grid")}/></div>
         <IconButton icon="info" buttonRef={inspectorToggleRef} label={`${inspectorOpen ? "Hide" : "Show"} details (${keyModifier}I)`} pressed={inspectorOpen} onClick={toggleInspector}/>
+        {canCreateZip && <button type="button" className="settings-button" ref={zipCreateButtonRef} onClick={() => folder && setZipCreate({ items: selectedEntries, tabId: tabWorkspace.active, folderPath: folder.path })}>Create ZIP…</button>}
         <button type="button" className="settings-button" ref={settingsButtonRef} aria-haspopup="dialog" aria-expanded={settingsOpen} aria-label={`Settings (${shortcut})`} title={`Settings (${shortcut})`} onClick={() => setSettingsOpen(true)}><Icon name="settings" size={17}/><span>Settings</span></button>
       </div>
     </header>
-    <div className="tab-strip" role="tablist" aria-label="Folder tabs" inert={settingsOpen || Boolean(quickPreview) || Boolean(actionDialog) || Boolean(zipItem)} onKeyDown={event => {
+    <div className="tab-strip" role="tablist" aria-label="Folder tabs" inert={settingsOpen || Boolean(quickPreview) || Boolean(actionDialog) || Boolean(zipItem) || Boolean(zipCreate)} onKeyDown={event => {
       if (!(event.target instanceof HTMLElement) || event.target.getAttribute("role") !== "tab" || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key) || event.metaKey || event.ctrlKey) return;
       event.preventDefault();
       const tabs = tabWorkspaceRef.current.tabs;
@@ -938,7 +952,7 @@ function App() {
       <button type="button" className="tab-new" aria-label="New tab (Ctrl+T or Command+T)" title="New tab" onClick={newTab}>+</button>
     </div>
     {tabWorkspace.tabs.filter(tab => tab.id !== tabWorkspace.active).map(tab => <div key={tab.id} id={`folder-panel-${tab.id}`} role="tabpanel" aria-labelledby={`folder-tab-${tab.id}`} hidden/>)}
-    <div className="workspace" inert={settingsOpen || Boolean(quickPreview) || Boolean(actionDialog) || Boolean(zipItem)}>
+    <div className="workspace" inert={settingsOpen || Boolean(quickPreview) || Boolean(actionDialog) || Boolean(zipItem) || Boolean(zipCreate)}>
       <aside className="sidebar" ref={sidebarRef} aria-label="Places" aria-hidden={!sidebarOpen} inert={!sidebarOpen}>
         <div className="sidebar-inner">
           <div className="sidebar-heading"><span>Places</span><span className="sidebar-rule"/></div>
@@ -966,6 +980,7 @@ function App() {
     </div>
     {dragFeedback && <div className={`internal-drag-feedback ${dragFeedback.targetPath ? "valid" : ""}`} style={{ left: dragFeedback.x, top: dragFeedback.y }} aria-hidden="true">{dragFeedback.targetName ? `Move ${dragFeedback.count} ${dragFeedback.count === 1 ? "file" : "files"} to ${dragFeedback.targetName}` : "Release over a folder to move"}</div>}
     {zipItem && <ZipBrowser item={zipItem} onClose={closeZip}/>}
+    {zipCreate && <ZipCreateDialog items={zipCreate.items} onClose={closeZipCreate}/>}
     {fileMenu && <div className="file-context-menu" ref={fileMenuRef} role="menu" aria-label={fileMenu.items.length > 1 ? `${fileMenu.items.length} selected items` : `Actions for ${fileMenu.items[0].name}`} onKeyDown={event => {
       if (event.key === "Tab") { event.preventDefault(); closeFileMenu(); return; }
       if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;

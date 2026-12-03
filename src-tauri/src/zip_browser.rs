@@ -17,7 +17,7 @@ pub struct ZipListing { pub name: String, pub members: Vec<ZipMember> }
 fn u16_at(bytes: &[u8], at: usize) -> u16 { u16::from_le_bytes([bytes[at], bytes[at + 1]]) }
 fn u32_at(bytes: &[u8], at: usize) -> u32 { u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]) }
 
-fn safe_member(raw: &[u8], directory: bool) -> Result<String, String> {
+pub(crate) fn safe_member(raw: &[u8], directory: bool) -> Result<String, String> {
     if raw.len() > 1024 || raw.is_empty() { return Err("Archive member name is too long or empty".into()); }
     let text = std::str::from_utf8(raw).map_err(|_| "Archive member names must be UTF-8")?;
     if text.starts_with('/') || text.contains('\\') || text.chars().any(char::is_control) { return Err("Archive contains an unsafe path".into()); }
@@ -77,7 +77,7 @@ fn parse(mut file: File, name: String) -> Result<ZipListing, String> {
         }
         let end = cursor.checked_add(46).and_then(|v| v.checked_add(name_len)).and_then(|v| v.checked_add(extra_len)).and_then(|v| v.checked_add(comment_len))
             .filter(|end| *end <= bytes.len()).ok_or("ZIP directory is malformed")?;
-        if local >= start || uncompressed > MAX_MEMBER || (compressed == 0 && uncompressed > 0) || (compressed > 0 && uncompressed > compressed.saturating_mul(1000)) {
+        if local >= start || uncompressed > MAX_MEMBER || (compressed == 0 && uncompressed > 0) || (compressed > 0 && uncompressed > compressed.saturating_mul(10_000)) {
             return Err("ZIP member exceeds the browsing limit or is malformed".into());
         }
         total = total.checked_add(uncompressed).filter(|value| *value <= MAX_TOTAL).ok_or("ZIP contents exceed the browsing limit")?;

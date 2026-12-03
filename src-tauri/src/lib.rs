@@ -2,6 +2,8 @@ mod filesystem;
 mod file_actions;
 mod path_navigation;
 mod zip_browser;
+#[cfg(target_os = "linux")]
+mod zip_create;
 use serde::Serialize;
 use std::path::Path;
 
@@ -131,6 +133,13 @@ fn browse_zip(path: String) -> Result<zip_browser::ZipListing, String> {
     zip_browser::browse(&root, Path::new(&path))
 }
 
+#[cfg(target_os = "linux")]
+#[tauri::command]
+fn compress_zip(paths: Vec<String>, archive_name: String) -> Result<String, String> {
+    let root = filesystem::home()?;
+    zip_create::create(&root, &paths, &archive_name).map(|path| path.to_string_lossy().into_owned())
+}
+
 #[tauri::command]
 fn open_file(path: String) -> Result<(), String> {
     let root = filesystem::home()?;
@@ -174,7 +183,14 @@ fn trash_file(path: String) -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "linux")]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        list_places, list_folder, resolve_folder_path, preview_file, browse_zip,
+        open_file, file_actions_available, rename_file, move_file, trash_file, compress_zip
+    ]);
+    #[cfg(not(target_os = "linux"))]
+    let builder = builder
         .invoke_handler(tauri::generate_handler![
             list_places,
             list_folder,
@@ -186,7 +202,7 @@ pub fn run() {
             rename_file,
             move_file,
             trash_file
-        ])
-        .run(tauri::generate_context!())
+        ]);
+    builder.run(tauri::generate_context!())
         .expect("error while running Wanderer");
 }
