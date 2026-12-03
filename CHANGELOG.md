@@ -2,6 +2,10 @@
 
 Before 1.0, GitHub releases are marked as prereleases.
 
+## Unreleased — icon draft
+
+- Enlarge the existing Wanderer folder mark on transparent app icons, removing its outer rectangular plate.
+
 ## [0.4.0] - 2026-12-02
 
 - Select multiple files in list or grid view using Shift ranges, Ctrl/Command toggles, keyboard range selection, and Select All. The Details pane shows batch actions for eligible regular files.
