@@ -21,12 +21,28 @@ is listed here.
 not evidence for a new candidate SHA. New Folder and Copy/Duplicate remain outside
 current main; their draft fixtures are not part of this gate.
 
+## Freeze the release candidate before building
+
+1. When the release scope and native test window are set, put the next version
+   and its dated changelog on `main`. Run `python3 scripts/release_version.py` from
+   that checkout to validate version consistency and release notes. Confirm the
+   corresponding `v<version>` tag and release do not already exist.
+2. Record the full SHA of that versioned commit. Use it for both platforms and
+   record the Windows installer checksum. If the candidate or version changes,
+   the old artifact is not the next release's installer.
+
+Building the current development version can still answer engineering questions,
+but do not reuse that installer after a version bump. The Windows preview embeds
+the version in the package and filename. The hosted publisher only reuses a
+successful preview from this repository and the exact same `main` SHA. It
+cannot reuse a locally built installer through its hosted run ID input.
+
 ## One deliberate pass per platform
 
-After choosing a release candidate on `main`, record its full SHA and verify that
-both workflows check out that same SHA. Dispatch each **once** with that SHA; do
-not use routine PR activity or a previous installer as a substitute. The Windows
-run below creates only a private preview artifact. It does not publish a release.
+After freezing the candidate, verify that both workflows check out its SHA.
+Dispatch each **once** with that SHA when hosted runs are approved; do not use
+routine PR activity or a previous installer as a substitute. The Windows run
+below creates only a private preview artifact. It does not publish a release.
 
 ```sh
 git fetch origin main
@@ -67,7 +83,7 @@ native interaction review on **both** platforms:
 and `verify_internal_move_drop_demo.py` provide the comparable synthetic browser
 cases. They are useful regressions, not native or installed-app evidence. Do not
 publish a new installer until the native review, the installed Windows test step,
-version/changelog preparation, and exact-artifact provenance are complete.
+and exact-artifact provenance are complete.
 
 ## Local checks available before dispatch
 
