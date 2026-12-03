@@ -1,11 +1,9 @@
 # To be tested
 
-- Windows installer install, launch, and upgrade.
-- Home-folder browsing, tabs, typed paths, pins after restart, sorting, and keyboard navigation.
-- Large folders: scrolling, bulk selection, and focus after switching tabs, views, or window sizes.
-- Themes, Islands, narrow layouts, reduced motion, and screen-reader navigation.
-- Open with default app and Quick Preview, including large text excerpts and focus return.
-- Context menu: right-click, Shift+F10, multi-select, Escape, and focus return.
-- Rename, Move, batch Move, and drag-to-Move: confirmation, collisions, and partial results.
-- Trash: recoverable on Linux; unavailable on Windows.
-- New Folder and Copy/Duplicate (drafts): Home scope, links, collisions, and data preservation.
+- Windows installer install, launch, and upgrade; Linux Trash recovery. Windows Trash remains unavailable.
+- New Folder: occupied names, links, junctions, and Home scope.
+- Copy collision: preserve source and destination; Duplicate: use the next available suffix.
+- Rename, Move, batch Move, and drag-to-Move: cancel, collisions, and partial results.
+- Tabs, typed paths, and pins after restart; large-folder scrolling, selection, and focus.
+- Default-app open and preview over 64 KiB, including focus return.
+- Menu Shift+F10, Escape, and multi-select; narrow layouts, reduced motion, and screen readers.

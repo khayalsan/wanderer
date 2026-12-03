@@ -3,6 +3,8 @@
 
 use std::{fs, path::{Component, Path, PathBuf}};
 #[cfg(target_os = "linux")]
+use std::io::Read;
+#[cfg(target_os = "linux")]
 use std::{io::Write, sync::atomic::{AtomicU64, Ordering}};
 
 #[cfg(target_os = "linux")]
@@ -40,6 +42,55 @@ fn destination(home: &Path, directory: &Path, name: &str) -> Result<PathBuf, Str
     Ok(folder.join(name))
 }
 
+/// Create one direct child folder inside Home. The operating system decides
+/// name collisions atomically; existing files and folders are never replaced.
+pub fn create_folder_no_replace(home: &Path, directory: &Path, name: &str) -> Result<PathBuf, String> {
+    let home = fs::canonicalize(home).map_err(|_| "Home folder is unavailable")?;
+    #[cfg(target_os = "windows")]
+    // Hold and inspect the raw parent chain before canonicalization can hide
+    // a junction that points back inside Home.
+    let _raw_parent = windows_move::guard_directory(&home, directory)?;
+    let target = destination(&home, directory, name)?;
+    #[cfg(target_os = "linux")]
+    {
+        use std::{ffi::CString, os::{fd::{AsRawFd, FromRawFd}, unix::ffi::OsStrExt}};
+        let relative = target.parent().unwrap().strip_prefix(&home)
+            .map_err(|_| "Destination must be inside your home folder")?;
+        let home_name = CString::new(home.as_os_str().as_bytes()).map_err(|_| "Invalid home path")?;
+        let root_fd = unsafe { libc::open(home_name.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW) };
+        if root_fd < 0 { return Err("Home folder is unavailable".into()); }
+        let mut parent = unsafe { fs::File::from_raw_fd(root_fd) };
+        for part in relative.components() {
+            let Component::Normal(part) = part else { return Err("Choose a folder inside your home folder".into()) };
+            let name = CString::new(part.as_bytes()).map_err(|_| "Invalid folder path")?;
+            let fd = unsafe { libc::openat(parent.as_raw_fd(), name.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW) };
+            if fd < 0 { return Err("Destination folder is unavailable or is a link".into()); }
+            parent = unsafe { fs::File::from_raw_fd(fd) };
+        }
+        let name = CString::new(name.as_bytes()).map_err(|_| "Invalid folder name")?;
+        let result = unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o777) };
+        if result != 0 { return Err(create_folder_error(std::io::Error::last_os_error())); }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows_move::safe_name(std::ffi::OsStr::new(name))?;
+        let _held_ancestors = windows_move::guard_directory(&home, target.parent().unwrap())?;
+        fs::create_dir(&target).map_err(create_folder_error)?;
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    { let _ = target; return Err("New Folder is unavailable on this platform".into()); }
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    Ok(target)
+}
+
+fn create_folder_error(error: std::io::Error) -> String {
+    match error.kind() {
+        std::io::ErrorKind::AlreadyExists => "A file or folder with that name already exists".into(),
+        std::io::ErrorKind::PermissionDenied => "Permission denied for this folder".into(),
+        _ => "The folder could not be created; no existing item was changed".into(),
+    }
+}
+
 fn reject_links_in_path(home: &Path, requested: &Path) -> Result<(), String> {
     let relative = requested.strip_prefix(home)
         .map_err(|_| "Path must be inside your home folder")?;
@@ -52,6 +103,73 @@ fn reject_links_in_path(home: &Path, requested: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Copy a regular file to a new entry. A failed write leaves the exclusively
+/// created partial destination in place and reports its path; cleanup must
+/// never unlink a path another process could have replaced.
+#[cfg(target_os = "linux")]
+pub fn copy_file_no_replace(home: &Path, source: &Path, directory: &Path, name: &str) -> Result<PathBuf, String> {
+    use std::{ffi::CString, os::{fd::{AsRawFd, FromRawFd}, unix::ffi::OsStrExt}};
+    fn dir_fd(home: &Path, requested: &Path) -> Result<fs::File, String> {
+        let relative = requested.strip_prefix(home).map_err(|_| "Folder must be inside Home")?;
+        let name = CString::new(home.as_os_str().as_bytes()).map_err(|_| "Invalid Home path")?;
+        let fd = unsafe { libc::open(name.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
+        if fd < 0 { return Err("Home folder is unavailable".into()); }
+        let mut current = unsafe { fs::File::from_raw_fd(fd) };
+        for part in relative.components() {
+            let Component::Normal(part) = part else { return Err("Folder must be inside Home".into()) };
+            let name = CString::new(part.as_bytes()).map_err(|_| "Invalid folder path")?;
+            let fd = unsafe { libc::openat(current.as_raw_fd(), name.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
+            if fd < 0 { return Err("Folder is unavailable or is a link".into()); }
+            current = unsafe { fs::File::from_raw_fd(fd) };
+        }
+        Ok(current)
+    }
+    let home = fs::canonicalize(home).map_err(|_| "Home folder is unavailable")?;
+    let source = regular_file_in_home(&home, source)?;
+    let target = destination(&home, directory, name)?;
+    let source_parent = dir_fd(&home, source.parent().ok_or("Source folder is unavailable")?)?;
+    let source_name = CString::new(source.file_name().ok_or("Source name is unavailable")?.as_bytes()).map_err(|_| "Invalid source name")?;
+    let source_fd = unsafe { libc::openat(source_parent.as_raw_fd(), source_name.as_ptr(), libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
+    if source_fd < 0 { return Err("Source file is unavailable or is a link".into()); }
+    let mut input = unsafe { fs::File::from_raw_fd(source_fd) };
+    let before = input.metadata().map_err(|_| "Source file is unavailable")?;
+    if !before.is_file() || before.len() > 1024 * 1024 * 1024 { return Err("Choose a regular file smaller than 1 GB".into()); }
+    let target_parent = dir_fd(&home, target.parent().ok_or("Destination folder is unavailable")?)?;
+    let target_name = CString::new(name.as_bytes()).map_err(|_| "Invalid destination name")?;
+    let target_fd = unsafe { libc::openat(target_parent.as_raw_fd(), target_name.as_ptr(), libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC, 0o666) };
+    if target_fd < 0 {
+        let error = std::io::Error::last_os_error();
+        return Err(if error.kind() == std::io::ErrorKind::AlreadyExists { "A file or folder with that name already exists".into() } else { "The destination could not be created".into() });
+    }
+    let mut output = unsafe { fs::File::from_raw_fd(target_fd) };
+    let work = (|| -> std::io::Result<()> {
+        let copied = std::io::copy(&mut (&mut input).take(1024 * 1024 * 1024 + 1), &mut output)?;
+        if copied != before.len() || copied > 1024 * 1024 * 1024 || input.metadata()?.modified()? != before.modified()? {
+            return Err(std::io::Error::other("Source changed while copying"));
+        }
+        output.flush()?;
+        output.sync_all()?;
+        Ok(())
+    })();
+    if work.is_err() { return Err(format!("Copy failed. A partial file may remain at {}", target.display())); }
+    Ok(target)
+}
+
+#[cfg(target_os = "windows")]
+pub fn copy_file_no_replace(home: &Path, source: &Path, directory: &Path, name: &str) -> Result<PathBuf, String> {
+    let home = fs::canonicalize(home).map_err(|_| "Home folder is unavailable")?;
+    // Guard the raw path first: canonicalization alone would hide a junction.
+    let _raw_destination = windows_move::guard_directory(&home, directory)?;
+    let target = destination(&home, directory, name)?;
+    windows_move::copy_no_replace(&home, source, &target)?;
+    Ok(target)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+pub fn copy_file_no_replace(_home: &Path, _source: &Path, _directory: &Path, _name: &str) -> Result<PathBuf, String> {
+    Err("Safe copying is unavailable on this platform".into())
 }
 
 /// Rename or move one regular file, never replacing an existing directory entry.
@@ -99,7 +217,7 @@ pub fn move_file_no_replace(
 #[cfg(target_os = "windows")]
 mod windows_move {
     use super::*;
-    use std::{fs::OpenOptions, mem::{offset_of, size_of}, os::windows::{fs::{MetadataExt, OpenOptionsExt}, io::AsRawHandle, ffi::OsStrExt}};
+    use std::{fs::OpenOptions, io::{Read, Write}, mem::{offset_of, size_of}, os::windows::{fs::{MetadataExt, OpenOptionsExt}, io::AsRawHandle, ffi::OsStrExt}};
     use windows_sys::Win32::{
         Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_NOT_SAME_DEVICE},
         Storage::FileSystem::{
@@ -147,7 +265,7 @@ mod windows_move {
         guarded_path(home, path, true)
     }
 
-    fn safe_name(name: &std::ffi::OsStr) -> Result<Vec<u16>, String> {
+    pub(super) fn safe_name(name: &std::ffi::OsStr) -> Result<Vec<u16>, String> {
         let name = name.to_str().ok_or("Invalid file name")?;
         let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
         if name.is_empty() || name.ends_with('.') || name.ends_with(' ')
@@ -157,6 +275,47 @@ mod windows_move {
         let wide: Vec<u16> = std::ffi::OsStr::new(name).encode_wide().collect();
         if wide.len() > 255 { return Err("File name is too long".into()); }
         Ok(wide)
+    }
+
+    pub(super) fn copy_no_replace(home: &Path, source: &Path, target: &Path) -> Result<(), String> {
+        safe_name(source.file_name().ok_or("Source name is unavailable")?)?;
+        safe_name(target.file_name().ok_or("Destination name is unavailable")?)?;
+        let source_parent = source.parent().ok_or("Source folder is unavailable")?;
+        let target_parent = target.parent().ok_or("Destination folder is unavailable")?;
+        // These ancestor handles deny FILE_SHARE_DELETE, so neither path can
+        // be redirected by renaming a checked parent while the copy runs.
+        let _source_dirs = guarded_path(home, source_parent, true)?;
+        let _target_dirs = guarded_path(home, target_parent, true)?;
+        let mut input = OpenOptions::new().read(true)
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(source).map_err(|_| "Source file is unavailable, locked, or access is denied")?;
+        let before = input.metadata().map_err(|_| "Source file is unavailable")?;
+        if before.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 || !before.is_file() {
+            return Err("Choose a regular file, not a link or reparse point".into());
+        }
+        if before.len() > 1024 * 1024 * 1024 { return Err("Choose a regular file smaller than 1 GB".into()); }
+        // create_new maps to CREATE_NEW: the existence decision belongs to
+        // the OS, not a preflight check. No existing entry can be truncated.
+        let mut output = OpenOptions::new().write(true).create_new(true)
+            .share_mode(0)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(target).map_err(|error| -> String { match error.kind() {
+                std::io::ErrorKind::AlreadyExists => "A file or folder with that name already exists".into(),
+                std::io::ErrorKind::PermissionDenied => "Destination is locked or access is denied".into(),
+                _ => "The destination could not be created".into(),
+            } })?;
+        let work = (|| -> std::io::Result<()> {
+            let copied = std::io::copy(&mut (&mut input).take(1024 * 1024 * 1024 + 1), &mut output)?;
+            if copied != before.len() || copied > 1024 * 1024 * 1024 || input.metadata()?.modified()? != before.modified()? {
+                return Err(std::io::Error::other("Source changed while copying"));
+            }
+            output.flush()?;
+            output.sync_all()?;
+            Ok(())
+        })();
+        if work.is_err() { return Err(format!("Copy failed. A partial file may remain at {}", target.display())); }
+        Ok(())
     }
 
     pub(super) fn move_no_replace(home: &Path, source: &Path, target: &Path) -> Result<(), String> {
@@ -438,6 +597,206 @@ mod tests {
         assert!(winner == b"AAAA" || winner == b"BBBB");
         let loser = if winner == b"AAAA" { b } else { a };
         assert_eq!(fs::read(loser).unwrap(), if winner == b"AAAA" { b"BBBB" } else { b"AAAA" });
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    #[test]
+    fn creates_only_one_child_and_preserves_collisions() {
+        let home = fixture();
+        let parent = home.join("From");
+        let made = create_folder_no_replace(&home, &parent, "Client élan").unwrap();
+        assert!(made.is_dir());
+        assert!(create_folder_no_replace(&home, &parent, "Client élan").is_err());
+        let existing = parent.join("existing.txt");
+        fs::write(&existing, b"original bytes").unwrap();
+        assert!(create_folder_no_replace(&home, &parent, "existing.txt").is_err());
+        assert_eq!(fs::read(&existing).unwrap(), b"original bytes");
+        for name in ["", ".", "..", "../escape", "nested/child", "bad\nname"] {
+            assert!(create_folder_no_replace(&home, &parent, name).is_err());
+        }
+        assert!(create_folder_no_replace(&home, home.parent().unwrap(), "escape").is_err());
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    #[test]
+    fn concurrent_creates_have_one_winner() {
+        let home = fixture();
+        let barrier = Arc::new(Barrier::new(3));
+        let handles: Vec<_> = (0..2).map(|_| {
+            let home = home.clone(); let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                barrier.wait();
+                create_folder_no_replace(&home, &home.join("From"), "shared")
+            })
+        }).collect();
+        barrier.wait();
+        let results: Vec<_> = handles.into_iter().map(|handle| handle.join().unwrap()).collect();
+        assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+        assert!(home.join("From/shared").is_dir());
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn new_folder_rejects_symlinked_parent() {
+        use std::os::unix::fs::symlink;
+        let home = fixture();
+        symlink(home.join("From"), home.join("Alias")).unwrap();
+        assert!(create_folder_no_replace(&home, &home.join("Alias"), "blocked").is_err());
+        assert!(!home.join("From/blocked").exists());
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn new_folder_rejects_junction_parent() {
+        let home = fixture();
+        let alias = home.join("Junction");
+        let real = home.join("From");
+        let status = std::process::Command::new("cmd")
+            .arg("/C").arg("mklink").arg("/J").arg(&alias).arg(&real)
+            .status().expect("cmd must be available on Windows");
+        assert!(status.success(), "could not create the synthetic junction fixture");
+        assert!(create_folder_no_replace(&home, &alias, "blocked").is_err());
+        assert!(!real.join("blocked").exists());
+        fs::remove_dir(&alias).unwrap();
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn copy_preserves_bytes_and_rejects_existing_target() {
+        let home = fixture();
+        let source = home.join("From/fictional élan.txt");
+        fs::write(&source, b"source bytes").unwrap();
+        let target = copy_file_no_replace(&home, &source, &home.join("To"), "copied.txt").unwrap();
+        assert_eq!(fs::read(&source).unwrap(), b"source bytes");
+        assert_eq!(fs::read(&target).unwrap(), b"source bytes");
+        fs::write(&source, b"updated source").unwrap();
+        assert!(copy_file_no_replace(&home, &source, &home.join("To"), "copied.txt").is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"source bytes");
+        assert!(copy_file_no_replace(&home, &source, &home.join("To"), "../escape").is_err());
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn concurrent_copies_have_one_winner() {
+        let home = fixture();
+        let sources = [home.join("From/a.txt"), home.join("From/b.txt")];
+        fs::write(&sources[0], b"AAAA").unwrap();
+        fs::write(&sources[1], b"BBBB").unwrap();
+        let barrier = Arc::new(Barrier::new(3));
+        let workers: Vec<_> = sources.into_iter().map(|source| {
+            let home = home.clone(); let barrier = barrier.clone();
+            std::thread::spawn(move || { barrier.wait(); copy_file_no_replace(&home, &source, &home.join("To"), "winner.txt") })
+        }).collect();
+        barrier.wait();
+        let results: Vec<_> = workers.into_iter().map(|worker| worker.join().unwrap()).collect();
+        assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+        let bytes = fs::read(home.join("To/winner.txt")).unwrap();
+        assert!(bytes == b"AAAA" || bytes == b"BBBB");
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn copy_rejects_links_and_outside_home() {
+        use std::os::unix::fs::symlink;
+        let home = fixture();
+        let outside = home.parent().unwrap().join(format!("wanderer-copy-outside-{}", std::process::id()));
+        fs::write(&outside, b"outside bytes").unwrap();
+        let source = home.join("From/inside.txt");
+        fs::write(&source, b"inside bytes").unwrap();
+        symlink(&outside, home.join("From/link.txt")).unwrap();
+        symlink(home.join("To"), home.join("Alias")).unwrap();
+        assert!(copy_file_no_replace(&home, &outside, &home.join("To"), "outside.txt").is_err());
+        assert!(copy_file_no_replace(&home, &home.join("From/link.txt"), &home.join("To"), "link.txt").is_err());
+        assert!(copy_file_no_replace(&home, &source, &home.join("Alias"), "alias.txt").is_err());
+        assert_eq!(fs::read(&source).unwrap(), b"inside bytes");
+        assert_eq!(fs::read(&outside).unwrap(), b"outside bytes");
+        fs::remove_file(outside).unwrap();
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_copy_preserves_source_and_existing_bytes() {
+        let home = fixture();
+        let source = home.join("From/fictional élan.txt");
+        fs::write(&source, b"source payload").unwrap();
+        let target = copy_file_no_replace(&home, &source, &home.join("To"), "copy élan.txt").unwrap();
+        assert_eq!(fs::read(&source).unwrap(), b"source payload");
+        assert_eq!(fs::read(&target).unwrap(), b"source payload");
+        fs::write(&source, b"new source payload").unwrap();
+        assert_eq!(copy_file_no_replace(&home, &source, &home.join("To"), "copy élan.txt").unwrap_err(), "A file or folder with that name already exists");
+        assert_eq!(fs::read(&target).unwrap(), b"source payload");
+        assert!(copy_file_no_replace(&home, &source, home.parent().unwrap(), "outside.txt").is_err());
+        assert_eq!(fs::read(&source).unwrap(), b"new source payload");
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_competing_copies_cannot_clobber() {
+        let home = fixture();
+        let a = home.join("From/a.txt"); let b = home.join("From/b.txt");
+        fs::write(&a, b"AAAA").unwrap(); fs::write(&b, b"BBBB").unwrap();
+        let barrier = Arc::new(Barrier::new(3));
+        let workers: Vec<_> = [a.clone(), b.clone()].into_iter().map(|source| {
+            let home = home.clone(); let barrier = barrier.clone();
+            std::thread::spawn(move || { barrier.wait(); copy_file_no_replace(&home, &source, &home.join("To"), "winner.txt") })
+        }).collect();
+        barrier.wait();
+        let results: Vec<_> = workers.into_iter().map(|worker| worker.join().unwrap()).collect();
+        assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+        let winner = fs::read(home.join("To/winner.txt")).unwrap();
+        assert!(winner == b"AAAA" || winner == b"BBBB");
+        assert_eq!(fs::read(&a).unwrap(), b"AAAA");
+        assert_eq!(fs::read(&b).unwrap(), b"BBBB");
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_locked_source_fails_without_destination() {
+        use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt};
+        let home = fixture();
+        let source = home.join("From/locked.txt");
+        fs::write(&source, b"locked original").unwrap();
+        let held = OpenOptions::new().read(true).share_mode(0).open(&source).unwrap();
+        assert!(copy_file_no_replace(&home, &source, &home.join("To"), "should-not-exist.txt").is_err());
+        assert!(!home.join("To/should-not-exist.txt").exists());
+        drop(held);
+        assert_eq!(fs::read(&source).unwrap(), b"locked original");
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_copy_rejects_junction_and_link() {
+        use std::os::windows::fs::symlink_file;
+        let home = fixture();
+        let source = home.join("From/inside.txt");
+        fs::write(&source, b"inside payload").unwrap();
+        let outside = home.parent().unwrap().join(format!("wanderer-copy-outside-{}", std::process::id()));
+        fs::write(&outside, b"outside payload").unwrap();
+        if symlink_file(&outside, home.join("From/link.txt")).is_ok() {
+            assert!(copy_file_no_replace(&home, &home.join("From/link.txt"), &home.join("To"), "copied.txt").is_err());
+        }
+        let cmd_path = |path: &Path| path.to_string_lossy().trim_start_matches("\\\\?\\").to_owned();
+        let junction = home.join("Alias");
+        let status = std::process::Command::new("cmd").args(["/C", "mklink", "/J"])
+            .arg(cmd_path(&junction)).arg(cmd_path(&home.join("To"))).status().unwrap();
+        assert!(status.success());
+        assert!(copy_file_no_replace(&home, &source, &junction, "blocked.txt").is_err());
+        assert!(!home.join("To/blocked.txt").exists());
+        assert_eq!(fs::read(&source).unwrap(), b"inside payload");
+        assert_eq!(fs::read(&outside).unwrap(), b"outside payload");
+        fs::remove_dir(junction).unwrap();
+        fs::remove_file(outside).unwrap();
         fs::remove_dir_all(home).unwrap();
     }
 
