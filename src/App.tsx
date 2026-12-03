@@ -116,7 +116,8 @@ function App() {
   const settingsDialogRef = useRef<HTMLElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
   const pendingRowFocusRef = useRef<{ tabId: TabId; path: string } | null>(null);
-  const tabFocusRestoreRef = useRef<{ tabId: TabId; path: string; scroll: number } | null>(null);
+  const tabFocusRestoreRef = useRef<{ tabId: TabId; path: string; applied: boolean } | null>(null);
+  const [tabRestoreTick, setTabRestoreTick] = useState(0);
   const [canvasMetrics, setCanvasMetrics] = useState({ scroll: 0, height: 600, columns: 1 });
   const tabUiRef = useRef(new Map<TabId, TabUi>());
   const sortRef = useRef<SortOrder>(defaultSort);
@@ -173,11 +174,25 @@ function App() {
   useLayoutEffect(() => {
     const pending = tabFocusRestoreRef.current;
     const canvas = canvasRef.current;
-    if (!pending || !canvas || pending.tabId !== tabWorkspace.active || Math.abs(canvas.scrollTop - pending.scroll) > 2) return;
-    tabFocusRestoreRef.current = null;
-    if (document.activeElement !== canvas && document.activeElement !== document.body) return;
-    Array.from(canvas.querySelectorAll<HTMLButtonElement>(".file-item")).find(item => item.dataset.path === pending.path)?.focus({ preventScroll: true });
-  }, [tabWorkspace.active, canvasMetrics.scroll, virtualWindow, folder?.path, focusPath]);
+    if (!pending || !pending.applied || !canvas || pending.tabId !== tabWorkspace.active) return;
+    if (settingsOpen || quickPreview || actionDialog) { tabFocusRestoreRef.current = null; return; }
+    if (document.activeElement !== canvas && document.activeElement !== document.body) { tabFocusRestoreRef.current = null; return; }
+    const index = visible.findIndex(item => item.path === pending.path);
+    if (index < 0) { tabFocusRestoreRef.current = null; canvas.focus({ preventScroll: true }); return; }
+    const row = Array.from(canvas.querySelectorAll<HTMLButtonElement>(".file-item")).find(item => item.dataset.path === pending.path);
+    if (row) {
+      const bounds = row.getBoundingClientRect();
+      const viewport = canvas.getBoundingClientRect();
+      if (bounds.top >= viewport.top && bounds.bottom <= viewport.bottom + 2) {
+        tabFocusRestoreRef.current = null;
+        row.focus({ preventScroll: true });
+        return;
+      }
+    }
+    const top = Math.floor(index / columns) * rowHeight + (view === "list" ? 36 : 0);
+    canvas.scrollTop = Math.max(0, top - Math.max(0, (canvas.clientHeight - rowHeight) / 2));
+    setCanvasMetrics(current => current.scroll === canvas.scrollTop ? current : { ...current, scroll: canvas.scrollTop });
+  }, [tabWorkspace.active, tabRestoreTick, canvasMetrics.scroll, virtualWindow, folder?.path, focusPath, visible, columns, rowHeight, view, settingsOpen, quickPreview, actionDialog]);
   const selected = selection.length === 1 ? selection[0] : null;
   const selectedEntry = selected ? entryByPath.get(selected) || null : null;
   const selectedEntries = useMemo(() => selection.map(path => entryByPath.get(path)).filter((item): item is Entry => Boolean(item)), [selection, entryByPath]);
@@ -249,7 +264,14 @@ function App() {
     anchorRef.current = ui?.anchor || null; setQuery(ui?.query || ""); setOpenError(openErrorsRef.current.get(id) || null);
     changeSort(ui?.sort || defaultSort);
     typeaheadRef.current = { text: "", at: 0 };
-    requestAnimationFrame(() => { if (tabWorkspaceRef.current.active === id && canvasRef.current) canvasRef.current.scrollTop = ui?.scroll || 0; });
+    requestAnimationFrame(() => {
+      if (tabWorkspaceRef.current.active !== id || !canvasRef.current) return;
+      canvasRef.current.scrollTop = ui?.scroll || 0;
+      if (tabFocusRestoreRef.current?.tabId === id) {
+        tabFocusRestoreRef.current.applied = true;
+        setTabRestoreTick(current => current + 1);
+      }
+    });
   }, [changeSort]);
   const navigateTab = useCallback(async (tabId: TabId, intent: { mode: "push" | "refresh"; path: string } | { mode: "back" | "forward" }) => {
     const [started, token] = beginRead(tabWorkspaceRef.current, tabId, intent);
@@ -334,11 +356,12 @@ function App() {
     const tab = next.tabs.find(item => item.id === id)!;
     const saved = tabUiRef.current.get(id);
     tabFocusRestoreRef.current = restoreCanvasFocus && saved?.focusPath && (tab.folder?.entries.length || 0) > 400
-      ? { tabId: id, path: saved.focusPath, scroll: saved.scroll } : null;
+      ? { tabId: id, path: saved.focusPath, applied: false } : null;
     folderRef.current = tab.folder; setFolder(tab.folder); setError(tab.error);
     if (tab.folder && !tab.pending && !tab.error) void navigateTab(id, { mode: "refresh", path: tab.folder.path });
     if (restoreCanvasFocus) requestAnimationFrame(() => {
       if (tabWorkspaceRef.current.active !== id) return;
+      if (document.activeElement !== document.body && document.activeElement !== canvasRef.current && !canvasRef.current?.contains(document.activeElement)) return;
       if (tabFocusRestoreRef.current?.tabId === id) { canvasRef.current?.focus(); return; }
       const path = tabUiRef.current.get(id)?.focusPath;
       const item = Array.from(canvasRef.current?.querySelectorAll<HTMLButtonElement>(".file-item") || []).find(button => button.dataset.path === path);
