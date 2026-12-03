@@ -36,7 +36,7 @@ with sync_playwright() as playwright:
   page.evaluate('window.perfStart=performance.now()')
   page.get_by_role('option',name='Large, Folder').dblclick()
   page.get_by_role('heading',name='Large').wait_for()
-  page.wait_for_function(f'document.querySelectorAll(".file-item").length === {COUNT}')
+  page.wait_for_function('document.querySelectorAll(".file-item").length > 0')
   initial=page.evaluate('performance.now()-window.perfStart')
   costs=page.evaluate('''async()=>{
    const canvas=document.querySelector('.file-canvas');
@@ -56,7 +56,7 @@ with sync_playwright() as playwright:
     selected:document.querySelectorAll('.file-item[aria-selected="true"]').length,
     focused:document.activeElement?.classList.contains('file-item')};
   }''')
-  assert costs['domItems']==COUNT and costs['selected']==1 and costs['focused']
+  assert 0<costs['domItems']<=COUNT and costs['selected']==1 and costs['focused']
   page.get_by_role('button',name='Back',exact=False).click()
   page.get_by_role('heading',name='Home').wait_for()
   return {'initial_ms':round(initial,1),'scroll_median_ms':round(statistics.median(costs['scroll']),1),'keyboard_median_ms':round(statistics.median(costs['keyboard']),1),'dom_items':costs['domItems']}
@@ -65,7 +65,8 @@ with sync_playwright() as playwright:
  page.get_by_role('heading',name='Large').wait_for()
  page.locator('.file-item').first.focus()
  page.keyboard.press('End')
- last=page.locator('.file-item').last
+ last=page.locator(f'.file-item[data-file-index="{COUNT-1}"]')
+ page.wait_for_function('(index)=>document.querySelector(`[data-file-index="${index}"]`)?.getAttribute("aria-selected")==="true"',arg=COUNT-1)
  assert last.get_attribute('aria-selected')=='true'
  assert last.evaluate('(item)=>document.activeElement===item')
  page.get_by_role('button',name='Grid view',exact=False).click()
@@ -73,7 +74,7 @@ with sync_playwright() as playwright:
  assert last.get_attribute('aria-selected')=='true'
  last.focus()
  page.keyboard.press('Home')
- assert page.locator('.file-item').first.get_attribute('aria-selected')=='true'
+ assert page.locator('.file-item[data-file-index="0"]').get_attribute('aria-selected')=='true'
  page.evaluate('document.querySelector(".file-canvas").scrollTop=1500')
  page.get_by_role('button',name='New tab (Ctrl+T or Command+T)').click()
  page.get_by_role('heading',name='Home').wait_for()
@@ -81,6 +82,9 @@ with sync_playwright() as playwright:
  page.get_by_role('heading',name='Large').wait_for()
  page.wait_for_timeout(100)
  assert page.evaluate('document.querySelector(".file-canvas").scrollTop')>=1300
- assert page.locator('.file-item').first.get_attribute('aria-selected')=='true'
+ assert page.locator('.statusbar').inner_text().startswith('1 selected')
+ page.evaluate('document.querySelector(".file-canvas").scrollTop=0')
+ page.locator('.file-item[data-file-index="0"]').wait_for()
+ assert page.locator('.file-item[data-file-index="0"]').get_attribute('aria-selected')=='true'
  print(json.dumps(results,indent=2))
  browser.close()
