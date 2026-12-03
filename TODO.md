@@ -1,6 +1,7 @@
 # To be tested
 
-- ZIP browser: native Linux and Windows scope/link races, malformed and ZIP64 cases, path collisions, size limits, nested navigation, keyboard focus, and narrow layouts. Extraction and compression stay unavailable.
+- ZIP browser: native Linux and Windows scope/link races, malformed and ZIP64 cases, path collisions, size limits, nested navigation, keyboard focus, and narrow layouts.
+- Linux Create ZIP: exact bytes/CRC, competing archive names, source changes, O_TMPFILE/procfd link support, no overwrite, original preservation, and disabled Windows/macOS write paths. Extraction remains unavailable pending a safe destination transaction and CRC-checked member streaming.
 
 - Windows installer install, launch, and upgrade.
 - Home-folder browsing, tabs, typed paths, pins after restart, sorting, and keyboard navigation.

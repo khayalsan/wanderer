@@ -4,7 +4,7 @@ Before 1.0, GitHub releases are marked as prereleases.
 
 ## Unreleased — ZIP browsing draft
 
-- Open Home-scoped ZIP files in a bounded, read-only in-app directory browser. Extraction and compression remain unavailable; this draft has not been built or run.
+- Open Home-scoped ZIP files in a bounded, read-only in-app directory browser. On Linux, explicitly selected regular files can be compressed into a new, non-overwriting ZIP where private staging is supported. Extraction and Windows/macOS ZIP writing remain unavailable; this draft has not been built or run.
 
 ## [0.4.0] - 2026-12-02
 
