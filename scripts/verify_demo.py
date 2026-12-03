@@ -33,10 +33,10 @@ with sync_playwright() as playwright:
     page.keyboard.press("Enter")
     page.get_by_role("heading", name="Assets", exact=True).wait_for()
     assert page.get_by_role("option").count() == 3
-    page.get_by_role("button", name="Back (⌘[)").click()
+    page.get_by_role("button", name="Back (Ctrl+[)").click()
     page.get_by_role("heading", name="Northstar", exact=True).wait_for()
 
-    page.get_by_role("button", name="Grid view (⌘2)").click()
+    page.get_by_role("button", name="Grid view (Ctrl+2)").click()
     assert page.locator(".file-items.grid").count() == 1
     page.emulate_media(color_scheme="dark")
     page.get_by_role("option", name="Assets, Folder").click()
@@ -44,16 +44,16 @@ with sync_playwright() as playwright:
     page.screenshot(path=str(OUT / "wanderer-dark-grid.png"))
 
     page.set_viewport_size({"width": 700, "height": 680})
-    page.get_by_role("button", name="Hide details (⌘I)").click()
+    page.get_by_role("button", name="Hide details (Ctrl+I)").click()
     page.wait_for_timeout(300)
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     page.screenshot(path=str(OUT / "wanderer-narrow.png"))
-    page.get_by_role("button", name="Show details (⌘I)").click()
+    page.get_by_role("button", name="Show details (Ctrl+I)").click()
     assert page.locator(".inspector").is_visible()
     page.emulate_media(reduced_motion="reduce")
     assert page.locator(".workspace").evaluate("el => getComputedStyle(el).transitionDuration") in ("1e-05s", "0.00001s", "0.01ms")
-    page.get_by_role("button", name="Hide sidebar (⌘B)").click()
-    page.get_by_role("button", name="Show sidebar (⌘B)").click()
+    page.get_by_role("button", name="Hide sidebar (Ctrl+B)").click()
+    page.get_by_role("button", name="Show sidebar (Ctrl+B)").click()
     assert not errors, errors
     print("PASS: synthetic demo load, selection/details, scoped find, empty state, keyboard navigation, history, grid, dark, narrow, reduced motion, sidebar")
     browser.close()

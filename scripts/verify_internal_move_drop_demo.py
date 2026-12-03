@@ -55,8 +55,10 @@ with sync_playwright() as playwright:
     assert page.get_by_role('dialog').count()==0 and page.evaluate('window.moves.length')==0
     drag(page,alpha,archive,release=False)
     assert archive.get_attribute('class').find('drop-target')>=0
+    assert page.evaluate('document.querySelector(".file-canvas").hasPointerCapture(1)')
     page.screenshot(path='/tmp/wanderer-internal-drag-synthetic.png',animations='disabled')
     page.keyboard.press('Escape'); page.mouse.up()
+    assert not page.evaluate('document.querySelector(".file-canvas").hasPointerCapture(1)')
     assert page.get_by_role('dialog').count()==0 and page.evaluate('window.moves.length')==0
     drag(page,alpha,archive)
     dialog=page.get_by_role('dialog',name='Move files'); dialog.wait_for()
@@ -77,13 +79,13 @@ with sync_playwright() as playwright:
     page.get_by_role('option',name='beta.txt, TXT file').wait_for()
     assert page.get_by_role('option',name='alpha.txt, TXT file').count()==0
     assert page.get_by_role('option',name='beta.txt, TXT file').get_attribute('aria-selected')=='true'
-    page.get_by_role('button',name='Grid view (⌘2)').click()
+    page.get_by_role('button',name='Grid view',exact=False).click()
     beta=page.get_by_role('option',name='beta.txt, TXT file'); archive=page.get_by_role('option',name='Archive, Folder')
     drag(page,beta,archive)
     page.get_by_role('dialog',name='Move file').wait_for()
     page.keyboard.press('Escape')
     assert page.evaluate('window.moves.length')==2
-    page.get_by_role('button',name='List view (⌘1)').click()
+    page.get_by_role('button',name='List view',exact=False).click()
     page.get_by_role('button',name='Settings (Ctrl+,)').click()
     page.locator('input[name="appearance-theme"][value="dark"]').check()
     page.get_by_role('switch',name='Islands').check()
@@ -106,5 +108,46 @@ with sync_playwright() as playwright:
     assert page.get_by_role('heading',name='Home').is_visible()
     assert page.get_by_role('dialog').count()==0
     assert page.evaluate('window.moves.length')==2
-    print('PASS: internal drop confirmation, collision/partial results, selection, Escape and tab isolation')
+    large=browser.new_page(viewport={'width':1100,'height':720})
+    large.add_init_script(BRIDGE.replace("window.contents=['alpha.txt','beta.txt'];", "window.contents=Array.from({length:5000},(_,i)=>`File ${String(i).padStart(5,'0')}.txt`);"))
+    large.goto(os.environ.get('WANDERER_DEMO_URL','http://127.0.0.1:1442/'))
+    large.get_by_role('option',name='Studio, Folder').dblclick()
+    large.get_by_role('heading',name='Studio').wait_for()
+    large.locator('.file-item[data-file-index="1"]').focus()
+    large.keyboard.press('End')
+    last=large.locator('.file-item[data-file-index="5000"]')
+    last.wait_for()
+    box=last.bounding_box()
+    large.mouse.move(box['x']+16,box['y']+16)
+    large.mouse.down()
+    large.mouse.move(box['x']+32,box['y']+16,steps=3)
+    large.locator('.file-canvas').evaluate('(node)=>node.scrollTop=0')
+    large.wait_for_function('![...document.querySelectorAll(".file-item")].some(item=>item.dataset.fileIndex==="5000")')
+    assert large.evaluate('document.querySelector(".file-canvas").hasPointerCapture(1)')
+    target=large.get_by_role('option',name='Archive, Folder')
+    dest=target.bounding_box()
+    large.mouse.move(dest['x']+dest['width']/2,dest['y']+dest['height']/2,steps=8)
+    large.mouse.up()
+    assert not large.evaluate('document.querySelector(".file-canvas").hasPointerCapture(1)')
+    large.get_by_role('dialog',name='Move file').wait_for()
+    assert large.evaluate('window.moves.length')==0
+    assert large.locator('.internal-drag-feedback').count()==0
+    large.keyboard.press('Escape')
+    first=large.get_by_role('option',name='File 00000.txt, TXT file')
+    drag(large,first,target)
+    large.get_by_role('dialog',name='Move file').wait_for()
+    assert large.evaluate('window.moves.length')==0
+    large.keyboard.press('Escape')
+    box=first.bounding_box()
+    large.mouse.move(box['x']+16,box['y']+16)
+    large.mouse.down()
+    large.mouse.move(box['x']+32,box['y']+16,steps=3)
+    large.locator('.file-canvas').evaluate('(node)=>node.scrollTop=node.scrollHeight')
+    large.wait_for_function('![...document.querySelectorAll(".file-item")].some(item=>item.dataset.fileIndex==="1")')
+    large.keyboard.press('Control+t')
+    large.mouse.up()
+    large.get_by_role('heading',name='Home').wait_for()
+    assert large.locator('.internal-drag-feedback').count()==0
+    assert large.get_by_role('dialog').count()==0 and large.evaluate('window.moves.length')==0
+    print('PASS: internal drop confirmation, collisions, Escape/tab cancellation, source eviction and fresh drag')
     browser.close()

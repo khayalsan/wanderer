@@ -1,7 +1,12 @@
-name: Native PR check
+name: Ubuntu native candidate check
 
 on:
-  pull_request:
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Exact candidate commit to verify
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -12,6 +17,16 @@ jobs:
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Require exact candidate commit
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          test "$GITHUB_SHA" = "$EXPECTED_SHA"
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -28,6 +43,8 @@ jobs:
         run: npm ci
       - name: Test independent tab navigation
         run: node scripts/verify_tab_navigation.mjs
+      - name: Test stable folder sorting
+        run: node scripts/verify_sort_entries.mjs
       - name: Build frontend
         run: npm run build
       - name: Test Rust folder logic and commands
@@ -36,6 +53,9 @@ jobs:
         run: npm run tauri -- build --debug --no-bundle
       - name: Install Tauri WebDriver bridge
         run: cargo install tauri-driver --locked
+      - name: Navigate typed paths and Pins in native window
+        timeout-minutes: 9
+        run: xvfb-run --auto-servernum python3 scripts/verify_native_path_ui.py src-tauri/target/debug/wanderer
       - name: Browse synthetic folder in native window
         timeout-minutes: 9
         run: xvfb-run --auto-servernum python3 scripts/verify_native.py src-tauri/target/debug/wanderer
@@ -54,6 +74,9 @@ jobs:
       - name: Navigate synthetic folders in tabs in native window
         timeout-minutes: 9
         run: xvfb-run --auto-servernum python3 scripts/verify_native_tabs.py src-tauri/target/debug/wanderer
+      - name: Sort and navigate synthetic files in native window
+        timeout-minutes: 9
+        run: xvfb-run --auto-servernum python3 scripts/verify_native_sort_keyboard.py src-tauri/target/debug/wanderer
       - name: Upload synthetic native capture
         if: always()
         uses: actions/upload-artifact@v4
@@ -66,4 +89,5 @@ jobs:
             native-actions-move.png
             native-actions-trash-confirm.png
             native-batch-results.png
+            native-path-pins.png
           if-no-files-found: ignore

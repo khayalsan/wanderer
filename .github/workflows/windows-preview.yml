@@ -1,30 +1,39 @@
 name: Windows preview and release
 
 on:
-  pull_request:
-    branches: [main]
-  push:
-    branches: [main]
-    paths: [CHANGELOG.md]
   workflow_dispatch:
     inputs:
+      expected_sha:
+        description: Exact commit to build or publish
+        required: true
+        type: string
       publish_release:
-        description: Publish the version on main to GitHub Releases
+        description: Publish the verified version on main to GitHub Releases
         type: boolean
         default: false
+      reuse_installer_run_id:
+        description: Successful exact-SHA preview run ID to reuse when publishing
+        required: false
+        type: string
 
 permissions:
   contents: read
 
 jobs:
   windows-x64:
-    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    if: inputs.reuse_installer_run_id == ''
     runs-on: windows-2025
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+      - name: Require exact candidate commit
+        shell: pwsh
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          if ($env:EXPECTED_SHA -cnotmatch '^[0-9a-f]{40}$' -or $env:EXPECTED_SHA -cne $env:GITHUB_SHA -or $env:EXPECTED_SHA -cne (git rev-parse HEAD)) { throw 'Expected SHA does not match checked-out commit' }
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '24'
@@ -42,6 +51,8 @@ jobs:
         run: npm ci
       - name: Test independent tab navigation
         run: node scripts/verify_tab_navigation.mjs
+      - name: Test stable folder sorting
+        run: node scripts/verify_sort_entries.mjs
       - name: Build frontend
         run: npm run build
       - name: Test Windows file actions with synthetic fixtures
@@ -54,7 +65,6 @@ jobs:
         shell: pwsh
         run: ./scripts/verify_windows_installer.ps1 -RequireUiaActions -RequireBatchActions -RequireTabs
       - name: Prepare exact-commit private artifact
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -68,7 +78,6 @@ jobs:
           [IO.File]::WriteAllText((Join-Path $PWD "private-preview/SHA256SUMS.txt"), "$hash  $name`n", [Text.Encoding]::ASCII)
           Write-Host "SHA256 $name $hash"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         with:
           name: wanderer-windows-x64-${{ github.sha }}
           path: private-preview/
@@ -76,10 +85,11 @@ jobs:
           retention-days: 14
 
   publish:
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_release))
+    if: always() && github.ref == 'refs/heads/main' && inputs.publish_release && (needs.windows-x64.result == 'success' || (needs.windows-x64.result == 'skipped' && inputs.reuse_installer_run_id != ''))
     needs: windows-x64
     runs-on: ubuntu-24.04
     permissions:
+      actions: read
       contents: write
       statuses: write
     concurrency:
@@ -90,10 +100,36 @@ jobs:
         with:
           # Use the publisher job token for the exact tag push.
           persist-credentials: true
+      - name: Require exact release commit and verified artifact run
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          REUSE_RUN_ID: ${{ inputs.reuse_installer_run_id }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$GITHUB_SHA" = "$EXPECTED_SHA"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          if [[ -n "$REUSE_RUN_ID" ]]; then
+            [[ "$REUSE_RUN_ID" =~ ^[0-9]+$ ]]
+            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$REUSE_RUN_ID")
+            workflow_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/windows-preview.yml" --jq .id)
+            jq -e --arg sha "$EXPECTED_SHA" --arg repo "$GITHUB_REPOSITORY" \
+              --argjson workflow_id "$workflow_id" -f scripts/verify_release_run.jq <<<"$run" >/dev/null
+          fi
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: inputs.reuse_installer_run_id == ''
         with:
           name: wanderer-windows-x64-${{ github.sha }}
           path: dist-release
+      - name: Download verified prior exact-SHA installer
+        if: inputs.reuse_installer_run_id != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REUSE_RUN_ID: ${{ inputs.reuse_installer_run_id }}
+        run: gh run download "$REUSE_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "wanderer-windows-x64-$GITHUB_SHA" --dir dist-release
       - name: Publish checked installer and changelog
         shell: bash
         env:
