@@ -207,11 +207,13 @@ button:disabled { cursor: default; }
 .file-item:hover { background: var(--file-hover); }
 .file-item.selected, .file-item.selected:hover { background: var(--accent-soft); }
 .file-item.drop-target, .file-item.drop-target:hover { background: var(--accent-soft); outline: 2px solid var(--focus); outline-offset: -2px; }
-.file-context-menu { position: fixed; z-index: 30; width: 220px; max-width: calc(100vw - 16px); padding: 5px; border: 1px solid var(--line); border-radius: 11px; background: var(--control); color: var(--ink); box-shadow: 0 13px 34px #0b182833; }
+.file-context-menu { position: fixed; z-index: 30; width: 220px; max-width: calc(100vw - 16px); max-height: calc(100dvh - 16px); overflow-y: auto; scrollbar-color: var(--subtle) transparent; padding: 5px; border: 1px solid var(--line); border-radius: 11px; background: var(--control); color: var(--ink); box-shadow: 0 13px 34px #0b182833; }
 .file-context-label { padding: 7px 10px 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-weight: 650; color: var(--muted); }
-.file-context-menu button { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 34px; padding: 6px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--ink); text-align: left; font-size: 12px; }
-.file-context-menu button:hover, .file-context-menu button:focus-visible { background: var(--accent-soft); color: var(--accent-ink); outline: none; }
-.file-context-menu button span { color: var(--muted); font-size: 11px; }
+.file-context-menu button { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-height: 34px; padding: 6px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--ink); text-align: left; white-space: nowrap; font-size: 12px; }
+.file-context-menu button:hover { background: var(--control-hover); }
+.file-context-menu button:focus-visible { background: var(--accent-soft); color: var(--accent-ink); outline: 2px solid var(--focus); outline-offset: -2px; }
+.file-context-menu button:active { background: var(--control-pressed); }
+.file-context-menu .file-context-hint { flex: none; margin-left: auto; color: var(--muted); font-size: 11px; }
 .file-context-rule { height: 1px; margin: 5px 6px; background: var(--line); }
 .file-context-menu .file-context-danger { color: var(--pdf); }
 .file-context-empty { padding: 8px 10px 10px; font-size: 12px; color: var(--muted); }
