@@ -52,6 +52,7 @@ with sync_playwright() as playwright:
  page.keyboard.press('Space')
  assert page.get_by_text('No text preview available').is_visible()
  page.keyboard.press('Escape')
+ page.wait_for_function('document.activeElement?.getAttribute("aria-label")==="bad.txt, TXT file"')
  page.evaluate('window.defer=true')
  page.keyboard.press('Space')
  page.wait_for_function('window.pending.length===1')

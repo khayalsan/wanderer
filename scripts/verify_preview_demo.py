@@ -30,7 +30,7 @@ def main():
         page.screenshot(path=str(output / "quick-preview-light.png"), animations="disabled")
         page.keyboard.press("Escape")
         assert dialog.count() == 0
-        assert page.evaluate("document.activeElement?.getAttribute('aria-label')").startswith("Project notes.md")
+        page.wait_for_function('document.activeElement?.getAttribute("aria-label")?.startsWith("Project notes.md")')
         assert page.get_by_role("heading", name="Northstar").is_visible()
 
         page.get_by_role("option", name=re.compile(r"^Assets,")).dblclick()
