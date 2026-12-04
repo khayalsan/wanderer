@@ -52,6 +52,7 @@ These capabilities are on by default for debug development runs of `dev`. Native
 - On Windows, the dock uses PowerShell with the standard Git launcher available where installed. Settings links to Microsoft’s WSL Bash setup; the dock no longer switches shells.
 - Keep the terminal header and ready state quiet without hiding errors or changing the shell prompt.
 - Hide and restore the terminal without stopping the shell, clear the display independently, or end the session and discard its scrollback.
+- Animate Tree and the terminal dock opening and closing, respecting reduced motion.
 
 ## [0.4.0] - 2026-12-02
 
