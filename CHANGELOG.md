@@ -4,7 +4,7 @@ Before 1.0, GitHub releases are marked as prereleases.
 
 ## [1.0.0] - 2026-12-04
 
-The source is versioned 1.0.0. The Windows installer is not published; native acceptance is tracked in [TODO.md](TODO.md).
+[Windows x64 installer](https://github.com/khayalsan/wanderer/releases/tag/v1.0.0) · [Verification checklist](TODO.md)
 
 ### In the installer build
 
