@@ -53,6 +53,7 @@ These capabilities are on by default for debug development runs of `dev`. Native
 - Keep the terminal header and ready state quiet without hiding errors or changing the shell prompt.
 - Hide and restore the terminal without stopping the shell, clear the display independently, or end the session and discard its scrollback.
 - Animate Tree and the terminal dock opening and closing, respecting reduced motion.
+- Show the Windows error when a file rename, move, or single-file ZIP output cannot be completed, and distinguish access denial from an open handle.
 
 ## [0.4.0] - 2026-12-02
 

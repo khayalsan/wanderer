@@ -219,7 +219,7 @@ mod windows_move {
     use super::*;
     use std::{fs::OpenOptions, io::{Read, Write}, mem::{offset_of, size_of}, os::windows::{fs::{MetadataExt, OpenOptionsExt}, io::AsRawHandle, ffi::OsStrExt}};
     use windows_sys::Win32::{
-        Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_NOT_SAME_DEVICE},
+        Foundation::{ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_LOCK_VIOLATION, ERROR_NOT_SAME_DEVICE, ERROR_SHARING_VIOLATION},
         Storage::FileSystem::{
             SetFileInformationByHandle, FileRenameInfo, FILE_RENAME_INFO, FILE_RENAME_INFO_0,
             FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
@@ -371,7 +371,9 @@ mod windows_move {
                 return match error.raw_os_error().map(|v| v as u32) {
                     Some(ERROR_ALREADY_EXISTS | ERROR_FILE_EXISTS) => Err("A file with that name already exists".into()),
                     Some(ERROR_NOT_SAME_DEVICE) => Err("Moving between volumes is not supported".into()),
-                    _ => Err("The file could not be moved; the original remains in place".into()),
+                    Some(ERROR_ACCESS_DENIED) => Err(format!("Windows denied the rename or move. The original remains in place. ({error})")),
+                    Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION) => Err(format!("A file or folder handle blocked the rename or move. The original remains in place. ({error})")),
+                    _ => Err(format!("The file could not be renamed or moved. The original remains in place. ({error})")),
                 };
             }
         }
