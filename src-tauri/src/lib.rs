@@ -3,6 +3,10 @@ mod file_actions;
 mod path_navigation;
 mod zip_browser;
 #[cfg(target_os = "linux")]
+mod terminal;
+#[cfg(target_os = "linux")]
+use tauri::Manager;
+#[cfg(target_os = "linux")]
 mod editor_save_as;
 #[cfg(target_os = "windows")]
 mod editor_save_as_windows;
@@ -145,6 +149,11 @@ fn editor_save_as_available() -> bool {
 }
 
 #[tauri::command]
+fn terminal_available() -> bool {
+    cfg!(all(target_os = "linux", feature = "dev-linux-terminal"))
+}
+
+#[tauri::command]
 fn save_text_as(path: String, new_name: String, text: String) -> Result<String, String> {
     if !editor_save_as_available() { return Err("Text Save As requires the dev editor opt-in".into()); }
     let root = filesystem::home()?;
@@ -237,15 +246,29 @@ fn duplicate_file(path: String) -> Result<String, String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();
+    #[cfg(target_os = "linux")]
+    let builder = builder.manage(terminal::TerminalState::default())
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                window.state::<terminal::TerminalState>().close_owner(window.label());
+            }
+        });
     #[cfg(target_os = "windows")]
     let builder = builder.manage(selected_roots::SelectedRoots::default()).invoke_handler(tauri::generate_handler![
-        list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as,
+        list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, terminal_available,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
         selected_roots::choose_read_root, selected_roots::list_selected_folder,
     ]);
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
     let builder = builder.invoke_handler(tauri::generate_handler![
-        list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as,
+        list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, terminal_available,
+        file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
+        terminal::terminal_start, terminal::terminal_input, terminal::terminal_resize,
+        terminal::terminal_take_output, terminal::terminal_close,
+    ]);
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, terminal_available,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
     ]);
     builder

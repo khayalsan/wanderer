@@ -549,3 +549,17 @@ button:disabled { cursor: default; }
 .editor-save-as input { min-width: 0; padding: 7px 9px; border: 1px solid var(--line); border-radius: 7px; background: var(--canvas); color: var(--ink); font: inherit; font-size: 13px; }
 .editor-save-as button { border: 0; border-radius: 7px; padding: 8px 10px; background: var(--canvas); color: var(--ink); cursor: pointer; }
 .editor-save-as p { width: 100%; margin: 0; color: var(--pdf); font-size: 12px; }
+.terminal-dock { position: relative; flex: none; min-height: 180px; max-height: calc(100dvh - 190px); width: 100%; display: flex; flex-direction: column; overflow: hidden; border-top: 1px solid var(--line); background: var(--canvas); color: var(--ink); }
+.islands .terminal-dock { width: auto; margin: 0 10px 10px; border: 0; border-radius: 13px; box-shadow: 0 2px 8px #101d2510; }
+.terminal-resize { height: 9px; flex: none; cursor: ns-resize; touch-action: none; position: relative; }
+.terminal-resize::after { content: ""; position: absolute; width: 34px; height: 3px; left: calc(50% - 17px); top: 3px; border-radius: 3px; background: var(--control-border); }
+.terminal-resize:hover::after, .terminal-resize:focus-visible::after { background: var(--accent); }
+.terminal-resize:focus-visible { outline: 0; background: var(--accent-soft); }
+@media (forced-colors: active) { .terminal-resize:focus-visible { outline: 2px solid Highlight; outline-offset: -2px; } }
+.terminal-heading { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 13px 16px; border-bottom: 1px solid var(--line); }
+.terminal-heading h2 { margin: 0; font-size: 14px; }
+.terminal-heading span { display: block; max-width: 55vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 11px; }
+.terminal-heading button { border: 0; border-radius: 7px; padding: 7px 10px; background: var(--control-hover); color: var(--ink); cursor: pointer; }
+.terminal-screen { flex: 1; min-height: 0; padding: 8px 10px; overflow: hidden; }
+.terminal-status { min-height: 22px; margin: 0; padding: 3px 16px 8px; color: var(--muted); font-size: 11px; }
+@media (max-width: 740px) { .terminal-heading { padding: 8px 12px; } .terminal-heading span { max-width: 40vw; } .terminal-screen { padding: 5px; } }

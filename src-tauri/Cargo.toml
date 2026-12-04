@@ -23,6 +23,8 @@ default = []
 dev-file-writes = []
 # Experimental exclusive new-file text Save As, for synthetic Home review only.
 dev-editor-save-as = []
+# Explicit Linux Bash dock for disposable developer sessions only.
+dev-linux-terminal = []
 
 [dependencies]
 tauri = { version = "2", features = [] }
