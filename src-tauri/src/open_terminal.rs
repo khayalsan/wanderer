@@ -36,9 +36,12 @@ pub fn open(home: &Path, requested: &Path) -> Result<(), String> {
         // installed. --dir is one argument, never interpolated into a command.
         let mut working_dir = std::ffi::OsString::from("--dir=");
         working_dir.push(folder.as_os_str());
-        std::process::Command::new("/usr/bin/xdg-terminal-exec")
+        let mut launcher = std::process::Command::new("/usr/bin/xdg-terminal-exec")
             .arg(working_dir).current_dir(&folder)
             .spawn().map_err(|_| "The configured desktop terminal could not open this folder".to_string())?;
+        // The desktop terminal is independent of Wanderer. Reap the launcher
+        // when it exits; closing Wanderer never signals the terminal process.
+        std::thread::spawn(move || { let _ = launcher.wait(); });
         return Ok(());
     }
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]

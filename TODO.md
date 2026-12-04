@@ -13,5 +13,5 @@
 - Trash: recoverable on Linux; unavailable on Windows.
 - New Folder and Copy/Duplicate (drafts): Home scope, links, collisions, and data preservation.
 - Compile and exercise Windows selected-root picker/read-only browser: cancellation, child navigation, junctions, path races, stale IDs, focus, and unchanged Home writes.
-- Development-gated Open in Terminal: Windows System32 cmd /D, configured console host, Linux xdg-terminal-exec when installed, folder scope/path races, launch errors and focus return.
+- Development-gated Open in Terminal: Windows System32 cmd /D and configured console host; Linux xdg-terminal-exec with spaced cwd, repeated open/close and launcher reaping; folder scope/path races, launch errors and focus return.
 - Editor conflict-safe Save, explicit terminal PTY lifecycle, and bounded ZIP browse/extract/compress designs.
