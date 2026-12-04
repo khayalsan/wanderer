@@ -156,20 +156,41 @@ struct Preview {
     text: Option<String>,
 }
 
+fn parent_folder(path: &Path) -> Result<&Path, String> {
+    path.parent().ok_or_else(|| "This item has no parent folder".into())
+}
+
+// Windows file actions work within one checked local drive. Keep each
+// needed directory held while the existing guarded backend does the work.
+fn with_operation_root<T>(directories: &[&Path], operation: impl FnOnce(&Path) -> Result<T, String>) -> Result<T, String> {
+    #[cfg(target_os = "windows")]
+    {
+        let checked = directories.iter().map(|path| workspace_paths_windows::local_scope(path))
+            .collect::<Result<Vec<_>, _>>()?;
+        let root = checked.first().ok_or("Choose a folder")?.drive_root();
+        if checked.iter().any(|folder| folder.drive_root() != root) {
+            return Err("Choose source and destination on the same local drive".into());
+        }
+        for folder in &checked { folder.verify_drive_mapping()?; }
+        operation(root)
+    }
+    #[cfg(not(target_os = "windows"))]
+    { let _ = directories; operation(&filesystem::home()?) }
+}
+
 #[tauri::command]
 fn preview_file(path: String) -> Result<Preview, String> {
-    let root = filesystem::home()?;
-    let result = filesystem::preview(&root, Path::new(&path))?;
-    Ok(Preview {
-        status: result.status,
-        text: result.text,
+    let path = Path::new(&path);
+    with_operation_root(&[parent_folder(path)?], |root| {
+        let result = filesystem::preview(root, path)?;
+        Ok(Preview { status: result.status, text: result.text })
     })
 }
 
 #[tauri::command]
 fn browse_zip(path: String) -> Result<zip_browser::ZipListing, String> {
-    let root = filesystem::home()?;
-    zip_browser::browse(&root, Path::new(&path))
+    let path = Path::new(&path);
+    with_operation_root(&[parent_folder(path)?], |root| zip_browser::browse(root, path))
 }
 
 #[tauri::command]
@@ -181,7 +202,10 @@ fn external_terminal_available() -> bool {
 fn open_folder_in_terminal(path: String) -> Result<(), String> {
     if !external_terminal_available() { return Err("Open in Terminal is available only in a Windows dev build".into()); }
     #[cfg(all(feature = "dev-windows-folder-terminal", target_os = "windows"))]
-    { return open_terminal_windows::open(&filesystem::home()?, Path::new(&path)); }
+    {
+        let path = Path::new(&path);
+        return with_operation_root(&[path], |root| open_terminal_windows::open(root, path));
+    }
     #[cfg(not(all(feature = "dev-windows-folder-terminal", target_os = "windows")))]
     { let _ = path; Err("Open in Terminal is unavailable on this platform or build".into()) }
 }
@@ -195,8 +219,14 @@ fn move_folder_available() -> bool {
 fn move_folder(path: String, target_folder: String) -> Result<String, String> {
     if !move_folder_available() { return Err("Folder moves are available only in a Windows dev build".into()); }
     #[cfg(all(feature = "dev-file-writes", target_os = "windows"))]
-    { return folder_move_windows::move_folder_no_replace(&filesystem::home()?, Path::new(&path), Path::new(&target_folder))
-        .map(|path| path.to_string_lossy().into_owned()); }
+    {
+        let path = Path::new(&path);
+        let destination = Path::new(&target_folder);
+        if filesystem::home().is_ok_and(|home| path == home.as_path()) { return Err("The startup Home folder cannot be moved".into()); }
+        return with_operation_root(&[parent_folder(path)?, destination], |root|
+            folder_move_windows::move_folder_no_replace(root, path, destination)
+                .map(|path| path.to_string_lossy().into_owned()));
+    }
     #[cfg(not(all(feature = "dev-file-writes", target_os = "windows")))]
     { let _ = (path, target_folder); Err("Folder moves are unavailable on this platform or build".into()) }
 }
@@ -212,26 +242,35 @@ fn zip_extract_available() -> bool { zip_create_available() }
 #[tauri::command]
 fn compress_zip(paths: Vec<String>, archive_name: String) -> Result<String, String> {
     if !zip_create_available() { return Err("Create ZIP is available only in a dev build".into()); }
-    let root = filesystem::home()?;
     #[cfg(all(feature = "dev-zip-writes", target_os = "linux"))]
-    { return zip_create::create(&root, &paths, &archive_name).map(|path| path.to_string_lossy().into_owned()); }
+    { return zip_create::create(&filesystem::home()?, &paths, &archive_name).map(|path| path.to_string_lossy().into_owned()); }
     #[cfg(all(feature = "dev-zip-writes", target_os = "windows"))]
-    { return zip_create_windows::create(&root, &paths, &archive_name).map(|path| path.to_string_lossy().into_owned()); }
+    {
+        let first = paths.first().ok_or("Choose files to compress")?;
+        return with_operation_root(&[parent_folder(Path::new(first))?], |root|
+            zip_create_windows::create(root, &paths, &archive_name).map(|path| path.to_string_lossy().into_owned()));
+    }
     #[cfg(not(all(feature = "dev-zip-writes", any(target_os = "linux", target_os = "windows"))))]
-    { let _ = (root, paths, archive_name); Err("Create ZIP is unavailable on this platform or build".into()) }
+    { let _ = (paths, archive_name); Err("Create ZIP is unavailable on this platform or build".into()) }
 }
 
 #[tauri::command]
 fn extract_zip_member(path: String, member_name: String, output_name: String, expected_revision: Option<String>, destination_folder: Option<String>) -> Result<String, String> {
     if !zip_extract_available() { return Err("Extract As is available only in a dev build".into()); }
-    let root = filesystem::home()?;
     #[cfg(all(feature = "dev-zip-writes", target_os = "linux"))]
-    { let _ = expected_revision; return zip_extract_one::extract_as(&root, Path::new(&path), &member_name, &output_name, destination_folder.as_deref().map(Path::new)).map(|path| path.to_string_lossy().into_owned()); }
+    { let _ = expected_revision; return zip_extract_one::extract_as(&filesystem::home()?, Path::new(&path), &member_name, &output_name, destination_folder.as_deref().map(Path::new)).map(|path| path.to_string_lossy().into_owned()); }
     #[cfg(all(feature = "dev-zip-writes", target_os = "windows"))]
-    { return zip_extract_one_windows::extract_as(&root, Path::new(&path), &member_name, &output_name,
-        expected_revision.as_deref().ok_or("Close and reopen this ZIP before extracting")?, destination_folder.as_deref().map(Path::new)).map(|path| path.to_string_lossy().into_owned()); }
+    {
+        let path = Path::new(&path);
+        let parent = parent_folder(path)?;
+        let destination = destination_folder.as_deref().map(Path::new).unwrap_or(parent);
+        let revision = expected_revision.as_deref().ok_or("Close and reopen this ZIP before extracting")?;
+        return with_operation_root(&[parent, destination], |root|
+            zip_extract_one_windows::extract_as(root, path, &member_name, &output_name, revision, Some(destination))
+                .map(|path| path.to_string_lossy().into_owned()));
+    }
     #[cfg(not(all(feature = "dev-zip-writes", any(target_os = "linux", target_os = "windows"))))]
-    { let _ = (root, path, member_name, output_name, expected_revision, destination_folder); Err("Extract As is unavailable on this platform or build".into()) }
+    { let _ = (path, member_name, output_name, expected_revision, destination_folder); Err("Extract As is unavailable on this platform or build".into()) }
 }
 
 #[tauri::command]
@@ -250,10 +289,13 @@ async fn extract_zip_all(path: String, output_folder_name: String, expected_revi
     #[cfg(all(feature = "dev-zip-writes", target_os = "windows"))]
     {
         return tauri::async_runtime::spawn_blocking(move || {
-            let root = filesystem::home()?;
+            let path = Path::new(&path);
+            let parent = parent_folder(path)?;
+            let destination = destination_folder.as_deref().map(Path::new).unwrap_or(parent);
             let revision = expected_revision.as_deref().ok_or("Close and reopen this ZIP before extracting")?;
-            zip_extract_all_windows::extract_all(&root, Path::new(&path), destination_folder.as_deref().map(Path::new), &output_folder_name, revision)
-                .map(|path| path.to_string_lossy().into_owned())
+            with_operation_root(&[parent, destination], |root|
+                zip_extract_all_windows::extract_all(root, path, Some(destination), &output_folder_name, revision)
+                    .map(|path| path.to_string_lossy().into_owned()))
         }).await.map_err(|_| "Extract All could not complete".to_owned())?;
     }
     #[cfg(not(all(feature = "dev-zip-writes", target_os = "windows")))]
@@ -271,21 +313,25 @@ fn terminal_available() -> bool {
 #[tauri::command]
 fn save_text_as(path: String, new_name: String, text: String) -> Result<String, String> {
     if !editor_save_as_available() { return Err("Text Save As is available only in a dev build".into()); }
-    let root = filesystem::home()?;
     #[cfg(target_os = "linux")]
-    { return editor_save_as::save_as(&root, Path::new(&path), &new_name, &text); }
+    { return editor_save_as::save_as(&filesystem::home()?, Path::new(&path), &new_name, &text); }
     #[cfg(target_os = "windows")]
-    { return editor_save_as_windows::save_as(&root, Path::new(&path), &new_name, &text); }
+    {
+        let path = Path::new(&path);
+        return with_operation_root(&[parent_folder(path)?], |root| editor_save_as_windows::save_as(root, path, &new_name, &text));
+    }
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-    { let _ = (root, path, new_name, text); Err("Text Save As is unavailable on this platform".into()) }
+    { let _ = (path, new_name, text); Err("Text Save As is unavailable on this platform".into()) }
 }
 
 #[tauri::command]
 fn open_file(path: String) -> Result<(), String> {
-    let root = filesystem::home()?;
-    let file = filesystem::openable_file(&root, Path::new(&path))?;
-    tauri_plugin_opener::open_path(file, None::<&str>)
-        .map_err(|_| "The default app could not open this file".into())
+    let path = Path::new(&path);
+    with_operation_root(&[parent_folder(path)?], |root| {
+        let file = filesystem::openable_file(root, path)?;
+        tauri_plugin_opener::open_path(file, None::<&str>)
+            .map_err(|_| "The default app could not open this file".into())
+    })
 }
 
 #[tauri::command]
@@ -300,21 +346,19 @@ fn file_actions_available() -> FileActionCapabilities {
 
 #[tauri::command]
 fn rename_file(path: String, new_name: String) -> Result<String, String> {
-    let root = filesystem::home()?;
     let source = Path::new(&path);
-    let parent = source.parent().ok_or("Source folder is unavailable")?;
-    file_actions::move_file_no_replace(&root, source, parent, &new_name)
-        .map(|path| path.to_string_lossy().into_owned())
+    let parent = parent_folder(source)?;
+    with_operation_root(&[parent], |root| file_actions::move_file_no_replace(root, source, parent, &new_name)
+        .map(|path| path.to_string_lossy().into_owned()))
 }
 
 #[tauri::command]
 fn move_file(path: String, target_folder: String) -> Result<String, String> {
-    let root = filesystem::home()?;
     let source = Path::new(&path);
-    let name = source.file_name().and_then(|value| value.to_str())
-        .ok_or("Source name is unavailable")?;
-    file_actions::move_file_no_replace(&root, source, Path::new(&target_folder), name)
-        .map(|path| path.to_string_lossy().into_owned())
+    let destination = Path::new(&target_folder);
+    let name = source.file_name().and_then(|value| value.to_str()).ok_or("Source name is unavailable")?;
+    with_operation_root(&[parent_folder(source)?, destination], |root|
+        file_actions::move_file_no_replace(root, source, destination, name).map(|path| path.to_string_lossy().into_owned()))
 }
 
 #[tauri::command]
@@ -326,36 +370,38 @@ fn trash_file(path: String) -> Result<(), String> {
 #[tauri::command]
 fn create_folder(parent_path: String, name: String) -> Result<String, String> {
     if !cfg!(all(debug_assertions, feature = "dev-file-writes")) { return Err("New Folder is available only in a dev build".into()); }
-    let root = filesystem::home()?;
-    file_actions::create_folder_no_replace(&root, Path::new(&parent_path), &name)
-        .map(|path| path.to_string_lossy().into_owned())
+    let path = Path::new(&parent_path);
+    with_operation_root(&[path], |root|
+        file_actions::create_folder_no_replace(root, path, &name).map(|path| path.to_string_lossy().into_owned()))
 }
 
 #[tauri::command]
 fn copy_file(path: String, target_folder: String, new_name: String) -> Result<String, String> {
     if !cfg!(all(debug_assertions, feature = "dev-file-writes")) { return Err("Copy is available only in a dev build".into()); }
-    let root = filesystem::home()?;
-    file_actions::copy_file_no_replace(&root, Path::new(&path), Path::new(&target_folder), &new_name)
-        .map(|path| path.to_string_lossy().into_owned())
+    let source = Path::new(&path);
+    let destination = Path::new(&target_folder);
+    with_operation_root(&[parent_folder(source)?, destination], |root|
+        file_actions::copy_file_no_replace(root, source, destination, &new_name).map(|path| path.to_string_lossy().into_owned()))
 }
 
 #[tauri::command]
 fn duplicate_file(path: String) -> Result<String, String> {
     if !cfg!(all(debug_assertions, feature = "dev-file-writes")) { return Err("Duplicate is available only in a dev build".into()); }
-    let root = filesystem::home()?;
     let source = Path::new(&path);
     let parent = source.parent().ok_or("Source folder is unavailable")?;
     let stem = source.file_stem().and_then(|name| name.to_str()).ok_or("Source name is unavailable")?;
     let suffix = source.extension().and_then(|name| name.to_str()).map(|name| format!(".{name}")).unwrap_or_default();
+    with_operation_root(&[parent], |root| {
     for number in 1..=100 {
         let name = if number == 1 { format!("{stem} copy{suffix}") } else { format!("{stem} copy {number}{suffix}") };
-        match file_actions::copy_file_no_replace(&root, source, parent, &name) {
+        match file_actions::copy_file_no_replace(root, source, parent, &name) {
             Ok(path) => return Ok(path.to_string_lossy().into_owned()),
             Err(error) if error == "A file or folder with that name already exists" => continue,
             Err(error) => return Err(error),
         }
     }
     Err("No available duplicate name was found".into())
+    })
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
