@@ -34,3 +34,5 @@
 - Windows dev folder terminal: exact synthetic cwd, junction/alias/network rejection, rename and reparse races through process creation, locked-folder failure, focus and launch errors; Linux external terminal remains unavailable.
 - ZIP dev writes: native compile, exact bytes/CRC, malformed/oversized archives, links/junctions, concurrent collisions, staging cleanup, Linux stale listing, Windows stale revision, Explorer visibility and installed UI. Windows Extract All: nested classic ZIP, new folder/no-overwrite, filename limits, late CRC failure before writes, stale revision and partial output disclosure.
 - Editor conflict-safe replace remains unavailable.
+
+- Windows local-drive workspace: typed non-Home folder, drive roots, Home/~, permission and junction rejection, picker-to-tab handoff, Back/Forward, pins and reopening.
