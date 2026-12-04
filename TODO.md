@@ -12,6 +12,7 @@
 - Concise copy in sample, Home tree, preview, Settings, and narrow layouts; retain clear action scope and accessible labels.
 - Open with default app and Quick Preview, including large text excerpts and focus return.
 - Context menu: right-click, Shift+F10, multi-select, Escape, and focus return.
+- Folder and empty-space menus: Pin/Unpin, Refresh, no stale activation, actionless selections, hidden Tree, and narrow menu placement.
 - Rename, Move, batch Move, and drag-to-Move: confirmation, collisions, and partial results.
 - Inline Rename: Enter/Escape, blur, offscreen scroll, list/grid, error placement, focus return, and screen-reader semantics.
 - Confirm single-file names/icons and multi-file counts in the drag preview across themes and narrow windows.
