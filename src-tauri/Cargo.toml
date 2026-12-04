@@ -21,6 +21,7 @@ tauri-build = { version = "2", features = [] }
 default = []
 # Native Windows archive writes require an explicit development build.
 windows-zip-create-dev = []
+windows-zip-extract-dev = []
 
 [dependencies]
 tauri = { version = "2", features = [] }

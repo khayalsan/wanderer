@@ -72,8 +72,17 @@ fn publish_handle(stage: &File, target: &Path) -> Result<(), String> {
 /// as the existing Windows Move. The writer must bound its own input and verify
 /// all checksums before returning; this primitive does not parse ZIP data.
 pub fn publish_new(home: &Path, parent: &Path, name: &str, write: impl FnOnce(&mut File) -> Result<(), String>) -> Result<PathBuf, String> {
-    if name.len() > 200 || name.contains('/') || !name.to_ascii_lowercase().ends_with(".zip") || safe_member(name.as_bytes(), false)? != name {
-        return Err("Choose one safe .zip name".into());
+    publish_named(home, parent, name, true, write)
+}
+
+pub fn publish_new_file(home: &Path, parent: &Path, name: &str, write: impl FnOnce(&mut File) -> Result<(), String>) -> Result<PathBuf, String> {
+    publish_named(home, parent, name, false, write)
+}
+
+fn publish_named(home: &Path, parent: &Path, name: &str, zip_only: bool, write: impl FnOnce(&mut File) -> Result<(), String>) -> Result<PathBuf, String> {
+    if name.len() > 200 || name.contains('/') || name.starts_with(".wanderer-zip-")
+        || (zip_only && !name.to_ascii_lowercase().ends_with(".zip")) || safe_member(name.as_bytes(), false)? != name {
+        return Err("Choose one safe new file name".into());
     }
     let held = guarded_directory(home, parent)?;
     let target = parent.join(name);

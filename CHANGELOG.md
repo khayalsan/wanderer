@@ -6,6 +6,7 @@ Before 1.0, GitHub releases are marked as prereleases.
 
 - Open Home-scoped ZIP files in a bounded in-app directory browser. On Linux, explicitly selected regular files can be compressed into a new, non-overwriting ZIP where private staging is supported. Linux Extract As writes one checked regular member to a new file in Home, with private staging, exact length and CRC validation, and no replacement. Whole-archive extraction and Windows/macOS ZIP writing remain unavailable; this draft has not been built or run.
 - Stage Windows Create ZIP for 1–32 regular files with bounded reads, held Home-scoped source handles, the shared ZIP encoder, and a no-replace staged publisher. It requires the native `windows-zip-create-dev` feature and is unavailable in normal builds. Windows extraction remains unavailable and this draft has not been built or run.
+- Stage Windows single-member Extract As behind a separate `windows-zip-extract-dev` native feature. It reuses the strict whole-archive header preflight and bounded length/CRC decoder, holds a scoped archive handle, and publishes one new file without replacement. Normal builds keep it unavailable; whole-archive extraction remains disabled.
 
 ## [0.4.0] - 2026-12-02
 

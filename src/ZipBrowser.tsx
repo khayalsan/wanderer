@@ -15,7 +15,7 @@ export function ZipBrowser({ item, onClose }: { item: Entry; onClose: () => void
   const [extractError, setExtractError] = useState<string | null>(null);
   const [extractResult, setExtractResult] = useState<string | null>(null);
   const [extracting, setExtracting] = useState(false);
-  const canExtract = navigator.platform.toLowerCase().includes("linux");
+  const [canExtract, setCanExtract] = useState(navigator.platform.toLowerCase().includes("linux"));
   const panel = useRef<HTMLElement>(null);
   useEffect(() => {
     let current = true;
@@ -24,6 +24,11 @@ export function ZipBrowser({ item, onClose }: { item: Entry; onClose: () => void
     panel.current?.querySelector<HTMLButtonElement>("button")?.focus();
     return () => { current = false; };
   }, [item.path]);
+  useEffect(() => {
+    let current = true;
+    void invoke<boolean>("zip_extract_available").then(value => { if (current) setCanExtract(value); }).catch(() => { if (current) setCanExtract(false); });
+    return () => { current = false; };
+  }, []);
   const children = useMemo(() => {
     const prefix = parts.length ? `${parts.join("/")}/` : "";
     const found = new Map<string, Child>();
@@ -66,7 +71,7 @@ export function ZipBrowser({ item, onClose }: { item: Entry; onClose: () => void
           .finally(() => setExtracting(false));
       }}><label>New file name in Home<input autoFocus value={outputName} maxLength={200} onChange={event => setOutputName(event.target.value)} disabled={extracting} /></label><button type="button" disabled={extracting} onClick={() => setExtract(null)}>Cancel</button><button type="submit" disabled={extracting || !outputName.trim()}>Extract</button>{extractError && <p role="alert">{extractError}</p>}</form>}
       {extractResult && <p className="zip-result" role="status">{extractResult}</p>}
-      <div className="zip-foot">ZIP names are read without unpacking. On Linux, Extract As creates one new file in Home after checking its size and checksum.</div>
+      <div className="zip-foot">ZIP names are read without unpacking. Where available, Extract As creates one new file in Home after checking its size and checksum.</div>
     </section>
   </div>;
 }
