@@ -8,6 +8,7 @@ This is the planned 1.0 scope, not a published release. The changes below are on
 
 - Keep independent tabs with per-tab navigation and restore the selected file's focus when switching views or window sizes.
 - Navigate with an editable Path Bar, pinned folders, sorting, and keyboard shortcuts.
+- Suggest Home-scoped child folders as a path is typed, with keyboard selection before navigation.
 - Render large folders with windowed list and grid views; retain keyboard range selection and offscreen focus.
 - Show a bounded excerpt of large text files in Quick Preview.
 - Improve focus, announcements, pane behavior, and reduced-motion handling; use a tonal keyboard focus cue in ordinary themes.
