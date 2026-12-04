@@ -6,7 +6,7 @@ type Member = { name: string; directory: boolean; size: number; compressedSize: 
 type Listing = { name: string; members: Member[]; revision: string | null };
 type Child = { name: string; directory: boolean; size: number | null; fullName: string };
 
-export function ZipBrowser({ item, onClose }: { item: Entry; onClose: () => void }) {
+export function ZipBrowser({ item, startWithExtractAll = false, onClose }: { item: Entry; startWithExtractAll?: boolean; onClose: () => void }) {
   const [listing, setListing] = useState<Listing | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [parts, setParts] = useState<string[]>([]);
@@ -84,19 +84,32 @@ export function ZipBrowser({ item, onClose }: { item: Entry; onClose: () => void
     return [...found.values()].sort((a, b) => Number(b.directory) - Number(a.directory) || a.name.localeCompare(b.name));
   }, [listing, parts]);
   const extractionReady = canExtract && (!navigator.platform.toLowerCase().includes("win") || Boolean(listing?.revision));
+  const extractAllReady = canExtractAll && extractionReady && Boolean(listing?.members.length);
+  const defaultFolderName = item.name.replace(/\.zip$/i, "") || "Extracted files";
+  const openExtractAll = () => {
+    setExtract(null); setExtractAll(true); setOutputName(defaultFolderName);
+    setExtractError(null); setExtractResult(null); setDestination(null); setDestinationBrowse(null);
+    setDestinationFolder(null); setDestinationError(null); setDestinationLoading(false);
+  };
+  useEffect(() => {
+    if (startWithExtractAll && extractAllReady) {
+      setExtract(null); setExtractAll(true); setOutputName(defaultFolderName);
+    }
+  }, [startWithExtractAll, extractAllReady, listing, defaultFolderName]);
+  const cancelExtract = () => {
+    if (startWithExtractAll && extractAll) { onClose(); return; }
+    setExtract(null); setExtractAll(false); setDestinationBrowse(null); setExtractError(null);
+  };
 
   return <div className="zip-backdrop" onMouseDown={event => { if (event.target === event.currentTarget && !extracting) onClose(); }}>
     <section className="zip-dialog" ref={panel} role="dialog" aria-modal="true" aria-labelledby="zip-title" onKeyDown={event => {
-      if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); if (destinationBrowse !== null) closeDestination(); else if ((extract || extractAll) && !extracting) { setExtract(null); setExtractAll(false); setExtractError(null); } else if (!extracting) onClose(); }
+      if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); if (destinationBrowse !== null) closeDestination(); else if ((extract || extractAll) && !extracting) cancelExtract(); else if (!extracting) onClose(); }
       if (event.key !== "Tab") return;
       const controls = Array.from(panel.current?.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled)") || []);
       if (event.shiftKey && document.activeElement === controls[0]) { event.preventDefault(); controls[controls.length - 1]?.focus(); }
       else if (!event.shiftKey && document.activeElement === controls[controls.length - 1]) { event.preventDefault(); controls[0]?.focus(); }
     }}>
-      <div className="zip-heading"><div><h2 id="zip-title" title={item.name}>{item.name}</h2></div><div className="zip-heading-actions">{canExtractAll && extractionReady && listing?.members.length ? <button type="button" disabled={extracting} onClick={() => {
-        setExtract(null); setExtractAll(true); setOutputName(item.name.replace(/\.zip$/i, "") || "Extracted files");
-        setExtractError(null); setExtractResult(null); setDestination(null); setDestinationBrowse(null); setDestinationFolder(null); setDestinationError(null); setDestinationLoading(false);
-      }}>Extract All…</button> : null}<button type="button" disabled={extracting} onClick={onClose}>Close</button></div></div>
+      <div className="zip-heading"><div><h2 id="zip-title" title={item.name}>{item.name}</h2></div><div className="zip-heading-actions">{extractAllReady && !extractAll ? <button type="button" disabled={extracting} onClick={openExtractAll}>Extract All…</button> : null}<button type="button" disabled={extracting} onClick={onClose}>Close</button></div></div>
       <div className="zip-path">{parts.length ? parts.join(" / ") : "Archive root"}</div>
       <div className="zip-list" aria-busy={!listing && !error}>
         {parts.length > 0 && <button type="button" onClick={() => setParts(value => value.slice(0, -1))}>← Parent folder</button>}
@@ -139,7 +152,7 @@ export function ZipBrowser({ item, onClose }: { item: Entry; onClose: () => void
           </>}
         </>}
       </div>
-      <button type="button" disabled={extracting} onClick={() => { setExtract(null); setExtractAll(false); setDestinationBrowse(null); }}>Cancel</button><button type="submit" disabled={extracting || destinationBrowse !== null || !outputName.trim()}>{extractAll ? "Extract All" : "Extract"}</button>{extractError && <p role="alert">{extractError} {extractError.includes("Archive changed") && <button type="button" onClick={() => setRefreshIndex(index => index + 1)}>Reopen ZIP</button>}</p>}</form>}
+      <button type="button" disabled={extracting} onClick={cancelExtract}>Cancel</button><button type="submit" disabled={extracting || destinationBrowse !== null || !outputName.trim()}>{extractAll ? "Extract All" : "Extract"}</button>{extractError && <p role="alert">{extractError} {extractError.includes("Archive changed") && <button type="button" onClick={() => setRefreshIndex(index => index + 1)}>Reopen ZIP</button>}</p>}</form>}
       {extractResult && <p className="zip-result" role="status">{extractResult}</p>}
       {canExtract && listing && !extractionReady && <div className="zip-foot">This ZIP exceeds the 64 MiB extraction limit.</div>}
     </section>
