@@ -7,7 +7,7 @@ pub fn available() -> bool {
     #[cfg(target_os = "windows")]
     { return true; }
     #[cfg(target_os = "linux")]
-    { return Path::new("/usr/bin/xdg-terminal-exec").is_file(); }
+    { return false; } // Ubuntu 24.04's launcher may forward --dir as a command.
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     { false }
 }
@@ -32,17 +32,8 @@ pub fn open(home: &Path, requested: &Path) -> Result<(), String> {
     }
     #[cfg(target_os = "linux")]
     {
-        // xdg-terminal-exec honors the user's configured desktop terminal where
-        // installed. --dir is one argument, never interpolated into a command.
-        let mut working_dir = std::ffi::OsString::from("--dir=");
-        working_dir.push(folder.as_os_str());
-        let mut launcher = std::process::Command::new("/usr/bin/xdg-terminal-exec")
-            .arg(working_dir).current_dir(&folder)
-            .spawn().map_err(|_| "The configured desktop terminal could not open this folder".to_string())?;
-        // The desktop terminal is independent of Wanderer. Reap the launcher
-        // when it exits; closing Wanderer never signals the terminal process.
-        std::thread::spawn(move || { let _ = launcher.wait(); });
-        return Ok(());
+        let _ = folder;
+        return Err("Open in Terminal is unavailable for this Linux terminal configuration".into());
     }
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     { let _ = folder; Err("Open in Terminal is unavailable on this platform".into()) }

@@ -13,5 +13,5 @@
 - Trash: recoverable on Linux; unavailable on Windows.
 - New Folder and Copy/Duplicate (drafts): Home scope, links, collisions, and data preservation.
 - Compile and exercise Windows selected-root picker/read-only browser: cancellation, child navigation, junctions, path races, stale IDs, focus, and unchanged Home writes.
-- Development-gated Open in Terminal: Windows System32 cmd /D and configured console host; Linux xdg-terminal-exec with spaced cwd, repeated open/close and launcher reaping; folder scope/path races, launch errors and focus return.
+- Development-gated Open in Terminal: Windows System32 cmd /D and configured console host; folder scope/path races, launch errors and focus return. Linux remains unavailable: Ubuntu 24.04 xdg-terminal-exec 0~20230318 lacks a safe --dir contract. Require a trusted configured-terminal cwd handoff, cold/warm launches, spaced fixture, no cwd race, and asynchronous launcher reap before enabling it.
 - Editor conflict-safe Save, explicit terminal PTY lifecycle, and bounded ZIP browse/extract/compress designs.
