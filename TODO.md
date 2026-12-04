@@ -26,7 +26,7 @@
 - Sidebar drag-to-Move onto available Places/Pins: hit testing, stale targets, confirmation and cancel.
 - Windows context menus: Compress on selected files and Open in Terminal from empty space; verify explicit non-conflicting batch Move.
 - Linux dev terminal: explicit start, trusted Bash/cwd, resize, themed dock, shortcuts, rapid close/reopen, process group/job cleanup and screen readers.
-- Windows PowerShell dock: no shell picker, short prompt, Git lookup with and without Git installed, Home paths with spaces or non-ASCII, no profile, input/output, resize, close/reopen, and process cleanup.
+- Windows PowerShell dock: no shell picker or repeated header path, short prompt unchanged, failures still visible, Git lookup with and without Git installed, Home paths with spaces or non-ASCII, no profile, input/output, resize, close/reopen, and process cleanup.
 - Windows Terminal settings: keyboard focus, Microsoft’s WSL guide opening in the browser, and no silent installation or change to the dock shell.
 - Windows dev folder terminal: exact synthetic cwd, junction/alias/network rejection, rename and reparse races through process creation, locked-folder failure, focus and launch errors; Linux external terminal remains unavailable.
 - ZIP dev writes: native compile, exact bytes/CRC, malformed/oversized archives, links/junctions, concurrent collisions, staging cleanup, Linux stale listing, Windows stale revision, Explorer visibility and installed UI. Windows Extract All: nested classic ZIP, new folder/no-overwrite, filename limits, late CRC failure before writes, stale revision and partial output disclosure.

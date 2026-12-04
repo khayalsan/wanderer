@@ -4,7 +4,8 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 
-type Started = { id: number; shell: string; cwd: string };
+type Started = { id: number; shell: string };
+const waitingForOutput = "Waiting for shell output…";
 type Chunk = {
   bytes: number[]; dropped: boolean; ended: boolean; processExited?: boolean;
   exitCode?: number | null; inputOpen?: boolean; outputOpen?: boolean;
@@ -20,14 +21,12 @@ export function TerminalPanel({ onClose, palette, inactive }: { onClose: () => v
   const [height, setHeight] = useState(300);
   const [message, setMessage] = useState("Opening terminal…");
   const [shellName, setShellName] = useState("Terminal");
-  const [location, setLocation] = useState<string | null>(null);
 
   useEffect(() => {
     const host = mount.current;
     if (!host) return;
     const colors = getComputedStyle(host);
     setShellName("Terminal");
-    setLocation(null);
     setMessage("Opening terminal…");
     const terminal = new Terminal({
       cursorBlink: false, scrollback: 1000, screenReaderMode: true, minimumContrastRatio: 7,
@@ -54,6 +53,7 @@ export function TerminalPanel({ onClose, palette, inactive }: { onClose: () => v
     let outputOpen = true;
     let pollStarted: number | undefined;
     let waiting: number | undefined;
+    let startupStatus = waitingForOutput;
     const startupWatch = window.setTimeout(() => {
       if (!closed && !session) setMessage("Terminal startup has not responded yet.");
     }, 4000);
@@ -110,7 +110,7 @@ export function TerminalPanel({ onClose, palette, inactive }: { onClose: () => v
               if (screen.getLine(screen.viewportY + row)?.translateToString(true).trim()) {
                 hasText = true;
                 window.clearTimeout(waiting);
-                setMessage("Commands run as you, with your OS permissions.");
+                setMessage(current => current === startupStatus ? "" : current);
                 break;
               }
             }
@@ -150,12 +150,12 @@ export function TerminalPanel({ onClose, palette, inactive }: { onClose: () => v
       window.clearTimeout(startupWatch);
       session = started;
       setShellName(started.shell);
-      setLocation(started.cwd);
-      setMessage("Waiting for shell output…");
+      setMessage(startupStatus);
       waiting = window.setTimeout(() => {
         if (!closed && !ended && !processExited && !hasText && inputOpen && outputOpen) {
-          setMessage(hasOutput ? `${started.shell} connected, but has not shown a prompt yet.`
-            : `${started.shell} has not sent output. Close and reopen the terminal.`);
+          startupStatus = hasOutput ? `${started.shell} connected, but has not shown a prompt yet.`
+            : `${started.shell} has not sent output. Close and reopen the terminal.`;
+          setMessage(startupStatus);
         }
       }, 3000);
       resizeSession();
@@ -192,7 +192,7 @@ export function TerminalPanel({ onClose, palette, inactive }: { onClose: () => v
         onPointerCancel={() => { drag.current = null; }}
         onKeyDown={event => { if (event.key === "ArrowUp" || event.key === "ArrowDown") { event.preventDefault(); setHeight(current => Math.max(180, Math.min(window.innerHeight - 190, current + (event.key === "ArrowUp" ? 24 : -24)))); } }}/>
       <div className="terminal-heading">
-        <div><h2 id="terminal-title">{shellName}</h2><span title={location || undefined}>{location || "Home"}</span></div>
+        <h2 id="terminal-title">{shellName}</h2>
         <button type="button" onClick={onClose}>Close terminal</button>
       </div>
       <div className="terminal-screen" ref={mount} aria-label={`${shellName} terminal`} onClick={() => instance.current?.focus()}/>
