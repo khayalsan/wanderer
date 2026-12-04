@@ -29,10 +29,18 @@ export function TextEditor({ item, native, saveAsAvailable, saveOriginalAvailabl
   const dialog = useRef<HTMLElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
+  const recoverableDraft = error !== null && original === null ? keptDraft : null;
   const dirty = original !== null && (draft !== original || keptDraftConflict) && draft !== savedDraft;
   useEffect(() => { requestAnimationFrame(() => closeButton.current?.focus()); }, []);
   useEffect(() => {
     let active = true;
+    const sourceUnavailable = (message: string) => {
+      if (!active) return;
+      setOriginal(null);
+      setRevision(null);
+      setSaveAsOpen(false);
+      setError(message);
+    };
     const readPreview = () => native ? invoke<PreviewResult>("preview_file", { path: item.path }) : Promise.resolve(demoPreview(item));
     const read = async (): Promise<{ result: PreviewResult; revision: string | null }> => {
       if (native && saveOriginalAvailable) {
@@ -45,7 +53,11 @@ export function TextEditor({ item, native, saveAsAvailable, saveOriginalAvailabl
     };
     void read().then(({ result, revision }) => {
       if (!active) return;
-      if (result.status !== "text" || result.text === null) { setError(result.status === "truncated" ? "This file exceeds the 64 KB editing limit." : "This file is not supported as plain text."); return; }
+      if (result.status !== "text" || result.text === null) {
+        sourceUnavailable(result.status === "truncated" ? "This file exceeds the 64 KB editing limit." : "This file is not supported as plain text.");
+        return;
+      }
+      setError(null);
       // A kept draft must never acquire the revision of a newer disk snapshot.
       const conflict = keptDraft !== null && (revision === null || keptDraft.baseRevision !== revision);
       draftBaseRevision.current = keptDraft === null ? revision : keptDraft.baseRevision;
@@ -54,7 +66,7 @@ export function TextEditor({ item, native, saveAsAvailable, saveOriginalAvailabl
       setRevision(conflict ? null : revision);
       setKeptDraftConflict(saveOriginalAvailable && conflict);
       requestAnimationFrame(() => { if (document.activeElement === closeButton.current) input.current?.focus(); });
-    }).catch(cause => { if (active) setError(String(cause)); });
+    }).catch(cause => sourceUnavailable(String(cause)));
     return () => { active = false; };
   }, [item.path, native, keptDraft, saveOriginalAvailable]);
   const requestClose = () => { if (saving) return; if (dirty) setDiscard(true); else onClose(); };
@@ -98,7 +110,8 @@ export function TextEditor({ item, native, saveAsAvailable, saveOriginalAvailabl
       else if (!event.shiftKey && document.activeElement === focusable[focusable.length - 1]) { event.preventDefault(); focusable[0]?.focus(); }
     }}>
       <header className="editor-header"><div><h2 id="editor-title">{item.name}</h2></div><button type="button" ref={closeButton} aria-label="Close editor" onClick={requestClose}>Close</button></header>
-      <p id="editor-status" className="editor-status" role="status">{error || (original === null ? "Opening file…" : dirty ? (keptDraftConflict ? (saveAsAvailable ? "Original changed or could not be verified. Use Save As." : "Original changed or could not be verified.") : "Unsaved changes") : saveNotice || (savedPath && draft === savedDraft ? `Created ${savedPath}` : ""))}</p>
+      <p id="editor-status" className="editor-status" role="status">{recoverableDraft !== null ? `${error} You can copy your kept draft below.` : error || (original === null ? "Opening file…" : dirty ? (keptDraftConflict ? (saveAsAvailable ? "Original changed or could not be verified. Use Save As." : "Original changed or could not be verified.") : "Unsaved changes") : saveNotice || (savedPath && draft === savedDraft ? `Created ${savedPath}` : ""))}</p>
+      {recoverableDraft !== null && <textarea aria-label={`Kept draft for ${item.name}`} value={recoverableDraft.text} readOnly spellCheck={false} />}
       {original !== null && <textarea ref={input} aria-label={`Edit ${item.name}`} spellCheck={false} value={draft} readOnly={saving} onChange={event => { setDraft(event.target.value.slice(0, maxDraftCharacters)); setSaveNotice(null); }} />}
       {saveAsOpen && <form className="editor-save-as" onSubmit={event => { event.preventDefault(); void saveAs(); }}><label>New .txt file name<input value={saveName} onChange={event => { setSaveName(event.target.value); setSaveError(null); }} disabled={saving} autoFocus /></label><button type="submit" disabled={saving || !saveName.trim()}>{saving ? "Creating…" : "Create new file"}</button><button type="button" onClick={() => setSaveAsOpen(false)} disabled={saving}>Cancel</button>{saveError && <p role="alert">{saveError}</p>}</form>}
       {saveError && !saveAsOpen && <p className="editor-status" role="alert">{saveError}</p>}
