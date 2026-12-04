@@ -136,6 +136,7 @@ function App() {
   const [view, setView] = useState<"list" | "grid">("list");
   const [treeOpen, setTreeOpen] = useState(false);
   const treeToggleRef = useRef<HTMLButtonElement>(null);
+  const lastTreeDriveRoot = useRef<string | undefined>(undefined);
   const closeTree = () => { setTreeOpen(false); requestAnimationFrame(() => treeToggleRef.current?.focus({ preventScroll: true })); };
   const [showHidden, setShowHidden] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -1334,7 +1335,14 @@ function App() {
   };
   const inlineRenaming = actionDialog?.kind === "rename";
   const rootPickerAvailable = native && navigator.userAgent.includes("Windows");
-  const treeVolume = rootPickerAvailable && location?.path === folder?.path ? location?.ancestors[0] : undefined;
+  // Native Windows listings commit an extended DOS path. Breadcrumbs resolve
+  // later, so they must not decide when the Tree is remounted.
+  const committedTreeDrive = rootPickerAvailable ? folder?.path.match(/^\\\\\?\\[A-Z]:\\/i)?.[0] : undefined;
+  useLayoutEffect(() => {
+    if (committedTreeDrive) lastTreeDriveRoot.current = committedTreeDrive;
+  }, [committedTreeDrive]);
+  const treeDriveRoot = committedTreeDrive ?? lastTreeDriveRoot.current;
+  const treeRoot = treeDriveRoot ?? places[0]?.path ?? demoStart;
   const chooseSelectedRoot = async () => {
     if (!rootPickerAvailable || rootPickerPending) return;
     const revision = ++rootPickerRevisionRef.current;
@@ -1451,7 +1459,7 @@ function App() {
       }}>
         <div className="tree-island-header"><h2>Tree</h2><IconButton icon="close" label="Close folder tree" onClick={closeTree}/></div>
         <div className="tree-island-body">
-          <TreeView key={treeVolume?.path || places[0]?.path || demoStart} root={treeVolume?.path || places[0]?.path || demoStart} rootLabel={treeVolume?.label || "Home"} enabled={treeOpen} native={native} showHidden={showHidden} activeFolder={folder} onOpen={open}/>
+          <TreeView key={treeRoot} root={treeRoot} rootLabel={treeDriveRoot?.slice(4) ?? "Home"} enabled={treeOpen} native={native} showHidden={showHidden} activeFolder={folder} onOpen={open}/>
         </div>
       </aside>
       <main className="main-pane">

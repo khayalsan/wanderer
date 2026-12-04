@@ -5,7 +5,7 @@ import { demoFolder, type Entry, type Folder } from "./demo";
 type Node = { item: Entry; level: number; parent: string | null };
 const maxChildren = 500;
 
-/** Read-only, lazy navigation rooted at Home. Opening a node is explicit. */
+/** Read-only, lazy navigation from the workspace root. Opening a node is explicit. */
 export function TreeView({ root, rootLabel = "Home", enabled, native, showHidden, activeFolder, onOpen }: { root: string; rootLabel?: string; enabled: boolean; native: boolean; showHidden: boolean; activeFolder: Folder | null; onOpen: (item: Entry) => void }) {
   const [folders, setFolders] = useState<Map<string, Folder>>(new Map());
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
