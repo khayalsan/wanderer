@@ -94,6 +94,8 @@ function App() {
   const [pinError, setPinError] = useState<string | null>(null);
   const [pathEditing, setPathEditing] = useState(false);
   const [pathDraft, setPathDraft] = useState("");
+  const [pathSuggestions, setPathSuggestions] = useState<{ label: string; value: string }[]>([]);
+  const [pathSuggestionIndex, setPathSuggestionIndex] = useState(-1);
   const [pathError, setPathError] = useState<string | null>(null);
   const [pathPending, setPathPending] = useState(false);
   const [folder, setFolder] = useState<Folder | null>(null);
@@ -125,6 +127,7 @@ function App() {
   const pathOpenerRef = useRef<HTMLElement | null>(null);
   const pathBaseRef = useRef<string | null>(null);
   const pathRequestId = useRef(0);
+  const pathSuggestionRequestId = useRef(0);
   const pinRequestId = useRef(0);
   const settingsButtonRef = useRef<HTMLButtonElement>(null);
   const rootPickerButtonRef = useRef<HTMLButtonElement>(null);
@@ -260,8 +263,9 @@ function App() {
 
   const closePath = useCallback((restoreFocus = true) => {
     ++pathRequestId.current;
+    ++pathSuggestionRequestId.current;
     pathBaseRef.current = null;
-    setPathEditing(false); setPathPending(false); setPathError(null);
+    setPathEditing(false); setPathPending(false); setPathError(null); setPathSuggestions([]); setPathSuggestionIndex(-1);
     if (restoreFocus) requestAnimationFrame(() => (pathOpenerRef.current?.isConnected ? pathOpenerRef.current : canvasRef.current)?.focus());
   }, []);
   const editPath = useCallback(() => {
@@ -269,6 +273,7 @@ function App() {
     pathOpenerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     pathBaseRef.current = folderRef.current.path;
     setPathDraft(location?.displayPath || folderRef.current.path);
+    setPathSuggestions([]); setPathSuggestionIndex(-1);
     setPathError(null); setPathEditing(true);
     requestAnimationFrame(() => { pathInputRef.current?.focus(); pathInputRef.current?.select(); });
   }, [location, settingsOpen, quickPreview, actionDialog]);
@@ -412,6 +417,33 @@ function App() {
     if (native) return invoke<FolderLocation>("resolve_folder_path", { basePath, input });
     return Promise.resolve(resolveDemoInput(basePath, demoPlaces[0].path, input));
   }, []);
+  useEffect(() => {
+    if (!pathEditing || !folder?.path || pathPending || pathError) return;
+    const request = ++pathSuggestionRequestId.current;
+    const tabId = tabWorkspace.active;
+    const base = folder.path;
+    const draft = pathDraft;
+    setPathSuggestions([]); setPathSuggestionIndex(-1);
+    const timer = window.setTimeout(async () => {
+      const windowsPath = native && /^(?:[a-z]:[\\/]|\\\\)/i.test(location?.displayPath || "");
+      const separator = windowsPath ? /[\\/]/g : /\//g;
+      let last = -1;
+      for (const match of draft.matchAll(separator)) last = match.index;
+      const prefix = last < 0 ? "" : draft.slice(0, last + 1);
+      const fragment = draft.slice(last + 1);
+      // A bare drive letter is drive-relative; only a full root prefix is absolute.
+      const parentInput = last < 0 ? "." : windowsPath && /^[a-z]:[\\/]$/i.test(prefix) ? prefix : prefix.slice(0, -1) || "/";
+      try {
+        const parent = await resolveLocation(base, parentInput);
+        const listing = native ? await invoke<Folder>("list_folder", { path: parent.path }) : demoFolder(parent.path);
+        if (request !== pathSuggestionRequestId.current || !pathBaseRef.current || tabWorkspaceRef.current.active !== tabId || folderRef.current?.path !== base) return;
+        const needle = fragment.toLocaleLowerCase();
+        const matches = listing.entries.filter(entry => entry.kind === "folder" && entry.name.toLocaleLowerCase().startsWith(needle) && entry.name.toLocaleLowerCase() !== needle).slice(0, 8);
+        setPathSuggestions(matches.map(entry => ({ label: entry.name, value: `${prefix}${entry.name}` })));
+      } catch { if (request === pathSuggestionRequestId.current) setPathSuggestions([]); }
+    }, 180);
+    return () => { ++pathSuggestionRequestId.current; window.clearTimeout(timer); };
+  }, [pathEditing, pathDraft, folder?.path, pathPending, pathError, tabWorkspace.active, location?.displayPath, resolveLocation]);
   const prepareFolder = useCallback(async (basePath: string, input: string) => {
     const target = await resolveLocation(basePath, input);
     const next = native ? await invoke<Folder>("list_folder", { path: target.path }) : demoFolder(target.path);
@@ -436,6 +468,8 @@ function App() {
     const id = ++pathRequestId.current;
     const tabId = tabWorkspaceRef.current.active;
     const generation = tabWorkspaceRef.current.nextRequest;
+    ++pathSuggestionRequestId.current;
+    setPathSuggestions([]); setPathSuggestionIndex(-1);
     setPathPending(true); setPathError(null);
     try {
       const { next } = await prepareFolder(base, pathDraft);
@@ -1045,9 +1079,14 @@ function App() {
       </div>
       <div className={`path-area ${pathEditing ? "editing" : ""}`}>
         {pathEditing ? <form className="path-entry" onSubmit={event => { event.preventDefault(); void submitPath(); }}>
-          <input ref={pathInputRef} aria-label="Folder path" aria-invalid={Boolean(pathError)} aria-describedby={pathError ? "path-entry-error" : undefined} value={pathDraft} onChange={event => { setPathDraft(event.target.value); setPathError(null); }} spellCheck={false} autoComplete="off" readOnly={pathPending}/>
+          <input ref={pathInputRef} role="combobox" aria-autocomplete="list" aria-expanded={pathSuggestions.length > 0} aria-controls={pathSuggestions.length ? "path-suggestions" : undefined} aria-activedescendant={pathSuggestionIndex >= 0 ? `path-suggestion-${pathSuggestionIndex}` : undefined} aria-label="Folder path" aria-invalid={Boolean(pathError)} aria-describedby={pathError ? "path-entry-error" : undefined} value={pathDraft} onChange={event => { setPathDraft(event.target.value); setPathSuggestions([]); setPathSuggestionIndex(-1); setPathError(null); }} onKeyDown={event => {
+            if ((event.key === "ArrowDown" || event.key === "ArrowUp") && pathSuggestions.length) { event.preventDefault(); event.stopPropagation(); setPathSuggestionIndex(current => event.key === "ArrowDown" ? (current + 1) % pathSuggestions.length : current < 0 ? pathSuggestions.length - 1 : (current - 1 + pathSuggestions.length) % pathSuggestions.length); }
+            else if (event.key === "Enter" && pathSuggestionIndex >= 0 && pathSuggestions[pathSuggestionIndex]) { event.preventDefault(); event.stopPropagation(); setPathDraft(pathSuggestions[pathSuggestionIndex].value); setPathSuggestions([]); setPathSuggestionIndex(-1); }
+            else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); if (pathSuggestions.length) { setPathSuggestions([]); setPathSuggestionIndex(-1); ++pathSuggestionRequestId.current; } else closePath(); }
+          }} spellCheck={false} autoComplete="off" readOnly={pathPending}/>
           <button type="submit" disabled={pathPending} aria-label="Open folder">{pathPending ? "Opening…" : "Go"}</button>
           <button type="button" aria-label="Cancel path editing" onClick={() => closePath()}><Icon name="close" size={14}/></button>
+          {pathSuggestions.length > 0 && <div className="path-suggestions" id="path-suggestions" role="listbox" aria-label="Child folders">{pathSuggestions.map((suggestion, index) => <button type="button" role="option" tabIndex={-1} id={`path-suggestion-${index}`} aria-selected={pathSuggestionIndex === index} key={suggestion.value} onMouseDown={event => event.preventDefault()} onClick={() => { setPathDraft(suggestion.value); setPathSuggestions([]); setPathSuggestionIndex(-1); pathInputRef.current?.focus(); }}><Icon name="folder" size={15}/><span>{suggestion.label}</span></button>)}</div>}
           {pathError && <span className="path-entry-error" id="path-entry-error" role="alert">{pathError}</span>}
         </form> : <><nav className="breadcrumbs" aria-label="Current folder">
           {crumbs.map((crumb, index) => <span className="crumb-wrap" key={crumb.path}>{index > 0 && <Icon name="forward" size={12}/>}<button className={index === crumbs.length - 1 ? "crumb current" : "crumb"} onClick={() => { if (index !== crumbs.length - 1) void navigate(crumb.path); }} disabled={index === crumbs.length - 1} title={index === crumbs.length - 1 ? location?.displayPath || crumb.label : crumb.label}>{crumb.label}</button></span>)}
