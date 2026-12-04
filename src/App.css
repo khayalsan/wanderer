@@ -126,6 +126,8 @@ button:disabled { cursor: default; }
 .path-entry button[type="submit"] { background: var(--accent-soft); color: var(--accent-ink); }
 .path-entry button:hover:not(:disabled) { filter: brightness(.95); }
 .path-entry-error { position: absolute; left: 0; top: 38px; z-index: 5; max-width: min(440px, 80vw); padding: 8px 11px; border: 1px solid var(--control-border); border-radius: 8px; background: var(--control); color: var(--ink); box-shadow: 0 8px 20px #17263822; font-size: 11px; line-height: 1.4; white-space: normal; }
+.path-entry-error .path-picker-action { display: block; margin-top: 6px; background: var(--accent-soft); color: var(--accent-ink); }
+.path-entry-error p { margin: 6px 0 0; }
 .path-suggestions { position: absolute; left: 0; top: 39px; z-index: 8; width: min(360px, 100%); max-height: min(280px, 45dvh); overflow: auto; padding: 5px; border: 1px solid var(--line); border-radius: 9px; background: var(--control); box-shadow: 0 10px 24px #17263822; }
 .path-entry .path-suggestions button { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; height: 32px; text-align: left; background: transparent; font-size: 12px; font-weight: 500; }
 .path-suggestions button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -4,7 +4,7 @@
 
 ## Start with a disposable synthetic Home
 
-These commands are a **planned manual entry point**, not an executed verification. Use a fresh directory containing only fictional test files. Do not point `HOME` at a real profile for this pass. From the repository root:
+These commands are a **planned manual entry point**, not an executed verification. Use a fresh directory containing only fictional test files. Do not point `HOME` at a real profile for this pass. From the repository root, run `npm ci` after pulling changes to `package-lock.json`, then start dev:
 
 Linux shell:
 
@@ -53,4 +53,4 @@ Plain `npm run tauri dev` uses the branch's default Cargo features and debug ass
 - Regression: session restore, Tree isolation, selected read-only roots, context menus, foreground refresh, inline Rename, typed suggestions, list/grid and windowed selection, narrow/dark/Islands, keyboard and reduced motion.
 - Do not exercise writes on personal files. Windows Trash remains disabled. Cross-app drag, whole-archive extraction, and release publication are outside this candidate.
 
-All of these checks remain pending. The branch was integrated by source review only while Khayal's testing pause is active.
+Khayal confirmed Windows dev launches after installing dependencies on `ade0f32`. The interaction, safety, and installed-app checks above are still pending.

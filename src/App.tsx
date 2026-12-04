@@ -24,6 +24,8 @@ type NewFolderDialog = { originTabId: TabId; parentPath: string; name: string; p
 type InternalDrag = { pointerId: number; tabId: TabId; folderPath: string; source: HTMLElement; items: Entry[]; x: number; y: number; active: boolean; targetPath: string | null };
 type FileMenu = { x: number; y: number; tabId: TabId; folderPath: string; folderSnapshot: Folder; revision: number; paths: string[]; items: Entry[]; scope: "item" | "canvas" };
 const zipBrowseAvailable = isTauri() && /Linux|Win/.test(navigator.platform);
+// Exact native scope error; unavailable, denied and invalid paths keep their own messages.
+const homePathBoundaryError = "Wanderer only browses folders in your home directory";
 type TabUi = { selection: string[]; focusPath: string | null; anchor: string | null; query: string; scroll: number; sort: SortOrder };
 const paths: Record<IconName, React.ReactNode> = {
   sidebar: <><rect x="2.5" y="3" width="19" height="18" rx="2.5"/><path d="M8.5 3v18"/></>,
@@ -97,6 +99,7 @@ function App() {
   const [selectedRoot, setSelectedRoot] = useState<SelectedRoot | null>(null);
   const selectedRootRef = useRef<SelectedRoot | null>(null);
   const rootPickerRevisionRef = useRef(0);
+  const rootPickerFromPathRef = useRef(false);
   const [rootPickerPending, setRootPickerPending] = useState(false);
   const [rootPickerError, setRootPickerError] = useState<string | null>(null);
   const [places, setPlaces] = useState<Place[]>(native ? [] : demoPlaces);
@@ -1305,15 +1308,25 @@ function App() {
     }
   };
   const inlineRenaming = actionDialog?.kind === "rename";
-  const chooseSelectedRoot = async () => {
-    if (rootPickerPending || selectedRootRef.current) return;
-    ++rootPickerRevisionRef.current;
+  const rootPickerAvailable = native && navigator.userAgent.includes("Windows");
+  const pathOutsideHome = pathError === homePathBoundaryError;
+  const focusRootPickerOrigin = () => {
+    if (rootPickerFromPathRef.current && pathInputRef.current) pathInputRef.current.focus();
+    else rootPickerButtonRef.current?.focus();
+  };
+  const chooseSelectedRoot = async (fromPath = false) => {
+    if (!rootPickerAvailable || rootPickerPending || selectedRootRef.current) return;
+    rootPickerFromPathRef.current = fromPath;
+    const revision = ++rootPickerRevisionRef.current;
+    const restoreFocus = () => requestAnimationFrame(() => {
+      if (rootPickerRevisionRef.current === revision && !selectedRootRef.current) focusRootPickerOrigin();
+    });
     setRootPickerPending(true); setRootPickerError(null);
     try {
       const chosen = await invoke<SelectedRoot | null>("choose_read_root");
       if (chosen) { selectedRootRef.current = chosen; setSelectedRoot(chosen); }
-      else requestAnimationFrame(() => rootPickerButtonRef.current?.focus());
-    } catch (reason) { setRootPickerError(String(reason)); requestAnimationFrame(() => rootPickerButtonRef.current?.focus()); }
+      else restoreFocus();
+    } catch (reason) { setRootPickerError(String(reason)); restoreFocus(); }
     finally { setRootPickerPending(false); }
   };
   const closeSelectedRoot = (rootId: number) => {
@@ -1325,7 +1338,7 @@ function App() {
       if (rootPickerRevisionRef.current === revision) setRootPickerError(`Could not release folder access: ${String(reason)}. Restart Wanderer to clear it.`);
     });
     requestAnimationFrame(() => {
-      if (rootPickerRevisionRef.current === revision && !selectedRootRef.current) rootPickerButtonRef.current?.focus();
+      if (rootPickerRevisionRef.current === revision && !selectedRootRef.current) focusRootPickerOrigin();
     });
   };
   const crumbs = location && location.path === folder?.path ? location.ancestors : homePath ? [{ label: native ? "Home" : "Sample", path: homePath }] : [];
@@ -1357,7 +1370,7 @@ function App() {
           <button type="submit" disabled={pathPending} aria-label="Open folder">{pathPending ? "Opening…" : "Go"}</button>
           <button type="button" aria-label="Cancel path editing" onClick={() => closePath()}><Icon name="close" size={14}/></button>
           {pathSuggestions.length > 0 && <div className="path-suggestions" id="path-suggestions" role="listbox" aria-label="Child folders">{pathSuggestions.map((suggestion, index) => <button type="button" role="option" tabIndex={-1} id={`path-suggestion-${index}`} aria-selected={pathSuggestionIndex === index} key={suggestion.value} onMouseDown={event => event.preventDefault()} onClick={() => { setPathDraft(suggestion.value); setPathSuggestions([]); setPathSuggestionIndex(-1); pathInputRef.current?.focus(); }}><Icon name="folder" size={15}/><span>{suggestion.label}</span></button>)}</div>}
-          {pathError && <span className="path-entry-error" id="path-entry-error" role="alert">{pathError}</span>}
+          {pathError && <div className="path-entry-error"><span id="path-entry-error" role="alert">{pathOutsideHome ? "The path bar opens folders inside Home." : pathError}</span>{pathOutsideHome && rootPickerAvailable && <><button className="path-picker-action" type="button" disabled={rootPickerPending} onClick={() => void chooseSelectedRoot(true)}>{rootPickerPending ? "Choosing folder…" : "Browse another folder…"}</button>{rootPickerFromPathRef.current && rootPickerError && <p role="alert">{rootPickerError}</p>}</>}</div>}
         </form> : <><nav className="breadcrumbs" aria-label="Current folder">
           {crumbs.map((crumb, index) => <span className="crumb-wrap" key={crumb.path}>{index > 0 && <Icon name="forward" size={12}/>}<button className={index === crumbs.length - 1 ? "crumb current" : "crumb"} onClick={() => { if (index !== crumbs.length - 1) void navigate(crumb.path); }} disabled={index === crumbs.length - 1} title={index === crumbs.length - 1 ? location?.displayPath || crumb.label : crumb.label}>{crumb.label}</button></span>)}
         </nav><button type="button" className="path-edit-button" aria-label="Edit path (Ctrl+L or Command+L)" title={location?.displayPath || "Edit path"} onClick={editPath}><Icon name="folder" size={15}/><span>Path</span></button></>}
@@ -1400,7 +1413,7 @@ function App() {
             <button type="button" className="pin-remove" aria-label={`Remove ${pin.label} pin`} title="Remove pin" onClick={() => removePin(pin.path)} tabIndex={sidebarOpen ? 0 : -1}><Icon name="close" size={12}/></button>
           </div>) : <p className="pins-empty">Pin a folder to keep it here.</p>}</nav>
           {pinError && <p className="pin-error" role="alert">{pinError}</p>}
-          {native && navigator.userAgent.includes("Windows") && <><button type="button" className="place" ref={rootPickerButtonRef} onClick={() => void chooseSelectedRoot()} disabled={rootPickerPending} tabIndex={sidebarOpen ? 0 : -1}><Icon name="folder" size={18}/><span>{rootPickerPending ? "Choosing folder…" : "Browse another folder…"}</span></button>{rootPickerError && <p className="pin-error" role="alert">{rootPickerError}</p>}</>}
+          {rootPickerAvailable && <><button type="button" className="place" ref={rootPickerButtonRef} onClick={() => void chooseSelectedRoot()} disabled={rootPickerPending} tabIndex={sidebarOpen ? 0 : -1}><Icon name="folder" size={18}/><span>{rootPickerPending ? "Choosing folder…" : "Browse another folder…"}</span></button>{rootPickerError && !(rootPickerFromPathRef.current && pathEditing && pathOutsideHome) && <p className="pin-error" role="alert">{rootPickerError}</p>}</>}
           <div className="sidebar-spacer"/>
         </div>
       </aside>
