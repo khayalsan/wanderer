@@ -99,6 +99,7 @@ function App() {
   const [systemDark, setSystemDark] = useState(() => window.matchMedia("(prefers-color-scheme: dark)").matches);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [terminalAvailable, setTerminalAvailable] = useState(false);
+  const [terminalSetupError, setTerminalSetupError] = useState<string | null>(null);
   const [terminalOpen, setTerminalOpen] = useState(false);
   const rootPickerRevisionRef = useRef(0);
   const [rootPickerPending, setRootPickerPending] = useState(false);
@@ -1503,7 +1504,7 @@ function App() {
     </div>}
     {settingsOpen && <div className="settings-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) closeSettings(); }}>
       <section className="settings-dialog" ref={settingsDialogRef} role="dialog" aria-modal="true" aria-labelledby="settings-title" onKeyDown={onSettingsKeyDown}>
-        <div className="settings-header"><h2 id="settings-title">Appearance</h2><IconButton icon="close" label="Close settings" onClick={closeSettings}/></div>
+        <div className="settings-header"><h2 id="settings-title">{rootPickerAvailable && terminalAvailable ? "Settings" : "Appearance"}</h2><IconButton icon="close" label="Close settings" onClick={closeSettings}/></div>
         <fieldset className="theme-fieldset"><legend>Theme</legend><div className="theme-options">
           {themeChoices.map(choice => <label className={`theme-option ${appearance.theme === choice.id ? "chosen" : ""}`} key={choice.id}>
             <input type="radio" name="appearance-theme" value={choice.id} checked={appearance.theme === choice.id} onChange={() => setAppearance(current => ({ ...current, theme: choice.id }))}/>
@@ -1513,6 +1514,20 @@ function App() {
         </div></fieldset>
         <div className="settings-rule"/>
         <label className="islands-setting"><span className="islands-copy"><strong>Islands</strong><span>Separated panels</span></span><input type="checkbox" role="switch" checked={appearance.islands} onChange={event => setAppearance(current => ({ ...current, islands: event.target.checked }))}/><span className="switch-track" aria-hidden="true"><span/></span></label>
+        {rootPickerAvailable && terminalAvailable && <>
+          <div className="settings-rule"/>
+          <section aria-labelledby="terminal-settings-title">
+            <div className="terminal-setting">
+              <div className="islands-copy"><h3 id="terminal-settings-title">Terminal</h3><span>Windows PowerShell</span></div>
+              <button type="button" onClick={() => {
+                setTerminalSetupError(null);
+                void invoke("open_wsl_setup_guide").catch(error => setTerminalSetupError(String(error)));
+              }}>Bash setup (WSL)…</button>
+            </div>
+            <p className="terminal-setting-note">WSL Bash runs outside Wanderer.</p>
+            {terminalSetupError && <p className="terminal-setting-note" role="alert">{terminalSetupError}</p>}
+          </section>
+        </>}
       </section>
     </div>}
     {quickPreview && <div className="quick-preview-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) closePreview(); }}>

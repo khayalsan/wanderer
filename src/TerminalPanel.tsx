@@ -9,7 +9,6 @@ type Chunk = {
   bytes: number[]; dropped: boolean; ended: boolean; processExited?: boolean;
   exitCode?: number | null; inputOpen?: boolean; outputOpen?: boolean;
 };
-type ShellChoice = "auto" | "git-bash" | "windows-power-shell";
 const windowsDock = typeof navigator !== "undefined" && /\bWindows\b/i.test(navigator.userAgent);
 // A new panel waits for the previous explicit open to finish closing, including a late start.
 let terminalTurn: Promise<void> = Promise.resolve();
@@ -22,15 +21,11 @@ export function TerminalPanel({ onClose, palette, inactive }: { onClose: () => v
   const [message, setMessage] = useState("Opening terminal…");
   const [shellName, setShellName] = useState("Terminal");
   const [location, setLocation] = useState<string | null>(null);
-  const [shellChoice, setShellChoice] = useState<ShellChoice>("auto");
-  const [request, setRequest] = useState<{ preference: ShellChoice }>({ preference: "auto" });
-  const [starting, setStarting] = useState(true);
 
   useEffect(() => {
     const host = mount.current;
     if (!host) return;
     const colors = getComputedStyle(host);
-    setStarting(true);
     setShellName("Terminal");
     setLocation(null);
     setMessage("Opening terminal…");
@@ -133,7 +128,7 @@ export function TerminalPanel({ onClose, palette, inactive }: { onClose: () => v
           inputOpen = chunk.inputOpen !== false;
           outputOpen = chunk.outputOpen !== false;
           window.clearTimeout(waiting);
-          setMessage(!inputOpen ? "The shell closed its input pipe. Restart or choose another shell." : "The shell closed its output pipe. Restart or choose another shell.");
+          setMessage(!inputOpen ? "The shell closed its input pipe. Close and reopen the terminal." : "The shell closed its output pipe. Close and reopen the terminal.");
         } else if (chunk.dropped) {
           window.clearTimeout(waiting);
           setMessage("Some output was skipped because the terminal was busy.");
@@ -144,7 +139,7 @@ export function TerminalPanel({ onClose, palette, inactive }: { onClose: () => v
     let releaseClose!: () => void;
     const closedSignal = new Promise<void>(resolve => { releaseClose = resolve; });
     const start = terminalTurn.then(() => closed ? null : invoke<Started>("terminal_start", windowsDock ? {
-      preference: request.preference, initialCols: initial.cols, initialRows: initial.rows,
+      initialCols: initial.cols, initialRows: initial.rows,
     } : undefined));
     terminalTurn = start.then(async started => {
       await closedSignal;
@@ -153,7 +148,6 @@ export function TerminalPanel({ onClose, palette, inactive }: { onClose: () => v
     void start.then(started => {
       if (!started || closed) return;
       window.clearTimeout(startupWatch);
-      setStarting(false);
       session = started;
       setShellName(started.shell);
       setLocation(started.cwd);
@@ -161,13 +155,13 @@ export function TerminalPanel({ onClose, palette, inactive }: { onClose: () => v
       waiting = window.setTimeout(() => {
         if (!closed && !ended && !processExited && !hasText && inputOpen && outputOpen) {
           setMessage(hasOutput ? `${started.shell} connected, but has not shown a prompt yet.`
-            : `${started.shell} has not sent output. Restart or choose another shell.`);
+            : `${started.shell} has not sent output. Close and reopen the terminal.`);
         }
       }, 3000);
       resizeSession();
       terminal.focus();
     }).catch(reason => {
-      if (!closed) { window.clearTimeout(startupWatch); setStarting(false); setMessage(String(reason)); }
+      if (!closed) { window.clearTimeout(startupWatch); setMessage(String(reason)); }
     });
     return () => {
       closed = true;
@@ -180,7 +174,7 @@ export function TerminalPanel({ onClose, palette, inactive }: { onClose: () => v
       terminal.dispose();
       releaseClose();
     };
-  }, [request]);
+  }, []);
 
   useLayoutEffect(() => {
     const host = mount.current;
@@ -199,20 +193,7 @@ export function TerminalPanel({ onClose, palette, inactive }: { onClose: () => v
         onKeyDown={event => { if (event.key === "ArrowUp" || event.key === "ArrowDown") { event.preventDefault(); setHeight(current => Math.max(180, Math.min(window.innerHeight - 190, current + (event.key === "ArrowUp" ? 24 : -24)))); } }}/>
       <div className="terminal-heading">
         <div><h2 id="terminal-title">{shellName}</h2><span title={location || undefined}>{location || "Home"}</span></div>
-        <div role="group" aria-label="Terminal controls" style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 6, flexWrap: "wrap" }}>
-          {windowsDock && <>
-            <select aria-label="Shell for next session" value={shellChoice} onChange={event => {
-              const value = event.currentTarget.value;
-              if (value === "auto" || value === "git-bash" || value === "windows-power-shell") setShellChoice(value);
-            }} style={{ color: "var(--ink)", background: "var(--control)", border: "1px solid var(--control-border)", borderRadius: 6, padding: "5px 6px" }}>
-              <option value="auto">Automatic</option>
-              <option value="git-bash">Git Bash</option>
-              <option value="windows-power-shell">Windows PowerShell</option>
-            </select>
-            <button type="button" disabled={starting} onClick={() => setRequest({ preference: shellChoice })}>{shellChoice === request.preference ? "Restart shell" : "Switch shell"}</button>
-          </>}
-          <button type="button" onClick={onClose}>Close terminal</button>
-        </div>
+        <button type="button" onClick={onClose}>Close terminal</button>
       </div>
       <div className="terminal-screen" ref={mount} aria-label={`${shellName} terminal`} onClick={() => instance.current?.focus()}/>
       <p className="terminal-status" role="status">{message}</p>

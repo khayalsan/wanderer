@@ -1,6 +1,6 @@
-//! Explicit Git Bash or Windows PowerShell in one contained ConPTY session.
+//! Windows PowerShell in one contained ConPTY session.
 use std::{collections::VecDeque, ffi::{c_void, OsStr}, fs::{self, File, OpenOptions}, mem::size_of, os::windows::{ffi::OsStrExt, fs::{MetadataExt, OpenOptionsExt}, io::AsRawHandle}, path::{Path, PathBuf}, ptr::{null, null_mut}, sync::{atomic::{AtomicBool, AtomicU64, Ordering}, mpsc::{self, SyncSender, TrySendError}, Arc, Mutex}, thread::{self, JoinHandle}};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tauri::State;
 use windows_sys::Win32::{
     Foundation::{CloseHandle, GetLastError, HANDLE, WAIT_OBJECT_0},
@@ -16,18 +16,8 @@ use windows_sys::Win32::{
 };
 use crate::{filesystem, open_terminal_windows};
 
-// Git for Windows’ bin\bash.exe is a launcher with its own console-routing logic.
-// Attach the actual, checked shell directly to our ConPTY instead.
-const GIT_BASH: &str = r"C:\Program Files\Git\usr\bin\bash.exe";
 const GIT_CMD_DIR: &str = r"C:\Program Files\Git\cmd";
-#[derive(Clone, Copy)]
-enum Shell { GitBash, WindowsPowerShell }
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ShellPreference { Auto, GitBash, WindowsPowerShell }
-impl Shell {
-    fn label(self) -> &'static str { match self { Self::GitBash => "Git Bash", Self::WindowsPowerShell => "Windows PowerShell" } }
-}
+const SHELL_NAME: &str = "Windows PowerShell";
 const OUTPUT_LIMIT: usize = 256 * 1024;
 const TAKE_LIMIT: usize = 16 * 1024;
 const INPUT_CHUNKS: usize = 16; // At most 64 KiB queued with the per-call limit.
@@ -61,7 +51,7 @@ impl Attributes {
         let attributes = Self { _storage: storage, list };
         if unsafe { UpdateProcThreadAttribute(attributes.list, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE as usize,
             pseudo as *const c_void, size_of::<HPCON>(), null_mut(), null()) } == 0 {
-            return Err("ConPTY could not be attached to Bash".into());
+            return Err("ConPTY could not be attached to PowerShell".into());
         }
         Ok(attributes)
     }
@@ -176,37 +166,17 @@ fn checked_executable(path: PathBuf, allow_system_hard_links: bool) -> Result<(P
     Ok((path, executable, held))
 }
 
-type CheckedShell = (Shell, PathBuf, File, Vec<File>);
-
-fn checked_git_bash() -> Result<CheckedShell, String> {
-    let (path, executable, held) = checked_executable(PathBuf::from(GIT_BASH), false)
-        .map_err(|error| format!("Git Bash is unavailable: {error}"))?;
-    Ok((Shell::GitBash, path, executable, held))
-}
-
-fn checked_powershell() -> Result<CheckedShell, String> {
+fn checked_powershell() -> Result<(PathBuf, File, Vec<File>), String> {
     let path = system_directory()?.join("WindowsPowerShell").join("v1.0").join("powershell.exe");
     // Windows servicing can hard-link system binaries to WinSxS. Trust only
     // this exact checked system path; the held, share-read executable handle
     // excludes writable or deletable opens of the same file through any alias.
     let (path, executable, held) = checked_executable(path, true)
         .map_err(|error| format!("Windows PowerShell is unavailable: {error}"))?;
-    Ok((Shell::WindowsPowerShell, path, executable, held))
+    Ok((path, executable, held))
 }
 
-fn checked_shell(preference: ShellPreference) -> Result<CheckedShell, String> {
-    match preference {
-        ShellPreference::GitBash => checked_git_bash(),
-        ShellPreference::WindowsPowerShell => checked_powershell(),
-        // Git Bash can open without usable input on some Windows setups.
-        // Fall back only during executable selection, never after startup.
-        ShellPreference::Auto => checked_powershell().or_else(|powershell_error| {
-            checked_git_bash().map_err(|bash_error| format!("{powershell_error}. {bash_error}"))
-        }),
-    }
-}
-
-pub fn available() -> bool { cfg!(debug_assertions) && checked_shell(ShellPreference::Auto).is_ok() }
+pub fn available() -> bool { cfg!(debug_assertions) && checked_powershell().is_ok() }
 
 fn system_directory() -> Result<PathBuf, String> {
     let mut buffer = [0u16; 32768];
@@ -215,33 +185,22 @@ fn system_directory() -> Result<PathBuf, String> {
     Ok(PathBuf::from(String::from_utf16_lossy(&buffer[..length])))
 }
 
-fn environment(home: &Path, system: &Path, shell: Shell) -> Result<Vec<u16>, String> {
+fn environment(home: &Path, system: &Path) -> Result<Vec<u16>, String> {
     let home = home.to_str().ok_or("Home path is unavailable")?;
     let system = system.to_str().ok_or("Windows system directory is unavailable")?;
     let root = Path::new(system).parent().and_then(Path::to_str).ok_or("Windows installation directory is unavailable")?;
-    // An explicit small environment excludes BASH_ENV, ENV, PROMPT_COMMAND,
-    // inherited PATH hooks. Git Bash history is disabled before user input;
-    // PowerShell may apply its own history behavior after the user types.
-    let mut values = vec![format!("HOME={home}"), format!("USERPROFILE={home}"), format!("SystemRoot={root}"), "TERM=xterm-256color".into()];
-    match shell {
-        Shell::GitBash => {
-            // cmd/git.exe picks the native Git binary for this installation.
-            // Its location stays stable across the MINGW64-to-UCRT64 change.
-            values.extend(["HISTFILE=/dev/null".into(), "HISTSIZE=0".into(), "MSYSTEM=MINGW64".into(),
-                format!("PATH={GIT_CMD_DIR};C:\\Program Files\\Git\\mingw64\\bin;C:\\Program Files\\Git\\usr\\bin;C:\\Program Files\\Git\\bin;{system}")]);
-        }
-        Shell::WindowsPowerShell => {
-            // Expose the stable Git launcher without inheriting PATH or adding
-            // Git's internal DLL directories to this native shell.
-            let git_launcher = Path::new(GIT_CMD_DIR).join("git.exe");
-            let path = if checked_executable(git_launcher, true).is_ok() {
-                format!("{system};{GIT_CMD_DIR}")
-            } else {
-                system.to_owned()
-            };
-            values.extend([format!("PATH={path}"), "PATHEXT=.COM;.EXE;.BAT;.CMD".into()]);
-        }
-    }
+    // Expose the stable Git launcher without inheriting PATH, shell startup
+    // hooks, or Git's internal DLL directories.
+    let git_launcher = Path::new(GIT_CMD_DIR).join("git.exe");
+    let path = if checked_executable(git_launcher, true).is_ok() {
+        format!("{system};{GIT_CMD_DIR}")
+    } else {
+        system.to_owned()
+    };
+    let mut values = vec![
+        format!("HOME={home}"), format!("USERPROFILE={home}"), format!("SystemRoot={root}"),
+        "TERM=xterm-256color".into(), format!("PATH={path}"), "PATHEXT=.COM;.EXE;.BAT;.CMD".into(),
+    ];
     values.sort_unstable_by_key(|value| value.to_ascii_lowercase());
     let mut block = Vec::new();
     for value in values {
@@ -290,7 +249,7 @@ fn new_job() -> Result<Handle, String> {
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     if unsafe { SetInformationJobObject(job.raw(), JobObjectExtendedLimitInformation,
         (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(), size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32) } == 0 {
-        return Err("Bash process containment is unavailable".into());
+        return Err("PowerShell process containment is unavailable".into());
     }
     Ok(job)
 }
@@ -299,7 +258,6 @@ fn new_job() -> Result<Handle, String> {
 pub fn terminal_start(
     window: tauri::Window,
     state: State<'_, TerminalState>,
-    preference: Option<ShellPreference>,
     initial_cols: Option<u16>,
     initial_rows: Option<u16>,
 ) -> Result<Started, String> {
@@ -308,16 +266,15 @@ pub fn terminal_start(
     if guard.is_some() || state.closing.load(Ordering::Acquire) { return Err("Close the current terminal first".into()); }
     let home = filesystem::home()?;
     let _cwd = open_terminal_windows::hold_home_folder(&home, &home)?;
-    // MSYS reads the Win32 startup directory before converting it to POSIX.
-    // Give either shell ordinary DOS spelling only when it still resolves to
-    // the exact held Home directory, and keep HOME/USERPROFILE consistent.
+    // Keep PowerShell's prompt on the ordinary DOS path when that spelling
+    // resolves to the exact held Home directory.
     let cwd_path = home.to_str().and_then(|path| path.strip_prefix(r"\\?\")).map(Path::new)
         .filter(|path| path.as_os_str().encode_wide().count() < 260
             && fs::canonicalize(path).is_ok_and(|resolved| resolved == home))
         .unwrap_or(home.as_path());
-    let (shell, executable_path, _executable, _installation) = checked_shell(preference.unwrap_or(ShellPreference::Auto))?;
+    let (executable_path, _executable, _installation) = checked_powershell()?;
     let system = system_directory()?;
-    let env = environment(cwd_path, &system, shell)?;
+    let env = environment(cwd_path, &system)?;
     let (input_read, input_write) = pipe()?;
     let (output_read, output_write) = pipe()?;
     let mut pseudo = 0isize;
@@ -341,11 +298,7 @@ pub fn terminal_start(
     let mut startup = STARTUPINFOEXW::default();
     startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
     startup.lpAttributeList = attributes.list;
-    let command = match shell {
-        Shell::GitBash => format!("\"{}\" --noprofile --norc -i", GIT_BASH),
-        Shell::WindowsPowerShell => "powershell.exe -NoLogo -NoProfile".into(),
-    };
-    let mut command = wide(OsStr::new(command.as_str()));
+    let mut command = wide(OsStr::new("powershell.exe -NoLogo -NoProfile"));
     let application = wide(executable_path.as_os_str());
     let cwd = wide(cwd_path.as_os_str());
     let mut process = PROCESS_INFORMATION::default();
@@ -354,13 +307,13 @@ pub fn terminal_start(
         env.as_ptr().cast(), cwd.as_ptr(), &startup.StartupInfo, &mut process) };
     if created == 0 {
         let error = unsafe { GetLastError() };
-        return Err(format!("{} could not start in ConPTY (Windows error {error})", shell.label()));
+        return Err(format!("{} could not start in ConPTY (Windows error {error})", SHELL_NAME));
     }
     session.console_input.take(); session.console_output.take();
     session.process = Some(Handle::new(process.hProcess)?);
     session.thread = Some(Handle::new(process.hThread)?);
     if unsafe { AssignProcessToJobObject(session.job.as_ref().unwrap().raw(), session.process.as_ref().unwrap().raw()) } == 0 {
-        return Err(format!("{} could not enter a contained process job", shell.label()));
+        return Err(format!("{} could not enter a contained process job", SHELL_NAME));
     }
     session.job_assigned = true;
     let (sender, receiver) = mpsc::sync_channel(INPUT_CHUNKS);
@@ -373,11 +326,11 @@ pub fn terminal_start(
         }).map_err(|_| "ConPTY input writer could not start")?;
     session.sender = Some(sender); session.writer = Some(writer);
     if unsafe { ResumeThread(session.thread.as_ref().unwrap().raw()) } == u32::MAX {
-        return Err(format!("{} could not resume in its contained job", shell.label()));
+        return Err(format!("{} could not resume in its contained job", SHELL_NAME));
     }
     session.thread.take();
     *guard = Some(session);
-    Ok(Started { id, shell: shell.label(), cwd: cwd_path.to_string_lossy().into_owned() })
+    Ok(Started { id, shell: SHELL_NAME, cwd: cwd_path.to_string_lossy().into_owned() })
 }
 
 #[tauri::command]
