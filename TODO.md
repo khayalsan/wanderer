@@ -1,5 +1,6 @@
 # To be tested
 
+- Enlarged transparent icon at tiny Windows taskbar and macOS Dock sizes.
 - Windows installer install, launch, and upgrade.
 - Home-folder browsing, tabs, typed paths, pins after restart, sorting, and keyboard navigation.
 - Session restore: duplicate tabs, missing folders, lazy loading, and relaunch.
