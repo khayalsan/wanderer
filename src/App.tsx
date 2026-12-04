@@ -26,6 +26,10 @@ type FileMenu = { x: number; y: number; tabId: TabId; folderPath: string; folder
 const zipBrowseAvailable = isTauri() && /Linux|Win/.test(navigator.platform);
 // Exact native scope error; unavailable, denied and invalid paths keep their own messages.
 const homePathBoundaryError = "Wanderer only browses folders in your home directory";
+function blockedFolderMove(source: string, destination: string) {
+  const from = source.toLowerCase(), to = destination.toLowerCase();
+  return to === from || to.startsWith(`${from}\\`);
+}
 type TabUi = { selection: string[]; focusPath: string | null; anchor: string | null; query: string; scroll: number; sort: SortOrder };
 const paths: Record<IconName, React.ReactNode> = {
   sidebar: <><rect x="2.5" y="3" width="19" height="18" rx="2.5"/><path d="M8.5 3v18"/></>,
@@ -108,6 +112,7 @@ function App() {
   const [pinError, setPinError] = useState<string | null>(null);
   const [externalTerminalError, setExternalTerminalError] = useState<string | null>(null);
   const [externalTerminalAvailable, setExternalTerminalAvailable] = useState(false);
+  const [folderMoveAvailable, setFolderMoveAvailable] = useState(false);
   const [pathEditing, setPathEditing] = useState(false);
   const [pathDraft, setPathDraft] = useState("");
   const [pathSuggestions, setPathSuggestions] = useState<{ label: string; value: string }[]>([]);
@@ -613,6 +618,7 @@ function App() {
     void invoke<boolean>("terminal_available").then(value => { if (active) setTerminalAvailable(value); }).catch(() => {});
     void invoke<boolean>("zip_create_available").then(value => { if (active) setZipCreateAvailable(value); }).catch(() => {});
     void invoke<boolean>("external_terminal_available").then(value => { if (active) setExternalTerminalAvailable(value); }).catch(() => {});
+    void invoke<boolean>("move_folder_available").then(value => { if (active) setFolderMoveAvailable(value); }).catch(() => {});
     void invoke<Place[]>("list_places").then(items => {
       if (!active) return;
       setPlaces(items);
@@ -940,11 +946,13 @@ function App() {
   };
   useEffect(() => { cancelInternalDrag(); }, [tabWorkspace.active, folder?.path, cancelInternalDrag]);
   const beginInternalDrag = (event: React.PointerEvent<HTMLButtonElement>, item: Entry) => {
-    if (!native || !fileActions.renameMove || item.kind !== "file" || event.button !== 0 || event.pointerType === "touch" || settingsOpen || quickPreview || actionDialog || !folderRef.current) return;
+    const canDrag = item.kind === "file" ? fileActions.renameMove : item.kind === "folder" && folderMoveAvailable;
+    if (!native || !canDrag || event.button !== 0 || event.pointerType === "touch" || settingsOpen || quickPreview || actionDialog || !folderRef.current) return;
     const items = selectionRef.current.includes(item.path)
       ? selectionRef.current.map(path => folderRef.current?.entries.find(entry => entry.path === path)).filter((entry): entry is Entry => Boolean(entry))
       : [item];
-    if (!items.length || items.some(entry => entry.kind !== "file")) return;
+    const singleFolder = items.length === 1 && items[0].kind === "folder" && folderMoveAvailable;
+    if (!singleFolder && (!items.length || items.some(entry => entry.kind !== "file"))) return;
     dragRef.current = { pointerId: event.pointerId, tabId: tabWorkspaceRef.current.active, folderPath: folderRef.current.path, source: canvasRef.current!, items, x: event.clientX, y: event.clientY, active: false, targetPath: null };
   };
   const moveDropTarget = (x: number, y: number, drag: InternalDrag): { path: string; name: string } | null => {
@@ -953,7 +961,7 @@ function App() {
     const hit = document.elementFromPoint(x, y)?.closest<HTMLElement>(".file-item[data-path], .place[data-drop-folder]");
     if (!hit) return null;
     const path = hit.dataset.dropFolder || hit.dataset.path;
-    if (!path || path === source.path) return null;
+    if (!path || path === source.path || drag.items.some(item => item.kind === "folder" && blockedFolderMove(item.path, path))) return null;
     if (hit.classList.contains("file-item")) {
       const entry = source.entries.find(item => item.path === path && item.kind === "folder");
       return entry ? { path, name: entry.name } : null;
@@ -982,7 +990,7 @@ function App() {
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
     const targetPath = drag.active ? moveDropTarget(event.clientX, event.clientY, drag)?.path : null;
-    const sourceStillValid = drag.items.every(item => folderRef.current?.entries.some(current => current.path === item.path && current.kind === "file"));
+    const sourceStillValid = drag.items.every(item => folderRef.current?.entries.some(current => current.path === item.path && current.kind === item.kind));
     if (drag.active) { event.preventDefault(); suppressDragClickRef.current = true; window.setTimeout(() => { suppressDragClickRef.current = false; }, 0); }
     cancelInternalDrag();
     if (!targetPath || !sourceStillValid) return;
@@ -1016,7 +1024,7 @@ function App() {
     const { kind, item, items, name, destination } = actionDialog;
     if (kind === "rename" && !name.trim()) { setActionDialog(current => current ? { ...current, error: "Enter a file name." } : null); return; }
     if (kind === "rename" && name === item.name) { closeAction(); return; }
-    if (kind === "move" && (!destination || destination.path === folderRef.current?.path)) return;
+    if (kind === "move" && (!destination || destination.path === folderRef.current?.path || (item.kind === "folder" && (!folderMoveAvailable || blockedFolderMove(item.path, destination.path))))) return;
     if (kind === "copy" && (!destination || !name.trim())) return;
     setActionDialog(current => current ? { ...current, pending: true, error: null } : null);
     if (items.length > 1) {
@@ -1044,7 +1052,7 @@ function App() {
     let resultingPath: string | null = null;
     try {
       if (kind === "rename") resultingPath = await invoke<string>("rename_file", { path: item.path, newName: name });
-      else if (kind === "move") resultingPath = await invoke<string>("move_file", { path: item.path, targetFolder: destination?.path });
+      else if (kind === "move") resultingPath = await invoke<string>(item.kind === "folder" ? "move_folder" : "move_file", { path: item.path, targetFolder: destination?.path });
       else if (kind === "copy") resultingPath = await invoke<string>("copy_file", { path: item.path, targetFolder: destination?.path, newName: name });
       else if (kind === "duplicate") resultingPath = await invoke<string>("duplicate_file", { path: item.path });
       else await invoke<void>("trash_file", { path: item.path });
@@ -1091,7 +1099,7 @@ function App() {
         tabUiRef.current.set(originTabId, { selection: [], focusPath: null, anchor: null, query: saved?.query || "", scroll: saved?.scroll || 0, sort: saved?.sort || defaultSort });
       }
     }
-  }, [actionDialog, choose, closeAction, selectPaths, commitTabs]);
+  }, [actionDialog, choose, closeAction, selectPaths, commitTabs, folderMoveAvailable]);
 
   useEffect(() => {
     if (newFolderDialog) requestAnimationFrame(() => newFolderDialogRef.current?.querySelector<HTMLInputElement>(".action-input")?.focus());
@@ -1448,7 +1456,7 @@ function App() {
           {inlineRenaming && <div className="inline-rename-layer" ref={renameLayerRef} onContextMenu={event => event.stopPropagation()}><input ref={renameInputRef} className="inline-rename-input" aria-label={`Rename ${actionDialog?.item.name || "file"}`} aria-invalid={Boolean(actionDialog?.error)} aria-describedby={actionDialog?.error ? "inline-rename-error" : undefined} value={actionDialog?.name || ""} readOnly={actionDialog?.pending} onChange={event => setActionDialog(current => current?.kind === "rename" ? { ...current, name: event.target.value, error: null } : current)} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); void submitAction(); } else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); if (!actionDialog?.pending) closeAction(); } }} onBlur={() => { if (!actionDialog?.pending) closeAction(); }}/>{actionDialog?.error && <span className="inline-rename-error" id="inline-rename-error" role="alert">{actionDialog.error}</span>}</div>}
         </div>
         <div className="statusbar"><span role={pinError || externalTerminalError ? "alert" : undefined}>{externalTerminalError || pinError || (selection.length ? `${selection.length} selected · ${status}` : status)}</span></div>
-        <div className="sr-only" role="status" aria-atomic="true">{folderAnnouncement}</div><div className="sr-only" role="status" aria-atomic="true">{dragFeedback?.targetPath ? `Release to review moving ${dragFeedback.count} ${dragFeedback.count === 1 ? "file" : "files"} to ${dragFeedback.targetName}` : ""}</div>
+        <div className="sr-only" role="status" aria-atomic="true">{folderAnnouncement}</div><div className="sr-only" role="status" aria-atomic="true">{dragFeedback?.targetPath ? `Release to review moving ${dragFeedback.count} ${dragFeedback.icon === "folder" ? "folder" : dragFeedback.count === 1 ? "file" : "files"} to ${dragFeedback.targetName}` : ""}</div>
       </main>
       <aside className="inspector" ref={inspectorRef} aria-label="Details" aria-hidden={!inspectorOpen} inert={!inspectorOpen || inlineRenaming}><div className="inspector-inner"><div className="inspector-top"><span>Details</span><IconButton icon="close" label="Close details" onClick={toggleInspector}/></div>{selection.length > 1 ? <div className="multi-details"><div className="multi-symbol"><Icon name="file" size={36}/></div><h2>{selection.length} items selected</h2><p>{batchEligible ? "Choose a destination or review each item before moving it to system Trash." : "Batch actions require regular files only."}</p>{batchEligible && fileActions.renameMove && <button type="button" className="file-action primary" onClick={() => beginBatchAction("move")}>Move {selection.length} files…</button>}{batchEligible && fileActions.trash && <button type="button" className="file-action trash-action" onClick={() => beginBatchAction("trash")}>Move {selection.length} files to Trash…</button>}<p className="inspector-foot">Shift selects a range. Ctrl or Command toggles an item.</p></div> : selectedEntry ? <><div className={`preview-symbol ${fileIcon(selectedEntry)}`}><Icon name={fileIcon(selectedEntry)} size={48}/></div><h2 title={selectedEntry.name}>{selectedEntry.name}</h2><div className="inspector-subtitle">{typeLabel(selectedEntry)}</div>{selectedEntry.kind === "file" && <div className="file-actions"><button type="button" className="file-action primary" onClick={() => showPreview(selectedEntry)}>Quick Preview <span>Space</span></button><button type="button" className="file-action" onClick={() => { editorOpenerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : canvasRef.current; setEditorItem(selectedEntry); }}>Edit in-session draft…</button>{native && <button type="button" className="file-action" onClick={() => openFile(selectedEntry)}>{zipBrowseAvailable && selectedEntry.name.toLowerCase().endsWith(".zip") ? "Browse ZIP" : "Open with default app"}</button>}{fileActions.renameMove && <div className="file-action-pair"><button type="button" className="file-action" onClick={() => beginAction("rename", selectedEntry)}>Rename</button><button type="button" className="file-action" onClick={() => beginAction("move", selectedEntry)}>Move…</button></div>}{fileActions.copy && <div className="file-action-pair"><button type="button" className="file-action" onClick={() => beginAction("copy", selectedEntry)}>Copy…</button><button type="button" className="file-action" onClick={() => beginAction("duplicate", selectedEntry)}>Duplicate</button></div>}{fileActions.trash && <button type="button" className="file-action trash-action" onClick={() => beginAction("trash", selectedEntry)}>Move to Trash…</button>}{openError && <p className="file-action-error" role="alert">{openError}</p>}</div>}<div className="metadata"><div><span>Kind</span><strong>{typeLabel(selectedEntry)}</strong></div><div><span>Size</span><strong>{sizeLabel(selectedEntry.size)}</strong></div><div><span>Modified</span><strong>{dateLabel(selectedEntry.modified)}</strong></div><div><span>Location</span><strong title={folder?.path}>{folder?.name}</strong></div></div></> : <div className="inspector-empty"><div className="empty-symbol"><Icon name="info" size={28}/></div><h2>Nothing selected</h2><p>Choose a file or folder to see its details here.</p></div>}</div></aside>
     </div>
@@ -1513,12 +1521,12 @@ function App() {
         if (event.shiftKey && document.activeElement === focusable[0]) { event.preventDefault(); focusable[focusable.length - 1].focus(); }
         else if (!event.shiftKey && document.activeElement === focusable[focusable.length - 1]) { event.preventDefault(); focusable[0].focus(); }
       }}>
-        <div className="action-heading"><div><h2 id="action-title">{actionDialog.results ? "Action results" : actionDialog.kind === "rename" ? "Rename file" : actionDialog.kind === "copy" ? "Copy file" : actionDialog.kind === "duplicate" ? "Duplicate file" : actionDialog.kind === "move" ? (actionDialog.items.length > 1 ? "Move files" : "Move file") : "Move to Trash"}</h2></div><IconButton icon="close" label="Cancel file action" onClick={closeAction} disabled={actionDialog.pending}/></div>
+        <div className="action-heading"><div><h2 id="action-title">{actionDialog.results ? "Action results" : actionDialog.kind === "rename" ? "Rename file" : actionDialog.kind === "copy" ? "Copy file" : actionDialog.kind === "duplicate" ? "Duplicate file" : actionDialog.kind === "move" ? (actionDialog.items.length > 1 ? "Move files" : actionDialog.item.kind === "folder" ? "Move folder" : "Move file") : "Move to Trash"}</h2></div><IconButton icon="close" label="Cancel file action" onClick={closeAction} disabled={actionDialog.pending}/></div>
         <p id="action-description" className="action-description">{actionDialog.results ? `${actionDialog.results.filter(result => result.ok).length} of ${actionDialog.items.length} completed. Failed items remain selected.` : actionDialog.items.length > 1 ? actionDialog.kind === "trash" ? `Move ${actionDialog.items.length} files to your system Trash? Review the results for each file.` : `Choose a destination for ${actionDialog.items.length} files. Conflicts stay at the source.` : actionDialog.kind === "copy" ? <>Choose a name and destination for <strong>{actionDialog.item.name}</strong>.</> : actionDialog.kind === "duplicate" ? <>Create a copy of <strong>{actionDialog.item.name}</strong> in this folder.</> : actionDialog.kind === "trash" ? <>Move <strong>{actionDialog.item.name}</strong> to your system Trash? You can restore it there.</> : <>Choose a new {actionDialog.kind === "rename" ? "name" : "folder"} for <strong>{actionDialog.item.name}</strong>.</>}</p>
         {!actionDialog.results && (actionDialog.kind === "rename" || actionDialog.kind === "copy") && <label className="action-label">File name<input className="action-input action-initial-focus" value={actionDialog.name} disabled={actionDialog.pending} onChange={event => setActionDialog(current => current ? { ...current, name: event.target.value, error: null } : null)} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); void submitAction(); } }}/></label>}
         {!actionDialog.results && (actionDialog.kind === "move" || actionDialog.kind === "copy") && <div className="destination-picker"><div className="destination-heading"><span>Destination</span><button type="button" onClick={() => homePath && browseMoveFolder(homePath)} disabled={actionDialog.pending || actionDialog.browsing}>Home</button></div><div className="destination-path" title={actionDialog.destination?.path}>{actionDialog.destination?.path || "Opening folder…"}</div><div className="destination-list">{actionDialog.destination?.parent && <button type="button" className="destination-row action-initial-focus" onClick={() => browseMoveFolder(actionDialog.destination!.parent!)} disabled={actionDialog.pending || actionDialog.browsing}><Icon name="up" size={16}/> Parent folder</button>}{actionDialog.destination?.entries.filter(entry => entry.kind === "folder").map(entry => <button type="button" className="destination-row" data-folder-name={entry.name} key={entry.path} onClick={() => browseMoveFolder(entry.path)} disabled={actionDialog.pending || actionDialog.browsing}><Icon name="folder" size={16}/><span>{entry.name}</span><Icon name="forward" size={13}/></button>)}{!actionDialog.destination?.entries.some(entry => entry.kind === "folder") && !actionDialog.destination?.parent && <p className="destination-empty">No folders here.</p>}</div></div>}
         {actionDialog.results && <ul className="action-results" aria-live="polite">{actionDialog.results.map(result => <li key={result.name} className={result.ok ? "ok" : "failed"}><strong>{result.name}</strong><span>{result.message}</span></li>)}</ul>}{actionDialog.error && <p className="action-error" role="alert">{actionDialog.error}</p>}
-        <div className="action-footer"><button type="button" className="action-cancel" onClick={closeAction} disabled={actionDialog.pending}>{actionDialog.results ? "Done" : "Cancel"}</button>{!actionDialog.results && <button type="button" className={`action-submit ${actionDialog.kind === "trash" ? "action-submit-trash" : ""} ${actionDialog.kind === "trash" ? "action-initial-focus" : ""}`} onClick={() => void submitAction()} disabled={actionDialog.pending || actionDialog.browsing || (actionDialog.kind === "rename" && (!actionDialog.name.trim() || actionDialog.name === actionDialog.item.name)) || (actionDialog.kind === "move" && (!actionDialog.destination || actionDialog.destination.path === folder?.path)) || (actionDialog.kind === "copy" && (!actionDialog.destination || !actionDialog.name.trim()))}>{actionDialog.pending ? "Working…" : actionDialog.kind === "rename" ? "Rename" : actionDialog.kind === "copy" ? "Copy here" : actionDialog.kind === "duplicate" ? "Duplicate" : actionDialog.kind === "move" ? (actionDialog.items.length > 1 ? "Move non-conflicting files" : "Move here") : "Move to Trash"}</button>}</div>
+        <div className="action-footer"><button type="button" className="action-cancel" onClick={closeAction} disabled={actionDialog.pending}>{actionDialog.results ? "Done" : "Cancel"}</button>{!actionDialog.results && <button type="button" className={`action-submit ${actionDialog.kind === "trash" ? "action-submit-trash" : ""} ${actionDialog.kind === "trash" ? "action-initial-focus" : ""}`} onClick={() => void submitAction()} disabled={actionDialog.pending || actionDialog.browsing || (actionDialog.kind === "rename" && (!actionDialog.name.trim() || actionDialog.name === actionDialog.item.name)) || (actionDialog.kind === "move" && (!actionDialog.destination || actionDialog.destination.path === folder?.path || (actionDialog.item.kind === "folder" && blockedFolderMove(actionDialog.item.path, actionDialog.destination.path)))) || (actionDialog.kind === "copy" && (!actionDialog.destination || !actionDialog.name.trim()))}>{actionDialog.pending ? "Working…" : actionDialog.kind === "rename" ? "Rename" : actionDialog.kind === "copy" ? "Copy here" : actionDialog.kind === "duplicate" ? "Duplicate" : actionDialog.kind === "move" ? (actionDialog.items.length > 1 ? "Move non-conflicting files" : "Move here") : "Move to Trash"}</button>}</div>
       </section>
     </div>}
     {newFolderDialog && <div className="action-backdrop" onMouseDown={event => { if (event.target === event.currentTarget && !newFolderDialog.pending) closeNewFolder(); }}>
