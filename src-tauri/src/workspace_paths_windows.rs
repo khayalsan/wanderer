@@ -11,7 +11,7 @@ use std::{
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_REPARSE_POINT,
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
     FILE_TRAVERSE, GetDriveTypeW, GetFinalPathNameByHandleW, GetVolumeNameForVolumeMountPointW,
 };
 
@@ -106,9 +106,9 @@ fn volume_for_drive(drive: char) -> Result<String, String> {
     Ok(path)
 }
 
-fn open_directory(path: &Path) -> Result<File, String> {
+fn open_directory(path: &Path, share_write: bool) -> Result<File, String> {
     let handle = OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES | FILE_TRAVERSE)
-        .share_mode(FILE_SHARE_READ)
+        .share_mode(FILE_SHARE_READ | if share_write { FILE_SHARE_WRITE } else { 0 })
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path).map_err(|error| match error.kind() {
             std::io::ErrorKind::PermissionDenied => "Permission denied or the folder is locked",
@@ -135,21 +135,38 @@ fn observed_relative(handle: &File, volume: &str, buffer: &mut [u16]) -> Result<
 }
 
 pub(crate) fn local_scope(path: &Path) -> Result<LocalFolder, String> {
+    scoped_folder(path, None)
+}
+
+// Windows opens a rename's destination directory for FILE_WRITE_DATA.
+// Keep the destination directory held without FILE_SHARE_DELETE, but don't
+// block that write-open with our own traversal handle. This is not a grant of
+// write access: the handles still request only attributes and traversal.
+pub(crate) fn local_scope_for_publication(path: &Path, destination: &Path) -> Result<LocalFolder, String> {
+    let destination = absolute(destination.to_str().ok_or("This Windows path cannot be represented")?)?;
+    scoped_folder(path, Some(destination))
+}
+
+fn scoped_folder(path: &Path, publication: Option<(char, Vec<&str>)>) -> Result<LocalFolder, String> {
     let text = path.to_str().ok_or("This Windows path cannot be represented")?;
     let (drive, parts) = absolute(text)?;
+    let shares_write = |prefix: &[&str]| publication.as_ref().is_some_and(|(target_drive, target)| {
+        *target_drive == drive && target.len() == prefix.len()
+            && target.iter().zip(prefix).all(|(left, right)| left.eq_ignore_ascii_case(right))
+    });
     let volume_path = volume_for_drive(drive)?;
     let volume_root = Path::new(&volume_path);
     let drive_root = PathBuf::from(format!("\\\\?\\{drive}:\\"));
     let mut buffer = vec![0u16; 32_768];
 
-    let volume = open_directory(volume_root)?;
+    let volume = open_directory(volume_root, shares_write(&[]))?;
     if !observed_relative(&volume, &volume_path, &mut buffer)?.as_os_str().is_empty() {
         return Err("The selected drive did not resolve to its volume root".into());
     }
     let mut held = vec![volume];
     let mut relative = PathBuf::new();
-    for part in parts {
-        let child = open_directory(&volume_root.join(&relative).join(part))?;
+    for (index, part) in parts.iter().enumerate() {
+        let child = open_directory(&volume_root.join(&relative).join(*part), shares_write(&parts[..=index]))?;
         let actual = observed_relative(&child, &volume_path, &mut buffer)?;
         if actual.parent() != Some(relative.as_path()) {
             return Err("A folder moved or redirected while opening the path".into());

@@ -54,6 +54,7 @@ These capabilities are on by default for debug development runs of `dev`. Native
 - Hide and restore the terminal without stopping the shell, clear the display independently, or end the session and discard its scrollback.
 - Animate Tree and the terminal dock opening and closing, respecting reduced motion.
 - Show the Windows error when a file rename, move, or single-file ZIP output cannot be completed, and distinguish access denial from an open handle.
+- Let Windows open the checked destination for a no-overwrite rename or ZIP publication without conflicting with Wanderer’s own directory handle.
 
 ## [0.4.0] - 2026-12-02
 
