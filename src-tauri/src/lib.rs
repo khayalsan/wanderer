@@ -2,6 +2,8 @@ mod filesystem;
 mod file_actions;
 mod path_navigation;
 mod zip_browser;
+#[cfg(all(feature = "dev-windows-folder-terminal", target_os = "windows"))]
+mod open_terminal_windows;
 #[cfg(all(feature = "dev-zip-writes", any(target_os = "linux", target_os = "windows")))]
 mod zip_extract_checked;
 #[cfg(all(feature = "dev-zip-writes", any(target_os = "linux", target_os = "windows")))]
@@ -158,6 +160,20 @@ fn browse_zip(path: String) -> Result<zip_browser::ZipListing, String> {
 }
 
 #[tauri::command]
+fn external_terminal_available() -> bool {
+    cfg!(all(feature = "dev-windows-folder-terminal", target_os = "windows"))
+}
+
+#[tauri::command]
+fn open_folder_in_terminal(path: String) -> Result<(), String> {
+    if !external_terminal_available() { return Err("Open in Terminal requires the Windows dev opt-in".into()); }
+    #[cfg(all(feature = "dev-windows-folder-terminal", target_os = "windows"))]
+    { return open_terminal_windows::open(&filesystem::home()?, Path::new(&path)); }
+    #[cfg(not(all(feature = "dev-windows-folder-terminal", target_os = "windows")))]
+    { let _ = path; Err("Open in Terminal is unavailable on this platform or build".into()) }
+}
+
+#[tauri::command]
 fn zip_create_available() -> bool {
     cfg!(all(feature = "dev-zip-writes", any(target_os = "linux", target_os = "windows")))
 }
@@ -302,14 +318,14 @@ pub fn run() {
         });
     #[cfg(target_os = "windows")]
     let builder = builder.manage(selected_roots::SelectedRoots::default()).invoke_handler(tauri::generate_handler![
-        list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, terminal_available,
+        list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, terminal_available, external_terminal_available, open_folder_in_terminal,
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
         selected_roots::choose_read_root, selected_roots::list_selected_folder,
     ]);
     #[cfg(target_os = "linux")]
     let builder = builder.invoke_handler(tauri::generate_handler![
-        list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, terminal_available,
+        list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, terminal_available, external_terminal_available, open_folder_in_terminal,
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
         terminal::terminal_start, terminal::terminal_input, terminal::terminal_resize,
@@ -317,7 +333,7 @@ pub fn run() {
     ]);
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     let builder = builder.invoke_handler(tauri::generate_handler![
-        list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, terminal_available,
+        list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, terminal_available, external_terminal_available, open_folder_in_terminal,
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
     ]);
