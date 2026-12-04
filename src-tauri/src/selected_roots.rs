@@ -1,7 +1,7 @@
 //! Windows-only, user-issued read roots. Existing Home write commands never consult this map.
 #[cfg(target_os = "windows")]
 mod windows {
-    use std::{collections::HashMap, fs::{self, File, OpenOptions}, os::windows::{fs::{MetadataExt, OpenOptionsExt}, io::AsRawHandle}, path::{Component, Path, PathBuf, Prefix}, sync::{atomic::{AtomicU64, Ordering}, Mutex}};
+    use std::{collections::HashMap, fs::{self, File, OpenOptions}, os::windows::{fs::{MetadataExt, OpenOptionsExt}, io::AsRawHandle}, path::{Component, Path, PathBuf, Prefix}, sync::{atomic::{AtomicU64, Ordering}, Arc, Mutex}};
     use serde::Serialize;
     use tauri::State;
     use windows_sys::Win32::Storage::FileSystem::{GetFinalPathNameByHandleW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE};
@@ -9,7 +9,7 @@ mod windows {
 
     struct Root { path: PathBuf, _ancestors: Vec<File> }
     #[derive(Default)]
-    pub struct SelectedRoots { next: AtomicU64, roots: Mutex<HashMap<u64, Root>> }
+    pub struct SelectedRoots { next: AtomicU64, roots: Arc<Mutex<HashMap<u64, Root>>> }
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
     pub struct SelectedRoot { id: u64, label: String }
@@ -106,6 +106,17 @@ mod windows {
         let folder = filesystem::browse(&root.path, &target)?;
         Ok(folder.into())
     }
+
+    #[tauri::command]
+    pub async fn release_read_root(state: State<'_, SelectedRoots>, root_id: u64) -> Result<(), String> {
+        let roots = Arc::clone(&state.roots);
+        // A bounded listing owns the map lock and its directory handles until it finishes.
+        // Wait off the UI thread, then remove only this exact session. Repeated/stale IDs are safe.
+        tauri::async_runtime::spawn_blocking(move || {
+            roots.lock().map_err(|_| "Selected folders are unavailable".to_string())?.remove(&root_id);
+            Ok::<(), String>(())
+        }).await.map_err(|_| "Selected folder could not be released".to_string())?
+    }
 }
 #[cfg(target_os = "windows")]
-pub use windows::{SelectedRoots, choose_read_root, list_selected_folder};
+pub use windows::{SelectedRoots, choose_read_root, list_selected_folder, release_read_root};
