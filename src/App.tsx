@@ -139,7 +139,8 @@ function App() {
   const [error, setError] = useState<string | null>(null);
   const [openError, setOpenError] = useState<string | null>(null);
   const [quickPreview, setQuickPreview] = useState<{ item: Entry; result: PreviewResult | null; error: string | null } | null>(null);
-  const [zipItem, setZipItem] = useState<Entry | null>(null);
+  const [zipItem, setZipItem] = useState<{ entry: Entry; extractAll: boolean } | null>(null);
+  const [zipExtractAllAvailable, setZipExtractAllAvailable] = useState(false);
   const [zipCreate, setZipCreate] = useState<{ items: Entry[]; tabId: TabId; folderPath: string } | null>(null);
   const [zipCreateAvailable, setZipCreateAvailable] = useState(false);
   const zipCreateOpenerRef = useRef<HTMLElement | null>(null);
@@ -614,6 +615,7 @@ function App() {
     void invoke<boolean>("editor_save_as_available").then(value => { if (active) setEditorSaveAsAvailable(value); }).catch(() => {});
     void invoke<boolean>("terminal_available").then(value => { if (active) setTerminalAvailable(value); }).catch(() => {});
     void invoke<boolean>("zip_create_available").then(value => { if (active) setZipCreateAvailable(value); }).catch(() => {});
+    void invoke<boolean>("zip_extract_all_available").then(value => { if (active) setZipExtractAllAvailable(value); }).catch(() => {});
     void invoke<boolean>("external_terminal_available").then(value => { if (active) setExternalTerminalAvailable(value); }).catch(() => {});
     void invoke<boolean>("move_folder_available").then(value => { if (active) setFolderMoveAvailable(value); }).catch(() => {});
     void invoke<Place[]>("list_places").then(items => {
@@ -739,7 +741,7 @@ function App() {
     if (item.kind !== "file") return;
     if (zipBrowseAvailable && item.name.toLowerCase().endsWith(".zip")) {
       zipOpenerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : canvasRef.current;
-      setZipItem(item);
+      setZipItem({ entry: item, extractAll: false });
       return;
     }
     const originTabId = tabWorkspaceRef.current.active;
@@ -883,7 +885,7 @@ function App() {
     window.addEventListener("resize", resize);
     return () => { window.removeEventListener("pointerdown", dismiss, true); window.removeEventListener("resize", resize); };
   }, [fileMenu]);
-  const activateFileMenu = (action: "open" | "preview" | "rename" | "move" | "trash" | "copy" | "duplicate" | "pin" | "unpin" | "refresh" | "new-folder" | "terminal" | "compress") => {
+  const activateFileMenu = (action: "open" | "preview" | "rename" | "move" | "trash" | "copy" | "duplicate" | "pin" | "unpin" | "refresh" | "new-folder" | "terminal" | "compress" | "extract-all") => {
     const current = fileMenu;
     if (!current || current.tabId !== tabWorkspaceRef.current.active || current.revision !== sessionRevisionRef.current || current.folderSnapshot !== folderRef.current || current.folderSnapshot !== folder) { closeFileMenu(); return; }
     if (current.scope === "canvas") {
@@ -915,6 +917,10 @@ function App() {
       requestAnimationFrame(() => {
         if (tabWorkspaceRef.current.active === current.tabId && folderRef.current === current.folderSnapshot && document.activeElement === document.body) origin?.focus({ preventScroll: true });
       });
+    }
+    else if (action === "extract-all" && zipExtractAllAvailable && live.length === 1 && first.kind === "file" && first.name.toLowerCase().endsWith(".zip")) {
+      zipOpenerRef.current = origin;
+      setZipItem({ entry: first, extractAll: true });
     }
     else if (action === "compress" && canCreateZip && live.length > 0 && live.length <= 32 && live.every(item => item.kind === "file")) {
       zipCreateOpenerRef.current = origin;
@@ -1461,7 +1467,7 @@ function App() {
     </div>
     {terminalOpen && terminalAvailable && <TerminalPanel onClose={closeTerminal} palette={palette} inactive={settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(zipCreate) || Boolean(editorItem) || Boolean(actionDialog) || Boolean(newFolderDialog)}/>}
     {dragFeedback && <div className={`internal-drag-feedback ${dragFeedback.targetPath ? "valid" : ""}`} style={{ left: dragFeedback.x, top: dragFeedback.y }} aria-hidden="true"><span className={`file-symbol ${dragFeedback.icon}`}><Icon name={dragFeedback.icon} size={27}/></span><span className="drag-name">{dragFeedback.count > 1 ? `${dragFeedback.count} files` : dragFeedback.name}</span>{dragFeedback.targetName && <span className="drag-target">→ {dragFeedback.targetName}</span>}</div>}
-    {zipItem && <ZipBrowser item={zipItem} onClose={closeZip}/>}
+    {zipItem && <ZipBrowser item={zipItem.entry} startWithExtractAll={zipItem.extractAll} onClose={closeZip}/>}
     {zipCreate && <ZipCreateDialog items={zipCreate.items} onClose={closeZipCreate}/>}
     {editorItem && <TextEditor item={editorItem} native={native} saveAsAvailable={editorSaveAsAvailable} sessionDraft={editorDraftsRef.current.get(editorItem.path) ?? null} onKeepDraft={value => { const drafts = editorDraftsRef.current; drafts.delete(editorItem.path); drafts.set(editorItem.path, value); if (drafts.size > 12) drafts.delete(drafts.keys().next().value!); }} onDiscard={() => editorDraftsRef.current.delete(editorItem.path)} onSavedDraft={expected => { if (expected !== null && editorDraftsRef.current.get(editorItem.path) === expected) editorDraftsRef.current.delete(editorItem.path); }} onClose={() => { setEditorItem(null); requestAnimationFrame(() => (editorOpenerRef.current?.isConnected ? editorOpenerRef.current : canvasRef.current)?.focus()); }}/>}
     {fileMenu && <div className="file-context-menu" ref={fileMenuRef} role="menu" aria-label={fileMenu.scope === "canvas" ? `Actions for ${folder?.name || "current folder"}` : fileMenu.items.length > 1 ? `${fileMenu.items.length} selected items` : `Actions for ${fileMenu.items[0].name}`} onKeyDown={event => {
@@ -1476,6 +1482,7 @@ function App() {
       <div className="file-context-label" title={fileMenu.scope === "item" && fileMenu.items.length === 1 ? fileMenu.items[0].name : undefined}>{fileMenu.scope === "canvas" ? folder?.name || "Current folder" : fileMenu.items.length > 1 ? `${fileMenu.items.length} selected` : fileMenu.items[0].name}</div>
       {fileMenu.scope === "canvas" && <>{fileActions.newFolder && <button type="button" role="menuitem" onClick={() => activateFileMenu("new-folder")}>New folder…</button>}<button type="button" role="menuitem" onClick={() => activateFileMenu("refresh")}>Refresh folder</button>{externalTerminalAvailable && native && <button type="button" role="menuitem" onClick={() => activateFileMenu("terminal")}>Open in Terminal</button>}{location?.path === fileMenu.folderPath && <><div className="file-context-rule" role="separator"/><button type="button" role="menuitem" disabled={!pins.some(pin => pin.path === fileMenu.folderPath) && pins.length >= maxPins} onClick={() => activateFileMenu(pins.some(pin => pin.path === fileMenu.folderPath) ? "unpin" : "pin")}>{pins.some(pin => pin.path === fileMenu.folderPath) ? "Unpin folder" : "Pin folder"}</button></>}</>}
       {fileMenu.scope === "item" && fileMenu.items.length === 1 && fileMenu.items[0].kind !== "link" && <button type="button" role="menuitem" onClick={() => activateFileMenu("open")}>{fileMenu.items[0].kind === "folder" ? "Open folder" : native ? zipBrowseAvailable && fileMenu.items[0].name.toLowerCase().endsWith(".zip") ? "Browse ZIP" : "Open with default app" : "Open sample preview"}<span className="file-context-hint" aria-hidden="true">Enter</span></button>}
+      {fileMenu.scope === "item" && zipExtractAllAvailable && fileMenu.items.length === 1 && fileMenu.items[0].kind === "file" && fileMenu.items[0].name.toLowerCase().endsWith(".zip") && <button type="button" role="menuitem" onClick={() => activateFileMenu("extract-all")}>Extract All…</button>}
       {fileMenu.scope === "item" && fileMenu.items.length === 1 && fileMenu.items[0].kind === "folder" && externalTerminalAvailable && native && <button type="button" role="menuitem" onClick={() => activateFileMenu("terminal")}>Open in Terminal</button>}
       {fileMenu.scope === "item" && fileMenu.items.length === 1 && fileMenu.items[0].kind === "file" && <button type="button" role="menuitem" onClick={() => activateFileMenu("preview")}>Quick Preview <span className="file-context-hint" aria-hidden="true">Space</span></button>}
       {fileMenu.scope === "item" && fileMenu.items.length === 1 && fileMenu.items[0].kind === "folder" && <><div className="file-context-rule" role="separator"/><button type="button" role="menuitem" disabled={!pins.some(pin => pin.path === fileMenu.items[0].path) && pins.length >= maxPins} onClick={() => activateFileMenu(pins.some(pin => pin.path === fileMenu.items[0].path) ? "unpin" : "pin")}>{pins.some(pin => pin.path === fileMenu.items[0].path) ? "Unpin folder" : "Pin folder"}</button></>}
