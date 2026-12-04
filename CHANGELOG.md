@@ -30,6 +30,7 @@ This is the planned 1.0 scope, not a published release. The changes below are on
 
 - Stage Home-scoped New Folder and regular-file Copy/Duplicate behind the default-off native `dev-file-writes` opt-in; retain no-overwrite behavior and explicit partial-copy reporting.
 - Let an internal Move gesture target available Places and Pinned folders after checking the destination, still requiring Move confirmation.
+- Stage exclusive new .txt Save As from an in-session text draft on Linux and Windows behind the separate default-off `dev-editor-save-as` native opt-in; original files are not replaced.
 
 ## [0.4.0] - 2026-12-02
 

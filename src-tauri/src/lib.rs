@@ -2,6 +2,10 @@ mod filesystem;
 mod file_actions;
 mod path_navigation;
 mod zip_browser;
+#[cfg(target_os = "linux")]
+mod editor_save_as;
+#[cfg(target_os = "windows")]
+mod editor_save_as_windows;
 #[cfg(target_os = "windows")]
 mod selected_roots;
 use serde::Serialize;
@@ -136,6 +140,23 @@ fn browse_zip(path: String) -> Result<zip_browser::ZipListing, String> {
 }
 
 #[tauri::command]
+fn editor_save_as_available() -> bool {
+    cfg!(all(feature = "dev-editor-save-as", any(target_os = "linux", target_os = "windows")))
+}
+
+#[tauri::command]
+fn save_text_as(path: String, new_name: String, text: String) -> Result<String, String> {
+    if !editor_save_as_available() { return Err("Text Save As requires the dev editor opt-in".into()); }
+    let root = filesystem::home()?;
+    #[cfg(target_os = "linux")]
+    { return editor_save_as::save_as(&root, Path::new(&path), &new_name, &text); }
+    #[cfg(target_os = "windows")]
+    { return editor_save_as_windows::save_as(&root, Path::new(&path), &new_name, &text); }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    { let _ = (root, path, new_name, text); Err("Text Save As is unavailable on this platform".into()) }
+}
+
+#[tauri::command]
 fn open_file(path: String) -> Result<(), String> {
     let root = filesystem::home()?;
     let file = filesystem::openable_file(&root, Path::new(&path))?;
@@ -218,13 +239,13 @@ pub fn run() {
     let builder = tauri::Builder::default();
     #[cfg(target_os = "windows")]
     let builder = builder.manage(selected_roots::SelectedRoots::default()).invoke_handler(tauri::generate_handler![
-        list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file,
+        list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
         selected_roots::choose_read_root, selected_roots::list_selected_folder,
     ]);
     #[cfg(not(target_os = "windows"))]
     let builder = builder.invoke_handler(tauri::generate_handler![
-        list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file,
+        list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
     ]);
     builder

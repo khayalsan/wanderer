@@ -5,16 +5,22 @@ import type { Entry } from "./demo";
 
 const maxDraftCharacters = 65536;
 
-/** Bounded in-session text editing. No file write command is exposed. */
-export function TextEditor({ item, native, sessionDraft, onKeepDraft, onDiscard, onClose }: { item: Entry; native: boolean; sessionDraft: string | null; onKeepDraft: (value: string) => void; onDiscard: () => void; onClose: () => void }) {
+/** In-session plain text editing; Save As exclusively creates a new file. */
+export function TextEditor({ item, native, saveAsAvailable, sessionDraft, onKeepDraft, onDiscard, onSavedDraft, onClose }: { item: Entry; native: boolean; saveAsAvailable: boolean; sessionDraft: string | null; onKeepDraft: (value: string) => void; onDiscard: () => void; onSavedDraft: (expected: string | null) => void; onClose: () => void }) {
   const [original, setOriginal] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [discard, setDiscard] = useState(false);
+  const [saveAsOpen, setSaveAsOpen] = useState(false);
+  const [saveName, setSaveName] = useState(() => `${item.name.replace(/\.[^.]+$/, "")}-copy.txt`);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [savedDraft, setSavedDraft] = useState<string | null>(null);
+  const [savedPath, setSavedPath] = useState<string | null>(null);
   const dialog = useRef<HTMLElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
-  const dirty = original !== null && draft !== original;
+  const dirty = original !== null && draft !== original && draft !== savedDraft;
   useEffect(() => { requestAnimationFrame(() => closeButton.current?.focus()); }, []);
   useEffect(() => {
     let active = true;
@@ -27,19 +33,30 @@ export function TextEditor({ item, native, sessionDraft, onKeepDraft, onDiscard,
     }).catch(cause => { if (active) setError(String(cause)); });
     return () => { active = false; };
   }, [item.path, native, sessionDraft]);
-  const requestClose = () => { if (dirty) setDiscard(true); else onClose(); };
+  const requestClose = () => { if (saving) return; if (dirty) setDiscard(true); else onClose(); };
+  const saveAs = async () => {
+    if (!saveAsAvailable || original === null || saving) return;
+    setSaving(true); setSaveError(null);
+    try {
+      const path = await invoke<string>("save_text_as", { path: item.path, newName: saveName, text: draft });
+      onSavedDraft(sessionDraft);
+      setSavedPath(path); setSavedDraft(draft); setSaveAsOpen(false);
+    } catch (cause) { setSaveError(String(cause)); }
+    finally { setSaving(false); }
+  };
   return <div className="editor-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) requestClose(); }}>
     <section className="editor-dialog" ref={dialog} role="dialog" aria-modal="true" aria-labelledby="editor-title" aria-describedby="editor-status" onKeyDown={event => {
-      if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); if (discard) setDiscard(false); else requestClose(); }
+      if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); if (saving) return; if (saveAsOpen) setSaveAsOpen(false); else if (discard) setDiscard(false); else requestClose(); }
       if (event.key !== "Tab") return;
-      const focusable = Array.from(dialog.current?.querySelectorAll<HTMLElement>("button:not(:disabled), textarea:not(:disabled)") || []);
+      const focusable = Array.from(dialog.current?.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled), textarea:not(:disabled)") || []);
       if (event.shiftKey && document.activeElement === focusable[0]) { event.preventDefault(); focusable[focusable.length - 1]?.focus(); }
       else if (!event.shiftKey && document.activeElement === focusable[focusable.length - 1]) { event.preventDefault(); focusable[0]?.focus(); }
     }}>
-      <header className="editor-header"><div><span>IN-SESSION DRAFT</span><h2 id="editor-title">{item.name}</h2></div><button type="button" ref={closeButton} aria-label="Close editor" onClick={requestClose}>Close</button></header>
-      <p id="editor-status" className="editor-status">{error || (original === null ? "Reading a bounded plain-text file…" : dirty ? "Changes are in memory only · original unchanged" : sessionDraft !== null ? "Restored this in-session draft · original unchanged" : "In-session draft · original unchanged")}</p>
+      <header className="editor-header"><div><span>{saveAsAvailable ? "TEXT DRAFT" : "IN-SESSION DRAFT"}</span><h2 id="editor-title">{item.name}</h2></div><button type="button" ref={closeButton} aria-label="Close editor" onClick={requestClose}>Close</button></header>
+      <p id="editor-status" className="editor-status">{error || (original === null ? "Reading a bounded plain-text file…" : savedPath && draft === savedDraft ? `Created ${savedPath}. Original unchanged.` : dirty ? "Unsaved changes" : saveAsAvailable ? "Plain text · 64 KB maximum" : "In-session draft · original unchanged")}</p>
       {original !== null && <textarea ref={input} aria-label={`Edit ${item.name}`} spellCheck={false} value={draft} onChange={event => setDraft(event.target.value.slice(0, maxDraftCharacters))} />}
-      {discard ? <div className="editor-actions"><span>Keep this draft in session or discard it?</span><button type="button" onClick={() => { setDiscard(false); input.current?.focus(); }}>Keep editing</button><button type="button" onClick={() => { onKeepDraft(draft); onClose(); }}>Keep draft</button><button type="button" onClick={() => { onDiscard(); onClose(); }}>Discard edits</button></div> : <div className="editor-actions"><span>Drafts are never saved to a file and disappear when Wanderer closes.</span><button type="button" onClick={requestClose}>Close</button></div>}
+      {saveAsOpen && <form className="editor-save-as" onSubmit={event => { event.preventDefault(); void saveAs(); }}><label>New .txt file name<input value={saveName} onChange={event => { setSaveName(event.target.value); setSaveError(null); }} disabled={saving} autoFocus /></label><button type="submit" disabled={saving || !saveName.trim()}>{saving ? "Creating…" : "Create new file"}</button><button type="button" onClick={() => setSaveAsOpen(false)} disabled={saving}>Cancel</button>{saveError && <p role="alert">{saveError}</p>}</form>}
+      {discard ? <div className="editor-actions"><span>Keep this draft in session or discard it?</span><button type="button" onClick={() => { setDiscard(false); input.current?.focus(); }}>Keep editing</button><button type="button" onClick={() => { onKeepDraft(draft); onClose(); }}>Keep draft</button><button type="button" onClick={() => { onDiscard(); onClose(); }}>Discard edits</button></div> : <div className="editor-actions"><span>{saveAsAvailable ? dirty ? "Changes are in memory only." : "The original file is never replaced." : "Drafts are never saved to a file and disappear when Wanderer closes."}</span>{saveAsAvailable && original !== null && <button type="button" onClick={() => { setSaveAsOpen(true); setSavedPath(null); }}>Save As…</button>}{saveAsAvailable && <button type="button" disabled title="Replacing a file is not available">Replace unavailable</button>}<button type="button" onClick={requestClose}>Close</button></div>}
     </section>
   </div>;
 }
