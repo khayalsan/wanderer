@@ -40,6 +40,7 @@ These capabilities are on by default for debug development runs of `dev`. Native
 ### Developer candidate — native verification pending
 
 - Include an explicit Git for Windows Bash dock in debug `dev` builds when the fixed Program Files installation passes native checks, with bounded input/output and suspended-process Job containment. It has not been compiled or verified on Windows; release builds reject startup.
+- Offer checked Windows PowerShell in the same explicit dock when Git Bash is unavailable, using the same ConPTY and Job containment; Windows native verification remains pending.
 
 ## [0.4.0] - 2026-12-02
 
