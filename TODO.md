@@ -1,6 +1,7 @@
 # To be tested
 
 - Enlarged transparent icon at tiny Windows taskbar and macOS Dock sizes.
+- Lazy Home tree: keyboard expansion/opening, explicit Retry/Refresh, matching active-folder updates, hidden items, stale reads, list-selection restoration, and large folders on native Windows and Linux.
 - Windows installer install, launch, and upgrade.
 - Home-folder browsing, tabs, typed paths, pins after restart, sorting, and keyboard navigation.
 - Session restore: duplicate tabs, missing folders, lazy loading, and relaunch.
