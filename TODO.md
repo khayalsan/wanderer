@@ -1,6 +1,7 @@
 # To be tested
 
-- Linux terminal dock: explicit open, Ctrl+backtick, Ctrl+T coexistence, resize, typed input, bounded output, rapid reopen, cleanup, focus return, themes and Islands. Verify shell profile suppression and SIGHUP/direct-child reap with background jobs; full job-tree cleanup is not claimed. Windows Bash remains unavailable.
+- Linux terminal dock: explicit open, Ctrl+backtick, Ctrl+T coexistence, resize, typed input, bounded output, rapid reopen, cleanup, focus return, themes and Islands. Verify shell profile suppression and SIGHUP/direct-child reap with background jobs; full job-tree cleanup is not claimed.
+- Windows embedded Bash remains unavailable: locate an installed Git for Windows Bash from a trusted system location, attach it to ConPTY with fixed no-profile arguments and scoped Home cwd, drain both pipes without close deadlock, and contain/reap descendants on close and rapid reopen before enabling the dock.
 
 - Windows installer install, launch, and upgrade.
 - Home-folder browsing, tabs, typed paths, pins after restart, sorting, and keyboard navigation.
