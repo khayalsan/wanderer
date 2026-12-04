@@ -1,7 +1,8 @@
 //! Windows-only explicit Save As. Held, inspected ancestor handles deny rename
 //! and reparse redirection while CREATE_NEW exclusively creates one .txt file.
+use crate::workspace_paths_windows::is_volume_path;
 use std::{fs::{self, File, OpenOptions}, io::Write, os::windows::{fs::{MetadataExt, OpenOptionsExt}, io::AsRawHandle}, path::{Component, Path, PathBuf}};
-use windows_sys::Win32::Storage::FileSystem::{GetFinalPathNameByHandleW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE};
+use windows_sys::Win32::Storage::FileSystem::{GetFinalPathNameByHandleW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, VOLUME_NAME_DOS, VOLUME_NAME_GUID};
 
 const MAX_BYTES: usize = 64 * 1024;
 
@@ -18,6 +19,17 @@ fn safe_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+// Volume GUID spelling can vary in case. Only fold that prefix; a directory
+// with case-sensitive names must still match the exact checked relative path.
+pub(crate) fn same_bound_volume_path(observed: &[u16], requested: &Path) -> bool {
+    let Ok(observed) = String::from_utf16(observed) else { return false; };
+    let observed = observed.split_once("}\\");
+    let requested = requested.to_str().and_then(|path| path.split_once("}\\"));
+    observed.zip(requested).is_some_and(|((actual, actual_relative), (expected, expected_relative))| {
+        actual.eq_ignore_ascii_case(expected) && actual_relative == expected_relative
+    })
+}
+
 fn inspected(path: &Path, directory: bool) -> Result<File, String> {
     let file = OpenOptions::new()
         .access_mode(FILE_READ_ATTRIBUTES | if directory { FILE_TRAVERSE } else { 0 })
@@ -29,18 +41,26 @@ fn inspected(path: &Path, directory: bool) -> Result<File, String> {
         return Err("Links and reparse points cannot be used for Save As".into());
     }
     let mut buffer = [0u16; 32768];
-    let len = unsafe { GetFinalPathNameByHandleW(file.as_raw_handle(), buffer.as_mut_ptr(), buffer.len() as u32, 0) } as usize;
+    let bound = is_volume_path(path);
+    let flags = if bound { VOLUME_NAME_GUID } else { VOLUME_NAME_DOS };
+    let len = unsafe { GetFinalPathNameByHandleW(file.as_raw_handle(), buffer.as_mut_ptr(), buffer.len() as u32, flags) } as usize;
     if len == 0 || len >= buffer.len() { return Err("File identity could not be checked".into()); }
-    let observed = String::from_utf16_lossy(&buffer[..len]);
-    let expected = fs::canonicalize(path).map_err(|_| "File changed during access")?;
-    if !observed.eq_ignore_ascii_case(&expected.to_string_lossy()) { return Err("File changed during access".into()); }
+    let matches = if bound {
+        // Do not canonicalize a pinned volume back to a drive letter.
+        same_bound_volume_path(&buffer[..len], path)
+    } else {
+        let observed = String::from_utf16_lossy(&buffer[..len]);
+        let expected = fs::canonicalize(path).map_err(|_| "File changed during access")?;
+        observed.eq_ignore_ascii_case(&expected.to_string_lossy())
+    };
+    if !matches { return Err("File changed during access".into()); }
     Ok(file)
 }
 
 pub fn save_as(home: &Path, source: &Path, target_name: &str, text: &str) -> Result<String, String> {
     if text.len() > MAX_BYTES { return Err("Text exceeds the 64 KB Save As limit".into()); }
     safe_name(target_name)?;
-    let relative = source.strip_prefix(home).map_err(|_| "Source must be inside Home")?;
+    let relative = source.strip_prefix(home).map_err(|_| "The source must be on the checked volume")?;
     let parts: Vec<_> = relative.components().collect();
     if parts.is_empty() || parts.iter().any(|part| !matches!(part, Component::Normal(_))) { return Err("Invalid source path".into()); }
     let source_name = source.file_name().and_then(|name| name.to_str()).ok_or("Invalid source name")?;
