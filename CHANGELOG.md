@@ -52,6 +52,7 @@ These capabilities are on by default for debug development runs of `dev`. Native
 - Drag multiple folders together on Windows `dev`, with confirmation and per-folder no-replace results.
 - Save to the original plain-text file in Windows `dev` if its checked revision still matches, with a recovery copy before writing. Save As still creates a new file.
 - Use a standard Windows path for the PowerShell prompt when it refers to the checked starting folder.
+- Resolve `git` in the embedded Bash dock through Git for Windows’ stable launcher, including on newer installs.
 
 ## [0.4.0] - 2026-12-02
 

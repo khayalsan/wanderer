@@ -211,7 +211,12 @@ fn environment(home: &Path, system: &Path, shell: Shell) -> Result<Vec<u16>, Str
     // PowerShell may apply its own history behavior after the user types.
     let mut values = vec![format!("HOME={home}"), format!("USERPROFILE={home}"), format!("SystemRoot={root}"), "TERM=xterm-256color".into()];
     match shell {
-        Shell::GitBash => values.extend(["HISTFILE=/dev/null".into(), "HISTSIZE=0".into(), "MSYSTEM=MINGW64".into(), format!("PATH=C:\\Program Files\\Git\\mingw64\\bin;C:\\Program Files\\Git\\usr\\bin;C:\\Program Files\\Git\\bin;{system}")]),
+        Shell::GitBash => {
+            // cmd/git.exe picks the native Git binary for this installation.
+            // Its location stays stable across the MINGW64-to-UCRT64 change.
+            values.extend(["HISTFILE=/dev/null".into(), "HISTSIZE=0".into(), "MSYSTEM=MINGW64".into(),
+                format!("PATH=C:\\Program Files\\Git\\cmd;C:\\Program Files\\Git\\mingw64\\bin;C:\\Program Files\\Git\\usr\\bin;C:\\Program Files\\Git\\bin;{system}")]);
+        }
         Shell::WindowsPowerShell => values.push(format!("PATH={system}")),
     }
     values.sort_unstable_by_key(|value| value.to_ascii_lowercase());
