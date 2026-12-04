@@ -176,7 +176,7 @@ fn checked_powershell() -> Result<(PathBuf, File, Vec<File>), String> {
     Ok((path, executable, held))
 }
 
-pub fn available() -> bool { cfg!(debug_assertions) && checked_powershell().is_ok() }
+pub fn available() -> bool { checked_powershell().is_ok() }
 
 fn system_directory() -> Result<PathBuf, String> {
     let mut buffer = [0u16; 32768];
@@ -261,7 +261,6 @@ pub fn terminal_start(
     initial_cols: Option<u16>,
     initial_rows: Option<u16>,
 ) -> Result<Started, String> {
-    if !cfg!(debug_assertions) { return Err("Windows terminal is available only in a dev build".into()); }
     let mut guard = state.session.lock().map_err(|_| "Terminal is unavailable")?;
     if guard.is_some() || state.closing.load(Ordering::Acquire) { return Err("Close the current terminal first".into()); }
     let home = filesystem::home()?;

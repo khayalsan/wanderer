@@ -35,6 +35,6 @@ The downloadable **v0.4.0** preview includes multi-selection and batch file acti
 
 ## What Wanderer can access
 
-The downloadable v0.4.0 preview browses your home folder. The 1.0.0 source can also browse checked local Windows drives, with Home as the starting point. Installer Rename and Move remain inside Home. Wanderer reads file names and metadata when you browse and a bounded text excerpt when you request Quick Preview. There’s no indexing, sync, telemetry, or permanent delete. Appearance preferences stay on your device.
+The downloadable v0.4.0 preview browses your home folder. The 1.0.0 source can also browse checked local Windows drives, with Home as the starting point. Installer write actions remain inside Home. Wanderer reads file names and metadata when you browse and a bounded text excerpt when you request Quick Preview. There’s no indexing, sync, telemetry, or permanent delete. Appearance preferences stay on your device.
 
 Built with Tauri, Rust, React, and TypeScript. The [development guide](docs/development.md#build-a-windows-installer-locally) shows how to build a Windows installer from source.
