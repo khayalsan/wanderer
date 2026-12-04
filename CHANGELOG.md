@@ -43,6 +43,7 @@ These capabilities are on by default for debug development runs of `dev`. Native
 - Offer checked Windows PowerShell in the same explicit dock when Git Bash is unavailable, using the same ConPTY and Job containment; Windows native verification remains pending.
 - In `dev`, open the system terminal from the current folder’s blank-space menu, compress selected files from their context menu only, and explicitly move only non-conflicting files in a batch.
 - Move the Home tree to its own left sidebar tab, alongside Places and Pins, with a close control and lightweight outline icons.
+- Drag a single regular folder to a checked destination on Windows `dev`, with confirmation and no replacement.
 
 ## [0.4.0] - 2026-12-02
 

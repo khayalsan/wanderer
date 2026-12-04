@@ -23,6 +23,7 @@
 - Confirm single-file names/icons and multi-file counts in the drag preview across themes and narrow windows.
 - Trash: recoverable on Linux; unavailable on Windows.
 - Dev New Folder and Copy/Duplicate: Home scope, links/junctions, collisions, concurrent targets, partial copies, and exact data preservation.
+- Windows drag single folder: list/grid, Places/Pins, cancel, existing-name refusal, descendant/cross-volume rejection, locked children and intact contents.
 - Sidebar drag-to-Move onto available Places/Pins: hit testing, stale targets, confirmation and cancel.
 - Compile and exercise Windows selected-root picker/read-only browser: cancellation, child navigation, junctions, path races, stale IDs, focus, and unchanged Home writes.
 - Windows feedback: investigate the blank embedded Git Bash prompt; check empty-space Open in Terminal, Compress to ZIP in the file menu, and explicit non-conflicting batch Move.
