@@ -11,7 +11,7 @@ Linux shell:
 ```sh
 mkdir -p /tmp/wanderer-dev-fixture/Studio
 printf 'synthetic source bytes\n' > /tmp/wanderer-dev-fixture/Studio/example.txt
-HOME=/tmp/wanderer-dev-fixture npm run tauri -- dev --features dev-file-writes,dev-editor-save-as,dev-linux-terminal
+HOME=/tmp/wanderer-dev-fixture npm run tauri -- dev --features dev-file-writes,dev-editor-save-as,dev-linux-terminal,dev-zip-writes
 ```
 
 Windows PowerShell, after creating a disposable fixture directory:
@@ -20,10 +20,10 @@ Windows PowerShell, after creating a disposable fixture directory:
 $env:HOME = Join-Path $env:TEMP 'wanderer-dev-fixture'
 New-Item -ItemType Directory -Force (Join-Path $env:HOME 'Studio') | Out-Null
 [IO.File]::WriteAllText((Join-Path $env:HOME 'Studio\example.txt'), 'synthetic source bytes')
-npm run tauri -- dev --features dev-file-writes,dev-editor-save-as
+npm run tauri -- dev --features dev-file-writes,dev-editor-save-as,dev-zip-writes
 ```
 
-The comma-separated feature list is the combined manual entry point. `dev-linux-terminal` applies only on Linux and permits an explicitly opened Bash PTY dock; Windows has no embedded Bash capability. Omit either feature to keep its respective commands unavailable: `dev-file-writes` controls New Folder/Copy/Duplicate, while `dev-editor-save-as` controls exclusive text Save As. Frontend state alone cannot turn them on. No installer or release uses this feature switch.
+The comma-separated feature list is the combined manual entry point. `dev-linux-terminal` applies only on Linux and permits an explicitly opened Bash PTY dock; Windows has no embedded Bash capability. Omit any feature to keep its respective commands unavailable: `dev-file-writes` controls New Folder/Copy/Duplicate, `dev-editor-save-as` controls exclusive text Save As, and `dev-zip-writes` controls bounded Create ZIP and single-member Extract As. Frontend state alone cannot turn them on. No installer or release uses these feature switches.
 
 ## Manual acceptance checklist
 
@@ -31,6 +31,7 @@ The comma-separated feature list is the combined manual entry point. `dev-linux-
 - Editor Save As: new .txt only, existing name, source link/junction or replacement, 64 KB boundary, partial write disclosure, saved-draft cache and failed-save retention. Never replace the original.
 - New Folder: occupied file/folder name, concurrent same name, Home boundary, symlink/junction parent, Windows reserved names, unchanged existing bytes, tab switch and focus after refresh.
 - Copy: exact source and destination bytes, occupied destination, concurrent same target, source link/junction and parent swap, locked source, partial write disclosure, selection and focus. Duplicate: next unused suffix, collisions, failure without source loss.
+- ZIP writes: confirm Create ZIP/Extract As are absent without `dev-zip-writes`; use only synthetic regular files. Check exact member bytes/CRC, collisions, malformed archives, unsafe names, links/junctions, 32-file/16 MB each/64 MB total limits, staging cleanup, and no replacement. On Windows check stale listing/reopen after archive replacement, >64 MB browse-only behavior, and Explorer visibility of published files. Whole-archive extraction is unavailable.
 - Linux Bash dock: confirm absent without `dev-linux-terminal`; explicitly open it with the toolbar button or Ctrl+backtick, verify fixed Home cwd, no profile startup, resizing, tab/Settings shortcuts, closing/reopening and process cleanup. User-entered commands run with their OS permissions.
 - Sidebar Move: drag selected regular files onto available Places and Pins; reject same folder, unavailable Pin and stale tab/target. Verify no native Move until confirmation, then collision/partial results and cancellation.
 - Regression: session restore, Tree isolation, selected read-only roots, context menus, foreground refresh, inline Rename, typed suggestions, list/grid and windowed selection, narrow/dark/Islands, keyboard and reduced motion.

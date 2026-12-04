@@ -11,7 +11,7 @@
 - Themes, Islands, narrow layouts, reduced motion, tonal focus in forced colors, and screen-reader navigation.
 - Concise copy in sample, Home tree, preview, Settings, and narrow layouts; retain clear action scope and accessible labels.
 - Open with default app and Quick Preview, including large text excerpts and focus return.
-- Read-only ZIP browse: supported/unsupported encodings and records, malformed and oversized archives, Windows Home/reparse checks, keyboard focus, and no extraction.
+- Read-only ZIP browse: supported/unsupported encodings and records, malformed and oversized archives, Windows Home/reparse checks, keyboard focus, and no extraction without the dev opt-in.
 - In-session text draft: supported/unsupported and oversized files, Unicode limit, keep/discard, Escape, tab/focus return, and no disk write without native opt-in.
 - Dev-gated text Save As: exact bytes, source and parent link/junction races, existing-name no overwrite, partial-write disclosure, 64 KB limit, and draft-cache behavior.
 - Context menu: right-click, Shift+F10, multi-select, Escape, and focus return.
@@ -24,4 +24,5 @@
 - Sidebar drag-to-Move onto available Places/Pins: hit testing, stale targets, confirmation and cancel.
 - Compile and exercise Windows selected-root picker/read-only browser: cancellation, child navigation, junctions, path races, stale IDs, focus, and unchanged Home writes.
 - Linux dev terminal: explicit start, trusted Bash/cwd, resize, themed dock, shortcuts, rapid close/reopen, process group/job cleanup and screen readers; Windows embedded Bash remains unavailable.
-- Editor conflict-safe replace and bounded ZIP browse/extract/compress designs.
+- ZIP dev writes: native compile, exact bytes/CRC, malformed/oversized archives, links/junctions, concurrent collisions, staging cleanup, Linux stale listing, Windows stale revision, Explorer visibility and installed UI. Whole-archive extraction remains unavailable.
+- Editor conflict-safe replace remains unavailable.
