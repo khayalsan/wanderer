@@ -1,5 +1,4 @@
-//! Explicit Git for Windows Bash in one ConPTY session. This module is only
-//! compiled by dev-windows-git-bash, which is never a default feature.
+//! Explicit Git Bash or Windows PowerShell in one contained ConPTY session.
 use std::{collections::VecDeque, ffi::{c_void, OsStr}, fs::{self, File, OpenOptions}, mem::size_of, os::windows::{ffi::OsStrExt, fs::{MetadataExt, OpenOptionsExt}, io::AsRawHandle}, path::{Path, PathBuf}, ptr::{null, null_mut}, sync::{atomic::{AtomicU64, Ordering}, mpsc::{self, SyncSender, TrySendError}, Arc, Mutex}, thread::{self, JoinHandle}};
 use serde::Serialize;
 use tauri::State;
@@ -18,6 +17,11 @@ use windows_sys::Win32::{
 use crate::{filesystem, open_terminal_windows};
 
 const GIT_BASH: &str = r"C:\Program Files\Git\bin\bash.exe";
+#[derive(Clone, Copy)]
+enum Shell { GitBash, WindowsPowerShell }
+impl Shell {
+    fn label(self) -> &'static str { match self { Self::GitBash => "Git Bash", Self::WindowsPowerShell => "Windows PowerShell" } }
+}
 const OUTPUT_LIMIT: usize = 256 * 1024;
 const TAKE_LIMIT: usize = 16 * 1024;
 const INPUT_CHUNKS: usize = 16; // At most 64 KiB queued with the per-call limit.
@@ -124,32 +128,41 @@ pub struct Chunk { bytes: Vec<u8>, dropped: bool, ended: bool }
 
 fn wide(value: &OsStr) -> Vec<u16> { value.encode_wide().chain(std::iter::once(0)).collect() }
 
-fn checked_bash() -> Result<(PathBuf, File, Vec<File>), String> {
-    let path = PathBuf::from(GIT_BASH); // No PATH, registry, environment, or user-supplied executable.
-    let parent = path.parent().ok_or("Git Bash installation is unavailable")?;
+fn checked_executable(path: PathBuf) -> Result<(PathBuf, File, Vec<File>), String> {
+    let parent = path.parent().ok_or("Terminal installation is unavailable")?;
     let held = open_terminal_windows::hold_path(parent)?;
     let executable = OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES | FILE_READ_DATA)
         .share_mode(FILE_SHARE_READ).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(&path).map_err(|_| "Git Bash is unavailable at the fixed Program Files location")?;
-    let attributes = executable.metadata().map_err(|_| "Git Bash executable is unavailable")?.file_attributes();
+        .open(&path).map_err(|_| "Terminal executable is unavailable at its fixed location")?;
+    let attributes = executable.metadata().map_err(|_| "Terminal executable is unavailable")?.file_attributes();
     if attributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY) != 0 {
-        return Err("Git Bash executable must be a regular file, not a link".into());
+        return Err("Terminal executable must be a regular file, not a link".into());
     }
     let mut identity = BY_HANDLE_FILE_INFORMATION::default();
     if unsafe { GetFileInformationByHandle(executable.as_raw_handle(), &mut identity) } == 0 || identity.nNumberOfLinks != 1 {
-        return Err("Git Bash executable identity is unavailable".into());
+        return Err("Terminal executable identity is unavailable".into());
     }
     let mut final_path = [0u16; 32768];
     let length = unsafe { GetFinalPathNameByHandleW(executable.as_raw_handle(), final_path.as_mut_ptr(), final_path.len() as u32, 0) } as usize;
-    if length == 0 || length >= final_path.len() { return Err("Git Bash executable path is unavailable".into()); }
-    let expected = fs::canonicalize(&path).map_err(|_| "Git Bash executable changed")?;
+    if length == 0 || length >= final_path.len() { return Err("Terminal executable path is unavailable".into()); }
+    let expected = fs::canonicalize(&path).map_err(|_| "Terminal executable changed")?;
     if !String::from_utf16_lossy(&final_path[..length]).eq_ignore_ascii_case(&expected.to_string_lossy()) {
-        return Err("Git Bash executable changed".into());
+        return Err("Terminal executable changed".into());
     }
     Ok((path, executable, held))
 }
 
-pub fn available() -> bool { cfg!(debug_assertions) && checked_bash().is_ok() }
+fn checked_shell() -> Result<(Shell, PathBuf, File, Vec<File>), String> {
+    // Fall back only during selection, never after a ConPTY/session startup failure.
+    if let Ok((path, executable, held)) = checked_executable(PathBuf::from(GIT_BASH)) {
+        return Ok((Shell::GitBash, path, executable, held));
+    }
+    let path = system_directory()?.join("WindowsPowerShell").join("v1.0").join("powershell.exe");
+    let (path, executable, held) = checked_executable(path)?;
+    Ok((Shell::WindowsPowerShell, path, executable, held))
+}
+
+pub fn available() -> bool { cfg!(debug_assertions) && checked_shell().is_ok() }
 
 fn system_directory() -> Result<PathBuf, String> {
     let mut buffer = [0u16; 32768];
@@ -158,19 +171,18 @@ fn system_directory() -> Result<PathBuf, String> {
     Ok(PathBuf::from(String::from_utf16_lossy(&buffer[..length])))
 }
 
-fn environment(home: &Path, system: &Path) -> Result<Vec<u16>, String> {
+fn environment(home: &Path, system: &Path, shell: Shell) -> Result<Vec<u16>, String> {
     let home = home.to_str().ok_or("Home path is unavailable")?.strip_prefix(r"\\?\").unwrap_or(home.to_str().ok_or("Home path is unavailable")?);
     let system = system.to_str().ok_or("Windows system directory is unavailable")?;
     let root = Path::new(system).parent().and_then(Path::to_str).ok_or("Windows installation directory is unavailable")?;
     // An explicit small environment excludes BASH_ENV, ENV, PROMPT_COMMAND,
-    // inherited PATH hooks, and history persistence before any user input.
-    let mut values = [
-        "HISTFILE=/dev/null".into(), format!("HOME={home}"),
-        "HISTSIZE=0".into(), "MSYSTEM=MINGW64".into(),
-        format!("PATH=C:\\Program Files\\Git\\usr\\bin;C:\\Program Files\\Git\\bin;{system}"),
-        "TERM=xterm-256color".into(), format!("USERPROFILE={home}"),
-        format!("SystemRoot={root}"),
-    ];
+    // inherited PATH hooks. Git Bash history is disabled before user input;
+    // PowerShell may apply its own history behavior after the user types.
+    let mut values = vec![format!("HOME={home}"), format!("USERPROFILE={home}"), format!("SystemRoot={root}"), "TERM=xterm-256color".into()];
+    match shell {
+        Shell::GitBash => values.extend(["HISTFILE=/dev/null".into(), "HISTSIZE=0".into(), "MSYSTEM=MINGW64".into(), format!("PATH=C:\\Program Files\\Git\\usr\\bin;C:\\Program Files\\Git\\bin;{system}")]),
+        Shell::WindowsPowerShell => values.push(format!("PATH={system}")),
+    }
     values.sort_unstable_by_key(|value| value.to_ascii_lowercase());
     let mut block = Vec::new();
     for value in values {
@@ -226,14 +238,14 @@ fn new_job() -> Result<Handle, String> {
 
 #[tauri::command]
 pub fn terminal_start(window: tauri::Window, state: State<'_, TerminalState>) -> Result<Started, String> {
-    if !cfg!(debug_assertions) { return Err("Windows Bash is available only in a dev build".into()); }
+    if !cfg!(debug_assertions) { return Err("Windows terminal is available only in a dev build".into()); }
     let mut guard = state.session.lock().map_err(|_| "Terminal is unavailable")?;
     if guard.is_some() { return Err("Close the current terminal first".into()); }
     let home = filesystem::home()?;
     let _cwd = open_terminal_windows::hold_home_folder(&home, &home)?;
-    let (bash, _executable, _installation) = checked_bash()?;
+    let (shell, executable_path, _executable, _installation) = checked_shell()?;
     let system = system_directory()?;
-    let env = environment(&home, &system)?;
+    let env = environment(&home, &system, shell)?;
     let (input_read, input_write) = pipe()?;
     let (output_read, output_write) = pipe()?;
     let mut pseudo = 0isize;
@@ -252,20 +264,23 @@ pub fn terminal_start(window: tauri::Window, state: State<'_, TerminalState>) ->
     let mut startup = STARTUPINFOEXW::default();
     startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
     startup.lpAttributeList = attributes.list;
-    let command = format!("\"{}\" --noprofile --norc -i", GIT_BASH);
+    let command = match shell {
+        Shell::GitBash => format!("\"{}\" --noprofile --norc -i", GIT_BASH),
+        Shell::WindowsPowerShell => "powershell.exe -NoLogo -NoProfile".into(),
+    };
     let mut command = wide(OsStr::new(command.as_str()));
-    let application = wide(bash.as_os_str());
+    let application = wide(executable_path.as_os_str());
     let cwd = wide(home.as_os_str());
     let mut process = PROCESS_INFORMATION::default();
     let created = unsafe { CreateProcessW(application.as_ptr(), command.as_mut_ptr(), null(), null(), 0,
         CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
         env.as_ptr().cast(), cwd.as_ptr(), &startup.StartupInfo, &mut process) };
     session.console_input.take(); session.console_output.take();
-    if created == 0 { return Err("Git Bash could not start in ConPTY".into()); }
+    if created == 0 { return Err(format!("{} could not start in ConPTY", shell.label())); }
     session.process = Some(Handle::new(process.hProcess)?);
     session.thread = Some(Handle::new(process.hThread)?);
     if unsafe { AssignProcessToJobObject(session.job.as_ref().unwrap().raw(), session.process.as_ref().unwrap().raw()) } == 0 {
-        return Err("Git Bash could not enter a contained process job".into());
+        return Err(format!("{} could not enter a contained process job", shell.label()));
     }
     session.job_assigned = true;
     let (sender, receiver) = mpsc::sync_channel(INPUT_CHUNKS);
@@ -274,11 +289,11 @@ pub fn terminal_start(window: tauri::Window, state: State<'_, TerminalState>) ->
         .spawn(move || writer(input, receiver)).map_err(|_| "ConPTY input writer could not start")?;
     session.sender = Some(sender); session.writer = Some(writer);
     if unsafe { ResumeThread(session.thread.as_ref().unwrap().raw()) } == u32::MAX {
-        return Err("Git Bash could not resume in its contained job".into());
+        return Err(format!("{} could not resume in its contained job", shell.label()));
     }
     session.thread.take();
     *guard = Some(session);
-    Ok(Started { id, shell: "Git Bash", cwd: home.to_string_lossy().into_owned() })
+    Ok(Started { id, shell: shell.label(), cwd: home.to_string_lossy().into_owned() })
 }
 
 #[tauri::command]

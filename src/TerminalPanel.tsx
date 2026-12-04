@@ -14,7 +14,8 @@ export function TerminalPanel({ onClose, palette, inactive }: { onClose: () => v
   const instance = useRef<Terminal | null>(null);
   const drag = useRef<{ pointer: number; y: number; height: number } | null>(null);
   const [height, setHeight] = useState(300);
-  const [message, setMessage] = useState("Opening Bash…");
+  const [message, setMessage] = useState("Opening terminal…");
+  const [shellName, setShellName] = useState("Terminal");
   const [location, setLocation] = useState<string | null>(null);
 
   useEffect(() => {
@@ -55,7 +56,7 @@ export function TerminalPanel({ onClose, palette, inactive }: { onClose: () => v
         if (closed) return;
         if (chunk.bytes.length) terminal.write(new Uint8Array(chunk.bytes));
         if (chunk.dropped) setMessage("Some output was skipped because the terminal was busy.");
-        if (chunk.ended) { ended = true; setMessage("Bash exited."); if (session) void invoke("terminal_close", { id: session.id }); }
+        if (chunk.ended) { ended = true; setMessage(`${session?.shell || "Terminal"} exited.`); if (session) void invoke("terminal_close", { id: session.id }); }
       }).catch(() => { if (!closed) { ended = true; setMessage("Terminal output is unavailable."); if (session) void invoke("terminal_close", { id: session.id }); } }).finally(() => { busy = false; });
     }, 40);
     let releaseClose!: () => void;
@@ -68,6 +69,7 @@ export function TerminalPanel({ onClose, palette, inactive }: { onClose: () => v
     void start.then(started => {
       if (!started || closed) return;
       session = started;
+      setShellName(started.shell);
       setLocation(started.cwd);
       setMessage("Commands run as you, with your OS permissions.");
       void invoke("terminal_resize", { id: started.id, cols: terminal.cols, rows: terminal.rows });
@@ -99,8 +101,8 @@ export function TerminalPanel({ onClose, palette, inactive }: { onClose: () => v
         onPointerUp={event => { if (drag.current?.pointer === event.pointerId) drag.current = null; if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId); }}
         onPointerCancel={() => { drag.current = null; }}
         onKeyDown={event => { if (event.key === "ArrowUp" || event.key === "ArrowDown") { event.preventDefault(); setHeight(current => Math.max(180, Math.min(window.innerHeight - 190, current + (event.key === "ArrowUp" ? 24 : -24)))); } }}/>
-      <div className="terminal-heading"><div><h2 id="terminal-title">Bash terminal</h2><span title={location || undefined}>{location || "Home"}</span></div><button type="button" onClick={onClose}>Close terminal</button></div>
-      <div className="terminal-screen" ref={mount} aria-label="Bash terminal"/>
+      <div className="terminal-heading"><div><h2 id="terminal-title">{shellName}</h2><span title={location || undefined}>{location || "Home"}</span></div><button type="button" onClick={onClose}>Close terminal</button></div>
+      <div className="terminal-screen" ref={mount} aria-label={`${shellName} terminal`}/>
       <p className="terminal-status" role="status">{message}</p>
   </section>;
 }
