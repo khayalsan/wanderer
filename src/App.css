@@ -565,7 +565,11 @@ button:disabled { cursor: default; }
 @media (forced-colors: active) { .terminal-resize:focus-visible { outline: 2px solid Highlight; outline-offset: -2px; } }
 .terminal-heading { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 13px 16px; border-bottom: 1px solid var(--line); }
 .terminal-heading h2 { margin: 0; font-size: 14px; }
-.terminal-heading button { border: 0; border-radius: 7px; padding: 7px 10px; background: var(--control-hover); color: var(--ink); cursor: pointer; }
+.terminal-dock[hidden] { display: none; }
+.terminal-controls { display: flex; gap: 4px; }
+.terminal-control { display: grid; place-items: center; width: 32px; height: 32px; border: 0; border-radius: 7px; padding: 0; color: var(--muted); background: transparent; cursor: pointer; }
+.terminal-control:hover, .terminal-control:focus-visible { color: var(--ink); background: var(--control-hover); }
+.terminal-control-end:hover, .terminal-control-end:focus-visible { color: var(--ink); background: var(--control-pressed); }
 .terminal-screen { flex: 1; min-height: 0; padding: 8px 10px; overflow: hidden; }
 .terminal-status { min-height: 22px; margin: 0; padding: 3px 16px 8px; color: var(--muted); font-size: 11px; }
 .terminal-status:empty { min-height: 0; padding: 0; }

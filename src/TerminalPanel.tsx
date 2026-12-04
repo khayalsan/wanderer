@@ -14,9 +14,23 @@ const windowsDock = typeof navigator !== "undefined" && /\bWindows\b/i.test(navi
 // A new panel waits for the previous explicit open to finish closing, including a late start.
 let terminalTurn: Promise<void> = Promise.resolve();
 
-export function TerminalPanel({ onClose, palette, inactive }: { onClose: () => void; palette: string; inactive: boolean }) {
+const dockActions = {
+  hide: { label: "Hide terminal", path: "M5 12h14" },
+  clear: { label: "Clear terminal display", path: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v7m4-7v7" },
+  end: { label: "End terminal session and discard scrollback", path: "m6 6 12 12M18 6 6 18" },
+} as const;
+
+function DockButton({ action, onClick }: { action: keyof typeof dockActions; onClick: () => void }) {
+  const { label, path } = dockActions[action];
+  return <button type="button" className={`terminal-control terminal-control-${action}`} aria-label={label} title={label} onClick={onClick}>
+    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={path}/></svg>
+  </button>;
+}
+
+export function TerminalPanel({ visible, onHide, onEnd, palette, inactive }: { visible: boolean; onHide: () => void; onEnd: () => void; palette: string; inactive: boolean }) {
   const mount = useRef<HTMLDivElement>(null);
   const instance = useRef<Terminal | null>(null);
+  const fitVisible = useRef<(() => void) | null>(null);
   const drag = useRef<{ pointer: number; y: number; height: number } | null>(null);
   const [height, setHeight] = useState(300);
   const [message, setMessage] = useState("Opening terminal…");
@@ -41,7 +55,7 @@ export function TerminalPanel({ onClose, palette, inactive }: { onClose: () => v
     terminal.open(host);
     instance.current = terminal;
     fit.fit();
-    terminal.focus();
+    if (!host.closest("[hidden], [inert]")) terminal.focus();
     let closed = false;
     let ended = false;
     let session: Started | null = null;
@@ -64,7 +78,7 @@ export function TerminalPanel({ onClose, palette, inactive }: { onClose: () => v
     const initial = fittedSize();
     let sent = windowsDock ? initial : { cols: 0, rows: 0 };
     const resizeSession = () => {
-      if (!session || closed || ended || processExited || (windowsDock && !hasOutput)) return;
+      if (!session || closed || ended || processExited || !host.clientWidth || !host.clientHeight || (windowsDock && !hasOutput)) return;
       const next = fittedSize();
       if (sent.cols === next.cols && sent.rows === next.rows) return;
       sent = next;
@@ -82,11 +96,13 @@ export function TerminalPanel({ onClose, palette, inactive }: { onClose: () => v
         if (!closed && !ended && !processExited) { window.clearTimeout(waiting); setMessage(String(reason || "Terminal input failed.")); }
       });
     });
-    const resize = new ResizeObserver(() => {
-      if (closed) return;
+    const fitAndResize = () => {
+      if (closed || !host.clientWidth || !host.clientHeight) return;
       fit.fit();
       resizeSession();
-    });
+    };
+    fitVisible.current = fitAndResize;
+    const resize = new ResizeObserver(fitAndResize);
     resize.observe(host);
     const timer = window.setInterval(() => {
       if (!session || closed || ended) return;
@@ -128,7 +144,7 @@ export function TerminalPanel({ onClose, palette, inactive }: { onClose: () => v
           inputOpen = chunk.inputOpen !== false;
           outputOpen = chunk.outputOpen !== false;
           window.clearTimeout(waiting);
-          setMessage(!inputOpen ? "The shell closed its input pipe. Close and reopen the terminal." : "The shell closed its output pipe. Close and reopen the terminal.");
+          setMessage(!inputOpen ? "The shell closed its input pipe. End the session and reopen the terminal." : "The shell closed its output pipe. End the session and reopen the terminal.");
         } else if (chunk.dropped) {
           window.clearTimeout(waiting);
           setMessage("Some output was skipped because the terminal was busy.");
@@ -154,12 +170,11 @@ export function TerminalPanel({ onClose, palette, inactive }: { onClose: () => v
       waiting = window.setTimeout(() => {
         if (!closed && !ended && !processExited && !hasText && inputOpen && outputOpen) {
           startupStatus = hasOutput ? `${started.shell} connected, but has not shown a prompt yet.`
-            : `${started.shell} has not sent output. Close and reopen the terminal.`;
+            : `${started.shell} has not sent output. End the session and reopen the terminal.`;
           setMessage(startupStatus);
         }
       }, 3000);
       resizeSession();
-      terminal.focus();
     }).catch(reason => {
       if (!closed) { window.clearTimeout(startupWatch); setMessage(String(reason)); }
     });
@@ -170,6 +185,7 @@ export function TerminalPanel({ onClose, palette, inactive }: { onClose: () => v
       window.clearTimeout(waiting);
       resize.disconnect();
       input.dispose();
+      fitVisible.current = null;
       instance.current = null;
       terminal.dispose();
       releaseClose();
@@ -184,7 +200,20 @@ export function TerminalPanel({ onClose, palette, inactive }: { onClose: () => v
     terminal.options.theme = { background: colors.getPropertyValue("--canvas").trim(), foreground: colors.getPropertyValue("--ink").trim(), cursor: colors.getPropertyValue("--accent").trim() };
   }, [palette]);
 
-  return <section id="terminal-dock" className="terminal-dock" role="region" inert={inactive} aria-labelledby="terminal-title" style={{ height: Math.min(height, Math.max(180, window.innerHeight - 190)) }} onKeyDown={event => { if (event.key === "Escape" && event.target instanceof HTMLButtonElement) { event.stopPropagation(); onClose(); } }}>
+  useLayoutEffect(() => {
+    if (!visible) { drag.current = null; return; }
+    fitVisible.current?.();
+    if (!mount.current?.closest("[inert]")) instance.current?.focus();
+  }, [visible]);
+
+  const clearDisplay = () => {
+    const terminal = instance.current;
+    if (!terminal) return;
+    terminal.clear(); // Keep the prompt line; do not send input to the shell.
+    terminal.focus();
+  };
+
+  return <section id="terminal-dock" className="terminal-dock" role="region" hidden={!visible} inert={inactive || !visible} aria-labelledby="terminal-title" style={{ height: Math.min(height, Math.max(180, window.innerHeight - 190)) }} onKeyDown={event => { if (event.key === "Escape" && event.target instanceof HTMLButtonElement) { event.stopPropagation(); onHide(); } }}>
       <div className="terminal-resize" role="separator" aria-label="Resize terminal" aria-orientation="horizontal" aria-valuemin={180} aria-valuemax={Math.max(180, window.innerHeight - 190)} aria-valuenow={height} tabIndex={0}
         onPointerDown={event => { drag.current = { pointer: event.pointerId, y: event.clientY, height }; event.currentTarget.setPointerCapture(event.pointerId); }}
         onPointerMove={event => { const from = drag.current; if (from?.pointer === event.pointerId) setHeight(Math.max(180, Math.min(window.innerHeight - 190, from.height + from.y - event.clientY))); }}
@@ -193,7 +222,11 @@ export function TerminalPanel({ onClose, palette, inactive }: { onClose: () => v
         onKeyDown={event => { if (event.key === "ArrowUp" || event.key === "ArrowDown") { event.preventDefault(); setHeight(current => Math.max(180, Math.min(window.innerHeight - 190, current + (event.key === "ArrowUp" ? 24 : -24)))); } }}/>
       <div className="terminal-heading">
         <h2 id="terminal-title">{shellName}</h2>
-        <button type="button" onClick={onClose}>Close terminal</button>
+        <div role="group" aria-label="Terminal controls" className="terminal-controls">
+          <DockButton action="clear" onClick={clearDisplay}/>
+          <DockButton action="hide" onClick={onHide}/>
+          <DockButton action="end" onClick={onEnd}/>
+        </div>
       </div>
       <div className="terminal-screen" ref={mount} aria-label={`${shellName} terminal`} onClick={() => instance.current?.focus()}/>
       <p className="terminal-status" role="status">{message}</p>
