@@ -4,6 +4,7 @@ type History = { paths: string[]; index: number };
 export type Tab<T> = {
   id: TabId;
   folder: T | null;
+  restore?: { path: string; label: string };
   history: History;
   pending: ReadToken | null;
   error: string | null;
@@ -17,6 +18,11 @@ function emptyTab<T>(id: TabId): Tab<T> {
 
 export function createWorkspace<T>(): Workspace<T> {
   return { tabs: [emptyTab(1)], active: 1, nextTab: 2, nextRequest: 1 };
+}
+
+export function restoreWorkspace<T>(targets: { path: string; label: string }[], activeIndex: number): Workspace<T> {
+  return { tabs: targets.map((restore, index) => ({ ...emptyTab<T>(index + 1), restore })),
+    active: activeIndex + 1, nextTab: targets.length + 1, nextRequest: 1 };
 }
 
 export function addTab<T>(state: Workspace<T>): Workspace<T> {
@@ -69,7 +75,7 @@ export function finishRead<T extends { path: string }>(
       const paths = history.paths.map((path, index) => index === pending.historyIndex ? folder.path : path);
       history = { paths, index: pending.historyIndex };
     }
-    updated = { ...tab, folder, history, pending: null, error: null };
+    updated = { ...tab, folder, restore: undefined, history, pending: null, error: null };
   }
   return { ...state, tabs: state.tabs.map(candidate => candidate.id === token.tabId ? updated : candidate) };
 }
