@@ -12,7 +12,9 @@
   · <a href="docs/development.md">Build from source</a>
 </p>
 
-![Wanderer in light mode with the Places sidebar, a folder in list view, and the Details pane](artifacts/wanderer-light-list.png)
+![Wanderer in light mode with two tabs, an expanded folder tree, and a selected file in Details](artifacts/wanderer-1-0-light.png)
+
+*Screenshots show Wanderer’s sample workspace.*
 
 ## What you can do
 
@@ -25,7 +27,7 @@
 <details>
   <summary>See Islands in Lagoon</summary>
 
-  <img src="artifacts/appearance-islands-lagoon-grid.png" alt="Wanderer in the Lagoon theme with Islands and grid view">
+  <img src="artifacts/wanderer-1-0-lagoon.png" alt="Wanderer in the Lagoon theme with Islands, two tabs, and a selected file in grid view">
 </details>
 
 ## Install
