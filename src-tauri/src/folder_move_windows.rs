@@ -1,7 +1,7 @@
 //! Windows-only, no-replace move of one directory within Home.
 //! This is a directory-entry rename, never a recursive copy, merge, or delete.
 
-use crate::open_terminal_windows::hold_home_folder;
+use crate::open_terminal_windows::hold_home_for_publication;
 use std::{
     ffi::{OsStr, OsString},
     fs::{File, OpenOptions},
@@ -70,12 +70,12 @@ pub(crate) fn move_folder_no_replace(
     check_folder_name(name)?;
 
     // Hold the checked local ancestry from the drive root through each parent.
-    // The terminal helper opens without following reparse points and denies
-    // write/delete sharing. Do not hold the source itself through that helper:
+    // Inspect without following reparse points. Share write only on the
+    // destination so Windows can open the rename target; never share delete. Do not hold the source itself through that helper:
     // the one source handle must request DELETE to rename its directory entry.
-    let source_held = hold_home_folder(home, source_parent)
+    let source_held = hold_home_for_publication(home, source_parent, destination)
         .map_err(|_| "Source parent is unavailable, locked, linked, or outside Home")?;
-    let target_held = hold_home_folder(home, destination)
+    let target_held = hold_home_for_publication(home, destination, destination)
         .map_err(|_| "Destination is unavailable, locked, linked, or outside Home")?;
     let source_dir = OpenOptions::new().access_mode(DELETE | FILE_READ_ATTRIBUTES)
         .share_mode(FILE_SHARE_READ)
