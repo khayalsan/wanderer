@@ -1,6 +1,7 @@
 # To be tested
 
 - Enlarged transparent icon at tiny Windows taskbar and macOS Dock sizes.
+- Pane motion: Tree and terminal open/close on narrow and wide windows, both Islands settings, rapid toggles, terminal dragging, and reduced motion.
 - Independent Tree island: open/close while Places and files stay visible, compact layouts, both Islands settings, and keyboard focus return.
 - Lazy folder tree: keyboard expansion/opening, explicit Retry/Refresh, matching active-folder updates, hidden items, stale reads, list-selection restoration, and large folders on native Windows and Linux.
 - Windows installer install, launch, and upgrade.
