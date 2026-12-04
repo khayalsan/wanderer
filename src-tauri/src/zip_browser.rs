@@ -86,6 +86,9 @@ fn parse(file: &mut File, name: String) -> Result<ParsedZip, String> {
         }
         total = total.checked_add(uncompressed).filter(|value| *value <= MAX_TOTAL).ok_or("ZIP contents exceed the browsing limit")?;
         let raw = &bytes[cursor + 46..cursor + 46 + name_len];
+        if flags & 0x0800 == 0 && raw.iter().any(|byte| !(0x20..=0x7e).contains(byte)) {
+            return Err("ZIP names without the UTF-8 flag must use printable ASCII".into());
+        }
         let directory = raw.ends_with(b"/");
         let member_name = safe_member(raw, directory)?;
         // Reject Unix symlink entries. Never turn archive names into filesystem paths here.

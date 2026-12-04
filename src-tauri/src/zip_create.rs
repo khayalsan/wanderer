@@ -93,7 +93,7 @@ pub fn create(home: &Path, paths: &[String], archive_name: &str) -> Result<PathB
         if !metadata.is_file() || metadata.len() > MAX_EACH { return Err("Choose regular files up to 16 MB each".into()); }
         let mut bytes = Vec::with_capacity(metadata.len() as usize);
         source.take(MAX_EACH + 1).read_to_end(&mut bytes).map_err(|_| "Source could not be read")?;
-        if bytes.len() as u64 != metadata.len() { return Err("A source changed while reading") }
+        if bytes.len() as u64 != metadata.len() { return Err("A source changed while reading".into()) }
         total = total.checked_add(bytes.len() as u64).filter(|value| *value <= MAX_TOTAL).ok_or("Selected files exceed 64 MB")?;
         inputs.push(Input { name: name.into(), bytes });
     }

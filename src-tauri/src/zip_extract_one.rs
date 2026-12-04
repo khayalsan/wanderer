@@ -14,8 +14,9 @@ fn validate_headers(archive: &mut File, parsed: &ParsedZip) -> Result<Vec<u64>, 
     let mut ranges = Vec::with_capacity(parsed.records.len());
     let mut data_starts = Vec::with_capacity(parsed.records.len());
     for record in &parsed.records {
-        if record.flags & !(8 | 0x0800) != 0 || !matches!(record.method, 0 | 8) || record.name.bytes().any(|byte| !(0x20..=0x7e).contains(&byte)) {
-            return Err("Extraction requires unencrypted stored or deflated entries with ASCII names".into());
+        if record.flags & !(8 | 0x0800) != 0 || !matches!(record.method, 0 | 8)
+            || (record.flags & 0x0800 == 0 && record.name.bytes().any(|byte| !(0x20..=0x7e).contains(&byte))) {
+            return Err("Extraction requires stored or deflated entries with flagged UTF-8 or printable ASCII names".into());
         }
         if record.directory && (record.size != 0 || record.compressed != 0 || record.method != 0) { return Err("Invalid ZIP directory entry".into()); }
         if record.method == 0 && record.size != record.compressed { return Err("Stored ZIP length is inconsistent".into()); }
