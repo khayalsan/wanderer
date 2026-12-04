@@ -21,6 +21,8 @@ tauri-build = { version = "2", features = [] }
 default = []
 # Only for a disposable, synthetic Home during the dev branch manual pass.
 dev-file-writes = []
+# Experimental exclusive new-file text Save As, for synthetic Home review only.
+dev-editor-save-as = []
 
 [dependencies]
 tauri = { version = "2", features = [] }

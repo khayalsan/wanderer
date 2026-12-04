@@ -126,6 +126,7 @@ function App() {
   const [quickPreview, setQuickPreview] = useState<{ item: Entry; result: PreviewResult | null; error: string | null } | null>(null);
   const [zipItem, setZipItem] = useState<Entry | null>(null);
   const [editorItem, setEditorItem] = useState<Entry | null>(null);
+  const [editorSaveAsAvailable, setEditorSaveAsAvailable] = useState(false);
   const [fileActions, setFileActions] = useState<FileActionCapabilities>({ renameMove: false, trash: false, newFolder: false, copy: false });
   const [actionDialog, setActionDialog] = useState<ActionDialog | null>(null);
   const [newFolderDialog, setNewFolderDialog] = useState<NewFolderDialog | null>(null);
@@ -590,6 +591,7 @@ function App() {
     };
     if (!native) { void start(demoPlaces[0].path, demoStart); return () => { active = false; }; }
     void invoke<FileActionCapabilities>("file_actions_available").then(value => { if (active) setFileActions(value); }).catch(() => {});
+    void invoke<boolean>("editor_save_as_available").then(value => { if (active) setEditorSaveAsAvailable(value); }).catch(() => {});
     void invoke<Place[]>("list_places").then(items => {
       if (!active) return;
       setPlaces(items);
@@ -1351,7 +1353,7 @@ function App() {
     {dragFeedback && <div className={`internal-drag-feedback ${dragFeedback.targetPath ? "valid" : ""}`} style={{ left: dragFeedback.x, top: dragFeedback.y }} aria-hidden="true"><span className={`file-symbol ${dragFeedback.icon}`}><Icon name={dragFeedback.icon} size={27}/></span><span className="drag-name">{dragFeedback.count > 1 ? `${dragFeedback.count} files` : dragFeedback.name}</span>{dragFeedback.targetName && <span className="drag-target">→ {dragFeedback.targetName}</span>}</div>}
     {selectedRoot && <SelectedRootBrowser root={selectedRoot} onClose={closeSelectedRoot}/>}
     {zipItem && <ZipBrowser item={zipItem} onClose={closeZip}/>}
-    {editorItem && <TextEditor item={editorItem} native={native} sessionDraft={editorDraftsRef.current.get(editorItem.path) ?? null} onKeepDraft={value => { const drafts = editorDraftsRef.current; drafts.delete(editorItem.path); drafts.set(editorItem.path, value); if (drafts.size > 12) drafts.delete(drafts.keys().next().value!); }} onDiscard={() => editorDraftsRef.current.delete(editorItem.path)} onClose={() => { setEditorItem(null); requestAnimationFrame(() => (editorOpenerRef.current?.isConnected ? editorOpenerRef.current : canvasRef.current)?.focus()); }}/>}
+    {editorItem && <TextEditor item={editorItem} native={native} saveAsAvailable={editorSaveAsAvailable} sessionDraft={editorDraftsRef.current.get(editorItem.path) ?? null} onKeepDraft={value => { const drafts = editorDraftsRef.current; drafts.delete(editorItem.path); drafts.set(editorItem.path, value); if (drafts.size > 12) drafts.delete(drafts.keys().next().value!); }} onDiscard={() => editorDraftsRef.current.delete(editorItem.path)} onSavedDraft={expected => { if (expected !== null && editorDraftsRef.current.get(editorItem.path) === expected) editorDraftsRef.current.delete(editorItem.path); }} onClose={() => { setEditorItem(null); requestAnimationFrame(() => (editorOpenerRef.current?.isConnected ? editorOpenerRef.current : canvasRef.current)?.focus()); }}/>}
     {fileMenu && <div className="file-context-menu" ref={fileMenuRef} role="menu" aria-label={fileMenu.scope === "canvas" ? `Actions for ${folder?.name || "current folder"}` : fileMenu.items.length > 1 ? `${fileMenu.items.length} selected items` : `Actions for ${fileMenu.items[0].name}`} onKeyDown={event => {
       if (event.key === "Tab") { event.preventDefault(); closeFileMenu(); return; }
       if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;

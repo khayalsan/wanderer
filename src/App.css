@@ -544,3 +544,8 @@ button:disabled { cursor: default; }
 .editor-actions { color: var(--muted); font-size: 11px; flex-wrap: wrap; }
 .editor-actions button, .editor-header button { border: 0; border-radius: 7px; padding: 7px 11px; background: var(--control-hover); color: var(--ink); font: inherit; cursor: pointer; }
 .editor-actions button:disabled { opacity: .55; cursor: not-allowed; }
+.editor-save-as { display: flex; align-items: end; flex-wrap: wrap; gap: 8px; padding: 10px; border-radius: 9px; background: var(--control-hover); }
+.editor-save-as label { flex: 1 1 220px; display: grid; gap: 4px; color: var(--muted); font-size: 11px; }
+.editor-save-as input { min-width: 0; padding: 7px 9px; border: 1px solid var(--line); border-radius: 7px; background: var(--canvas); color: var(--ink); font: inherit; font-size: 13px; }
+.editor-save-as button { border: 0; border-radius: 7px; padding: 8px 10px; background: var(--canvas); color: var(--ink); cursor: pointer; }
+.editor-save-as p { width: 100%; margin: 0; color: var(--pdf); font-size: 12px; }
