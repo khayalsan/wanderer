@@ -37,7 +37,7 @@ try {
 }
 ```
 
-Plain `npm run tauri dev` uses the branch's default Cargo features and debug assertions; no feature flags are needed. The Linux dock starts Bash only when explicitly opened. Windows has no embedded Bash capability; its folder context action opens System32 Command Prompt (`cmd.exe /D`) in a new console with the checked folder as its working directory. User commands run with their normal OS permissions. Frontend state alone cannot enable an unavailable native command. No installer or release uses this dev candidate.
+Plain `npm run tauri dev` uses the branch's default Cargo features and debug assertions; no feature flags are needed for the integrated candidate. The Linux dock starts Bash only when explicitly opened. Windows does not enable embedded Bash by default; its folder context action opens System32 Command Prompt (`cmd.exe /D`) in a new console with the checked folder as its working directory. User commands run with their normal OS permissions. A separate, unverified Windows Git Bash source draft is described in `docs/windows-git-bash-draft.md` and is not part of this default candidate. Frontend state alone cannot enable an unavailable native command. No installer or release uses this dev candidate.
 
 ## Manual acceptance checklist
 

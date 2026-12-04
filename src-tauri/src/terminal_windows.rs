@@ -87,6 +87,9 @@ impl Drop for Session {
         if self.job_assigned {
             if let Some(job) = &self.job { unsafe { TerminateJobObject(job.raw(), 1); } }
         } else if let Some(process) = &self.process { unsafe { TerminateProcess(process.raw(), 1); } }
+        // Closing the only job handle also enforces KILL_ON_JOB_CLOSE if the
+        // explicit termination request could not complete.
+        self.job.take();
         self.thread.take();
         self.sender.take();
         self.input_pipe.take();
