@@ -321,7 +321,7 @@ pub fn run() {
         list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, terminal_available, external_terminal_available, open_folder_in_terminal,
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
-        selected_roots::choose_read_root, selected_roots::list_selected_folder,
+        selected_roots::choose_read_root, selected_roots::list_selected_folder, selected_roots::release_read_root,
     ]);
     #[cfg(target_os = "linux")]
     let builder = builder.invoke_handler(tauri::generate_handler![
