@@ -91,5 +91,5 @@ pub(crate) fn write_checked(archive: &mut File, stage: &mut File, record: &Membe
         if !decoder.get_ref().is_empty() { return Err("Deflate stream has trailing bytes".into()); }
     }
     if written != record.size || crc.finalize() != record.crc { return Err("Extracted length or checksum does not match the ZIP directory".into()); }
-    stage.sync_all().map_err(|_| "Extracted file staging failed")
+    stage.sync_all().map_err(|_| "Extracted file staging failed".to_owned())
 }

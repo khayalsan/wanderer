@@ -47,5 +47,5 @@ pub(crate) fn write_zip(output: &mut File, inputs: Vec<Input>) -> Result<(), Str
     u32_to(output, 0x0605_4b50)?; u16_to(output, 0)?; u16_to(output, 0)?;
     u16_to(output, written.len() as u16)?; u16_to(output, written.len() as u16)?;
     u32_to(output, directory_size)?; u32_to(output, directory_start)?; u16_to(output, 0)?;
-    output.sync_all().map_err(|_| "ZIP staging write failed")
+    output.sync_all().map_err(|_| "ZIP staging write failed".to_owned())
 }
