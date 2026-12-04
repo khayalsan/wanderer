@@ -18,6 +18,7 @@ This is the planned 1.0 scope, not a published release. The changes below are on
 - Navigate an optional read-only Home tree with lazy expansion, explicit branch refresh, and keyboard controls; native interaction remains to be verified.
 
 - Browse a picker-selected local Windows folder in a separate read-only view; existing writes remain Home-scoped, and native authorization checks are pending.
+- Stage folder “Open in Terminal” behind an opt-in development build feature. The Windows action opens system Command Prompt in a new OS-selected console host; Linux uses an installed xdg-terminal-exec preference. Normal builds keep the action unavailable.
 
 
 ## [0.4.0] - 2026-12-02

@@ -113,6 +113,8 @@ function App() {
   const [showHidden, setShowHidden] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [openError, setOpenError] = useState<string | null>(null);
+  const [terminalError, setTerminalError] = useState<string | null>(null);
+  const [externalTerminalAvailable, setExternalTerminalAvailable] = useState(false);
   const [quickPreview, setQuickPreview] = useState<{ item: Entry; result: PreviewResult | null; error: string | null } | null>(null);
   const [fileActions, setFileActions] = useState<FileActionCapabilities>({ renameMove: false, trash: false });
   const [actionDialog, setActionDialog] = useState<ActionDialog | null>(null);
@@ -477,6 +479,7 @@ function App() {
     };
     if (!native) { void start(demoPlaces[0].path, demoStart); return () => { active = false; }; }
     void invoke<FileActionCapabilities>("file_actions_available").then(value => { if (active) setFileActions(value); }).catch(() => {});
+    void invoke<boolean>("external_terminal_available").then(value => { if (active) setExternalTerminalAvailable(value); }).catch(() => {});
     void invoke<Place[]>("list_places").then(items => {
       if (!active) return;
       setPlaces(items);
@@ -643,6 +646,7 @@ function App() {
     menu.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus({ preventScroll: true });
   }, [fileMenu]);
   useEffect(() => { setFileMenu(null); }, [tabWorkspace.active, folder?.path]);
+  useEffect(() => { setTerminalError(null); }, [tabWorkspace.active, folder?.path]);
   useEffect(() => {
     if (!fileMenu) return;
     const visiblePaths = new Set(visible.map(item => item.path));
@@ -656,7 +660,7 @@ function App() {
     window.addEventListener("resize", resize);
     return () => { window.removeEventListener("pointerdown", dismiss, true); window.removeEventListener("resize", resize); };
   }, [fileMenu]);
-  const activateFileMenu = (action: "open" | "preview" | "rename" | "move" | "trash") => {
+  const activateFileMenu = (action: "open" | "preview" | "rename" | "move" | "trash" | "terminal") => {
     const current = fileMenu;
     if (!current || current.tabId !== tabWorkspaceRef.current.active || current.folderSnapshot !== folderRef.current || current.folderSnapshot !== folder || current.paths.length !== selectionRef.current.length || current.paths.some((path, index) => path !== selectionRef.current[index])) { closeFileMenu(); return; }
     const live = current.paths.map(path => entryByPath.get(path)).filter((item): item is Entry => Boolean(item));
@@ -664,6 +668,15 @@ function App() {
     const origin = fileMenuOpenerRef.current?.isConnected ? fileMenuOpenerRef.current : canvasRef.current;
     setFileMenu(null);
     const first = live[0];
+    if (action === "terminal" && current.items.length === 1 && first.kind === "folder" && externalTerminalAvailable) {
+      setTerminalError(null);
+      void invoke<void>("open_folder_in_terminal", { path: first.path }).catch(cause => {
+        if (tabWorkspaceRef.current.active === current.tabId && folderRef.current === current.folderSnapshot) setTerminalError(String(cause));
+      }).finally(() => requestAnimationFrame(() => {
+        if (tabWorkspaceRef.current.active === current.tabId && document.activeElement === document.body) origin?.focus({ preventScroll: true });
+      }));
+      return;
+    }
     if (action === "open" && current.items.length === 1 && first.kind === "folder") {
       void navigate(first.path).then(() => requestAnimationFrame(() => {
         if (tabWorkspaceRef.current.active === current.tabId && (document.activeElement === document.body || document.activeElement === canvasRef.current)) canvasRef.current?.focus({ preventScroll: true });
@@ -1041,7 +1054,7 @@ function App() {
           {!treeOpen && view === "list" && !loading && !error && visible.length > 0 && <div className="file-columns">{([['name','Name'],['modified','Date modified'],['size','Size']] as const).map(([key,label]) => <button type="button" key={key} className={`sort-column ${sort.key === key ? "active" : ""}`} aria-label={`Sort by ${label}`} aria-pressed={sort.key === key} title={`Sort by ${label}${sort.key === key ? `, ${sort.direction}` : ""}`} onClick={() => chooseSort(key)}>{label}{sort.key === key && <span className="sort-indicator" aria-hidden="true">{sort.direction === "ascending" ? "↑" : "↓"}</span>}</button>)}</div>}
           {!treeOpen && (loading ? <div className="state-view"><div className="loading-mark"/><h2>Opening folder</h2><p>Reading names and details on this device.</p></div> : error ? <div className="state-view"><div className="state-icon"><Icon name="folder" size={30}/></div><h2>Unable to open folder</h2><p>{error}</p><button className="state-action" onClick={goUp} disabled={!folder?.parent}>Go to parent folder</button></div> : !visible.length ? <div className="state-view"><div className="state-icon"><Icon name={query ? "search" : "folder"} size={30}/></div><h2>{query ? "No matching files" : "This folder is empty"}</h2><p>{query ? `Nothing in this folder matches “${query}”.` : "Files added here will appear in this space."}</p>{query && <button className="state-action" onClick={() => { setQuery(""); canvasRef.current?.focus(); }}>Clear search</button>}</div> : <div className={`file-items ${view} ${virtualized ? "virtualized" : ""}`} role="listbox" aria-multiselectable="true" aria-label="Files and folders" style={virtualized ? { height: virtualWindow.height } : undefined}>{virtualized ? <div className={`virtual-window ${view}`} style={{ top: virtualWindow.top }}>{fileRows}</div> : fileRows}</div>)}
         </div>
-        <div className="statusbar"><span role={pinError ? "alert" : undefined}>{pinError || (treeOpen ? "Home tree" : selection.length ? `${selection.length} selected · ${status}` : status)}</span><span>{treeOpen ? "Read only tree" : native ? (fileActions.renameMove ? "Local file actions · Home folder" : "Home folder · Read only actions") : "Demo mode · No local files shown"}</span></div>
+        <div className="statusbar"><span role={pinError || terminalError ? "alert" : undefined}>{terminalError || pinError || (treeOpen ? "Home tree" : selection.length ? `${selection.length} selected · ${status}` : status)}</span><span>{treeOpen ? "Read only tree" : native ? (fileActions.renameMove ? "Local file actions · Home folder" : "Home folder · Read only actions") : "Demo mode · No local files shown"}</span></div>
         <div className="sr-only" role="status" aria-atomic="true">{treeOpen ? "" : folderAnnouncement}</div>
       </main>
       <aside className="inspector" ref={inspectorRef} aria-label="Details" aria-hidden={!inspectorOpen} inert={!inspectorOpen}><div className="inspector-inner"><div className="inspector-top"><span>Details</span><IconButton icon="close" label="Close details" onClick={toggleInspector}/></div>{treeOpen ? <div className="inspector-empty"><div className="empty-symbol"><Icon name="folder" size={28}/></div><h2>Home tree</h2><p>Open a file or folder, or switch to List or Grid for file actions.</p></div> : selection.length > 1 ? <div className="multi-details"><div className="multi-symbol"><Icon name="file" size={36}/></div><h2>{selection.length} items selected</h2><p>{batchEligible ? "Choose a destination or review each item before moving it to system Trash." : "Batch actions require regular files only."}</p>{batchEligible && fileActions.renameMove && <button type="button" className="file-action primary" onClick={() => beginBatchAction("move")}>Move {selection.length} files…</button>}{batchEligible && fileActions.trash && <button type="button" className="file-action trash-action" onClick={() => beginBatchAction("trash")}>Move {selection.length} files to Trash…</button>}<p className="inspector-foot">Shift selects a range. Ctrl or Command toggles an item.</p></div> : selectedEntry ? <><div className={`preview-symbol ${fileIcon(selectedEntry)}`}><Icon name={fileIcon(selectedEntry)} size={48}/></div><h2 title={selectedEntry.name}>{selectedEntry.name}</h2><div className="inspector-subtitle">{typeLabel(selectedEntry)}</div>{selectedEntry.kind === "file" && <div className="file-actions"><button type="button" className="file-action primary" onClick={() => showPreview(selectedEntry)}>Quick Preview <span>Space</span></button>{native && <button type="button" className="file-action" onClick={() => openFile(selectedEntry)}>Open with default app</button>}{fileActions.renameMove && <div className="file-action-pair"><button type="button" className="file-action" onClick={() => beginAction("rename", selectedEntry)}>Rename</button><button type="button" className="file-action" onClick={() => beginAction("move", selectedEntry)}>Move…</button></div>}{fileActions.trash && <button type="button" className="file-action trash-action" onClick={() => beginAction("trash", selectedEntry)}>Move to Trash…</button>}{openError && <p className="file-action-error" role="alert">{openError}</p>}</div>}<div className="metadata"><div><span>Kind</span><strong>{typeLabel(selectedEntry)}</strong></div><div><span>Size</span><strong>{sizeLabel(selectedEntry.size)}</strong></div><div><span>Modified</span><strong>{dateLabel(selectedEntry.modified)}</strong></div><div><span>Location</span><strong title={folder?.path}>{folder?.name}</strong></div></div><p className="inspector-foot">{native ? "Preview reads a small text excerpt on this device. Opening hands a file to its default app." : "Sample preview only. Open the desktop app for local files."}</p></> : <div className="inspector-empty"><div className="empty-symbol"><Icon name="info" size={28}/></div><h2>Nothing selected</h2><p>Choose a file or folder to see its details here.</p></div>}</div></aside>
@@ -1059,6 +1072,7 @@ function App() {
     }}>
       <div className="file-context-label" title={fileMenu.items.length === 1 ? fileMenu.items[0].name : undefined}>{fileMenu.items.length > 1 ? `${fileMenu.items.length} selected` : fileMenu.items[0].name}</div>
       {fileMenu.items.length === 1 && fileMenu.items[0].kind !== "link" && <button type="button" role="menuitem" onClick={() => activateFileMenu("open")}>{fileMenu.items[0].kind === "folder" ? "Open folder" : native ? "Open with default app" : "Open sample preview"}<span className="file-context-hint" aria-hidden="true">Enter</span></button>}
+      {fileMenu.items.length === 1 && fileMenu.items[0].kind === "folder" && externalTerminalAvailable && <button type="button" role="menuitem" onClick={() => activateFileMenu("terminal")}>Open in Terminal</button>}
       {fileMenu.items.length === 1 && fileMenu.items[0].kind === "file" && <button type="button" role="menuitem" onClick={() => activateFileMenu("preview")}>Quick Preview <span className="file-context-hint" aria-hidden="true">Space</span></button>}
       {fileMenu.items.every(item => item.kind === "file") && fileActions.renameMove && <><div className="file-context-rule" role="separator"/>{fileMenu.items.length === 1 && <button type="button" role="menuitem" onClick={() => activateFileMenu("rename")}>Rename <span className="file-context-hint" aria-hidden="true">F2</span></button>}<button type="button" role="menuitem" onClick={() => activateFileMenu("move")}>{fileMenu.items.length > 1 ? `Move ${fileMenu.items.length} files…` : "Move…"}</button></>}
       {fileMenu.items.every(item => item.kind === "file") && fileActions.trash && <button type="button" role="menuitem" className="file-context-danger" onClick={() => activateFileMenu("trash")}>Move to Trash…</button>}
