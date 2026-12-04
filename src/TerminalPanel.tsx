@@ -6,6 +6,8 @@ import "@xterm/xterm/css/xterm.css";
 
 type Started = { id: number; shell: string; cwd: string };
 type Chunk = { bytes: number[]; dropped: boolean; ended: boolean };
+// A new panel waits for the previous explicit open to finish closing, including a late start.
+let terminalTurn: Promise<void> = Promise.resolve();
 
 export function TerminalPanel({ onClose }: { onClose: () => void }) {
   const mount = useRef<HTMLDivElement>(null);
@@ -52,8 +54,15 @@ export function TerminalPanel({ onClose }: { onClose: () => void }) {
         if (chunk.ended) { ended = true; setMessage("Bash exited."); if (session) void invoke("terminal_close", { id: session.id }); }
       }).catch(() => { if (!closed) { ended = true; setMessage("Terminal output is unavailable."); if (session) void invoke("terminal_close", { id: session.id }); } }).finally(() => { busy = false; });
     }, 40);
-    void invoke<Started>("terminal_start").then(started => {
-      if (closed) { void invoke("terminal_close", { id: started.id }); return; }
+    let releaseClose!: () => void;
+    const closedSignal = new Promise<void>(resolve => { releaseClose = resolve; });
+    const start = terminalTurn.then(() => closed ? null : invoke<Started>("terminal_start"));
+    terminalTurn = start.then(async started => {
+      await closedSignal;
+      if (started) await invoke("terminal_close", { id: started.id });
+    }, async () => { await closedSignal; }).catch(() => {});
+    void start.then(started => {
+      if (!started || closed) return;
       session = started;
       setLocation(started.cwd);
       setMessage("Commands run as you, with your OS permissions.");
@@ -66,7 +75,7 @@ export function TerminalPanel({ onClose }: { onClose: () => void }) {
       resize.disconnect();
       input.dispose();
       terminal.dispose();
-      if (session) void invoke("terminal_close", { id: session.id });
+      releaseClose();
     };
   }, []);
 
