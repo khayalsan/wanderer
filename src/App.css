@@ -603,3 +603,8 @@ button:disabled { cursor: default; }
   .app-shell.islands.sidebar-tree-active:not(.sidebar-collapsed) { --side: 190px; }
   .app-shell:not(.sidebar-tree-active) .sidebar-tabs button span { display: none; }
 }
+
+.sidebar-tabbar { display: flex; align-items: center; gap: 4px; margin-bottom: 13px; }
+.sidebar-tabbar .sidebar-tabs { flex: 1; margin-bottom: 0; }
+.sidebar-tree-close { display: grid; place-items: center; width: 24px; height: 26px; flex: none; border: 0; border-radius: 6px; background: transparent; color: var(--muted); }
+.sidebar-tree-close:hover { color: var(--ink); background: var(--control-hover); }

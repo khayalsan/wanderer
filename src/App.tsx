@@ -140,7 +140,6 @@ function App() {
   const [zipItem, setZipItem] = useState<Entry | null>(null);
   const [zipCreate, setZipCreate] = useState<{ items: Entry[]; tabId: TabId; folderPath: string } | null>(null);
   const [zipCreateAvailable, setZipCreateAvailable] = useState(false);
-  const zipCreateButtonRef = useRef<HTMLButtonElement>(null);
   const zipCreateOpenerRef = useRef<HTMLElement | null>(null);
   const [editorItem, setEditorItem] = useState<Entry | null>(null);
   const [editorSaveAsAvailable, setEditorSaveAsAvailable] = useState(false);
@@ -1314,7 +1313,7 @@ function App() {
     setZipCreate(null);
     const opener = zipCreateOpenerRef.current;
     zipCreateOpenerRef.current = null;
-    requestAnimationFrame(() => (opener?.isConnected ? opener : zipCreateButtonRef.current?.isConnected ? zipCreateButtonRef.current : canvasRef.current)?.focus());
+    requestAnimationFrame(() => (opener?.isConnected ? opener : canvasRef.current)?.focus({ preventScroll: true }));
     if (createdPath && context && tabWorkspaceRef.current.active === context.tabId && folderRef.current?.path === context.folderPath) {
       void navigateTab(context.tabId, { mode: "refresh", path: context.folderPath });
     }
@@ -1393,7 +1392,6 @@ function App() {
         <div className="view-switch" aria-label="View mode"><IconButton icon="list" label={`List view (${keyModifier}1)`} pressed={view === "list"} onClick={() => setView("list")}/><IconButton icon="grid" label={`Grid view (${keyModifier}2)`} pressed={view === "grid"} onClick={() => setView("grid")}/></div>
         <IconButton icon="info" buttonRef={inspectorToggleRef} label={`${inspectorOpen ? "Hide" : "Show"} details (${keyModifier}I)`} pressed={inspectorOpen} onClick={toggleInspector}/>
         {terminalAvailable && <IconButton icon="terminal" buttonRef={terminalButtonRef} label="Terminal (Ctrl+`)" pressed={terminalOpen} onClick={() => terminalOpen ? closeTerminal() : setTerminalOpen(true)} className="terminal-toggle"/>}
-        {canCreateZip && <button type="button" className="settings-button" ref={zipCreateButtonRef} onClick={() => folder && setZipCreate({ items: selectedEntries, tabId: tabWorkspace.active, folderPath: folder.path })}>Compress to ZIP…</button>}
         <button type="button" className="settings-button" ref={settingsButtonRef} aria-haspopup="dialog" aria-expanded={settingsOpen} aria-label={`Settings (${shortcut})`} title={`Settings (${shortcut})`} onClick={() => setSettingsOpen(true)}><Icon name="settings" size={17}/><span>Settings</span></button>
       </div>
     </header>
@@ -1417,7 +1415,7 @@ function App() {
     <div className="workspace" inert={settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(zipCreate) || Boolean(editorItem) || Boolean(actionDialog && !inlineRenaming) || Boolean(newFolderDialog) || Boolean(selectedRoot)}>
       <aside className="sidebar" ref={sidebarRef} aria-label="Folder navigation" aria-hidden={!sidebarOpen} inert={!sidebarOpen || inlineRenaming}>
         <div className="sidebar-inner">
-          <div className="sidebar-tabs" role="tablist" aria-label="Folder navigation" onKeyDown={event => {
+          <div className="sidebar-tabbar"><div className="sidebar-tabs" role="tablist" aria-label="Folder navigation" onKeyDown={event => {
             if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
             const next = event.key === "Home" ? false : event.key === "End" ? true : !treeOpen;
             if (next && !places.length) return;
@@ -1426,7 +1424,7 @@ function App() {
           }}>
             <button id="sidebar-places-tab" type="button" role="tab" aria-label="Places" aria-selected={!treeOpen} aria-controls="sidebar-places-panel" tabIndex={treeOpen ? -1 : 0} title="Places" onClick={() => setTreeOpen(false)}><Icon name="home" size={15}/><span>Places</span></button>
             <button id="sidebar-tree-tab" type="button" role="tab" aria-label="Tree" aria-selected={treeOpen} aria-controls="sidebar-tree-panel" tabIndex={treeOpen ? 0 : -1} disabled={!places.length} title="Tree" onClick={() => setTreeOpen(true)}><Icon name="tree" size={15}/><span>Tree</span></button>
-          </div>
+          </div>{treeOpen && <button className="sidebar-tree-close" type="button" title="Close tree" aria-label="Close tree" onClick={() => { setTreeOpen(false); document.getElementById("sidebar-places-tab")?.focus(); }}><Icon name="close" size={13}/></button>}</div>
           <div id="sidebar-places-panel" className="sidebar-tab-panel" role="tabpanel" aria-labelledby="sidebar-places-tab" hidden={treeOpen}>
           <nav>{places.map(place => <button key={place.path} className={`place ${folder?.path === place.path ? "active" : ""} ${dragFeedback?.targetPath === place.path ? "drop-target" : ""}`} data-drop-folder={native ? place.path : undefined} data-drop-kind="place" onClick={() => void navigate(place.path)} title={place.path} aria-label={place.name} tabIndex={sidebarOpen ? 0 : -1}><Icon name={place.name === "Home" ? "home" : place.name === "Documents" ? "documents" : place.name === "Downloads" ? "downloads" : "folder"} size={18}/><span>{place.name}</span></button>)}</nav>
           <div className="sidebar-heading pins-heading"><span>Pinned</span><span className="sidebar-rule"/><button type="button" className="pin-add" onClick={pinCurrent} disabled={!location || location.path !== folder?.path || pins.some(pin => pin.path === location?.path) || pins.length >= maxPins} title="Pin current folder" aria-label="Pin current folder" tabIndex={sidebarOpen ? 0 : -1}>+</button></div>
@@ -1437,7 +1435,7 @@ function App() {
           {pinError && <p className="pin-error" role="alert">{pinError}</p>}
           {rootPickerAvailable && <><button type="button" className="place" ref={rootPickerButtonRef} onClick={() => void chooseSelectedRoot()} disabled={rootPickerPending} tabIndex={sidebarOpen ? 0 : -1}><Icon name="folder" size={18}/><span>{rootPickerPending ? "Choosing folder…" : "Browse another folder…"}</span></button>{rootPickerError && !(rootPickerFromPathRef.current && pathEditing && pathOutsideHome) && <p className="pin-error" role="alert">{rootPickerError}</p>}</>}
           </div>
-          <div id="sidebar-tree-panel" className="sidebar-tab-panel sidebar-tree-panel" role="tabpanel" aria-labelledby="sidebar-tree-tab" hidden={!treeOpen}>
+          <div id="sidebar-tree-panel" className="sidebar-tab-panel sidebar-tree-panel" role="tabpanel" aria-labelledby="sidebar-tree-tab" hidden={!treeOpen} onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setTreeOpen(false); document.getElementById("sidebar-places-tab")?.focus(); } }}>
           <TreeView key={places[0]?.path || demoStart} root={places[0]?.path || demoStart} enabled={treeOpen && sidebarOpen} native={native} showHidden={showHidden} activeFolder={folder} onOpen={open}/>
           </div>
         </div>
@@ -1476,7 +1474,7 @@ function App() {
       {fileMenu.scope === "item" && fileMenu.items.length === 1 && fileMenu.items[0].kind === "file" && <button type="button" role="menuitem" onClick={() => activateFileMenu("preview")}>Quick Preview <span className="file-context-hint" aria-hidden="true">Space</span></button>}
       {fileMenu.scope === "item" && fileMenu.items.length === 1 && fileMenu.items[0].kind === "folder" && <><div className="file-context-rule" role="separator"/><button type="button" role="menuitem" disabled={!pins.some(pin => pin.path === fileMenu.items[0].path) && pins.length >= maxPins} onClick={() => activateFileMenu(pins.some(pin => pin.path === fileMenu.items[0].path) ? "unpin" : "pin")}>{pins.some(pin => pin.path === fileMenu.items[0].path) ? "Unpin folder" : "Pin folder"}</button></>}
       {fileMenu.scope === "item" && fileMenu.items.every(item => item.kind === "file") && fileActions.renameMove && <><div className="file-context-rule" role="separator"/>{fileMenu.items.length === 1 && <button type="button" role="menuitem" onClick={() => activateFileMenu("rename")}>Rename <span className="file-context-hint" aria-hidden="true">F2</span></button>}<button type="button" role="menuitem" onClick={() => activateFileMenu("move")}>{fileMenu.items.length > 1 ? `Move ${fileMenu.items.length} files…` : "Move…"}</button></>}
-      {fileMenu.scope === "item" && canCreateZip && fileMenu.items.length > 0 && fileMenu.items.every(item => item.kind === "file") && <button type="button" role="menuitem" onClick={() => activateFileMenu("compress")}>Compress to ZIP…</button>}
+      {fileMenu.scope === "item" && canCreateZip && fileMenu.items.length > 0 && fileMenu.items.every(item => item.kind === "file") && <button type="button" role="menuitem" onClick={() => activateFileMenu("compress")}>Compress…</button>}
       {fileMenu.scope === "item" && fileMenu.items.length === 1 && fileMenu.items[0].kind === "file" && fileActions.copy && <><div className="file-context-rule" role="separator"/><button type="button" role="menuitem" onClick={() => activateFileMenu("copy")}>Copy…</button><button type="button" role="menuitem" onClick={() => activateFileMenu("duplicate")}>Duplicate</button></>}
       {fileMenu.scope === "item" && fileMenu.items.every(item => item.kind === "file") && fileActions.trash && <button type="button" role="menuitem" className="file-context-danger" onClick={() => activateFileMenu("trash")}>Move to Trash…</button>}
       {(fileMenu.items.some(item => item.kind === "link") || fileMenu.items.length > 1 && fileMenu.items.some(item => item.kind !== "file")) && <><div className="file-context-empty">No actions for this selection</div><button type="button" role="menuitem" onClick={() => closeFileMenu()}>Close menu</button></>}
