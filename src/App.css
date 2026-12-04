@@ -629,3 +629,7 @@ button:disabled { cursor: default; }
   .app-shell { --tree-width: max(138px, 23vw); }
 }
 .zip-heading-actions { display: flex; gap: 6px; flex: none; }
+
+.external-drop-list { max-height: min(240px, 32dvh); overflow-y: auto; }
+.external-drop-list strong { overflow-wrap: anywhere; }
+.tree-island .tree-row.drop-target { background: var(--accent-soft); color: var(--accent-ink); }
