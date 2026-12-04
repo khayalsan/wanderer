@@ -40,3 +40,4 @@
 - Windows local-drive actions beyond Home: preview/open, new folder, rename, Copy/Duplicate/Move, Save As, terminal and ZIP; verify collision, alias and cross-drive rejection. Check the Tree when switching drives.
 
 - Windows ZIP menu Extract All opens the destination form directly without writing; check Cancel, focus return, malformed and oversized archives.
+- Before promoting broad Windows writes: carry the checked volume GUID or held directory through each native operation. Verify simulated drive-letter reassignment fails closed without writing to a different volume.
