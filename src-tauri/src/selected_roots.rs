@@ -71,7 +71,6 @@ mod windows {
         Ok(handles)
     }
 
-    #[tauri::command]
     pub async fn choose_read_root(state: State<'_, SelectedRoots>) -> Result<Option<SelectedRoot>, String> {
         let chosen = tauri::async_runtime::spawn_blocking(pick_folder).await.map_err(|_| "Folder picker failed")??;
         let Some(path) = chosen else { return Ok(None); };
@@ -90,7 +89,6 @@ mod windows {
         Ok(Some(SelectedRoot { id, label }))
     }
 
-    #[tauri::command]
     pub fn list_selected_folder(state: State<'_, SelectedRoots>, root_id: u64, relative_path: String) -> Result<Folder, String> {
         let roots = state.roots.lock().map_err(|_| "Selected folders are unavailable")?;
         let root = roots.get(&root_id).ok_or("Select this folder again")?;
@@ -107,7 +105,6 @@ mod windows {
         Ok(folder.into())
     }
 
-    #[tauri::command]
     pub async fn release_read_root(state: State<'_, SelectedRoots>, root_id: u64) -> Result<(), String> {
         let roots = Arc::clone(&state.roots);
         // A bounded listing owns the map lock and its directory handles until it finishes.
@@ -119,4 +116,24 @@ mod windows {
     }
 }
 #[cfg(target_os = "windows")]
-pub use windows::{SelectedRoots, choose_read_root, list_selected_folder, release_read_root};
+pub use windows::SelectedRoots;
+
+// Tauri's generated command helpers must be defined at the same module path
+// used by generate_handler! in lib.rs. The Windows implementation stays private.
+#[cfg(target_os = "windows")]
+#[tauri::command]
+pub async fn choose_read_root(state: tauri::State<'_, SelectedRoots>) -> Result<Option<windows::SelectedRoot>, String> {
+    windows::choose_read_root(state).await
+}
+
+#[cfg(target_os = "windows")]
+#[tauri::command]
+pub fn list_selected_folder(state: tauri::State<'_, SelectedRoots>, root_id: u64, relative_path: String) -> Result<crate::Folder, String> {
+    windows::list_selected_folder(state, root_id, relative_path)
+}
+
+#[cfg(target_os = "windows")]
+#[tauri::command]
+pub async fn release_read_root(state: tauri::State<'_, SelectedRoots>, root_id: u64) -> Result<(), String> {
+    windows::release_read_root(state, root_id).await
+}
