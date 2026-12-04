@@ -53,11 +53,11 @@ pub fn open(home: &Path, requested: &Path) -> Result<(), String> {
     }
     // Reject aliases before opening the raw chain. The handles below then
     // prevent an ancestor replacement or reparse change through spawn().
-    if fs::canonicalize(requested).map_err(|_| "Terminal folder is unavailable")? != requested {
+    if fs::canonicalize(requested).map_err(|_| "Terminal folder is unavailable")?.as_path() != requested {
         return Err("Choose a canonical folder inside Home".into());
     }
     let held = hold_path(requested)?;
-    if fs::canonicalize(requested).map_err(|_| "Terminal folder changed")? != requested {
+    if fs::canonicalize(requested).map_err(|_| "Terminal folder changed")?.as_path() != requested {
         return Err("Terminal folder changed".into());
     }
     let mut buffer = [0u16; 32768];
