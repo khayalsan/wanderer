@@ -9,7 +9,7 @@ import { maxPins, readPinPaths, resolveDemoInput, savePinPaths, unavailablePinLa
 import { TerminalPanel } from "./TerminalPanel";
 import "./App.css";
 
-type IconName = "sidebar" | "back" | "forward" | "down" | "up" | "pin" | "search" | "list" | "grid" | "info" | "settings" | "folder" | "file" | "image" | "pdf" | "code" | "archive" | "home" | "documents" | "downloads" | "close" | "eye" | "eyeOff" | "link";
+type IconName = "sidebar" | "back" | "forward" | "down" | "up" | "pin" | "search" | "list" | "grid" | "info" | "settings" | "terminal" | "folder" | "file" | "image" | "pdf" | "code" | "archive" | "home" | "documents" | "downloads" | "close" | "eye" | "eyeOff" | "link";
 type ActionKind = "rename" | "move" | "trash";
 type FileActionCapabilities = { renameMove: boolean; trash: boolean };
 type ActionResult = { name: string; ok: boolean; message: string };
@@ -27,6 +27,7 @@ const paths: Record<IconName, React.ReactNode> = {
   grid: <><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></>,
   info: <><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01" strokeLinecap="round" strokeWidth="2.6"/></>,
   settings: <><path d="M8.4,5.76 10.26,5.01 10.33,2.55 13.67,2.55 13.74,5.01 15.6,5.76 17.18,7 19.35,5.83 21.02,8.72 18.92,10.02 19.2,12 18.92,13.98 21.02,15.28 19.35,18.17 17.18,17 15.6,18.24 13.74,18.99 13.67,21.45 10.33,21.45 10.26,18.99 8.4,18.24 6.82,17 4.65,18.17 2.98,15.28 5.08,13.98 4.8,12 5.08,10.02 2.98,8.72 4.65,5.83 6.82,7Z"/><circle cx="12" cy="12" r="2.65"/></>,
+  terminal: <><rect x="2.5" y="4" width="19" height="16" rx="2.5"/><path d="m6.5 9 3 3-3 3M12 16h5"/></>,
   folder: <path d="M2.5 7.5A2.5 2.5 0 0 1 5 5h4.1l2.1 2H19a2.5 2.5 0 0 1 2.5 2.5v9A2.5 2.5 0 0 1 19 21H5a2.5 2.5 0 0 1-2.5-2.5z"/>,
   file: <><path d="M6 2.5h7l5 5V21H6a2 2 0 0 1-2-2V4.5a2 2 0 0 1 2-2Z"/><path d="M13 2.5V8h5"/></>,
   image: <><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m4 17 5-5 3 3 3-4 6 7"/></>,
@@ -744,7 +745,8 @@ function App() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (terminalOpen) return; // Terminal Escape, Ctrl keys, and text belong to Bash.
+      // Terminal keystrokes belong to Bash; workspace shortcuts remain usable elsewhere.
+      if (document.activeElement?.closest("#terminal-dock")) return;
       if (dragRef.current) { cancelInternalDrag(); if (event.key === "Escape") { event.preventDefault(); return; } }
       const command = event.metaKey || event.ctrlKey;
       const tabShortcut = (event.ctrlKey && event.key === "Tab") || (command && ["t", "w"].includes(event.key.toLowerCase()));
@@ -780,6 +782,18 @@ function App() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [goHistory, goUp, choose, settingsOpen, closeSettings, quickPreview, closePreview, actionDialog, closeAction, pathEditing, closePath, editPath, newTab, removeTab, switchTab, cancelInternalDrag, toggleSidebar, toggleInspector, fileMenu, closeFileMenu, terminalOpen]);
+  useEffect(() => {
+    if (!native || !navigator.platform.toLowerCase().includes("linux")) return;
+    const toggle = (event: KeyboardEvent) => {
+      if (!event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || (event.code !== "Backquote" && event.key !== "`")) return;
+      if (settingsOpen || quickPreview || actionDialog) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (terminalOpen) closeTerminal(); else setTerminalOpen(true);
+    };
+    window.addEventListener("keydown", toggle, true);
+    return () => window.removeEventListener("keydown", toggle, true);
+  }, [terminalOpen, settingsOpen, quickPreview, actionDialog]);
 
   const onSettingsKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
     if (event.key !== "Tab") return;
@@ -888,7 +902,7 @@ function App() {
     return <FileItem key={item.path} item={item} index={index} total={visible.length} view={view} selected={selectedSet.has(item.path)} dropTarget={dragFeedback?.targetPath === item.path} onDragStart={beginInternalDrag} onSuppressClick={event => { if (suppressDragClickRef.current) { event.preventDefault(); event.stopPropagation(); suppressDragClickRef.current = false; } }} onMenu={onFileContextMenu} focused={focusPath === item.path || (!focusPath && index === 0)} onFocus={focusItem} onSelect={selectAt} onOpen={open}/>;
   });
   return <div className={`app-shell ${appearance.islands ? "islands" : ""} ${sidebarOpen ? "" : "sidebar-collapsed"} ${inspectorOpen ? "" : "inspector-collapsed"}`} data-palette={palette} data-theme={appearance.theme} data-islands={appearance.islands}>
-    <header className="toolbar" inert={settingsOpen || Boolean(quickPreview) || Boolean(actionDialog) || terminalOpen}>
+    <header className="toolbar" inert={settingsOpen || Boolean(quickPreview) || Boolean(actionDialog)}>
       <div className="toolbar-leading">
         <IconButton icon="sidebar" buttonRef={sidebarToggleRef} label={`${sidebarOpen ? "Hide" : "Show"} sidebar (${keyModifier}B)`} pressed={sidebarOpen} onClick={toggleSidebar}/>
         <span className="toolbar-divider"/>
@@ -911,11 +925,11 @@ function App() {
         <span className="toolbar-divider optional"/>
         <div className="view-switch" aria-label="View mode"><IconButton icon="list" label={`List view (${keyModifier}1)`} pressed={view === "list"} onClick={() => setView("list")}/><IconButton icon="grid" label={`Grid view (${keyModifier}2)`} pressed={view === "grid"} onClick={() => setView("grid")}/></div>
         <IconButton icon="info" buttonRef={inspectorToggleRef} label={`${inspectorOpen ? "Hide" : "Show"} details (${keyModifier}I)`} pressed={inspectorOpen} onClick={toggleInspector}/>
-        {native && navigator.platform.toLowerCase().includes("linux") && <button type="button" className="settings-button" ref={terminalButtonRef} aria-haspopup="dialog" aria-expanded={terminalOpen} onClick={() => setTerminalOpen(true)}>Terminal</button>}
+        {native && navigator.platform.toLowerCase().includes("linux") && <IconButton icon="terminal" buttonRef={terminalButtonRef} label="Terminal (Ctrl+`)" pressed={terminalOpen} onClick={() => terminalOpen ? closeTerminal() : setTerminalOpen(true)} className="terminal-toggle"/>}
         <button type="button" className="settings-button" ref={settingsButtonRef} aria-haspopup="dialog" aria-expanded={settingsOpen} aria-label={`Settings (${shortcut})`} title={`Settings (${shortcut})`} onClick={() => setSettingsOpen(true)}><Icon name="settings" size={17}/><span>Settings</span></button>
       </div>
     </header>
-    <div className="tab-strip" role="tablist" aria-label="Folder tabs" inert={settingsOpen || Boolean(quickPreview) || Boolean(actionDialog) || terminalOpen} onKeyDown={event => {
+    <div className="tab-strip" role="tablist" aria-label="Folder tabs" inert={settingsOpen || Boolean(quickPreview) || Boolean(actionDialog)} onKeyDown={event => {
       if (!(event.target instanceof HTMLElement) || event.target.getAttribute("role") !== "tab" || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key) || event.metaKey || event.ctrlKey) return;
       event.preventDefault();
       const tabs = tabWorkspaceRef.current.tabs;
@@ -932,7 +946,7 @@ function App() {
       <button type="button" className="tab-new" aria-label="New tab (Ctrl+T or Command+T)" title="New tab" onClick={newTab}>+</button>
     </div>
     {tabWorkspace.tabs.filter(tab => tab.id !== tabWorkspace.active).map(tab => <div key={tab.id} id={`folder-panel-${tab.id}`} role="tabpanel" aria-labelledby={`folder-tab-${tab.id}`} hidden/>)}
-    <div className="workspace" inert={settingsOpen || Boolean(quickPreview) || Boolean(actionDialog) || terminalOpen}>
+    <div className="workspace" inert={settingsOpen || Boolean(quickPreview) || Boolean(actionDialog)}>
       <aside className="sidebar" ref={sidebarRef} aria-label="Places" aria-hidden={!sidebarOpen} inert={!sidebarOpen}>
         <div className="sidebar-inner">
           <div className="sidebar-heading"><span>Places</span><span className="sidebar-rule"/></div>

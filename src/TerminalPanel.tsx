@@ -11,6 +11,8 @@ let terminalTurn: Promise<void> = Promise.resolve();
 
 export function TerminalPanel({ onClose }: { onClose: () => void }) {
   const mount = useRef<HTMLDivElement>(null);
+  const drag = useRef<{ pointer: number; y: number; height: number } | null>(null);
+  const [height, setHeight] = useState(300);
   const [message, setMessage] = useState("Opening Bash…");
   const [location, setLocation] = useState<string | null>(null);
 
@@ -79,11 +81,15 @@ export function TerminalPanel({ onClose }: { onClose: () => void }) {
     };
   }, []);
 
-  return <div className="terminal-backdrop">
-    <section className="terminal-dialog" role="dialog" aria-modal="true" aria-labelledby="terminal-title" onKeyDown={event => { if (event.key === "Escape" && event.target instanceof HTMLButtonElement) { event.stopPropagation(); onClose(); } }}>
+  return <section id="terminal-dock" className="terminal-dock" role="region" aria-labelledby="terminal-title" style={{ height: Math.min(height, Math.max(180, window.innerHeight - 190)) }} onKeyDown={event => { if (event.key === "Escape" && event.target instanceof HTMLButtonElement) { event.stopPropagation(); onClose(); } }}>
+      <div className="terminal-resize" role="separator" aria-label="Resize terminal" aria-orientation="horizontal" aria-valuemin={180} aria-valuemax={Math.max(180, window.innerHeight - 190)} aria-valuenow={height} tabIndex={0}
+        onPointerDown={event => { drag.current = { pointer: event.pointerId, y: event.clientY, height }; event.currentTarget.setPointerCapture(event.pointerId); }}
+        onPointerMove={event => { const from = drag.current; if (from?.pointer === event.pointerId) setHeight(Math.max(180, Math.min(window.innerHeight - 190, from.height + from.y - event.clientY))); }}
+        onPointerUp={event => { if (drag.current?.pointer === event.pointerId) drag.current = null; if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId); }}
+        onPointerCancel={() => { drag.current = null; }}
+        onKeyDown={event => { if (event.key === "ArrowUp" || event.key === "ArrowDown") { event.preventDefault(); setHeight(current => Math.max(180, Math.min(window.innerHeight - 190, current + (event.key === "ArrowUp" ? 24 : -24)))); } }}/>
       <div className="terminal-heading"><div><h2 id="terminal-title">Bash terminal</h2><span title={location || undefined}>{location || "Home"}</span></div><button type="button" onClick={onClose}>Close terminal</button></div>
       <div className="terminal-screen" ref={mount} aria-label="Bash terminal"/>
       <p className="terminal-status" role="status">{message}</p>
-    </section>
-  </div>;
+  </section>;
 }

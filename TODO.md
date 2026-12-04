@@ -1,6 +1,6 @@
 # To be tested
 
-- Linux terminal: explicit open, shell startup without profiles, Strict Mode/rapid reopen, resize, typed input, bounded output, close/window cleanup, focus and theme. Verify SIGHUP and direct-child reap behavior with background jobs; full job-tree cleanup is not claimed. Windows Bash remains unavailable.
+- Linux terminal dock: explicit open, Ctrl+backtick, Ctrl+T coexistence, resize, typed input, bounded output, rapid reopen, cleanup, focus return, themes and Islands. Verify shell profile suppression and SIGHUP/direct-child reap with background jobs; full job-tree cleanup is not claimed. Windows Bash remains unavailable.
 
 - Windows installer install, launch, and upgrade.
 - Home-folder browsing, tabs, typed paths, pins after restart, sorting, and keyboard navigation.

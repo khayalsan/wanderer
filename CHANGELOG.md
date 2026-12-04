@@ -4,7 +4,7 @@ Before 1.0, GitHub releases are marked as prereleases.
 
 ## Unreleased — Linux terminal draft
 
-- Add an explicit Linux Bash terminal panel using one Home-started PTY. Windows and macOS terminal launch remain unavailable; this draft has not been built or run.
+- Add an explicit Linux Bash terminal in a resizable bottom dock, with a toolbar toggle and Ctrl+backtick shortcut. Windows and macOS embedded shells remain unavailable; this draft has not been built or run.
 
 ## [0.4.0] - 2026-12-02
 
