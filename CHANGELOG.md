@@ -50,6 +50,7 @@ These capabilities are on by default for debug development runs of `dev`. Native
 - Drag multiple folders together on Windows `dev`, with confirmation and per-folder no-replace results.
 - Save to the original plain-text file in Windows `dev` if its checked revision still matches, with a recovery copy before writing. Save As still creates a new file. A kept draft cannot overwrite a changed original after reopening. If the source can no longer be opened for editing, the draft remains available to copy.
 - On Windows, the dock uses PowerShell with the standard Git launcher available where installed. Settings links to Microsoft’s WSL Bash setup; the dock no longer switches shells.
+- Keep the terminal header and ready state quiet without hiding errors or changing the shell prompt.
 
 ## [0.4.0] - 2026-12-02
 
