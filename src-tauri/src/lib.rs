@@ -40,6 +40,8 @@ mod selected_roots;
 mod workspace_paths_windows;
 #[cfg(target_os = "windows")]
 mod external_drop_windows;
+#[cfg(target_os = "windows")]
+mod external_drag_windows;
 use serde::Serialize;
 use std::path::Path;
 
@@ -508,6 +510,22 @@ fn duplicate_file(path: String) -> Result<String, String> {
     Err("No available duplicate name was found".into())
 }
 
+#[cfg(target_os = "windows")]
+#[tauri::command]
+async fn drag_files_to_explorer(window: tauri::Window, folder: String, names: Vec<String>) -> Result<bool, String> {
+    if window.label() != "main" { return Err("Drag from the main window".into()); }
+    if names.is_empty() || names.len() > 64 { return Err("Drag 1–64 files or folders at a time".into()); }
+    let checked = tauri::async_runtime::spawn_blocking(move || workspace_paths_windows::local_scope(Path::new(&folder)))
+        .await.map_err(|_| "Could not check the drag folder")??;
+    let handle = window.hwnd().map_err(|_| "The window is unavailable")?.0 as isize;
+    let (send, receive) = std::sync::mpsc::sync_channel(1);
+    window.run_on_main_thread(move || {
+        let _ = send.send(external_drag_windows::start_copy_drag(handle, &checked, &names));
+    }).map_err(|_| "Could not start drag and drop")?;
+    tauri::async_runtime::spawn_blocking(move || receive.recv().map_err(|_| "The drag was cancelled".to_owned())?)
+        .await.map_err(|_| "Could not finish drag and drop".to_owned())?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();
@@ -534,7 +552,7 @@ pub fn run() {
         list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, move_folder_available, move_folder,
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member, zip_extract_all_available, extract_zip_all,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
-        external_drop_windows::prepare_external_drop, external_drop_windows::copy_external_drop, external_drop_windows::discard_external_drop,
+        drag_files_to_explorer, external_drop_windows::prepare_external_drop, external_drop_windows::copy_external_drop, external_drop_windows::discard_external_drop,
         selected_roots::choose_read_root, selected_roots::list_selected_folder,
         open_wsl_setup_guide, terminal_windows::terminal_start, terminal_windows::terminal_input, terminal_windows::terminal_resize,
         terminal_windows::terminal_take_output, terminal_windows::terminal_close,
@@ -544,7 +562,7 @@ pub fn run() {
         list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, move_folder_available, move_folder,
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member, zip_extract_all_available, extract_zip_all,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
-        external_drop_windows::prepare_external_drop, external_drop_windows::copy_external_drop, external_drop_windows::discard_external_drop,
+        drag_files_to_explorer, external_drop_windows::prepare_external_drop, external_drop_windows::copy_external_drop, external_drop_windows::discard_external_drop,
         selected_roots::choose_read_root, selected_roots::list_selected_folder, selected_roots::release_read_root,
     ]);
     #[cfg(target_os = "linux")]

@@ -40,6 +40,7 @@
 - Windows local-drive actions beyond Home: preview/open, new folder, rename, Copy/Duplicate/Move, Save As, terminal and ZIP; verify collision, alias and cross-drive rejection.
 - Windows ZIP menu Extract All opens the destination form directly without writing; check Cancel, focus return, malformed and oversized archives.
 - Windows installed volume binding: verify that remapping a test drive letter during Rename, Copy, ZIP publication, or editor Save never redirects a write to the newly assigned drive. Check the reported path after remapping and rejects for junctions and cross-drive moves.
+- Windows outbound drag candidate: Alt + left-drag (release Alt before dropping); confirm Explorer consumes the GUID paths as Copy only, Escape cancels, files/folders remain at the source, and ordinary internal drag still works. Verify occupied destination behavior in Explorer before trying real data.
 - Windows Explorer-to-Wanderer drop: copy files, mixed/nested/empty folders, cancellation, cross-drive copy, occupied names, permission and partial results, encrypted items or alternate streams rejected, and source files remain unchanged.
 - Internal drag: mixed files/folders to Tree, Places and Pins; reject links, descendants, stale folders and existing-name collisions.
 - Windows multi-folder drag: same-type selection, Places/Pins, cancel, a partial collision, no overwrite, and actionable native error.

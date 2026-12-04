@@ -1,5 +1,5 @@
-//! Windows-only outbound drag candidate. This module is intentionally not wired
-//! until a native Explorer check shows it consumes the volume-GUID CF_HDROP paths.
+//! Windows-only outbound drag candidate. Before promotion, check that Explorer
+//! consumes the volume-GUID CF_HDROP paths.
 //! Only the user's selected names leave this process. We allow a copy effect,
 //! never delete the source, and do not set the Windows clipboard.
 use crate::workspace_paths_windows::LocalFolder;
