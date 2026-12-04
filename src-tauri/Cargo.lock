@@ -4006,6 +4006,8 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-opener",
  "trash",
+ "windows",
+ "windows-core",
  "windows-sys 0.61.2",
 ]
 

@@ -972,6 +972,16 @@ function App() {
       ? selectionRef.current.map(path => folderRef.current?.entries.find(entry => entry.path === path)).filter((entry): entry is Entry => Boolean(entry))
       : [item];
     if (!items.length || items.some(entry => entry.kind === "file" ? !fileActions.renameMove : entry.kind !== "folder" || !folderMoveAvailable)) return;
+    // Keep the native drag gesture separate from the normal internal Move path.
+    if (event.altKey && navigator.userAgent.includes("Windows") && !interactionBusyRef.current) {
+      event.preventDefault();
+      const origin = folderRef.current.path;
+      const tabId = tabWorkspaceRef.current.active;
+      void invoke<boolean>("drag_files_to_explorer", { folder: origin, names: items.map(entry => entry.name) }).catch(error => {
+        if (folderRef.current?.path === origin && tabWorkspaceRef.current.active === tabId) setOpenError(String(error));
+      });
+      return;
+    }
     dragRef.current = { pointerId: event.pointerId, tabId: tabWorkspaceRef.current.active, folderPath: folderRef.current.path, source: canvasRef.current!, items, x: event.clientX, y: event.clientY, active: false, targetPath: null };
   };
   const moveDropTarget = (x: number, y: number, drag: InternalDrag): { path: string; name: string } | null => {
