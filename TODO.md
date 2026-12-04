@@ -7,6 +7,7 @@
 - Session restore: duplicate tabs, missing folders, lazy loading, and relaunch.
 - Large folders: scrolling, bulk selection, and focus after switching tabs, views, or window sizes.
 - Themes, Islands, narrow layouts, reduced motion, tonal focus in forced colors, and screen-reader navigation.
+- Concise copy in sample, Home tree, preview, Settings, and narrow layouts; retain clear action scope and accessible labels.
 - Open with default app and Quick Preview, including large text excerpts and focus return.
 - Context menu: right-click, Shift+F10, multi-select, Escape, and focus return.
 - Rename, Move, batch Move, and drag-to-Move: confirmation, collisions, and partial results.
