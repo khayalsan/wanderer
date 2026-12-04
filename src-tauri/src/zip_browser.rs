@@ -143,10 +143,35 @@ fn open_home_file(home: &Path, requested: &Path, _deny_write: bool) -> Result<(F
 }
 
 #[cfg(target_os = "windows")]
+pub(crate) fn windows_handle_matches(file: &File, path: &Path) -> Result<bool, String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
+    let guid_path = crate::workspace_paths_windows::is_volume_path(path);
+    // VOLUME_NAME_GUID keeps a checked volume name independent of any drive
+    // letter assignment. canonicalize() can return a DOS path, so it is
+    // used only for the existing DOS read path.
+    let mut buffer = [0u16; 32768];
+    let length = unsafe {
+        GetFinalPathNameByHandleW(file.as_raw_handle(), buffer.as_mut_ptr(), buffer.len() as u32, if guid_path { 1 } else { 0 })
+    } as usize;
+    if length == 0 || length >= buffer.len() { return Err("Path identity could not be checked".into()); }
+    let observed = String::from_utf16(&buffer[..length]).map_err(|_| "Path identity could not be represented")?;
+    let expected = if guid_path { path.to_path_buf() }
+        else { std::fs::canonicalize(path).map_err(|_| "The path changed during access")? };
+    let expected = expected.to_str().ok_or("Path identity could not be represented")?;
+    if !guid_path { return Ok(observed.eq_ignore_ascii_case(expected)); }
+    // Fold only the GUID spelling. On a case-sensitive Windows folder,
+    // distinct sibling files may have names that differ only by case.
+    let (observed_volume, observed_tail) = observed.split_once("}\\").ok_or("Path identity could not be checked")?;
+    let (expected_volume, expected_tail) = expected.split_once("}\\").ok_or("Path identity could not be checked")?;
+    Ok(observed_volume.eq_ignore_ascii_case(expected_volume) && observed_tail == expected_tail)
+}
+
+#[cfg(target_os = "windows")]
 fn open_home_file(home: &Path, requested: &Path, deny_write: bool) -> Result<(File, Vec<File>), String> {
-    use std::{fs::OpenOptions, os::windows::{fs::{MetadataExt, OpenOptionsExt}, io::AsRawHandle}};
-    use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, GetFinalPathNameByHandleW};
-    let relative = requested.strip_prefix(home).map_err(|_| "Archive must be in Home")?;
+    use std::{fs::OpenOptions, os::windows::fs::{MetadataExt, OpenOptionsExt}};
+    use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE};
+    let relative = requested.strip_prefix(home).map_err(|_| "Archive must be on the checked volume")?;
     let parts: Vec<_> = relative.components().collect();
     if parts.is_empty() { return Err("Choose a ZIP file".into()); }
     let mut current = home.to_path_buf();
@@ -163,12 +188,7 @@ fn open_home_file(home: &Path, requested: &Path, deny_write: bool) -> Result<(Fi
             .open(&current).map_err(|_| "Archive path is unavailable or access is denied")?;
         let attrs = file.metadata().map_err(|_| "Archive path is unavailable")?.file_attributes();
         if attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 || (attrs & FILE_ATTRIBUTE_DIRECTORY != 0) != directory { return Err("Archive path contains a link or is not a regular file".into()); }
-        let mut buffer = [0u16; 32768];
-        let len = unsafe { GetFinalPathNameByHandleW(file.as_raw_handle(), buffer.as_mut_ptr(), buffer.len() as u32, 0) } as usize;
-        if len == 0 || len >= buffer.len() { return Err("Archive identity could not be checked".into()); }
-        let observed = String::from_utf16_lossy(&buffer[..len]);
-        let expected = std::fs::canonicalize(&current).map_err(|_| "Archive changed during access")?;
-        if !observed.eq_ignore_ascii_case(&expected.to_string_lossy()) { return Err("Archive changed during access".into()); }
+        if !windows_handle_matches(&file, &current)? { return Err("Archive changed during access".into()); }
         if directory { held.push(file); } else { return Ok((file, held)); }
     }
     Err("Choose a ZIP file".into())

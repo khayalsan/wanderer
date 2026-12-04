@@ -1,6 +1,6 @@
 # Wanderer dev candidate
 
-`dev` is the manual test branch. The terminal, New Folder, Copy/Duplicate, editor Save/Save As, and supported ZIP write actions are available without build flags. Windows starts in Home and browses other checked local folders; Windows installer write actions remain Home-scoped until the broader write paths are bound to the checked volume. Linux uses its existing Home boundary. Use only throwaway files for ZIP, editor, and file-write checks.
+`dev` is the manual test branch. The terminal, New Folder, Copy/Duplicate, editor Save/Save As, and supported ZIP write actions are available without build flags. Windows starts in Home and browses other checked local folders; Windows installer write actions use the same checked local folders and bind to the native volume rather than the drive letter. Linux uses its existing Home boundary. Use only throwaway files for ZIP, editor, and file-write checks.
 
 ## Start with a disposable synthetic Home
 
@@ -41,7 +41,7 @@ Plain `npm run tauri dev` uses the branch's default Cargo features and debug ass
 
 ## Manual acceptance checklist
 
-- Build and launch the exact `dev` SHA on Windows and Linux. Verify the supported terminal and file actions in both profiles without extra flags, and confirm Windows installer write actions outside Home are rejected. Check an installed app separately before any release.
+- Build and launch the exact `dev` SHA on Windows and Linux. Verify the supported terminal and file actions in both profiles without extra flags, and confirm supported Windows installer writes outside Home and rejection of unsupported volumes or paths. Check an installed app separately before any release.
 - Windows editor Save: save an unchanged-on-disk file; change it externally and confirm Save refuses without altering it. Check a locked file, CRLF, BOM, recovery after interrupted writes, and Save As fallback.
 - Editor Save As: new .txt only, existing name, source link/junction or replacement, 64 KB boundary, partial write disclosure, saved-draft cache and failed-save retention. Never replace the original.
 - New Folder: occupied file/folder name, concurrent same name, supported local Windows folder (or Home on Linux), symlink/junction parent, Windows reserved names, unchanged existing bytes, tab switch and focus after refresh.

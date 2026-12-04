@@ -162,46 +162,23 @@ fn parent_folder(path: &Path) -> Result<&Path, String> {
     path.parent().ok_or_else(|| "This item has no parent folder".into())
 }
 
-// Windows file actions work within one checked local drive. Keep each
-// needed directory held while the existing guarded backend does the work.
+#[cfg(target_os = "windows")]
+use workspace_paths_windows::BoundWrite;
+
 fn with_operation_root<T>(directories: &[&Path], operation: impl FnOnce(&Path) -> Result<T, String>) -> Result<T, String> {
-    with_checked_operation_root(directories, None, false, operation)
-}
-
-fn with_mutation_root<T>(directories: &[&Path], operation: impl FnOnce(&Path) -> Result<T, String>) -> Result<T, String> {
-    with_checked_operation_root(directories, None, true, operation)
-}
-
-fn with_publication_root<T>(directories: &[&Path], destination: &Path, operation: impl FnOnce(&Path) -> Result<T, String>) -> Result<T, String> {
-    with_checked_operation_root(directories, Some(destination), true, operation)
-}
-
-fn with_checked_operation_root<T>(directories: &[&Path], publication: Option<&Path>, mutation: bool, operation: impl FnOnce(&Path) -> Result<T, String>) -> Result<T, String> {
     #[cfg(target_os = "windows")]
     {
-        let checked = directories.iter().map(|path| match publication {
-            Some(destination) => workspace_paths_windows::local_scope_for_publication(path, destination),
-            None => workspace_paths_windows::local_scope(path),
-        })
+        let checked = directories.iter().map(|path| workspace_paths_windows::local_scope(path))
             .collect::<Result<Vec<_>, _>>()?;
         let root = checked.first().ok_or("Choose a folder")?.drive_root();
         if checked.iter().any(|folder| folder.drive_root() != root) {
             return Err("Choose source and destination on the same local drive".into());
         }
         for folder in &checked { folder.verify_drive_mapping()?; }
-        // Keep the previously supported installed-file write scope until the
-        // broader Windows mutation paths are bound to the checked volume.
-        if !cfg!(debug_assertions) && mutation {
-            let home = filesystem::home()?;
-            if checked.iter().any(|folder| !folder.identity().starts_with(&home)) {
-                return Err("Write actions in the installed app are currently limited to Home".into());
-            }
-            return operation(&home);
-        }
         operation(root)
     }
     #[cfg(not(target_os = "windows"))]
-    { let _ = (directories, publication, mutation); operation(&filesystem::home()?) }
+    { let _ = directories; operation(&filesystem::home()?) }
 }
 
 #[tauri::command]
@@ -247,10 +224,11 @@ fn move_folder(path: String, target_folder: String, new_name: Option<String>) ->
     {
         let path = Path::new(&path);
         let destination = Path::new(&target_folder);
-        if filesystem::home().is_ok_and(|home| path == home.as_path()) { return Err("The startup Home folder cannot be moved".into()); }
-        return with_publication_root(&[parent_folder(path)?, destination], destination, |root|
-            folder_move_windows::move_folder_no_replace(root, path, destination, new_name.as_deref())
-                .map(|path| path.to_string_lossy().into_owned()));
+        if filesystem::home().is_ok_and(|home| home.starts_with(path)) { return Err("The startup Home folder cannot be moved".into()); }
+        let checked = BoundWrite::new(&[parent_folder(path)?, destination], Some(destination))?;
+        let source = checked.child(0, path)?;
+        return folder_move_windows::move_folder_no_replace(checked.root(), &source, &checked.folder(1), new_name.as_deref())
+            .map(|output| checked.display(&output));
     }
     #[cfg(not(all(feature = "dev-file-writes", target_os = "windows")))]
     { let _ = (path, target_folder, new_name); Err("Folder moves are unavailable on this platform or build".into()) }
@@ -273,8 +251,10 @@ fn compress_zip(paths: Vec<String>, archive_name: String) -> Result<String, Stri
     {
         let first = paths.first().ok_or("Choose files to compress")?;
         let destination = parent_folder(Path::new(first))?;
-        return with_publication_root(&[destination], destination, |root|
-            zip_create_windows::create(root, &paths, &archive_name).map(|path| path.to_string_lossy().into_owned()));
+        let checked = BoundWrite::new(&[destination], Some(destination))?;
+        let paths = paths.iter().map(|path| checked.child(0, Path::new(path)).map(|bound| bound.to_string_lossy().into_owned()))
+            .collect::<Result<Vec<_>, _>>()?;
+        return zip_create_windows::create(checked.root(), &paths, &archive_name).map(|output| checked.display(&output));
     }
     #[cfg(not(all(feature = "dev-zip-writes", any(target_os = "linux", target_os = "windows"))))]
     { let _ = (paths, archive_name); Err("Create ZIP is unavailable on this platform or build".into()) }
@@ -291,9 +271,10 @@ fn extract_zip_member(path: String, member_name: String, output_name: String, ex
         let parent = parent_folder(path)?;
         let destination = destination_folder.as_deref().map(Path::new).unwrap_or(parent);
         let revision = expected_revision.as_deref().ok_or("Close and reopen this ZIP before extracting")?;
-        return with_publication_root(&[parent, destination], destination, |root|
-            zip_extract_one_windows::extract_as(root, path, &member_name, &output_name, revision, Some(destination))
-                .map(|path| path.to_string_lossy().into_owned()));
+        let checked = BoundWrite::new(&[parent, destination], Some(destination))?;
+        let archive = checked.child(0, path)?;
+        return zip_extract_one_windows::extract_as(checked.root(), &archive, &member_name, &output_name, revision, Some(&checked.folder(1)))
+            .map(|output| checked.display(&output));
     }
     #[cfg(not(all(feature = "dev-zip-writes", any(target_os = "linux", target_os = "windows"))))]
     { let _ = (path, member_name, output_name, expected_revision, destination_folder); Err("Extract As is unavailable on this platform or build".into()) }
@@ -319,9 +300,10 @@ async fn extract_zip_all(path: String, output_folder_name: String, expected_revi
             let parent = parent_folder(path)?;
             let destination = destination_folder.as_deref().map(Path::new).unwrap_or(parent);
             let revision = expected_revision.as_deref().ok_or("Close and reopen this ZIP before extracting")?;
-            with_mutation_root(&[parent, destination], |root|
-                zip_extract_all_windows::extract_all(root, path, Some(destination), &output_folder_name, revision)
-                    .map(|path| path.to_string_lossy().into_owned()))
+            let checked = BoundWrite::new(&[parent, destination], None)?;
+            let archive = checked.child(0, path)?;
+            zip_extract_all_windows::extract_all(checked.root(), &archive, Some(&checked.folder(1)), &output_folder_name, revision)
+                .map(|output| checked.display(&output))
         }).await.map_err(|_| "Extract All could not complete".to_owned())?;
     }
     #[cfg(not(all(feature = "dev-zip-writes", target_os = "windows")))]
@@ -362,8 +344,9 @@ fn load_editor_snapshot(path: String) -> Result<EditorSnapshot, String> {
     #[cfg(all(feature = "dev-editor-save-as", target_os = "windows"))]
     {
         let path = Path::new(&path);
-        return with_mutation_root(&[parent_folder(path)?], |root|
-            editor_save_windows::load(root, path).map(|value| EditorSnapshot { text: value.text, revision: value.revision }));
+        let checked = BoundWrite::new(&[parent_folder(path)?], None)?;
+        let file = checked.child(0, path)?;
+        return editor_save_windows::load(checked.root(), &file).map(|value| EditorSnapshot { text: value.text, revision: value.revision });
     }
     #[cfg(not(all(feature = "dev-editor-save-as", target_os = "windows")))]
     { let _ = path; Err("Save is unavailable in this build".into()) }
@@ -376,11 +359,12 @@ async fn save_editor_original(path: String, expected_revision: String, text: Str
     {
         return tauri::async_runtime::spawn_blocking(move || {
             let path = Path::new(&path);
-            with_mutation_root(&[parent_folder(path)?], |root|
-                editor_save_windows::save(root, path, &expected_revision, &text).map(|value| EditorSaveOutcome {
-                    revision: value.revision,
-                    recovery_copy: value.recovery_copy,
-                }))
+            let checked = BoundWrite::new(&[parent_folder(path)?], None)?;
+            let file = checked.child(0, path)?;
+            editor_save_windows::save(checked.root(), &file, &expected_revision, &text).map(|value| EditorSaveOutcome {
+                revision: value.revision,
+                recovery_copy: value.recovery_copy.map(|backup| checked.display(Path::new(&backup))),
+            })
         }).await.map_err(|_| "Save could not complete".to_owned())?;
     }
     #[cfg(not(all(feature = "dev-editor-save-as", target_os = "windows")))]
@@ -395,7 +379,10 @@ fn save_text_as(path: String, new_name: String, text: String) -> Result<String, 
     #[cfg(target_os = "windows")]
     {
         let path = Path::new(&path);
-        return with_mutation_root(&[parent_folder(path)?], |root| editor_save_as_windows::save_as(root, path, &new_name, &text));
+        let checked = BoundWrite::new(&[parent_folder(path)?], None)?;
+        let file = checked.child(0, path)?;
+        return editor_save_as_windows::save_as(checked.root(), &file, &new_name, &text)
+            .map(|output| checked.display(Path::new(&output)));
     }
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     { let _ = (path, new_name, text); Err("Text Save As is unavailable on this platform".into()) }
@@ -425,8 +412,15 @@ fn file_actions_available() -> FileActionCapabilities {
 fn rename_file(path: String, new_name: String) -> Result<String, String> {
     let source = Path::new(&path);
     let parent = parent_folder(source)?;
-    with_publication_root(&[parent], parent, |root| file_actions::move_file_no_replace(root, source, parent, &new_name)
-        .map(|path| path.to_string_lossy().into_owned()))
+    #[cfg(target_os = "windows")]
+    {
+        let checked = BoundWrite::new(&[parent], Some(parent))?;
+        let source = checked.child(0, source)?;
+        return file_actions::move_file_no_replace(checked.root(), &source, &checked.folder(0), &new_name)
+            .map(|output| checked.display(&output));
+    }
+    #[cfg(not(target_os = "windows"))]
+    { file_actions::move_file_no_replace(&filesystem::home()?, source, parent, &new_name).map(|output| output.to_string_lossy().into_owned()) }
 }
 
 #[tauri::command]
@@ -434,8 +428,15 @@ fn move_file(path: String, target_folder: String, new_name: Option<String>) -> R
     let source = Path::new(&path);
     let destination = Path::new(&target_folder);
     let name = new_name.as_deref().or_else(|| source.file_name().and_then(|value| value.to_str())).ok_or("Source name is unavailable")?;
-    with_publication_root(&[parent_folder(source)?, destination], destination, |root|
-        file_actions::move_file_no_replace(root, source, destination, name).map(|path| path.to_string_lossy().into_owned()))
+    #[cfg(target_os = "windows")]
+    {
+        let checked = BoundWrite::new(&[parent_folder(source)?, destination], Some(destination))?;
+        let source = checked.child(0, source)?;
+        return file_actions::move_file_no_replace(checked.root(), &source, &checked.folder(1), name)
+            .map(|output| checked.display(&output));
+    }
+    #[cfg(not(target_os = "windows"))]
+    { file_actions::move_file_no_replace(&filesystem::home()?, source, destination, name).map(|output| output.to_string_lossy().into_owned()) }
 }
 
 #[tauri::command]
@@ -448,8 +449,14 @@ fn trash_file(path: String) -> Result<(), String> {
 fn create_folder(parent_path: String, name: String) -> Result<String, String> {
     if !cfg!(feature = "dev-file-writes") { return Err("New Folder is unavailable in this build".into()); }
     let path = Path::new(&parent_path);
-    with_mutation_root(&[path], |root|
-        file_actions::create_folder_no_replace(root, path, &name).map(|path| path.to_string_lossy().into_owned()))
+    #[cfg(target_os = "windows")]
+    {
+        let checked = BoundWrite::new(&[path], None)?;
+        return file_actions::create_folder_no_replace(checked.root(), &checked.folder(0), &name)
+            .map(|output| checked.display(&output));
+    }
+    #[cfg(not(target_os = "windows"))]
+    { file_actions::create_folder_no_replace(&filesystem::home()?, path, &name).map(|output| output.to_string_lossy().into_owned()) }
 }
 
 #[tauri::command]
@@ -457,8 +464,15 @@ fn copy_file(path: String, target_folder: String, new_name: String) -> Result<St
     if !cfg!(feature = "dev-file-writes") { return Err("Copy is unavailable in this build".into()); }
     let source = Path::new(&path);
     let destination = Path::new(&target_folder);
-    with_mutation_root(&[parent_folder(source)?, destination], |root|
-        file_actions::copy_file_no_replace(root, source, destination, &new_name).map(|path| path.to_string_lossy().into_owned()))
+    #[cfg(target_os = "windows")]
+    {
+        let checked = BoundWrite::new(&[parent_folder(source)?, destination], None)?;
+        let source = checked.child(0, source)?;
+        return file_actions::copy_file_no_replace(checked.root(), &source, &checked.folder(1), &new_name)
+            .map(|output| checked.display(&output));
+    }
+    #[cfg(not(target_os = "windows"))]
+    { file_actions::copy_file_no_replace(&filesystem::home()?, source, destination, &new_name).map(|output| output.to_string_lossy().into_owned()) }
 }
 
 #[tauri::command]
@@ -468,17 +482,28 @@ fn duplicate_file(path: String) -> Result<String, String> {
     let parent = source.parent().ok_or("Source folder is unavailable")?;
     let stem = source.file_stem().and_then(|name| name.to_str()).ok_or("Source name is unavailable")?;
     let suffix = source.extension().and_then(|name| name.to_str()).map(|name| format!(".{name}")).unwrap_or_default();
-    with_mutation_root(&[parent], |root| {
+    #[cfg(target_os = "windows")]
+    let checked = BoundWrite::new(&[parent], None)?;
+    #[cfg(target_os = "windows")]
+    let (root, bound_source, bound_parent) = (checked.root(), checked.child(0, source)?, checked.folder(0));
+    #[cfg(not(target_os = "windows"))]
+    let home = filesystem::home()?;
+    #[cfg(not(target_os = "windows"))]
+    let (root, bound_source, bound_parent) = (home.as_path(), source.to_path_buf(), parent.to_path_buf());
     for number in 1..=100 {
         let name = if number == 1 { format!("{stem} copy{suffix}") } else { format!("{stem} copy {number}{suffix}") };
-        match file_actions::copy_file_no_replace(root, source, parent, &name) {
-            Ok(path) => return Ok(path.to_string_lossy().into_owned()),
+        match file_actions::copy_file_no_replace(root, &bound_source, &bound_parent, &name) {
+            Ok(path) => {
+                #[cfg(target_os = "windows")]
+                return Ok(checked.display(&path));
+                #[cfg(not(target_os = "windows"))]
+                return Ok(path.to_string_lossy().into_owned());
+            }
             Err(error) if error == "A file or folder with that name already exists" => continue,
             Err(error) => return Err(error),
         }
     }
     Err("No available duplicate name was found".into())
-    })
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
