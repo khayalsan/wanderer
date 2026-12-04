@@ -110,13 +110,15 @@ export function ExternalDropDialog(props: Props) {
       onKeyDown={event => {
         if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(); }
         if (event.key !== "Tab") return;
-        const buttons = Array.from(dialog.current?.querySelectorAll("button:enabled") ?? []);
+        const buttons = Array.from(dialog.current?.querySelectorAll<HTMLButtonElement>("button:enabled") ?? []);
         if (!buttons.length) { event.preventDefault(); return; }
+        const firstButton = buttons[0];
+        const lastButton = buttons[buttons.length - 1];
         const target = document.activeElement;
-        if (event.shiftKey && (target === buttons[0] || target === dialog.current)) {
-          event.preventDefault(); (buttons.at(-1) as HTMLButtonElement | undefined)?.focus();
-        } else if (!event.shiftKey && target === buttons.at(-1)) {
-          event.preventDefault(); (buttons[0] as HTMLButtonElement | undefined)?.focus();
+        if (event.shiftKey && (target === firstButton || target === dialog.current)) {
+          event.preventDefault(); lastButton.focus();
+        } else if (!event.shiftKey && target === lastButton) {
+          event.preventDefault(); firstButton.focus();
         }
       }}>
       <div className="action-heading"><h2 id="external-drop-title">Copy dropped items</h2></div>
