@@ -6,7 +6,7 @@ import type { Entry } from "./demo";
 const maxDraftCharacters = 65536;
 
 /** In-session plain text editing; Save As exclusively creates a new file. */
-export function TextEditor({ item, native, sessionDraft, onKeepDraft, onDiscard, onClose }: { item: Entry; native: boolean; sessionDraft: string | null; onKeepDraft: (value: string) => void; onDiscard: () => void; onClose: () => void }) {
+export function TextEditor({ item, native, sessionDraft, onKeepDraft, onDiscard, onSavedDraft, onClose }: { item: Entry; native: boolean; sessionDraft: string | null; onKeepDraft: (value: string) => void; onDiscard: () => void; onSavedDraft: (expected: string | null) => void; onClose: () => void }) {
   const [original, setOriginal] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -40,6 +40,7 @@ export function TextEditor({ item, native, sessionDraft, onKeepDraft, onDiscard,
     setSaving(true); setSaveError(null);
     try {
       const path = await invoke<string>("save_text_as", { path: item.path, newName: saveName, text: draft });
+      onSavedDraft(sessionDraft);
       setSavedPath(path); setSavedDraft(draft); setSaveAsOpen(false);
     } catch (cause) { setSaveError(String(cause)); }
     finally { setSaving(false); }
