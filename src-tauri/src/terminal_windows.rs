@@ -1,9 +1,9 @@
 //! Explicit Git Bash or Windows PowerShell in one contained ConPTY session.
 use std::{collections::VecDeque, ffi::{c_void, OsStr}, fs::{self, File, OpenOptions}, mem::size_of, os::windows::{ffi::OsStrExt, fs::{MetadataExt, OpenOptionsExt}, io::AsRawHandle}, path::{Path, PathBuf}, ptr::{null, null_mut}, sync::{atomic::{AtomicBool, AtomicU64, Ordering}, mpsc::{self, SyncSender, TrySendError}, Arc, Mutex}, thread::{self, JoinHandle}};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::State;
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0},
+    Foundation::{CloseHandle, GetLastError, HANDLE, WAIT_OBJECT_0},
     Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_READ, GetFileInformationByHandle, GetFinalPathNameByHandleW, ReadFile, WriteFile},
     System::{
         Console::{ClosePseudoConsole, CreatePseudoConsole, ResizePseudoConsole, COORD, HPCON},
@@ -21,6 +21,9 @@ use crate::{filesystem, open_terminal_windows};
 const GIT_BASH: &str = r"C:\Program Files\Git\usr\bin\bash.exe";
 #[derive(Clone, Copy)]
 enum Shell { GitBash, WindowsPowerShell }
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ShellPreference { Auto, GitBash, WindowsPowerShell }
 impl Shell {
     fn label(self) -> &'static str { match self { Self::GitBash => "Git Bash", Self::WindowsPowerShell => "Windows PowerShell" } }
 }
@@ -76,6 +79,7 @@ struct Session {
     console_input: Option<Handle>,
     console_output: Option<Handle>,
     input_pipe: Option<Handle>,
+    input_closed: Arc<AtomicBool>,
     sender: Option<SyncSender<Vec<u8>>>,
     writer: Option<JoinHandle<()>>,
     reader: Option<JoinHandle<()>>,
@@ -139,11 +143,14 @@ impl Drop for TerminalState { fn drop(&mut self) { if let Ok(mut guard) = self.s
 pub struct Started { id: u64, shell: &'static str, cwd: String }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Chunk { bytes: Vec<u8>, dropped: bool, ended: bool, process_exited: bool, exit_code: Option<u32> }
+pub struct Chunk {
+    bytes: Vec<u8>, dropped: bool, ended: bool, process_exited: bool, exit_code: Option<u32>,
+    input_open: bool, output_open: bool,
+}
 
 fn wide(value: &OsStr) -> Vec<u16> { value.encode_wide().chain(std::iter::once(0)).collect() }
 
-fn checked_executable(path: PathBuf) -> Result<(PathBuf, File, Vec<File>), String> {
+fn checked_executable(path: PathBuf, allow_system_hard_links: bool) -> Result<(PathBuf, File, Vec<File>), String> {
     let parent = path.parent().ok_or("Terminal installation is unavailable")?;
     let held = open_terminal_windows::hold_path(parent)?;
     let executable = OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES | FILE_READ_DATA)
@@ -154,7 +161,8 @@ fn checked_executable(path: PathBuf) -> Result<(PathBuf, File, Vec<File>), Strin
         return Err("Terminal executable must be a regular file, not a link".into());
     }
     let mut identity = BY_HANDLE_FILE_INFORMATION::default();
-    if unsafe { GetFileInformationByHandle(executable.as_raw_handle(), &mut identity) } == 0 || identity.nNumberOfLinks != 1 {
+    if unsafe { GetFileInformationByHandle(executable.as_raw_handle(), &mut identity) } == 0
+        || identity.nNumberOfLinks == 0 || (!allow_system_hard_links && identity.nNumberOfLinks != 1) {
         return Err("Terminal executable identity is unavailable".into());
     }
     let mut final_path = [0u16; 32768];
@@ -167,17 +175,25 @@ fn checked_executable(path: PathBuf) -> Result<(PathBuf, File, Vec<File>), Strin
     Ok((path, executable, held))
 }
 
-fn checked_shell() -> Result<(Shell, PathBuf, File, Vec<File>), String> {
-    // Fall back only during selection, never after a ConPTY/session startup failure.
-    if let Ok((path, executable, held)) = checked_executable(PathBuf::from(GIT_BASH)) {
-        return Ok((Shell::GitBash, path, executable, held));
+fn checked_shell(preference: ShellPreference) -> Result<(Shell, PathBuf, File, Vec<File>), String> {
+    // Auto may fall back only during selection, never after session startup.
+    if !matches!(preference, ShellPreference::WindowsPowerShell) {
+        match checked_executable(PathBuf::from(GIT_BASH), false) {
+            Ok((path, executable, held)) => return Ok((Shell::GitBash, path, executable, held)),
+            Err(error) if matches!(preference, ShellPreference::GitBash) => return Err(format!("Git Bash is unavailable: {error}")),
+            Err(_) => {}
+        }
     }
     let path = system_directory()?.join("WindowsPowerShell").join("v1.0").join("powershell.exe");
-    let (path, executable, held) = checked_executable(path)?;
+    // Windows servicing can hard-link system binaries to WinSxS. Trust only
+    // this exact checked system path; the held, share-read executable handle
+    // excludes writable or deletable opens of the same file through any alias.
+    let (path, executable, held) = checked_executable(path, true)
+        .map_err(|error| format!("Windows PowerShell is unavailable: {error}"))?;
     Ok((Shell::WindowsPowerShell, path, executable, held))
 }
 
-pub fn available() -> bool { cfg!(debug_assertions) && checked_shell().is_ok() }
+pub fn available() -> bool { cfg!(debug_assertions) && checked_shell(ShellPreference::Auto).is_ok() }
 
 fn system_directory() -> Result<PathBuf, String> {
     let mut buffer = [0u16; 32768];
@@ -252,20 +268,31 @@ fn new_job() -> Result<Handle, String> {
 }
 
 #[tauri::command]
-pub fn terminal_start(window: tauri::Window, state: State<'_, TerminalState>) -> Result<Started, String> {
+pub fn terminal_start(
+    window: tauri::Window,
+    state: State<'_, TerminalState>,
+    preference: Option<ShellPreference>,
+    initial_cols: Option<u16>,
+    initial_rows: Option<u16>,
+) -> Result<Started, String> {
     if !cfg!(debug_assertions) { return Err("Windows terminal is available only in a dev build".into()); }
     let mut guard = state.session.lock().map_err(|_| "Terminal is unavailable")?;
     if guard.is_some() || state.closing.load(Ordering::Acquire) { return Err("Close the current terminal first".into()); }
     let home = filesystem::home()?;
     let _cwd = open_terminal_windows::hold_home_folder(&home, &home)?;
-    let (shell, executable_path, _executable, _installation) = checked_shell()?;
+    let (shell, executable_path, _executable, _installation) = checked_shell(preference.unwrap_or(ShellPreference::Auto))?;
     let system = system_directory()?;
     let env = environment(&home, &system, shell)?;
     let (input_read, input_write) = pipe()?;
     let (output_read, output_write) = pipe()?;
     let mut pseudo = 0isize;
-    if unsafe { CreatePseudoConsole(COORD { X: 80, Y: 24 }, input_read.raw(), output_write.raw(), 0, &mut pseudo) } < 0 || pseudo == 0 {
-        return Err("Windows ConPTY is unavailable (Windows 10 1809 or later is required)".into());
+    let dimensions = COORD {
+        X: initial_cols.unwrap_or(80).clamp(20, 300) as i16,
+        Y: initial_rows.unwrap_or(24).clamp(5, 100) as i16,
+    };
+    let result = unsafe { CreatePseudoConsole(dimensions, input_read.raw(), output_write.raw(), 0, &mut pseudo) };
+    if result < 0 || pseudo == 0 {
+        return Err(format!("Windows could not create the pseudoconsole (0x{:08x})", result as u32));
     }
     let pseudo = Pseudo(pseudo);
     let output = Arc::new(Mutex::new(Output::default()));
@@ -273,7 +300,7 @@ pub fn terminal_start(window: tauri::Window, state: State<'_, TerminalState>) ->
     let reader = thread::Builder::new().name("wanderer-conpty-output".into())
         .spawn(move || reader(output_read, output_reader)).map_err(|_| "ConPTY output reader could not start")?;
     let id = state.next.fetch_add(1, Ordering::Relaxed) + 1;
-    let mut session = Session { id, owner: window.label().into(), pseudo: Some(pseudo), console_input: Some(input_read), console_output: Some(output_write), input_pipe: Some(input_write), sender: None, writer: None, reader: Some(reader), closer: None, output, job: None, job_assigned: false, process: None, thread: None };
+    let mut session = Session { id, owner: window.label().into(), pseudo: Some(pseudo), console_input: Some(input_read), console_output: Some(output_write), input_pipe: Some(input_write), input_closed: Arc::new(AtomicBool::new(false)), sender: None, writer: None, reader: Some(reader), closer: None, output, job: None, job_assigned: false, process: None, thread: None };
     let attributes = Attributes::new(session.pseudo.as_ref().unwrap().0)?;
     session.job = Some(new_job()?);
     let mut startup = STARTUPINFOEXW::default();
@@ -290,8 +317,11 @@ pub fn terminal_start(window: tauri::Window, state: State<'_, TerminalState>) ->
     let created = unsafe { CreateProcessW(application.as_ptr(), command.as_mut_ptr(), null(), null(), 0,
         CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
         env.as_ptr().cast(), cwd.as_ptr(), &startup.StartupInfo, &mut process) };
+    if created == 0 {
+        let error = unsafe { GetLastError() };
+        return Err(format!("{} could not start in ConPTY (Windows error {error})", shell.label()));
+    }
     session.console_input.take(); session.console_output.take();
-    if created == 0 { return Err(format!("{} could not start in ConPTY", shell.label())); }
     session.process = Some(Handle::new(process.hProcess)?);
     session.thread = Some(Handle::new(process.hThread)?);
     if unsafe { AssignProcessToJobObject(session.job.as_ref().unwrap().raw(), session.process.as_ref().unwrap().raw()) } == 0 {
@@ -300,8 +330,12 @@ pub fn terminal_start(window: tauri::Window, state: State<'_, TerminalState>) ->
     session.job_assigned = true;
     let (sender, receiver) = mpsc::sync_channel(INPUT_CHUNKS);
     let input = session.input_pipe.take().unwrap();
+    let input_closed = session.input_closed.clone();
     let writer = thread::Builder::new().name("wanderer-conpty-input".into())
-        .spawn(move || writer(input, receiver)).map_err(|_| "ConPTY input writer could not start")?;
+        .spawn(move || {
+            writer(input, receiver);
+            input_closed.store(true, Ordering::Release);
+        }).map_err(|_| "ConPTY input writer could not start")?;
     session.sender = Some(sender); session.writer = Some(writer);
     if unsafe { ResumeThread(session.thread.as_ref().unwrap().raw()) } == u32::MAX {
         return Err(format!("{} could not resume in its contained job", shell.label()));
@@ -351,7 +385,11 @@ pub fn terminal_take_output(window: tauri::Window, state: State<'_, TerminalStat
     let count = output.bytes.len().min(TAKE_LIMIT);
     let bytes = output.bytes.drain(..count).collect();
     let dropped = std::mem::take(&mut output.dropped);
-    Ok(Chunk { bytes, dropped, ended: process_exited && output.ended && output.bytes.is_empty(), process_exited, exit_code })
+    Ok(Chunk {
+        bytes, dropped, ended: process_exited && output.ended && output.bytes.is_empty(), process_exited, exit_code,
+        input_open: session.sender.is_some() && !session.input_closed.load(Ordering::Acquire),
+        output_open: !output.ended,
+    })
 }
 
 #[tauri::command]
