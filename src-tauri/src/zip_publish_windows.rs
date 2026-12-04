@@ -3,7 +3,7 @@
 //! unshared staging handle prevents another process from replacing its name.
 #![allow(dead_code)]
 use std::{ffi::OsStr, fs::{self, File, OpenOptions}, mem::{offset_of, size_of}, os::windows::{ffi::OsStrExt, fs::{MetadataExt, OpenOptionsExt}, io::AsRawHandle}, path::{Component, Path, PathBuf}, sync::atomic::{AtomicU64, Ordering}, time::{SystemTime, UNIX_EPOCH}};
-use windows_sys::Win32::{Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS}, Storage::FileSystem::{DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES, FILE_RENAME_INFO, FILE_RENAME_INFO_0, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FileDispositionInfo, FileRenameInfo, GetFinalPathNameByHandleW, SetFileInformationByHandle}};
+use windows_sys::Win32::{Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS}, Storage::FileSystem::{DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO, FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES, FILE_RENAME_INFO, FILE_RENAME_INFO_0, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FILE_WRITE_ATTRIBUTES, FileBasicInfo, FileDispositionInfo, FileRenameInfo, GetFinalPathNameByHandleW, SetFileInformationByHandle}};
 use crate::zip_browser::safe_member;
 
 static NONCE: AtomicU64 = AtomicU64::new(0);
@@ -68,6 +68,20 @@ fn publish_handle(stage: &File, target: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn reveal_published(stage: &File) -> Result<(), String> {
+    // A zero FileAttributes value would leave attributes unchanged. A file whose
+    // only attribute was HIDDEN needs NORMAL after removing that bit.
+    let attributes = stage.metadata().map_err(|_| "Published output attributes could not be read")?.file_attributes() & !FILE_ATTRIBUTE_HIDDEN;
+    let mut basic = FILE_BASIC_INFO {
+        CreationTime: 0, LastAccessTime: 0, LastWriteTime: 0, ChangeTime: 0,
+        FileAttributes: if attributes == 0 { FILE_ATTRIBUTE_NORMAL } else { attributes },
+    };
+    let changed = unsafe { SetFileInformationByHandle(stage.as_raw_handle(), FileBasicInfo,
+        (&mut basic as *mut FILE_BASIC_INFO).cast(), size_of::<FILE_BASIC_INFO>() as u32) };
+    if changed == 0 { return Err("Published output visibility could not be updated".into()); }
+    Ok(())
+}
+
 /// Write one complete new file, then publish it with the same no-replace API
 /// as the existing Windows Move. The writer must bound its own input and verify
 /// all checksums before returning; this primitive does not parse ZIP data.
@@ -91,7 +105,7 @@ fn publish_named(home: &Path, parent: &Path, name: &str, zip_only: bool, write: 
         let instant = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| "ZIP staging clock is unavailable")?.as_nanos();
         let stage_path = parent.join(format!(".wanderer-zip-{:x}-{:x}-{:x}.tmp", std::process::id(), instant, nonce));
         let stage = OpenOptions::new().write(true).create_new(true)
-            .access_mode(DELETE | FILE_GENERIC_WRITE)
+            .access_mode(DELETE | FILE_GENERIC_WRITE | FILE_WRITE_ATTRIBUTES)
             .share_mode(0).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_ATTRIBUTE_HIDDEN)
             .open(&stage_path);
         let mut stage = match stage {
@@ -103,6 +117,11 @@ fn publish_named(home: &Path, parent: &Path, name: &str, zip_only: bool, write: 
             return Err(abandon(&stage, &stage_path, &error));
         }
         if let Err(error) = publish_handle(&stage, &target) { return Err(abandon(&stage, &stage_path, &error)); }
+        // Publication succeeded. Never dispose this file on a later visibility
+        // failure: it is now the user's complete, exclusively created output.
+        if let Err(error) = reveal_published(&stage) {
+            return Err(format!("Output was created at {}, but it may remain hidden: {error}", target.display()));
+        }
         let _ = held;
         return Ok(target);
     }
