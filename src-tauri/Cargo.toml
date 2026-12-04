@@ -18,16 +18,16 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [features]
-default = []
-# Only for a disposable, synthetic Home during the dev branch manual pass.
+default = ["dev-file-writes", "dev-editor-save-as", "dev-linux-terminal", "dev-zip-writes", "dev-windows-folder-terminal"]
+# Enabled by default on dev; native commands still require debug assertions.
 dev-file-writes = []
-# Experimental exclusive new-file text Save As, for synthetic Home review only.
+# Experimental exclusive new-file text Save As for synthetic Home review.
 dev-editor-save-as = []
-# Explicit Linux Bash dock for disposable developer sessions only.
+# Explicit Linux Bash dock for disposable developer sessions.
 dev-linux-terminal = []
-# Explicit bounded ZIP Create and single-member Extract As in synthetic Home.
+# Bounded ZIP Create and single-member Extract As in synthetic Home.
 dev-zip-writes = []
-# Explicit Windows-only folder console handoff for disposable Home review.
+# Windows-only folder console handoff for disposable Home review.
 dev-windows-folder-terminal = []
 # Explicit embedded Git for Windows Bash, never enabled in normal builds.
 dev-windows-git-bash = []

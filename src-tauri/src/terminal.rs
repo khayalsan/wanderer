@@ -60,7 +60,7 @@ impl Drop for TerminalState {
 
 #[tauri::command]
 pub fn terminal_start(window: tauri::Window, state: State<'_, TerminalState>) -> Result<Started, String> {
-    if !cfg!(feature = "dev-linux-terminal") { return Err("Bash terminal requires the dev terminal opt-in".into()); }
+    if !cfg!(all(debug_assertions, feature = "dev-linux-terminal")) { return Err("Bash terminal is available only in a dev build".into()); }
     let shell = bash()?;
     let home = filesystem::home()?;
     let cwd = CString::new(home.as_os_str().as_encoded_bytes()).map_err(|_| "Home path is unavailable")?;

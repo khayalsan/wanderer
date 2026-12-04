@@ -163,12 +163,12 @@ fn browse_zip(path: String) -> Result<zip_browser::ZipListing, String> {
 
 #[tauri::command]
 fn external_terminal_available() -> bool {
-    cfg!(all(feature = "dev-windows-folder-terminal", target_os = "windows"))
+    cfg!(all(debug_assertions, feature = "dev-windows-folder-terminal", target_os = "windows"))
 }
 
 #[tauri::command]
 fn open_folder_in_terminal(path: String) -> Result<(), String> {
-    if !external_terminal_available() { return Err("Open in Terminal requires the Windows dev opt-in".into()); }
+    if !external_terminal_available() { return Err("Open in Terminal is available only in a Windows dev build".into()); }
     #[cfg(all(feature = "dev-windows-folder-terminal", target_os = "windows"))]
     { return open_terminal_windows::open(&filesystem::home()?, Path::new(&path)); }
     #[cfg(not(all(feature = "dev-windows-folder-terminal", target_os = "windows")))]
@@ -177,7 +177,7 @@ fn open_folder_in_terminal(path: String) -> Result<(), String> {
 
 #[tauri::command]
 fn zip_create_available() -> bool {
-    cfg!(all(feature = "dev-zip-writes", any(target_os = "linux", target_os = "windows")))
+    cfg!(all(debug_assertions, feature = "dev-zip-writes", any(target_os = "linux", target_os = "windows")))
 }
 
 #[tauri::command]
@@ -185,7 +185,7 @@ fn zip_extract_available() -> bool { zip_create_available() }
 
 #[tauri::command]
 fn compress_zip(paths: Vec<String>, archive_name: String) -> Result<String, String> {
-    if !zip_create_available() { return Err("Create ZIP requires the dev ZIP opt-in".into()); }
+    if !zip_create_available() { return Err("Create ZIP is available only in a dev build".into()); }
     let root = filesystem::home()?;
     #[cfg(all(feature = "dev-zip-writes", target_os = "linux"))]
     { return zip_create::create(&root, &paths, &archive_name).map(|path| path.to_string_lossy().into_owned()); }
@@ -197,7 +197,7 @@ fn compress_zip(paths: Vec<String>, archive_name: String) -> Result<String, Stri
 
 #[tauri::command]
 fn extract_zip_member(path: String, member_name: String, output_name: String, expected_revision: Option<String>) -> Result<String, String> {
-    if !zip_extract_available() { return Err("Extract As requires the dev ZIP opt-in".into()); }
+    if !zip_extract_available() { return Err("Extract As is available only in a dev build".into()); }
     let root = filesystem::home()?;
     #[cfg(all(feature = "dev-zip-writes", target_os = "linux"))]
     { let _ = expected_revision; return zip_extract_one::extract_as(&root, Path::new(&path), &member_name, &output_name).map(|path| path.to_string_lossy().into_owned()); }
@@ -210,7 +210,7 @@ fn extract_zip_member(path: String, member_name: String, output_name: String, ex
 
 #[tauri::command]
 fn editor_save_as_available() -> bool {
-    cfg!(all(feature = "dev-editor-save-as", any(target_os = "linux", target_os = "windows")))
+    cfg!(all(debug_assertions, feature = "dev-editor-save-as", any(target_os = "linux", target_os = "windows")))
 }
 
 #[tauri::command]
@@ -218,12 +218,12 @@ fn terminal_available() -> bool {
     #[cfg(all(target_os = "windows", feature = "dev-windows-git-bash"))]
     { return terminal_windows::available(); }
     #[cfg(not(all(target_os = "windows", feature = "dev-windows-git-bash")))]
-    { cfg!(all(target_os = "linux", feature = "dev-linux-terminal")) }
+    { cfg!(all(debug_assertions, target_os = "linux", feature = "dev-linux-terminal")) }
 }
 
 #[tauri::command]
 fn save_text_as(path: String, new_name: String, text: String) -> Result<String, String> {
-    if !editor_save_as_available() { return Err("Text Save As requires the dev editor opt-in".into()); }
+    if !editor_save_as_available() { return Err("Text Save As is available only in a dev build".into()); }
     let root = filesystem::home()?;
     #[cfg(target_os = "linux")]
     { return editor_save_as::save_as(&root, Path::new(&path), &new_name, &text); }
@@ -246,8 +246,8 @@ fn file_actions_available() -> FileActionCapabilities {
     FileActionCapabilities {
         rename_move: cfg!(any(target_os = "linux", target_os = "windows")),
         trash: cfg!(target_os = "linux"),
-        new_folder: cfg!(all(feature = "dev-file-writes", any(target_os = "linux", target_os = "windows"))),
-        copy: cfg!(all(feature = "dev-file-writes", any(target_os = "linux", target_os = "windows"))),
+        new_folder: cfg!(all(debug_assertions, feature = "dev-file-writes", any(target_os = "linux", target_os = "windows"))),
+        copy: cfg!(all(debug_assertions, feature = "dev-file-writes", any(target_os = "linux", target_os = "windows"))),
     }
 }
 
@@ -278,7 +278,7 @@ fn trash_file(path: String) -> Result<(), String> {
 
 #[tauri::command]
 fn create_folder(parent_path: String, name: String) -> Result<String, String> {
-    if !cfg!(feature = "dev-file-writes") { return Err("New Folder requires the dev file-write opt-in".into()); }
+    if !cfg!(all(debug_assertions, feature = "dev-file-writes")) { return Err("New Folder is available only in a dev build".into()); }
     let root = filesystem::home()?;
     file_actions::create_folder_no_replace(&root, Path::new(&parent_path), &name)
         .map(|path| path.to_string_lossy().into_owned())
@@ -286,7 +286,7 @@ fn create_folder(parent_path: String, name: String) -> Result<String, String> {
 
 #[tauri::command]
 fn copy_file(path: String, target_folder: String, new_name: String) -> Result<String, String> {
-    if !cfg!(feature = "dev-file-writes") { return Err("Copy requires the dev file-write opt-in".into()); }
+    if !cfg!(all(debug_assertions, feature = "dev-file-writes")) { return Err("Copy is available only in a dev build".into()); }
     let root = filesystem::home()?;
     file_actions::copy_file_no_replace(&root, Path::new(&path), Path::new(&target_folder), &new_name)
         .map(|path| path.to_string_lossy().into_owned())
@@ -294,7 +294,7 @@ fn copy_file(path: String, target_folder: String, new_name: String) -> Result<St
 
 #[tauri::command]
 fn duplicate_file(path: String) -> Result<String, String> {
-    if !cfg!(feature = "dev-file-writes") { return Err("Duplicate requires the dev file-write opt-in".into()); }
+    if !cfg!(all(debug_assertions, feature = "dev-file-writes")) { return Err("Duplicate is available only in a dev build".into()); }
     let root = filesystem::home()?;
     let source = Path::new(&path);
     let parent = source.parent().ok_or("Source folder is unavailable")?;
