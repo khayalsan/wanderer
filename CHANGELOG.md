@@ -2,6 +2,18 @@
 
 Before 1.0, GitHub releases are marked as prereleases.
 
+## 1.0.0 (Unreleased)
+
+This is the planned 1.0 scope, not a published release. The changes below are on main after 0.4.0; separate draft features are excluded until integrated and verified.
+
+- Keep independent tabs with per-tab navigation and restore the selected file's focus when switching views or window sizes.
+- Navigate with an editable Path Bar, pinned folders, sorting, and keyboard shortcuts.
+- Render large folders with windowed list and grid views; retain keyboard range selection and offscreen focus.
+- Show a bounded excerpt of large text files in Quick Preview.
+- Improve focus, announcements, pane behavior, and reduced-motion handling.
+- Drag selected regular files onto a visible folder to review a Move; the existing confirmation and no-overwrite rules still apply.
+- Open the in-app context menu by right-click or keyboard for existing available actions.
+
 ## [0.4.0] - 2026-12-02
 
 - Select multiple files in list or grid view using Shift ranges, Ctrl/Command toggles, keyboard range selection, and Select All. The Details pane shows batch actions for eligible regular files.
