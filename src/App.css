@@ -528,3 +528,14 @@ button:disabled { cursor: default; }
 .zip-member small { flex: none; color: var(--muted); }
 .zip-list p { padding: 0 10px; color: var(--muted); }
 .zip-foot { border-top: 1px solid var(--line); padding: 9px 19px; color: var(--muted); font-size: 11px; }
+.editor-backdrop { position: fixed; inset: 0; z-index: 32; display: grid; place-items: center; padding: 18px; background: var(--scrim); }
+.editor-dialog { width: min(850px, 100%); height: min(720px, calc(100dvh - 36px)); display: flex; flex-direction: column; gap: 12px; padding: 20px; border-radius: 15px; background: var(--canvas); color: var(--ink); box-shadow: 0 20px 60px #0b182854; }
+.editor-header, .editor-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.editor-header > div { min-width: 0; }
+.editor-header span { color: var(--muted); font-size: 10px; font-weight: 700; letter-spacing: .08em; }
+.editor-header h2 { margin: 5px 0 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 19px; }
+.editor-status { margin: 0; color: var(--muted); font-size: 12px; }
+.editor-dialog textarea { flex: 1; min-height: 0; width: 100%; resize: none; padding: 15px; border: 1px solid var(--line); border-radius: 9px; background: var(--preview); color: var(--ink); font: 12.5px/1.55 ui-monospace, SFMono-Regular, Consolas, monospace; }
+.editor-actions { color: var(--muted); font-size: 11px; flex-wrap: wrap; }
+.editor-actions button, .editor-header button { border: 0; border-radius: 7px; padding: 7px 11px; background: var(--control-hover); color: var(--ink); font: inherit; cursor: pointer; }
+.editor-actions button:disabled { opacity: .55; cursor: not-allowed; }

@@ -12,6 +12,7 @@
 - Concise copy in sample, Home tree, preview, Settings, and narrow layouts; retain clear action scope and accessible labels.
 - Open with default app and Quick Preview, including large text excerpts and focus return.
 - Read-only ZIP browse: supported/unsupported encodings and records, malformed and oversized archives, Windows Home/reparse checks, keyboard focus, and no extraction.
+- In-session text draft: supported/unsupported and oversized files, Unicode limit, keep/discard, Escape, tab/focus return, and no disk write.
 - Context menu: right-click, Shift+F10, multi-select, Escape, and focus return.
 - Folder and empty-space menus: Pin/Unpin, Refresh, no stale activation, actionless selections, hidden Tree, and narrow menu placement.
 - Rename, Move, batch Move, and drag-to-Move: confirmation, collisions, and partial results.
