@@ -1,7 +1,7 @@
 # To be tested
 
 - Enlarged transparent icon at tiny Windows taskbar and macOS Dock sizes.
-- Sidebar Tree tab: switch with keyboard, keep List/Grid usable, check compact layouts, and return to Places/Pins.
+- Independent Tree island: open/close while Places and files stay visible, compact layouts, both Islands settings, and keyboard focus return.
 - Lazy Home tree: keyboard expansion/opening, explicit Retry/Refresh, matching active-folder updates, hidden items, stale reads, list-selection restoration, and large folders on native Windows and Linux.
 - Windows installer install, launch, and upgrade.
 - Home-folder browsing, tabs, typed paths, pins after restart, sorting, and keyboard navigation.
@@ -41,3 +41,4 @@
 
 - Windows ZIP menu Extract All opens the destination form directly without writing; check Cancel, focus return, malformed and oversized archives.
 - Before promoting broad Windows writes: carry the checked volume GUID or held directory through each native operation. Verify simulated drive-letter reassignment fails closed without writing to a different volume.
+- Windows dev user pass: Open in Terminal, Extract All, and editor Save As passed. Keep shell input/prompt, folder Move, and original-file Save as separate follow-up checks.
