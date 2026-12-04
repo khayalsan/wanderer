@@ -1,6 +1,7 @@
 mod filesystem;
 mod file_actions;
 mod path_navigation;
+mod open_terminal;
 #[cfg(target_os = "windows")]
 mod selected_roots;
 use serde::Serialize;
@@ -135,6 +136,15 @@ fn open_file(path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn external_terminal_available() -> bool { open_terminal::available() }
+
+#[tauri::command]
+fn open_folder_in_terminal(path: String) -> Result<(), String> {
+    let home = filesystem::home()?;
+    open_terminal::open(&home, Path::new(&path))
+}
+
+#[tauri::command]
 fn file_actions_available() -> FileActionCapabilities {
     FileActionCapabilities {
         rename_move: cfg!(any(target_os = "linux", target_os = "windows")),
@@ -173,12 +183,14 @@ pub fn run() {
     #[cfg(target_os = "windows")]
     let builder = builder.manage(selected_roots::SelectedRoots::default()).invoke_handler(tauri::generate_handler![
         list_places, list_folder, resolve_folder_path, preview_file, open_file,
+        external_terminal_available, open_folder_in_terminal,
         file_actions_available, rename_file, move_file, trash_file,
         selected_roots::choose_read_root, selected_roots::list_selected_folder,
     ]);
     #[cfg(not(target_os = "windows"))]
     let builder = builder.invoke_handler(tauri::generate_handler![
         list_places, list_folder, resolve_folder_path, preview_file, open_file,
+        external_terminal_available, open_folder_in_terminal,
         file_actions_available, rename_file, move_file, trash_file,
     ]);
     builder
