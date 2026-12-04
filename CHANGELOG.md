@@ -11,14 +11,13 @@ This is the planned 1.0 scope, not a published release. The changes below are on
 - Render large folders with windowed list and grid views; retain keyboard range selection and offscreen focus.
 - Show a bounded excerpt of large text files in Quick Preview.
 - Improve focus, announcements, pane behavior, and reduced-motion handling; use a tonal keyboard focus cue in ordinary themes.
+- Tighten workspace, Settings, preview, and action copy while retaining clear sample labeling, errors, confirmations, and keyboard labels.
 - Drag selected regular files onto a visible folder to review a Move; the existing confirmation and no-overwrite rules still apply.
 - Open the in-app context menu by right-click or keyboard for existing available actions.
 - Restore committed folder tabs from locally saved, Home-validated paths; native relaunch behavior remains to be verified.
 - Enlarge the existing Wanderer folder mark on transparent app icons, removing its outer rectangular plate.
 - Navigate an optional read-only Home tree with lazy expansion, explicit branch refresh, and keyboard controls; native interaction remains to be verified.
-
 - Browse a picker-selected local Windows folder in a separate read-only view; existing writes remain Home-scoped, and native authorization checks are pending.
-
 
 ## [0.4.0] - 2026-12-02
 
