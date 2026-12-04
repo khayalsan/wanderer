@@ -50,6 +50,7 @@ These capabilities are on by default for debug development runs of `dev`. Native
 - Open Extract All directly from a ZIP file’s context menu on Windows `dev`.
 - Show Tree as an independent closable panel to the left of the main workspace, without replacing Places and Pins.
 - Drag multiple folders together on Windows `dev`, with confirmation and per-folder no-replace results.
+- Save to the original plain-text file in Windows `dev` if its checked revision still matches, with a recovery copy before writing. Save As still creates a new file.
 
 ## [0.4.0] - 2026-12-02
 
