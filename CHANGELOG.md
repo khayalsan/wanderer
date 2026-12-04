@@ -12,6 +12,7 @@ This is the planned 1.0 scope, not a published release. The changes below are on
 - Render large folders with windowed list and grid views; retain keyboard range selection and offscreen focus.
 - Show a bounded excerpt of large text files in Quick Preview.
 - Browse bounded ZIP directory metadata inside Home on Linux and Windows, without unpacking member data.
+- Edit bounded plain text as a temporary in-session draft, with an explicit keep or discard choice and no file saving.
 - Improve focus, announcements, pane behavior, and reduced-motion handling; use a tonal keyboard focus cue in ordinary themes.
 - Tighten workspace, Settings, preview, and action copy while retaining clear sample labeling, errors, confirmations, and keyboard labels.
 - Refresh the active native folder while the app is in the foreground, retaining selection and scroll when contents change.
