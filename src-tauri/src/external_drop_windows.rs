@@ -1,0 +1,452 @@
+//! Explorer drops are copy-only. Only a native window drop can offer source
+//! paths. All file I/O uses held local directories and new targets fail closed.
+use std::{
+    ffi::OsStr,
+    fs::File,
+    io::{self, Read, Write},
+    mem::{offset_of, size_of},
+    os::windows::{ffi::OsStrExt, fs::MetadataExt, io::{AsRawHandle, FromRawHandle}},
+    path::{Path, PathBuf},
+    ptr::{null, null_mut},
+    sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Mutex},
+    time::{Duration, Instant},
+};
+use serde::Serialize;
+use tauri::{Emitter, Manager, State};
+use windows_sys::Win32::{
+    Foundation::{CloseHandle, ERROR_HANDLE_EOF, ERROR_NO_MORE_FILES, HANDLE},
+    Storage::FileSystem::{
+        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_ENCRYPTED, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_GENERIC_WRITE, FILE_ID_BOTH_DIR_INFO, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
+        FILE_READ_DATA, FILE_SHARE_READ, FILE_STREAM_INFO, FILE_TRAVERSE, FileIdBothDirectoryInfo, FileStreamInfo,
+        GetFileInformationByHandleEx, GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, VOLUME_NAME_GUID,
+    },
+};
+use crate::workspace_paths_windows::{self, LocalFolder};
+
+const TOP_LIMIT: usize = 32;
+const ENTRY_LIMIT: usize = 8192;
+const DEPTH_LIMIT: usize = 48;
+const BYTE_LIMIT: u64 = 64 * 1024 * 1024 * 1024;
+const EXPIRES_AFTER: Duration = Duration::from_secs(300);
+const DROP_EVENT: &str = "wanderer:external-drop";
+
+#[derive(Default)]
+pub(crate) struct DropInbox {
+    next: AtomicU64,
+    pending: Mutex<Option<DropReceipt>>,
+    copying: AtomicBool,
+}
+struct DropReceipt {
+    ticket: String,
+    issued: Instant,
+    paths: Vec<PathBuf>,
+    prepared: Option<PreparedDrop>,
+}
+
+struct PreparedDrop {
+    destination: LocalFolder,
+    sources: Vec<(String, Result<PreparedSource, String>)>,
+}
+struct PreparedSource {
+    file: File,
+    named_streams: bool,
+}
+#[derive(Serialize, Clone)]
+struct Offer {
+    ticket: String,
+    names: Vec<String>,
+    over_limit: bool,
+}
+#[derive(Serialize)]
+pub(crate) struct DropCopyResult {
+    name: String,
+    ok: bool,
+    message: String,
+}
+
+pub(crate) fn record_event(window: &tauri::Window, event: &tauri::WindowEvent) {
+    if window.label() != "main" { return; }
+    let Some(inbox) = window.try_state::<DropInbox>() else { return; };
+    if matches!(event, tauri::WindowEvent::Destroyed) {
+        if let Ok(mut pending) = inbox.pending.lock() { pending.take(); }
+        return;
+    }
+    let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event else { return; };
+    if paths.is_empty() || inbox.copying.load(Ordering::Acquire) { return; }
+    let over_limit = paths.len() > TOP_LIMIT;
+    let ticket = (inbox.next.fetch_add(1, Ordering::Relaxed).wrapping_add(1)).to_string();
+    let names = if over_limit { Vec::new() } else {
+        paths.iter().map(|path| path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()).collect()
+    };
+    if let Ok(mut pending) = inbox.pending.lock() {
+        *pending = (!over_limit).then(|| DropReceipt { ticket: ticket.clone(), issued: Instant::now(), paths: paths.clone(), prepared: None });
+    } else { return; }
+    let _ = window.emit_to("main", DROP_EVENT, Offer { ticket, names, over_limit });
+}
+
+#[tauri::command]
+pub(crate) fn discard_external_drop(window: tauri::Window, inbox: State<'_, DropInbox>, ticket: String) {
+    if window.label() != "main" { return; }
+    if let Ok(mut pending) = inbox.pending.lock() {
+        if pending.as_ref().is_some_and(|receipt| receipt.ticket == ticket) {
+            pending.take();
+        }
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn prepare_external_drop(
+    window: tauri::Window,
+    inbox: State<'_, DropInbox>,
+    ticket: String,
+    destination: String,
+) -> Result<(), String> {
+    if window.label() != "main" { return Err("This drop belongs to the main window".into()); }
+    let paths = {
+        let pending = inbox.pending.lock().map_err(|_| "Drop is unavailable")?;
+        pending.as_ref().filter(|receipt| receipt.ticket == ticket && receipt.issued.elapsed() <= EXPIRES_AFTER)
+            .ok_or("Drop the items again.")?.paths.clone()
+    };
+    let prepared = tauri::async_runtime::spawn_blocking(move || prepare_drop(&paths, Path::new(&destination)))
+        .await.map_err(|_| "Could not inspect the dropped items")??;
+    let mut pending = inbox.pending.lock().map_err(|_| "Drop is unavailable")?;
+    let receipt = pending.as_mut().filter(|receipt| receipt.ticket == ticket && receipt.issued.elapsed() <= EXPIRES_AFTER)
+        .ok_or("Drop the items again.")?;
+    receipt.prepared = Some(prepared);
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn copy_external_drop(
+    window: tauri::Window,
+    inbox: State<'_, DropInbox>,
+    ticket: String,
+) -> Result<Vec<DropCopyResult>, String> {
+    if window.label() != "main" { return Err("This drop belongs to the main window".into()); }
+    if inbox.copying.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        return Err("Another copy is in progress".into());
+    }
+    // App state lives until a started import finishes, even if the command
+    // future is discarded. Moving this guard into the worker owns that slot.
+    struct CopySlot(tauri::AppHandle);
+    impl Drop for CopySlot {
+        fn drop(&mut self) {
+            if let Some(inbox) = self.0.try_state::<DropInbox>() {
+                inbox.copying.store(false, Ordering::Release);
+            }
+        }
+    }
+    let slot = CopySlot(window.app_handle().clone());
+    let receipt = {
+        let mut pending = inbox.pending.lock().map_err(|_| "Drop is unavailable")?;
+        if pending.as_ref().is_none_or(|receipt| receipt.ticket != ticket) {
+            return Err("Drop the items again.".into());
+        }
+        let receipt = pending.take().ok_or("Drop is unavailable")?;
+        if receipt.issued.elapsed() > EXPIRES_AFTER { return Err("This drop expired. Drop the items again.".into()); }
+        receipt.prepared.ok_or("The drop destination is not ready")?
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let _slot = slot;
+        copy_drop(receipt)
+    }).await.map_err(|_| "Could not finish copying the dropped items".to_owned())?
+}
+
+const SYNCHRONIZE: u32 = 0x0010_0000;
+const OBJ_CASE_INSENSITIVE: u32 = 0x40;
+const OBJ_DONT_REPARSE: u32 = 0x1000;
+const FILE_OPEN: u32 = 1;
+const FILE_CREATE: u32 = 2;
+const FILE_OPENED: usize = 1;
+const FILE_CREATED: usize = 2;
+const FILE_DIRECTORY_FILE: u32 = 1;
+const FILE_NON_DIRECTORY_FILE: u32 = 0x40;
+const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x20;
+const FILE_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+const FILE_NAMED_STREAMS: u32 = 0x0004_0000;
+
+#[repr(C)]
+struct UnicodeString { length: u16, max_length: u16, buffer: *mut u16 }
+#[repr(C)]
+struct ObjectAttributes { length: u32, root: HANDLE, name: *mut UnicodeString, attributes: u32, security: *mut core::ffi::c_void, qos: *mut core::ffi::c_void }
+#[repr(C)]
+struct IoStatus { status_or_pointer: isize, information: usize }
+
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    fn NtCreateFile(
+        handle: *mut HANDLE,
+        access: u32,
+        attributes: *mut ObjectAttributes,
+        io_status: *mut IoStatus,
+        allocation_size: *const i64,
+        file_attributes: u32,
+        share: u32,
+        disposition: u32,
+        create_options: u32,
+        ea_buffer: *const core::ffi::c_void,
+        ea_length: u32,
+    ) -> i32;
+    fn RtlNtStatusToDosError(status: i32) -> u32;
+}
+
+fn plain_name(name: &OsStr) -> Result<&str, String> {
+    let name = name.to_str().ok_or("Dropped item name is unavailable")?;
+    let stem = name.split('.').next().unwrap_or("").trim_end_matches(' ').to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" | "CLOCK$")
+        || stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT"))
+            .is_some_and(|suffix| matches!(suffix, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"));
+    if name.is_empty() || name.ends_with('.') || name.ends_with(' ') || reserved
+        || name.chars().any(|ch| ch.is_control() || r#"\/:*?"<>|"#.contains(ch))
+        || name.encode_utf16().count() > 255 {
+        return Err("Dropped item has an unsupported Windows name".into());
+    }
+    Ok(name)
+}
+
+fn open_child(parent: &File, name: &str, directory: Option<bool>, create: bool) -> Result<File, String> {
+    let mut wide: Vec<u16> = plain_name(OsStr::new(name))?.encode_utf16().collect();
+    let bytes = (wide.len() * size_of::<u16>()) as u16;
+    let mut unicode = UnicodeString { length: bytes, max_length: bytes, buffer: wide.as_mut_ptr() };
+    let mut object = ObjectAttributes {
+        length: size_of::<ObjectAttributes>() as u32, root: parent.as_raw_handle(),
+        name: &mut unicode, attributes: OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE,
+        security: null_mut(), qos: null_mut(),
+    };
+    let options = FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT | match directory {
+        Some(true) => FILE_DIRECTORY_FILE,
+        Some(false) => FILE_NON_DIRECTORY_FILE,
+        None => 0,
+    };
+    let (access, share, disposition, attributes, expected) = if create {
+        if directory == Some(true) {
+            (FILE_TRAVERSE | FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_CREATE, FILE_ATTRIBUTE_DIRECTORY, FILE_CREATED)
+        } else {
+            (FILE_GENERIC_WRITE | FILE_READ_ATTRIBUTES, 0, FILE_CREATE, FILE_ATTRIBUTE_NORMAL, FILE_CREATED)
+        }
+    } else {
+        let access = if directory == Some(true) { FILE_LIST_DIRECTORY | FILE_TRAVERSE } else { FILE_READ_DATA };
+        (access | FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_OPEN, 0, FILE_OPENED)
+    };
+    let mut io_status = IoStatus { status_or_pointer: 0, information: 0 };
+    let mut handle = null_mut();
+    let status = unsafe {
+        NtCreateFile(&mut handle, SYNCHRONIZE | access, &mut object, &mut io_status, null(),
+            attributes, share, disposition, options, null(), 0)
+    };
+    if status < 0 || handle.is_null() || handle as isize == -1 || io_status.information != expected {
+        if !handle.is_null() && handle as isize != -1 { unsafe { CloseHandle(handle); } }
+        let error = io::Error::from_raw_os_error(unsafe { RtlNtStatusToDosError(status) } as i32);
+        if create && error.kind() == io::ErrorKind::AlreadyExists {
+            return Err("An item with that name already exists. It was not replaced.".into());
+        }
+        return Err(format!("Could not {} {name}: {error}", if create { "create" } else { "read" }));
+    }
+    let file = unsafe { File::from_raw_handle(handle) };
+    let metadata = file.metadata().map_err(|_| format!("Cannot inspect {name}"))?;
+    if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || directory.is_some_and(|expected| expected != metadata.is_dir())
+        || (!metadata.is_file() && !metadata.is_dir()) {
+        return Err(format!("Links and junctions are not copied: {name}"));
+    }
+    Ok(file)
+}
+
+fn field_u32(bytes: &[u8], at: usize) -> Result<u32, String> {
+    let chunk: [u8; 4] = bytes.get(at..at + 4).and_then(|slice| slice.try_into().ok()).ok_or("Unexpected folder listing")?;
+    Ok(u32::from_le_bytes(chunk))
+}
+
+fn children(folder: &File, entries_left: usize) -> Result<Vec<(String, bool)>, String> {
+    let mut children = Vec::new();
+    // FILE_ID_BOTH_DIR_INFO requires eight-byte alignment; parse its variable
+    // length records as bytes instead of borrowing a partially filled struct.
+    let mut aligned = vec![0u64; 8192];
+    loop {
+        aligned.fill(0);
+        let size = aligned.len() * size_of::<u64>();
+        let result = unsafe {
+            GetFileInformationByHandleEx(folder.as_raw_handle(), FileIdBothDirectoryInfo, aligned.as_mut_ptr().cast(), size as u32)
+        };
+        if result == 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) { return Ok(children); }
+            return Err(format!("Could not list a dropped folder: {error}"));
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(aligned.as_ptr().cast::<u8>(), size) };
+        let mut at = 0;
+        loop {
+            let row = bytes.get(at..).ok_or("Unexpected folder entry")?;
+            let next = field_u32(row, offset_of!(FILE_ID_BOTH_DIR_INFO, NextEntryOffset))? as usize;
+            let length = field_u32(row, offset_of!(FILE_ID_BOTH_DIR_INFO, FileNameLength))? as usize;
+            let attrs = field_u32(row, offset_of!(FILE_ID_BOTH_DIR_INFO, FileAttributes))?;
+            let name_at = offset_of!(FILE_ID_BOTH_DIR_INFO, FileName);
+            if length == 0 || length % 2 != 0 || length > 510 || (next != 0 && (next % 8 != 0 || next < name_at + length)) {
+                return Err("Unexpected folder entry".into());
+            }
+            let name = row.get(name_at..name_at + length).ok_or("Unexpected folder name")?;
+            let units: Vec<u16> = name.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
+            let name = String::from_utf16(&units).map_err(|_| "A dropped folder contains an unsupported name")?;
+            if name != "." && name != ".." {
+                plain_name(OsStr::new(&name))?;
+                if attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                    return Err(format!("Links and junctions are not copied: {name}"));
+                }
+                if children.len() == entries_left { return Err("Dropped items exceed the copy entry limit".into()); }
+                children.push((name, attrs & FILE_ATTRIBUTE_DIRECTORY != 0));
+            }
+            if next == 0 { break; }
+            at = at.checked_add(next).ok_or("Unexpected folder entry")?;
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Budget { entries: usize, bytes: u64 }
+enum Payload {
+    File { source: File, bytes: u64 },
+    Folder(Vec<Planned>),
+}
+struct Planned { name: String, payload: Payload }
+
+fn plan(name: String, source: File, depth: usize, named_streams: bool, budget: &mut Budget) -> Result<Planned, String> {
+    if depth > DEPTH_LIMIT || budget.entries == ENTRY_LIMIT {
+        return Err("Dropped folders are too large or deeply nested".into());
+    }
+    budget.entries += 1;
+    let metadata = source.metadata().map_err(|_| format!("Cannot inspect {name}"))?;
+    if metadata.file_attributes() & FILE_ATTRIBUTE_ENCRYPTED != 0 {
+        return Err(format!("Use Explorer to copy encrypted items: {name}"));
+    }
+    if named_streams { check_default_stream(&source, &name, metadata.is_dir())?; }
+    let payload = if metadata.is_dir() {
+        let listed = children(&source, ENTRY_LIMIT - budget.entries)?;
+        let mut nested = Vec::with_capacity(listed.len());
+        for (child_name, directory) in listed {
+            let child = open_child(&source, &child_name, Some(directory), false)?;
+            nested.push(plan(child_name, child, depth + 1, named_streams, budget)?);
+        }
+        Payload::Folder(nested)
+    } else {
+        budget.bytes = budget.bytes.checked_add(metadata.len()).filter(|bytes| *bytes <= BYTE_LIMIT)
+            .ok_or("Dropped items exceed the 64 GiB copy limit")?;
+        Payload::File { source, bytes: metadata.len() }
+    };
+    Ok(Planned { name, payload })
+}
+
+fn supports_named_streams(folder: &File) -> Result<bool, String> {
+    let mut flags = 0;
+    let ok = unsafe { GetVolumeInformationByHandleW(folder.as_raw_handle(), null_mut(), 0, null_mut(), null_mut(), &mut flags, null_mut(), 0) };
+    if ok == 0 { return Err("Could not check the source volume's copy attributes".into()); }
+    Ok(flags & FILE_NAMED_STREAMS != 0)
+}
+
+fn check_default_stream(source: &File, name: &str, directory: bool) -> Result<(), String> {
+    // Don't strip alternate streams such as a download's Zone.Identifier.
+    // A directory is permitted to have no streams at all.
+    let mut aligned = [0u64; 512];
+    let size = size_of::<[u64; 512]>();
+    let ok = unsafe { GetFileInformationByHandleEx(source.as_raw_handle(), FileStreamInfo, aligned.as_mut_ptr().cast(), size as u32) };
+    if ok == 0 {
+        if io::Error::last_os_error().raw_os_error() == Some(ERROR_HANDLE_EOF as i32) { return Ok(()); }
+        return Err(format!("Use Explorer to copy items whose data streams can't be checked: {name}"));
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(aligned.as_ptr().cast::<u8>(), size) };
+    let next = field_u32(bytes, offset_of!(FILE_STREAM_INFO, NextEntryOffset))? as usize;
+    let length = field_u32(bytes, offset_of!(FILE_STREAM_INFO, StreamNameLength))? as usize;
+    let at = offset_of!(FILE_STREAM_INFO, StreamName);
+    let default_stream: Vec<u8> = "::$DATA".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    if next != 0 || (length != default_stream.len() || bytes.get(at..at + length) != Some(default_stream.as_slice()))
+        && !(directory && length == 0) {
+        return Err(format!("Use Explorer to copy items with extra data streams: {name}"));
+    }
+    Ok(())
+}
+
+fn native_path(file: &File) -> Result<PathBuf, String> {
+    let mut path = vec![0u16; 32_768];
+    let length = unsafe {
+        GetFinalPathNameByHandleW(file.as_raw_handle(), path.as_mut_ptr(), path.len() as u32, VOLUME_NAME_GUID)
+    } as usize;
+    if length == 0 || length >= path.len() { return Err("Could not verify the dropped folder's identity".into()); }
+    String::from_utf16(&path[..length]).map(PathBuf::from).map_err(|_| "Could not represent the dropped folder's name".into())
+}
+
+fn includes_path(parent: &Path, child: &Path) -> bool {
+    let mut child = child.components();
+    parent.components().all(|part| child.next().is_some_and(|next| part.as_os_str().eq_ignore_ascii_case(next.as_os_str())))
+}
+
+fn prepare_source(path: &Path, destination: &LocalFolder) -> Result<PreparedSource, String> {
+    let name = plain_name(path.file_name().ok_or("Drop a file or folder, not a drive")?)?.to_owned();
+    let parent = workspace_paths_windows::local_scope(path.parent().ok_or("Dropped item has no local parent")?)?;
+    let source = open_child(parent.directory(), &name, None, false)?;
+    parent.verify_drive_mapping()?;
+    let named_streams = supports_named_streams(parent.directory())?;
+    if source.metadata().map_err(|_| "Dropped item is unavailable")?.is_dir() {
+        // A second relative open provides the directory-listing access while
+        // the first checked handle still prevents replacement.
+        let folder = open_child(parent.directory(), &name, Some(true), false)?;
+        if includes_path(&native_path(&folder)?, &destination.io_path()) {
+            return Err("A folder cannot be copied into itself or a descendant".into());
+        }
+        return Ok(PreparedSource { file: folder, named_streams });
+    }
+    Ok(PreparedSource { file: source, named_streams })
+}
+
+fn copy_plan(destination: &File, planned: Planned) -> Result<(), String> {
+    match planned.payload {
+        Payload::File { mut source, bytes } => {
+            let mut output = open_child(destination, &planned.name, Some(false), true)?;
+            let copied = io::copy(&mut (&mut source).take(bytes), &mut output);
+            if !matches!(copied, Ok(written) if written == bytes) || output.flush().and_then(|_| output.sync_all()).is_err() {
+                return Err(format!("Copy stopped; a partial file may remain: {}", planned.name));
+            }
+        }
+        Payload::Folder(items) => {
+            let directory = open_child(destination, &planned.name, Some(true), true)?;
+            for item in items {
+                if let Err(reason) = copy_plan(&directory, item) {
+                    return Err(format!("A partial folder may remain: {}. {reason}", planned.name));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn prepare_drop(paths: &[PathBuf], destination: &Path) -> Result<PreparedDrop, String> {
+    let destination = workspace_paths_windows::local_scope(destination)?;
+    let sources = paths.iter().map(|path| {
+        let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
+        (name, prepare_source(path, &destination))
+    }).collect();
+    destination.verify_drive_mapping()?;
+    Ok(PreparedDrop { destination, sources })
+}
+
+fn copy_drop(prepared: PreparedDrop) -> Result<Vec<DropCopyResult>, String> {
+    let PreparedDrop { destination, sources } = prepared;
+    destination.verify_drive_mapping()?;
+    let mut results = Vec::with_capacity(sources.len());
+    let mut budget = Budget { entries: 0, bytes: 0 };
+    let mut plans = Vec::with_capacity(sources.len());
+    for (name, source) in sources {
+        let mut next = budget;
+        let planned = source.and_then(|item| plan(name.clone(), item.file, 0, item.named_streams, &mut next));
+        if planned.is_ok() { budget = next; }
+        plans.push((name, planned));
+    }
+    destination.verify_drive_mapping()?;
+    for (name, plan) in plans {
+        let result = plan.and_then(|plan| copy_plan(destination.directory(), plan));
+        match result {
+            Ok(()) => results.push(DropCopyResult { name, ok: true, message: "Copied".into() }),
+            Err(message) => results.push(DropCopyResult { name, ok: false, message }),
+        }
+    }
+    Ok(results)
+}
