@@ -18,7 +18,7 @@
 - Dev text Save As: exact bytes, source and parent link/junction races, existing-name no overwrite, partial-write disclosure, 64 KB limit, and draft-cache behavior.
 - Context menu: right-click, Shift+F10, multi-select, Escape, and focus return.
 - Folder and empty-space menus: Pin/Unpin, Refresh, no stale activation, actionless selections, hidden Tree, and narrow menu placement.
-- Rename, Move, batch Move, and drag-to-Move: confirmation, collisions, and partial results.
+- Rename, Move, batch Move, and drag-to-Move: confirmation, collisions, and partial results. On Windows, retry a new local file and capture the Windows error if Rename or Move is blocked.
 - Inline Rename: Enter/Escape, blur, offscreen scroll, list/grid, error placement, focus return, and screen-reader semantics.
 - Confirm single-file names/icons and multi-file counts in the drag preview across themes and narrow windows.
 - Trash: recoverable on Linux; unavailable on Windows.
@@ -31,7 +31,7 @@
 - Terminal controls on Windows and Linux: hide and restore with the same shell and scrollback, clear display without restarting, end and reopen a fresh session, and check keyboard focus and resizing after restoring.
 - Windows Terminal settings: keyboard focus, Microsoft’s WSL guide opening in the browser, and no silent installation or change to the dock shell.
 - Windows dev folder terminal: exact synthetic cwd, junction/alias/network rejection, rename and reparse races through process creation, locked-folder failure, focus and launch errors; Linux external terminal remains unavailable.
-- ZIP dev writes: native compile, exact bytes/CRC, malformed/oversized archives, links/junctions, concurrent collisions, staging cleanup, Linux stale listing, Windows stale revision, Explorer visibility and installed UI. Windows Extract All: nested classic ZIP, new folder/no-overwrite, filename limits, late CRC failure before writes, stale revision and partial output disclosure.
+- ZIP dev writes: retry Extract As beside a ZIP on Windows and capture any Windows error. Verify native compile, exact bytes/CRC, malformed/oversized archives, links/junctions, concurrent collisions, staging cleanup, Linux stale listing, Windows stale revision, Explorer visibility and installed UI. Windows Extract All: nested classic ZIP, new folder/no-overwrite, filename limits, late CRC failure before writes, stale revision and partial output disclosure.
 - Windows editor original Save: Windows dev compile, successful save and Ctrl+S, outside-edit and replaced-file refusal, verified recovery copy, failed-write rollback/readback, locked and linked files, CRLF/BOM preservation. Linux original Save remains unavailable.
 - Reopen a kept text draft: unchanged original allows Save; an outside edit while closed allows Save As only and leaves the newer original intact. Re-keeping a conflicted draft must not restore original Save. If an oversized replacement prevents editing, copy the draft from the read-only view and verify both Save options stay unavailable.
 - Windows Tree: expand two sibling folders, open one with Enter, and keep expansion and keyboard focus. If a second drive is available, switch to it and verify the Tree resets once to the new drive.

@@ -1,9 +1,9 @@
-//! Internal Windows ZIP output primitive. No command/UI uses this yet.
+//! Windows ZIP output staging and no-replacement publication.
 //! The target directory is held through creation and publication. A new,
 //! unshared staging handle prevents another process from replacing its name.
 #![allow(dead_code)]
 use std::{ffi::OsStr, fs::{self, File, OpenOptions}, mem::{offset_of, size_of}, os::windows::{ffi::OsStrExt, fs::{MetadataExt, OpenOptionsExt}, io::AsRawHandle}, path::{Component, Path, PathBuf}, sync::atomic::{AtomicU64, Ordering}, time::{SystemTime, UNIX_EPOCH}};
-use windows_sys::Win32::{Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS}, Storage::FileSystem::{DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO, FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES, FILE_RENAME_INFO, FILE_RENAME_INFO_0, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FILE_WRITE_ATTRIBUTES, FileBasicInfo, FileDispositionInfo, FileRenameInfo, GetFinalPathNameByHandleW, SetFileInformationByHandle}};
+use windows_sys::Win32::{Foundation::{ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_LOCK_VIOLATION, ERROR_NOT_SAME_DEVICE, ERROR_SHARING_VIOLATION}, Storage::FileSystem::{DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO, FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES, FILE_RENAME_INFO, FILE_RENAME_INFO_0, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FILE_WRITE_ATTRIBUTES, FileBasicInfo, FileDispositionInfo, FileRenameInfo, GetFinalPathNameByHandleW, SetFileInformationByHandle}};
 use crate::zip_browser::safe_member;
 
 static NONCE: AtomicU64 = AtomicU64::new(0);
@@ -59,9 +59,13 @@ fn publish_handle(stage: &File, target: &Path) -> Result<(), String> {
         std::ptr::write(info, FILE_RENAME_INFO { Anonymous: FILE_RENAME_INFO_0 { ReplaceIfExists: false }, RootDirectory: std::ptr::null_mut(), FileNameLength: (wide.len() * size_of::<u16>()) as u32, FileName: [0] });
         std::ptr::copy_nonoverlapping(wide.as_ptr(), std::ptr::addr_of_mut!((*info).FileName).cast::<u16>(), wide.len());
         if SetFileInformationByHandle(stage.as_raw_handle(), FileRenameInfo, info.cast(), needed as u32) == 0 {
-            return match std::io::Error::last_os_error().raw_os_error().map(|value| value as u32) {
-                Some(ERROR_ALREADY_EXISTS | ERROR_FILE_EXISTS) => Err("A ZIP with that name already exists".into()),
-                _ => Err("ZIP publication failed without replacing an existing file".into()),
+            let error = std::io::Error::last_os_error();
+            return match error.raw_os_error().map(|value| value as u32) {
+                Some(ERROR_ALREADY_EXISTS | ERROR_FILE_EXISTS) => Err("A file or folder with that output name already exists".into()),
+                Some(ERROR_ACCESS_DENIED) => Err(format!("Windows denied writing the final output name. No existing file was replaced. ({error})")),
+                Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION) => Err(format!("A file or folder handle blocked writing the final output name. No existing file was replaced. ({error})")),
+                Some(ERROR_NOT_SAME_DEVICE) => Err(format!("The ZIP output must stay on the staging drive. ({error})")),
+                _ => Err(format!("Could not write the final output name. No existing file was replaced. ({error})")),
             };
         }
     }
