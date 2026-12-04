@@ -11,6 +11,17 @@ npm run tauri dev
 
 A regular browser at the Vite dev URL runs a **clearly labeled synthetic sample workspace**. It cannot browse local files. The Tauri window uses native folder listing through `list_places` and `list_folder` Rust commands. Browser and native modes never share data.
 
+## Build a Windows installer locally
+
+On Windows x64, use Node.js 24, Rust’s MSVC toolchain, Visual Studio C++ Build Tools, and WebView2. Run from the repository root in PowerShell:
+
+```powershell
+npm ci
+npm run tauri -- build --target x86_64-pc-windows-msvc --bundles nsis --no-sign -- --locked
+```
+
+The unsigned, versioned `*-setup.exe` is written to `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/` unless you configured a different Cargo target directory. This builds locally and does not use GitHub Actions or create a GitHub release. Use `npm run tauri dev` for debug-only terminal, editor Save, ZIP writes, and additional file actions; a normal installer does not enable these.
+
 ## Controls
 
 - Click a file once to inspect its metadata. Double-click a folder, or select it and press Enter, to open it.
@@ -23,7 +34,7 @@ A regular browser at the Vite dev URL runs a **clearly labeled synthetic sample 
 
 ## Scope
 
-The backend canonicalizes requested paths and rejects anything outside the user's canonical home directory, including symlink escapes. File preview reads at most 64 KB of UTF-8 text and renders it literally; unsupported, binary, and oversized files have clear states. OS opening requires an explicit action on a regular file with an allowed document or image extension; scripts and executables are blocked. The Rust backend calls the opener library directly, with no frontend opener grant. On Linux, regular-file Rename and Move use `renameat2(RENAME_NOREPLACE)` with directory handles. On Windows, they use `SetFileInformationByHandle(FileRenameInfo)` with replacement disabled and held non-reparse ancestor handles. Cross-volume and unsupported filesystem moves fail without a copy/delete fallback. Linux Trash requires an existing, private FreeDesktop system Trash on the same volume; it writes the restore record before an atomic rename and has no permanent-delete fallback. Windows Trash remains unavailable. If the desktop Trash is unavailable, the source stays in place and the app reports why. Only an explicit confirmation invokes Trash. There is no permanent delete, indexing, sync, telemetry, or filesystem plugin grant. Appearance preferences and development-branch Pins use local webview storage. Directory and file errors are shown in the workspace. The app uses the operating system's window controls.
+Windows navigation accepts checked local drives, with Home as the startup location; installed Rename and Move remain inside the canonical Home folder. Linux navigation remains Home-scoped. Network and reparse escape paths are not supported by the Windows workspace. File preview reads at most 64 KB of UTF-8 text and renders it literally; unsupported, binary, and oversized files have clear states. OS opening requires an explicit action on a regular file with an allowed document or image extension; scripts and executables are blocked. The Rust backend calls the opener library directly, with no frontend opener grant. On Linux, regular-file Rename and Move use `renameat2(RENAME_NOREPLACE)` with directory handles. On Windows, they use `SetFileInformationByHandle(FileRenameInfo)` with replacement disabled and held non-reparse ancestor handles. Cross-volume and unsupported filesystem moves fail without a copy/delete fallback. Linux Trash requires an existing, private FreeDesktop system Trash on the same volume; it writes the restore record before an atomic rename and has no permanent-delete fallback. Windows Trash remains unavailable. If the desktop Trash is unavailable, the source stays in place and the app reports why. Only an explicit confirmation invokes Trash. There is no permanent delete, indexing, sync, telemetry, or filesystem plugin grant. Appearance preferences and development-branch Pins use local webview storage. Directory and file errors are shown in the workspace. The app uses the operating system's window controls.
 
 ## Verification
 

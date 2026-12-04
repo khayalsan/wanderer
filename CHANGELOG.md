@@ -2,59 +2,27 @@
 
 Before 1.0, GitHub releases are marked as prereleases.
 
-## 1.0.0 (Unreleased)
+## [1.0.0] - 2026-12-04
 
-This is the planned 1.0 scope, not a published release. The changes below are on main after 0.4.0; separate draft features are excluded until integrated and verified.
+The source is versioned 1.0.0. The Windows installer is not published; native acceptance is tracked in [TODO.md](TODO.md).
 
-- Keep independent tabs with per-tab navigation and restore the selected file's focus when switching views or window sizes.
-- Navigate with an editable Path Bar, pinned folders, sorting, and keyboard shortcuts.
-- Suggest Home-scoped child folders as a path is typed, with keyboard selection before navigation.
-- Render large folders with windowed list and grid views; retain keyboard range selection and offscreen focus.
-- Show a bounded excerpt of large text files in Quick Preview.
-- Browse bounded ZIP directory metadata inside Home on Linux and Windows, without unpacking member data.
-- Edit bounded plain text as a temporary in-session draft, with an explicit keep or discard choice and no file saving.
-- Improve focus, announcements, pane behavior, and reduced-motion handling; use a tonal keyboard focus cue in ordinary themes.
-- Tighten workspace, Settings, preview, and action copy while retaining clear sample labeling, errors, confirmations, and keyboard labels.
-- Refresh the active native folder while the app is in the foreground, retaining selection and scroll when contents change.
-- Drag selected regular files onto a visible folder to review a Move; the existing confirmation and no-overwrite rules still apply.
-- Show the dragged file's type and name, or the selected file count, during an in-app Move gesture.
-- Open the in-app context menu by right-click or keyboard for existing available actions.
-- Use the context menu to pin or unpin a folder, or refresh the current folder from empty canvas space.
-- Rename a regular file directly at its filename, using the existing scoped, no-overwrite native action.
-- Restore committed folder tabs from locally saved, Home-validated paths; native relaunch behavior remains to be verified.
-- Enlarge the existing Wanderer folder mark on transparent app icons, removing its outer rectangular plate.
-- Navigate an optional read-only Home tree with lazy expansion, explicit branch refresh, and keyboard controls; native interaction remains to be verified.
-- Browse a picker-selected local Windows folder in a separate read-only view; existing writes remain Home-scoped, and native authorization checks are pending.
+### In the installer build
 
-### Dev candidate only — unverified
+- Open independent tabs, restore the previous session, and navigate with typed paths, suggestions, Pins, sorting, and keyboard shortcuts.
+- Browse large folders in windowed list and grid views. Foreground refresh preserves selection and scroll, and pane transitions respect reduced motion.
+- On Windows, browse checked local drives outside Home through the path bar or folder picker. Open the independent Tree panel without replacing Places and Pins.
+- Use file and folder context menus, inline Rename, and drag-to-Move with confirmation. Windows installer Rename and Move remain inside Home; existing files are never replaced.
+- Preview a bounded excerpt of large text files, edit plain text as an in-session draft, and browse supported ZIP contents without extracting.
+- Use the larger transparent icon and quieter interface. Windows Recycle Bin remains unavailable.
 
-These capabilities are on by default for debug development runs of `dev`. Native commands reject them in release builds. This defaults-only branch change is not for promotion to main.
+### In development builds only
 
-- Stage Home-scoped New Folder and regular-file Copy/Duplicate; retain no-overwrite behavior and explicit partial-copy reporting.
-- Let an internal Move gesture target available Places and Pinned folders after checking the destination, still requiring Move confirmation.
-- Stage exclusive new .txt Save As from an in-session text draft on Linux and Windows; original files are not replaced.
-- Stage an explicit Linux Bash PTY in a collapsible bottom dock with a toolbar control and Ctrl+backtick.
-- Stage bounded regular-file Create ZIP and single-member Extract As for Home on Linux and Windows. Windows extraction compares a held archive revision with the shown listing; whole-archive extraction stays unavailable.
-- Stage a Windows folder “Open in Terminal” action with fixed System32 Command Prompt and a held, checked Home working directory. Linux external launch remains unavailable.
-
-### Developer candidate — native verification pending
-
-- In `dev`, open the system terminal from the current folder’s blank-space menu, compress selected files from their context menu only, and explicitly move only non-conflicting files in a batch.
-- Move the Home tree to its own left sidebar tab, alongside Places and Pins, with a close control and lightweight outline icons.
-- Drag a single regular folder to a checked destination on Windows `dev`, with confirmation and no replacement.
-- In Windows `dev`, Extract All opens bounded ZIPs into a new folder without replacing existing files. Single-file Extract As can choose a destination and defaults beside the archive.
-- Use Home as the starting folder on Windows, with typed local paths and picked folders opening in the normal workspace.
-- Apply supported Windows file, editor, terminal and ZIP actions in local folders beyond Home; Tree follows the active drive. No-overwrite checks remain in place and two-location operations stay on one drive.
-- Open Extract All directly from a ZIP file’s context menu on Windows `dev`.
-- Show Tree as an independent closable panel to the left of the main workspace without replacing Places and Pins. On Windows, navigating within one drive preserves expanded branches and Tree focus.
-- Drag multiple folders together on Windows `dev`, with confirmation and per-folder no-replace results.
-- Save to the original plain-text file in Windows `dev` if its checked revision still matches, with a recovery copy before writing. Save As still creates a new file. A kept draft cannot overwrite a changed original after reopening. If the source can no longer be opened for editing, the draft remains available to copy.
-- On Windows, the dock uses PowerShell with the standard Git launcher available where installed. Settings links to Microsoft’s WSL Bash setup; the dock no longer switches shells.
-- Keep the terminal header and ready state quiet without hiding errors or changing the shell prompt.
-- Hide and restore the terminal without stopping the shell, clear the display independently, or end the session and discard its scrollback.
-- Animate Tree and the terminal dock opening and closing, respecting reduced motion.
-- Show the Windows error when a file rename, move, or single-file ZIP output cannot be completed, and distinguish access denial from an open handle.
-- Let Windows open the checked destination for a no-overwrite rename or ZIP publication without conflicting with Wanderer’s own directory handle.
+- New Folder, Copy and Duplicate, with no-overwrite checks.
+- Text Save As on Windows and Linux, and original-file Save on Windows when the checked revision is unchanged. Kept drafts cannot overwrite a changed original and remain copyable when the source cannot open.
+- Compress and extract individual ZIP members on Windows and Linux. Windows also offers Extract All into a new folder. No existing file is replaced.
+- A bottom Bash dock on Linux and a PowerShell dock on Windows, with hide, clear, and end controls. On Windows, Settings links to Microsoft’s WSL setup and folders can open in the system terminal.
+- Windows folder and multi-folder drag-to-Move with confirmation and per-item results. The normal installed build does not enable broad Windows writes.
+- Windows Rename, Move, and ZIP publication distinguish sharing conflicts from permission errors and avoid the app’s own destination-handle conflict.
 
 ## [0.4.0] - 2026-12-02
 
