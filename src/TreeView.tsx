@@ -6,34 +6,54 @@ type Node = { item: Entry; level: number; parent: string | null };
 const maxChildren = 500;
 
 /** Read-only, lazy navigation rooted at Home. Opening a node is explicit. */
-export function TreeView({ root, enabled, native, showHidden, onOpen }: { root: string; enabled: boolean; native: boolean; showHidden: boolean; onOpen: (item: Entry) => void }) {
+export function TreeView({ root, enabled, native, showHidden, activeFolder, onOpen }: { root: string; enabled: boolean; native: boolean; showHidden: boolean; activeFolder: Folder | null; onOpen: (item: Entry) => void }) {
   const [folders, setFolders] = useState<Map<string, Folder>>(new Map());
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [pending, setPending] = useState<Set<string>>(new Set());
   const [errors, setErrors] = useState<Map<string, string>>(new Map());
   const [focused, setFocused] = useState(root);
-  const request = useRef(0);
+  const epoch = useRef(0);
+  const tokens = useRef(new Map<string, number>());
+  const attempted = useRef(new Set<string>());
+  const inFlight = useRef(new Set<string>());
   const rows = useRef(new Map<string, HTMLElement>());
   useEffect(() => {
-    ++request.current;
+    ++epoch.current;
+    tokens.current.clear(); attempted.current.clear(); inFlight.current.clear();
     setFolders(new Map()); setExpanded(new Set()); setPending(new Set()); setErrors(new Map()); setFocused(root);
   }, [root]);
-  const load = useCallback(async (path: string) => {
-    if (folders.has(path) || pending.has(path)) return;
-    const generation = request.current;
+  const load = useCallback(async (path: string, refresh = false) => {
+    if (inFlight.current.has(path) || (!refresh && attempted.current.has(path))) return;
+    attempted.current.add(path); inFlight.current.add(path);
+    const generation = epoch.current;
+    const token = (tokens.current.get(path) || 0) + 1;
+    tokens.current.set(path, token);
     setPending(current => new Set(current).add(path));
+    setErrors(current => { const next = new Map(current); next.delete(path); return next; });
     try {
       const folder = native ? await invoke<Folder>("list_folder", { path }) : demoFolder(path);
-      if (generation !== request.current || folder.path !== path) return;
+      if (generation !== epoch.current || tokens.current.get(path) !== token || folder.path !== path) return;
       setFolders(current => new Map(current).set(path, folder));
       setErrors(current => { const next = new Map(current); next.delete(path); return next; });
     } catch (cause) {
-      if (generation === request.current) setErrors(current => new Map(current).set(path, String(cause)));
+      if (generation === epoch.current && tokens.current.get(path) === token) setErrors(current => new Map(current).set(path, String(cause)));
     } finally {
-      if (generation === request.current) setPending(current => { const next = new Set(current); next.delete(path); return next; });
+      if (generation === epoch.current && tokens.current.get(path) === token) {
+        inFlight.current.delete(path);
+        setPending(current => { const next = new Set(current); next.delete(path); return next; });
+      }
     }
-  }, [folders, pending, native]);
+  }, [native]);
   useEffect(() => { if (enabled && root) void load(root); }, [enabled, root, load]);
+  useEffect(() => {
+    if (!activeFolder || !attempted.current.has(activeFolder.path)) return;
+    const path = activeFolder.path;
+    tokens.current.set(path, (tokens.current.get(path) || 0) + 1);
+    inFlight.current.delete(path);
+    setPending(current => { const next = new Set(current); next.delete(path); return next; });
+    setErrors(current => { const next = new Map(current); next.delete(path); return next; });
+    setFolders(current => new Map(current).set(path, activeFolder));
+  }, [activeFolder, root]);
   const nodes = useMemo(() => {
     const result: Node[] = [];
     const walk = (item: Entry, level: number, parent: string | null) => {
@@ -47,7 +67,7 @@ export function TreeView({ root, enabled, native, showHidden, onOpen }: { root: 
   }, [root, folders, expanded, showHidden]);
   const toggle = (path: string) => {
     setExpanded(current => { const next = new Set(current); if (next.has(path)) next.delete(path); else next.add(path); return next; });
-    if (!folders.has(path)) void load(path);
+    if (!attempted.current.has(path)) void load(path);
   };
   const focusAt = (index: number) => {
     const target = nodes[index];
@@ -56,6 +76,7 @@ export function TreeView({ root, enabled, native, showHidden, onOpen }: { root: 
     requestAnimationFrame(() => rows.current.get(target.item.path)?.focus({ preventScroll: false }));
   };
   const onKey = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.target instanceof HTMLButtonElement) return;
     if (event.target === event.currentTarget) { if (nodes.length && ["ArrowDown", "Home"].includes(event.key)) { event.preventDefault(); event.stopPropagation(); focusAt(0); } return; }
     const index = nodes.findIndex(node => node.item.path === focused);
     const node = nodes[index];
@@ -73,6 +94,6 @@ export function TreeView({ root, enabled, native, showHidden, onOpen }: { root: 
     else if (event.key === " " && node.item.kind === "folder") { event.preventDefault(); event.stopPropagation(); toggle(node.item.path); }
   };
   return <div className="folder-tree" role="tree" aria-label="Home folder tree" onKeyDown={onKey} hidden={!enabled}>
-    {nodes.map((node, index) => <div key={node.item.path} id={`tree-node-${index}`} ref={element => { if (element) rows.current.set(node.item.path, element); else rows.current.delete(node.item.path); }} role="treeitem" aria-level={node.level} aria-expanded={node.item.kind === "folder" ? expanded.has(node.item.path) : undefined} aria-busy={pending.has(node.item.path)} aria-label={`${node.item.name}, ${node.item.kind}`} tabIndex={focused === node.item.path ? 0 : -1} data-path={node.item.path} className="tree-row" style={{ paddingLeft: 12 + (node.level - 1) * 18 }} onFocus={() => setFocused(node.item.path)} onClick={() => { setFocused(node.item.path); if (node.item.kind === "folder") toggle(node.item.path); }} onDoubleClick={() => onOpen(node.item)}><span className="tree-disclosure" aria-hidden="true">{node.item.kind === "folder" ? expanded.has(node.item.path) ? "⌄" : "›" : ""}</span><span className="tree-glyph" aria-hidden="true">{node.item.kind === "folder" ? "▰" : "▤"}</span><span className="tree-name">{node.item.name}</span>{pending.has(node.item.path) && <span className="tree-note">Loading…</span>}{errors.has(node.item.path) && <span className="tree-note" role="alert">Unavailable</span>}{(folders.get(node.item.path)?.entries.length || 0) > maxChildren && <span className="tree-note">First {maxChildren} shown</span>}</div>)}
+    {nodes.map((node, index) => <div key={node.item.path} id={`tree-node-${index}`} ref={element => { if (element) rows.current.set(node.item.path, element); else rows.current.delete(node.item.path); }} role="treeitem" aria-level={node.level} aria-expanded={node.item.kind === "folder" ? expanded.has(node.item.path) : undefined} aria-busy={pending.has(node.item.path)} aria-label={`${node.item.name}, ${node.item.kind}`} tabIndex={focused === node.item.path ? 0 : -1} data-path={node.item.path} className="tree-row" style={{ paddingLeft: 12 + (node.level - 1) * 18 }} onFocus={() => setFocused(node.item.path)} onClick={() => { setFocused(node.item.path); if (node.item.kind === "folder") toggle(node.item.path); }} onDoubleClick={() => onOpen(node.item)}><span className="tree-disclosure" aria-hidden="true">{node.item.kind === "folder" ? expanded.has(node.item.path) ? "⌄" : "›" : ""}</span><span className="tree-glyph" aria-hidden="true">{node.item.kind === "folder" ? "▰" : "▤"}</span><span className="tree-name">{node.item.name}</span>{pending.has(node.item.path) && <span className="tree-note">Loading…</span>}{errors.has(node.item.path) && <span className="tree-note" role="alert">Unavailable</span>}{node.item.kind === "folder" && attempted.current.has(node.item.path) && !pending.has(node.item.path) && <button type="button" className="tree-note" aria-label={`${errors.has(node.item.path) ? "Retry" : "Refresh"} ${node.item.name}`} onClick={event => { event.stopPropagation(); void load(node.item.path, true); }} onDoubleClick={event => event.stopPropagation()}>{errors.has(node.item.path) ? "Retry" : "Refresh"}</button>}{(folders.get(node.item.path)?.entries.length || 0) > maxChildren && <span className="tree-note">First {maxChildren} shown</span>}</div>)}
   </div>;
 }
