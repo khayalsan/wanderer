@@ -4,6 +4,7 @@
 - Lazy Home tree: keyboard expansion/opening, explicit Retry/Refresh, matching active-folder updates, hidden items, stale reads, list-selection restoration, and large folders on native Windows and Linux.
 - Windows installer install, launch, and upgrade.
 - Home-folder browsing, tabs, typed paths, pins after restart, sorting, and keyboard navigation.
+- Windows Path Bar outside Home: open the native picker, cancel or choose a folder, then verify focus returns and access stays read-only.
 - Typed-path suggestions: Windows separators and drive-relative input, Linux literal backslashes, Up/Down/Enter/Escape, stale results, and screen readers.
 - Session restore: duplicate tabs, missing folders, lazy loading, and relaunch.
 - Foreground folder refresh: external add/remove, stable selection and scroll, and deferred updates while menus, drags, dialogs, or typed paths are open.
