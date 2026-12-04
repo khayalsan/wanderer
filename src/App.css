@@ -582,3 +582,24 @@ button:disabled { cursor: default; }
 .zip-create-actions { display: flex; justify-content: end; gap: 8px; margin-top: 18px; }
 .zip-create-actions button { border: 0; border-radius: 8px; padding: 8px 12px; background: var(--control-hover); color: var(--ink); cursor: pointer; }
 .zip-create-actions button[type="submit"] { background: var(--accent); color: var(--canvas); }
+
+/* Sidebar navigation is independent of the file view. */
+.sidebar-tabs { display: flex; flex: none; gap: 3px; margin: 0 0 13px; padding: 3px; border-radius: 8px; background: var(--control-hover); }
+.sidebar-tabs button { min-width: 0; flex: 1; display: flex; align-items: center; justify-content: center; gap: 6px; padding: 5px 4px; border: 0; border-radius: 6px; color: var(--muted); background: transparent; font-size: 11.5px; font-weight: 640; }
+.sidebar-tabs button svg { flex: none; stroke-width: 1.4; }
+.sidebar-tabs button[aria-selected="true"] { color: var(--accent-ink); background: var(--control); }
+.sidebar-tabs button:hover:not(:disabled), .sidebar-tabs button:focus-visible { color: var(--accent-ink); background: var(--accent-soft); }
+.sidebar-tabs button:disabled { opacity: .45; }
+.sidebar-tab-panel { flex: 1; min-height: 0; overflow: auto; scrollbar-width: thin; }
+.sidebar-tab-panel[hidden] { display: none; }
+.sidebar-tree-panel .folder-tree { min-height: 0; padding: 0 0 12px; }
+.sidebar-tree-panel .tree-row { min-height: 27px; gap: 4px; font-size: 12px; }
+.sidebar-tree-panel .tree-disclosure { display: grid; place-items: center; }
+.sidebar-tree-panel .tree-glyph { display: grid; place-items: center; }
+.sidebar-tree-panel .tree-row[aria-current="location"] { background: var(--control-pressed); color: var(--accent-ink); }
+.sidebar-tree-panel .tree-row button.tree-note { font-size: 10px; padding: 2px 4px; }
+@media (max-width: 740px) {
+  .app-shell.sidebar-tree-active:not(.sidebar-collapsed) { --side: 182px; }
+  .app-shell.islands.sidebar-tree-active:not(.sidebar-collapsed) { --side: 190px; }
+  .app-shell:not(.sidebar-tree-active) .sidebar-tabs button span { display: none; }
+}
