@@ -37,9 +37,9 @@ These capabilities are on by default for debug development runs of `dev`. Native
 - Stage bounded regular-file Create ZIP and single-member Extract As for Home on Linux and Windows. Windows extraction compares a held archive revision with the shown listing; whole-archive extraction stays unavailable.
 - Stage a Windows folder “Open in Terminal” action with fixed System32 Command Prompt and a held, checked Home working directory. Linux external launch remains unavailable.
 
-### Separate source draft — disabled by default
+### Developer candidate — native verification pending
 
-- Draft an explicit embedded Git for Windows Bash ConPTY session at a fixed Program Files path, with a bounded input/output bridge and suspended-process Job containment. This remains unavailable without `dev-windows-git-bash` and has not been compiled or verified on Windows.
+- Include an explicit Git for Windows Bash dock in debug `dev` builds when the fixed Program Files installation passes native checks, with bounded input/output and suspended-process Job containment. It has not been compiled or verified on Windows; release builds reject startup.
 
 ## [0.4.0] - 2026-12-02
 
