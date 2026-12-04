@@ -217,12 +217,11 @@ fn browse_zip(path: String) -> Result<zip_browser::ZipListing, String> {
 
 #[tauri::command]
 fn external_terminal_available() -> bool {
-    cfg!(all(debug_assertions, feature = "dev-windows-folder-terminal", target_os = "windows"))
+    cfg!(all(feature = "dev-windows-folder-terminal", target_os = "windows"))
 }
 
 #[tauri::command]
 fn open_folder_in_terminal(path: String) -> Result<(), String> {
-    if !external_terminal_available() { return Err("Open in Terminal is available only in a Windows dev build".into()); }
     #[cfg(all(feature = "dev-windows-folder-terminal", target_os = "windows"))]
     {
         let path = Path::new(&path);
@@ -328,7 +327,6 @@ async fn extract_zip_all(path: String, output_folder_name: String, expected_revi
 #[cfg(all(target_os = "windows", feature = "dev-windows-terminal"))]
 #[tauri::command]
 fn open_wsl_setup_guide() -> Result<(), String> {
-    if !cfg!(debug_assertions) { return Err("Terminal setup is unavailable in this build".into()); }
     tauri_plugin_opener::open_url("https://learn.microsoft.com/windows/wsl/install", None::<&str>)
         .map_err(|_| "Could not open the WSL setup guide.".into())
 }
@@ -338,7 +336,7 @@ fn terminal_available() -> bool {
     #[cfg(all(target_os = "windows", feature = "dev-windows-terminal"))]
     { return terminal_windows::available(); }
     #[cfg(not(all(target_os = "windows", feature = "dev-windows-terminal")))]
-    { cfg!(all(debug_assertions, target_os = "linux", feature = "dev-linux-terminal")) }
+    { cfg!(all(target_os = "linux", feature = "dev-linux-terminal")) }
 }
 
 #[derive(Serialize)]

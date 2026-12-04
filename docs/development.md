@@ -20,7 +20,7 @@ npm ci
 npm run tauri -- build --target x86_64-pc-windows-msvc --bundles nsis --no-sign -- --locked
 ```
 
-The unsigned, versioned `*-setup.exe` is written to `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/` unless you configured a different Cargo target directory. This builds locally and does not use GitHub Actions or create a GitHub release. Use `npm run tauri dev` for debug-only terminal, editor Save, ZIP writes, and additional file actions; a normal installer does not enable these.
+The unsigned, versioned `*-setup.exe` is written to `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/` unless you configured a different Cargo target directory. This builds locally and does not use GitHub Actions or create a GitHub release. The terminal is available in the normal installer. Use `npm run tauri dev` for debug-only editor Save, ZIP writes, and additional file actions.
 
 ## Controls
 

@@ -23,13 +23,13 @@ default = ["dev-file-writes", "dev-editor-save-as", "dev-linux-terminal", "dev-z
 dev-file-writes = []
 # Experimental exclusive new-file text Save As for synthetic Home review.
 dev-editor-save-as = []
-# Explicit Linux Bash dock for disposable developer sessions.
+# Embedded Linux Bash.
 dev-linux-terminal = []
 # Bounded ZIP Create and single-member Extract As in synthetic Home.
 dev-zip-writes = []
-# Windows-only folder console handoff for disposable Home review.
+# Windows-only folder console handoff.
 dev-windows-folder-terminal = []
-# Embedded Windows PowerShell in debug development builds only.
+# Embedded Windows PowerShell.
 dev-windows-terminal = []
 # Compatibility for older local dev commands; the dock no longer starts Git Bash.
 dev-windows-git-bash = ["dev-windows-terminal"]
