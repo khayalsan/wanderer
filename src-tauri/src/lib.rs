@@ -2,6 +2,8 @@ mod filesystem;
 mod file_actions;
 mod path_navigation;
 mod zip_browser;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+mod zip_writer;
 #[cfg(target_os = "windows")]
 mod zip_publish_windows;
 #[cfg(target_os = "linux")]

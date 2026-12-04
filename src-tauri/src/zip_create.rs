@@ -1,20 +1,14 @@
 //! Linux-only, explicit regular-file ZIP creation. O_TMPFILE keeps work private;
 //! linkat(AT_EMPTY_PATH) publishes only a complete archive, never replacing a name.
-use std::{collections::HashSet, ffi::CString, fs::File, io::{Read, Seek, Write}, os::{fd::{AsRawFd, FromRawFd}, unix::ffi::OsStrExt}, path::{Component, Path, PathBuf}};
-use flate2::{write::DeflateEncoder, Compression};
-use crate::zip_browser::safe_member;
+use std::{collections::HashSet, ffi::CString, fs::File, io::Read, os::{fd::{AsRawFd, FromRawFd}, unix::ffi::OsStrExt}, path::{Component, Path, PathBuf}};
+use crate::{zip_browser::safe_member, zip_writer::{Input, write_zip, MAX_FILES, MAX_EACH, MAX_TOTAL}};
 
-const MAX_FILES: usize = 32;
-const MAX_EACH: u64 = 16 * 1024 * 1024;
-const MAX_TOTAL: u64 = 64 * 1024 * 1024;
 const RESOLVE_NO_MAGICLINKS: u64 = 0x02;
 const RESOLVE_NO_SYMLINKS: u64 = 0x04;
 const RESOLVE_BENEATH: u64 = 0x08;
 
 #[repr(C)]
 struct OpenHow { flags: u64, mode: u64, resolve: u64 }
-struct Input { name: String, bytes: Vec<u8> }
-struct Written { name: String, offset: u32, crc: u32, compressed: u32, size: u32 }
 
 fn open_beneath(home: &File, path: &Path, flags: i32) -> Result<File, String> {
     let path = CString::new(path.as_os_str().as_bytes()).map_err(|_| "Invalid source path")?;
@@ -23,48 +17,6 @@ fn open_beneath(home: &File, path: &Path, flags: i32) -> Result<File, String> {
     if fd < 0 { return Err("Safe ZIP creation requires accessible files and Linux openat2".into()); }
     Ok(unsafe { File::from_raw_fd(fd as i32) })
 }
-fn u16_to(file: &mut File, value: u16) -> Result<(), String> { file.write_all(&value.to_le_bytes()).map_err(|_| "ZIP write failed".into()) }
-fn u32_to(file: &mut File, value: u32) -> Result<(), String> { file.write_all(&value.to_le_bytes()).map_err(|_| "ZIP write failed".into()) }
-fn position(file: &mut File) -> Result<u32, String> {
-    file.stream_position().ok().and_then(|value| u32::try_from(value).ok()).ok_or("ZIP exceeds classic format limits".into())
-}
-
-fn write_zip(output: &mut File, inputs: Vec<Input>) -> Result<(), String> {
-    let mut written = Vec::with_capacity(inputs.len());
-    for input in inputs {
-        let offset = position(output)?;
-        let name = input.name.as_bytes();
-        let name_len = u16::try_from(name.len()).map_err(|_| "File name is too long")?;
-        u32_to(output, 0x0403_4b50)?; u16_to(output, 20)?; u16_to(output, 0x0808)?; u16_to(output, 8)?;
-        u16_to(output, 0)?; u16_to(output, 0)?; u32_to(output, 0)?; u32_to(output, 0)?; u32_to(output, 0)?;
-        u16_to(output, name_len)?; u16_to(output, 0)?;
-        output.write_all(name).map_err(|_| "ZIP write failed")?;
-        let start = position(output)?;
-        let mut encoder = DeflateEncoder::new(&mut *output, Compression::default());
-        encoder.write_all(&input.bytes).map_err(|_| "ZIP compression failed")?;
-        encoder.finish().map_err(|_| "ZIP compression failed")?;
-        let compressed = position(output)?.checked_sub(start).ok_or("ZIP size is invalid")?;
-        let size = u32::try_from(input.bytes.len()).map_err(|_| "File exceeds classic ZIP limits")?;
-        let crc = crc32fast::hash(&input.bytes);
-        u32_to(output, 0x0807_4b50)?; u32_to(output, crc)?; u32_to(output, compressed)?; u32_to(output, size)?;
-        written.push(Written { name: input.name, offset, crc, compressed, size });
-    }
-    let directory_start = position(output)?;
-    for item in &written {
-        u32_to(output, 0x0201_4b50)?; u16_to(output, 0x0314)?; u16_to(output, 20)?;
-        u16_to(output, 0x0808)?; u16_to(output, 8)?; u16_to(output, 0)?; u16_to(output, 0)?;
-        u32_to(output, item.crc)?; u32_to(output, item.compressed)?; u32_to(output, item.size)?;
-        u16_to(output, item.name.len() as u16)?; u16_to(output, 0)?; u16_to(output, 0)?;
-        u16_to(output, 0)?; u16_to(output, 0)?; u32_to(output, 0o100600 << 16)?; u32_to(output, item.offset)?;
-        output.write_all(item.name.as_bytes()).map_err(|_| "ZIP write failed")?;
-    }
-    let directory_size = position(output)?.checked_sub(directory_start).ok_or("ZIP directory is invalid")?;
-    u32_to(output, 0x0605_4b50)?; u16_to(output, 0)?; u16_to(output, 0)?;
-    u16_to(output, written.len() as u16)?; u16_to(output, written.len() as u16)?;
-    u32_to(output, directory_size)?; u32_to(output, directory_start)?; u16_to(output, 0)?;
-    output.sync_all().map_err(|_| "ZIP staging write failed")
-}
-
 pub fn create(home: &Path, paths: &[String], archive_name: &str) -> Result<PathBuf, String> {
     if paths.is_empty() || paths.len() > MAX_FILES { return Err("Choose 1 to 32 regular files".into()); }
     if !archive_name.to_ascii_lowercase().ends_with(".zip") || archive_name.contains('/') || safe_member(archive_name.as_bytes(), false)? != archive_name {
