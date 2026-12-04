@@ -135,6 +135,8 @@ function App() {
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [view, setView] = useState<"list" | "grid">("list");
   const [treeOpen, setTreeOpen] = useState(false);
+  const treeToggleRef = useRef<HTMLButtonElement>(null);
+  const closeTree = () => { setTreeOpen(false); requestAnimationFrame(() => treeToggleRef.current?.focus({ preventScroll: true })); };
   const [showHidden, setShowHidden] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [openError, setOpenError] = useState<string | null>(null);
@@ -1379,6 +1381,7 @@ function App() {
     <header className="toolbar" inert={settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(zipCreate) || Boolean(editorItem) || Boolean(actionDialog) || Boolean(newFolderDialog)}>
       <div className="toolbar-leading">
         <IconButton icon="sidebar" buttonRef={sidebarToggleRef} label={`${sidebarOpen ? "Hide" : "Show"} sidebar (${keyModifier}B)`} pressed={sidebarOpen} onClick={toggleSidebar}/>
+        <IconButton icon="tree" buttonRef={treeToggleRef} label={treeOpen ? "Close folder tree" : "Open folder tree"} pressed={treeOpen} disabled={!places.length} onClick={() => treeOpen ? closeTree() : setTreeOpen(true)}/>
         <span className="toolbar-divider"/>
         <IconButton icon="back" label={`Back (${keyModifier}[)`} disabled={historyIndex <= 0} onClick={() => goHistory(-1)}/>
         <IconButton icon="forward" label={`Forward (${keyModifier}])`} disabled={historyIndex >= history.length - 1} onClick={() => goHistory(1)}/>
@@ -1428,17 +1431,8 @@ function App() {
     <div className="workspace" inert={settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(zipCreate) || Boolean(editorItem) || Boolean(actionDialog && !inlineRenaming) || Boolean(newFolderDialog)}>
       <aside className="sidebar" ref={sidebarRef} aria-label="Folder navigation" aria-hidden={!sidebarOpen} inert={!sidebarOpen || inlineRenaming}>
         <div className="sidebar-inner">
-          <div className="sidebar-tabbar"><div className="sidebar-tabs" role="tablist" aria-label="Folder navigation" onKeyDown={event => {
-            if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-            const next = event.key === "Home" ? false : event.key === "End" ? true : !treeOpen;
-            if (next && !places.length) return;
-            event.preventDefault(); event.stopPropagation(); setTreeOpen(next);
-            event.currentTarget.querySelector<HTMLButtonElement>(next ? "#sidebar-tree-tab" : "#sidebar-places-tab")?.focus();
-          }}>
-            <button id="sidebar-places-tab" type="button" role="tab" aria-label="Places" aria-selected={!treeOpen} aria-controls="sidebar-places-panel" tabIndex={treeOpen ? -1 : 0} title="Places" onClick={() => setTreeOpen(false)}><Icon name="home" size={15}/><span>Places</span></button>
-            <button id="sidebar-tree-tab" type="button" role="tab" aria-label="Tree" aria-selected={treeOpen} aria-controls="sidebar-tree-panel" tabIndex={treeOpen ? 0 : -1} disabled={!places.length} title="Tree" onClick={() => setTreeOpen(true)}><Icon name="tree" size={15}/><span>Tree</span></button>
-          </div>{treeOpen && <button className="sidebar-tree-close" type="button" title="Close tree" aria-label="Close tree" onClick={() => { setTreeOpen(false); document.getElementById("sidebar-places-tab")?.focus(); }}><Icon name="close" size={13}/></button>}</div>
-          <div id="sidebar-places-panel" className="sidebar-tab-panel" role="tabpanel" aria-labelledby="sidebar-places-tab" hidden={treeOpen}>
+          <div className="sidebar-heading"><span>Places</span><span className="sidebar-rule"/></div>
+          <div className="sidebar-tab-panel">
           <nav>{places.map(place => <button key={place.path} className={`place ${folder?.path === place.path ? "active" : ""} ${dragFeedback?.targetPath === place.path ? "drop-target" : ""}`} data-drop-folder={native ? place.path : undefined} data-drop-kind="place" onClick={() => void navigate(place.path)} title={place.path} aria-label={place.name} tabIndex={sidebarOpen ? 0 : -1}><Icon name={place.name === "Home" ? "home" : place.name === "Documents" ? "documents" : place.name === "Downloads" ? "downloads" : "folder"} size={18}/><span>{place.name}</span></button>)}</nav>
           <div className="sidebar-heading pins-heading"><span>Pinned</span><span className="sidebar-rule"/><button type="button" className="pin-add" onClick={pinCurrent} disabled={!location || location.path !== folder?.path || pins.some(pin => pin.path === location?.path) || pins.length >= maxPins} title="Pin current folder" aria-label="Pin current folder" tabIndex={sidebarOpen ? 0 : -1}>+</button></div>
           <nav aria-label="Pinned folders">{pins.length ? pins.map(pin => <div className={`pin-row ${pin.available ? "" : "unavailable"}`} key={pin.path}>
@@ -1448,9 +1442,14 @@ function App() {
           {pinError && <p className="pin-error" role="alert">{pinError}</p>}
           {rootPickerAvailable && <><button type="button" className="place" ref={rootPickerButtonRef} onClick={() => void chooseSelectedRoot()} disabled={rootPickerPending} tabIndex={sidebarOpen ? 0 : -1}><Icon name="folder" size={18}/><span>{rootPickerPending ? "Choosing folder…" : "Browse another folder…"}</span></button>{rootPickerError && <p className="pin-error" role="alert">{rootPickerError}</p>}</>}
           </div>
-          <div id="sidebar-tree-panel" className="sidebar-tab-panel sidebar-tree-panel" role="tabpanel" aria-labelledby="sidebar-tree-tab" hidden={!treeOpen} onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setTreeOpen(false); document.getElementById("sidebar-places-tab")?.focus(); } }}>
-          <TreeView key={treeVolume?.path || places[0]?.path || demoStart} root={treeVolume?.path || places[0]?.path || demoStart} rootLabel={treeVolume?.label || "Home"} enabled={treeOpen && sidebarOpen} native={native} showHidden={showHidden} activeFolder={folder} onOpen={open}/>
-          </div>
+        </div>
+      </aside>
+      <aside className="tree-island" aria-label="Folder tree" hidden={!treeOpen} inert={inlineRenaming} onKeyDown={event => {
+        if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeTree(); }
+      }}>
+        <div className="tree-island-header"><h2>Tree</h2><IconButton icon="close" label="Close folder tree" onClick={closeTree}/></div>
+        <div className="tree-island-body">
+          <TreeView key={treeVolume?.path || places[0]?.path || demoStart} root={treeVolume?.path || places[0]?.path || demoStart} rootLabel={treeVolume?.label || "Home"} enabled={treeOpen} native={native} showHidden={showHidden} activeFolder={folder} onOpen={open}/>
         </div>
       </aside>
       <main className="main-pane">
