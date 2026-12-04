@@ -100,7 +100,8 @@ function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [terminalAvailable, setTerminalAvailable] = useState(false);
   const [terminalSetupError, setTerminalSetupError] = useState<string | null>(null);
-  const [terminalOpen, setTerminalOpen] = useState(false);
+  const [terminalState, setTerminalState] = useState<"closed" | "hidden" | "open">("closed");
+  const terminalOpen = terminalState === "open";
   const rootPickerRevisionRef = useRef(0);
   const [rootPickerPending, setRootPickerPending] = useState(false);
   const [rootPickerError, setRootPickerError] = useState<string | null>(null);
@@ -1167,9 +1168,17 @@ function App() {
     if (actionDialog?.results && !actionDialog.pending) requestAnimationFrame(() => actionDialogRef.current?.querySelector<HTMLButtonElement>(".action-cancel")?.focus());
   }, [actionDialog?.results?.length, actionDialog?.pending]);
 
-  const closeTerminal = useCallback(() => {
-    setTerminalOpen(false);
-    requestAnimationFrame(() => terminalButtonRef.current?.focus());
+  const hideTerminal = useCallback(() => {
+    setTerminalState("hidden");
+    requestAnimationFrame(() => {
+      if (!document.querySelector("#terminal-dock:not([hidden])")) terminalButtonRef.current?.focus();
+    });
+  }, []);
+  const endTerminal = useCallback(() => {
+    setTerminalState("closed");
+    requestAnimationFrame(() => {
+      if (!document.querySelector("#terminal-dock:not([hidden])")) terminalButtonRef.current?.focus();
+    });
   }, []);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -1221,11 +1230,12 @@ function App() {
       if (settingsOpen || quickPreview || actionDialog || newFolderDialog || editorItem || zipItem || zipCreate || fileMenu || pathEditing) return;
       event.preventDefault();
       event.stopPropagation();
-      if (terminalOpen) closeTerminal(); else setTerminalOpen(true);
+      if (event.repeat) return;
+      if (terminalOpen) hideTerminal(); else setTerminalState("open");
     };
     window.addEventListener("keydown", toggle, true);
     return () => window.removeEventListener("keydown", toggle, true);
-  }, [terminalAvailable, terminalOpen, closeTerminal, settingsOpen, quickPreview, actionDialog, newFolderDialog, editorItem, zipItem, zipCreate, fileMenu, pathEditing]);
+  }, [terminalAvailable, terminalOpen, hideTerminal, settingsOpen, quickPreview, actionDialog, newFolderDialog, editorItem, zipItem, zipCreate, fileMenu, pathEditing]);
 
   const onSettingsKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
     if (event.key !== "Tab") return;
@@ -1418,7 +1428,7 @@ function App() {
         <span className="toolbar-divider optional"/>
         <div className="view-switch" aria-label="View mode"><IconButton icon="list" label={`List view (${keyModifier}1)`} pressed={view === "list"} onClick={() => setView("list")}/><IconButton icon="grid" label={`Grid view (${keyModifier}2)`} pressed={view === "grid"} onClick={() => setView("grid")}/></div>
         <IconButton icon="info" buttonRef={inspectorToggleRef} label={`${inspectorOpen ? "Hide" : "Show"} details (${keyModifier}I)`} pressed={inspectorOpen} onClick={toggleInspector}/>
-        {terminalAvailable && <IconButton icon="terminal" buttonRef={terminalButtonRef} label="Terminal (Ctrl+`)" pressed={terminalOpen} onClick={() => terminalOpen ? closeTerminal() : setTerminalOpen(true)} className="terminal-toggle"/>}
+        {terminalAvailable && <IconButton icon="terminal" buttonRef={terminalButtonRef} label="Terminal (Ctrl+`)" pressed={terminalOpen} onClick={() => terminalOpen ? hideTerminal() : setTerminalState("open")} className="terminal-toggle"/>}
         <button type="button" className="settings-button" ref={settingsButtonRef} aria-haspopup="dialog" aria-expanded={settingsOpen} aria-label={`Settings (${shortcut})`} title={`Settings (${shortcut})`} onClick={() => setSettingsOpen(true)}><Icon name="settings" size={17}/><span>Settings</span></button>
       </div>
     </header>
@@ -1475,7 +1485,7 @@ function App() {
       </main>
       <aside className="inspector" ref={inspectorRef} aria-label="Details" aria-hidden={!inspectorOpen} inert={!inspectorOpen || inlineRenaming}><div className="inspector-inner"><div className="inspector-top"><span>Details</span><IconButton icon="close" label="Close details" onClick={toggleInspector}/></div>{selection.length > 1 ? <div className="multi-details"><div className="multi-symbol"><Icon name="file" size={36}/></div><h2>{selection.length} items selected</h2><p>{batchEligible ? "Choose a destination or review each item before moving it to system Trash." : "Batch actions require regular files only."}</p>{batchEligible && fileActions.renameMove && <button type="button" className="file-action primary" onClick={() => beginBatchAction("move")}>Move {selection.length} files…</button>}{batchEligible && fileActions.trash && <button type="button" className="file-action trash-action" onClick={() => beginBatchAction("trash")}>Move {selection.length} files to Trash…</button>}<p className="inspector-foot">Shift selects a range. Ctrl or Command toggles an item.</p></div> : selectedEntry ? <><div className={`preview-symbol ${fileIcon(selectedEntry)}`}><Icon name={fileIcon(selectedEntry)} size={48}/></div><h2 title={selectedEntry.name}>{selectedEntry.name}</h2><div className="inspector-subtitle">{typeLabel(selectedEntry)}</div>{selectedEntry.kind === "file" && <div className="file-actions"><button type="button" className="file-action primary" onClick={() => showPreview(selectedEntry)}>Quick Preview <span>Space</span></button><button type="button" className="file-action" onClick={() => { editorOpenerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : canvasRef.current; setEditorItem(selectedEntry); }}>Edit text…</button>{native && <button type="button" className="file-action" onClick={() => openFile(selectedEntry)}>{zipBrowseAvailable && selectedEntry.name.toLowerCase().endsWith(".zip") ? "Browse ZIP" : "Open with default app"}</button>}{fileActions.renameMove && <div className="file-action-pair"><button type="button" className="file-action" onClick={() => beginAction("rename", selectedEntry)}>Rename</button><button type="button" className="file-action" onClick={() => beginAction("move", selectedEntry)}>Move…</button></div>}{fileActions.copy && <div className="file-action-pair"><button type="button" className="file-action" onClick={() => beginAction("copy", selectedEntry)}>Copy…</button><button type="button" className="file-action" onClick={() => beginAction("duplicate", selectedEntry)}>Duplicate</button></div>}{fileActions.trash && <button type="button" className="file-action trash-action" onClick={() => beginAction("trash", selectedEntry)}>Move to Trash…</button>}{openError && <p className="file-action-error" role="alert">{openError}</p>}</div>}<div className="metadata"><div><span>Kind</span><strong>{typeLabel(selectedEntry)}</strong></div><div><span>Size</span><strong>{sizeLabel(selectedEntry.size)}</strong></div><div><span>Modified</span><strong>{dateLabel(selectedEntry.modified)}</strong></div><div><span>Location</span><strong title={folder?.path}>{folder?.name}</strong></div></div></> : <div className="inspector-empty"><div className="empty-symbol"><Icon name="info" size={28}/></div><h2>Nothing selected</h2><p>Choose a file or folder to see its details here.</p></div>}</div></aside>
     </div>
-    {terminalOpen && terminalAvailable && <TerminalPanel onClose={closeTerminal} palette={palette} inactive={settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(zipCreate) || Boolean(editorItem) || Boolean(actionDialog) || Boolean(newFolderDialog)}/>}
+    {terminalState !== "closed" && terminalAvailable && <TerminalPanel visible={terminalOpen} onHide={hideTerminal} onEnd={endTerminal} palette={palette} inactive={settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(zipCreate) || Boolean(editorItem) || Boolean(actionDialog) || Boolean(newFolderDialog)}/>}
     {dragFeedback && <div className={`internal-drag-feedback ${dragFeedback.targetPath ? "valid" : ""}`} style={{ left: dragFeedback.x, top: dragFeedback.y }} aria-hidden="true"><span className={`file-symbol ${dragFeedback.icon}`}><Icon name={dragFeedback.icon} size={27}/></span><span className="drag-name">{dragFeedback.count > 1 ? `${dragFeedback.count} ${dragFeedback.icon === "folder" ? "folders" : "files"}` : dragFeedback.name}</span>{dragFeedback.targetName && <span className="drag-target">→ {dragFeedback.targetName}</span>}</div>}
     {zipItem && <ZipBrowser item={zipItem.entry} startWithExtractAll={zipItem.extractAll} onClose={closeZip}/>}
     {zipCreate && <ZipCreateDialog items={zipCreate.items} onClose={closeZipCreate}/>}
