@@ -1,5 +1,5 @@
 //! Explicit Git Bash or Windows PowerShell in one contained ConPTY session.
-use std::{collections::VecDeque, ffi::{c_void, OsStr}, fs::{self, File, OpenOptions}, mem::size_of, os::windows::{ffi::OsStrExt, fs::{MetadataExt, OpenOptionsExt}, io::AsRawHandle}, path::{Path, PathBuf}, ptr::{null, null_mut}, sync::{atomic::{AtomicU64, Ordering}, mpsc::{self, SyncSender, TrySendError}, Arc, Mutex}, thread::{self, JoinHandle}};
+use std::{collections::VecDeque, ffi::{c_void, OsStr}, fs::{self, File, OpenOptions}, mem::size_of, os::windows::{ffi::OsStrExt, fs::{MetadataExt, OpenOptionsExt}, io::AsRawHandle}, path::{Path, PathBuf}, ptr::{null, null_mut}, sync::{atomic::{AtomicBool, AtomicU64, Ordering}, mpsc::{self, SyncSender, TrySendError}, Arc, Mutex}, thread::{self, JoinHandle}};
 use serde::Serialize;
 use tauri::State;
 use windows_sys::Win32::{
@@ -11,12 +11,14 @@ use windows_sys::Win32::{
         JobObjects::{AssignProcessToJobObject, CreateJobObjectW, SetInformationJobObject, TerminateJobObject, JobObjectExtendedLimitInformation, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE},
         Pipes::CreatePipe,
         SystemInformation::GetSystemDirectoryW,
-        Threading::{CreateProcessW, DeleteProcThreadAttributeList, InitializeProcThreadAttributeList, ResumeThread, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, STARTUPINFOEXW},
+        Threading::{CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess, InitializeProcThreadAttributeList, ResumeThread, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, STARTUPINFOEXW},
     },
 };
 use crate::{filesystem, open_terminal_windows};
 
-const GIT_BASH: &str = r"C:\Program Files\Git\bin\bash.exe";
+// Git for Windows’ bin\bash.exe is a launcher with its own console-routing logic.
+// Attach the actual, checked shell directly to our ConPTY instead.
+const GIT_BASH: &str = r"C:\Program Files\Git\usr\bin\bash.exe";
 #[derive(Clone, Copy)]
 enum Shell { GitBash, WindowsPowerShell }
 impl Shell {
@@ -77,6 +79,7 @@ struct Session {
     sender: Option<SyncSender<Vec<u8>>>,
     writer: Option<JoinHandle<()>>,
     reader: Option<JoinHandle<()>>,
+    closer: Option<JoinHandle<()>>,
     output: Arc<Mutex<Output>>,
     job: Option<Handle>,
     job_assigned: bool,
@@ -84,8 +87,8 @@ struct Session {
     thread: Option<Handle>,
 }
 
-impl Drop for Session {
-    fn drop(&mut self) {
+impl Session {
+    fn begin_close(&mut self) {
         // Kill the whole job, including descendants, before releasing ConPTY.
         // A child never resumes until it has joined this no-breakaway job.
         if self.job_assigned {
@@ -102,14 +105,26 @@ impl Drop for Session {
         if let Some(writer) = &self.writer { unsafe { CancelSynchronousIo(writer.as_raw_handle()); } }
         // The output reader remains active while ClosePseudoConsole runs. On
         // pre-24H2 Windows, closing without a draining reader can deadlock.
-        self.pseudo.take();
+        if let Some(pseudo) = self.pseudo.take() {
+            // Keep draining even after the shell exits: an open HPCON can
+            // keep the output pipe alive indefinitely.
+            self.closer = thread::Builder::new().name("wanderer-conpty-close".into())
+                .spawn(move || drop(pseudo)).ok();
+        }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.begin_close();
+        if let Some(closer) = self.closer.take() { let _ = closer.join(); }
         if let Some(writer) = self.writer.take() { let _ = writer.join(); }
         if let Some(reader) = self.reader.take() { let _ = reader.join(); }
     }
 }
 
 #[derive(Default)]
-pub struct TerminalState { next: AtomicU64, session: Mutex<Option<Session>> }
+pub struct TerminalState { next: AtomicU64, session: Mutex<Option<Session>>, closing: Arc<AtomicBool> }
 impl TerminalState {
     pub fn close_owner(&self, owner: &str) {
         if let Ok(mut guard) = self.session.lock() {
@@ -124,7 +139,7 @@ impl Drop for TerminalState { fn drop(&mut self) { if let Ok(mut guard) = self.s
 pub struct Started { id: u64, shell: &'static str, cwd: String }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Chunk { bytes: Vec<u8>, dropped: bool, ended: bool }
+pub struct Chunk { bytes: Vec<u8>, dropped: bool, ended: bool, process_exited: bool, exit_code: Option<u32> }
 
 fn wide(value: &OsStr) -> Vec<u16> { value.encode_wide().chain(std::iter::once(0)).collect() }
 
@@ -180,7 +195,7 @@ fn environment(home: &Path, system: &Path, shell: Shell) -> Result<Vec<u16>, Str
     // PowerShell may apply its own history behavior after the user types.
     let mut values = vec![format!("HOME={home}"), format!("USERPROFILE={home}"), format!("SystemRoot={root}"), "TERM=xterm-256color".into()];
     match shell {
-        Shell::GitBash => values.extend(["HISTFILE=/dev/null".into(), "HISTSIZE=0".into(), "MSYSTEM=MINGW64".into(), format!("PATH=C:\\Program Files\\Git\\usr\\bin;C:\\Program Files\\Git\\bin;{system}")]),
+        Shell::GitBash => values.extend(["HISTFILE=/dev/null".into(), "HISTSIZE=0".into(), "MSYSTEM=MINGW64".into(), format!("PATH=C:\\Program Files\\Git\\mingw64\\bin;C:\\Program Files\\Git\\usr\\bin;C:\\Program Files\\Git\\bin;{system}")]),
         Shell::WindowsPowerShell => values.push(format!("PATH={system}")),
     }
     values.sort_unstable_by_key(|value| value.to_ascii_lowercase());
@@ -240,7 +255,7 @@ fn new_job() -> Result<Handle, String> {
 pub fn terminal_start(window: tauri::Window, state: State<'_, TerminalState>) -> Result<Started, String> {
     if !cfg!(debug_assertions) { return Err("Windows terminal is available only in a dev build".into()); }
     let mut guard = state.session.lock().map_err(|_| "Terminal is unavailable")?;
-    if guard.is_some() { return Err("Close the current terminal first".into()); }
+    if guard.is_some() || state.closing.load(Ordering::Acquire) { return Err("Close the current terminal first".into()); }
     let home = filesystem::home()?;
     let _cwd = open_terminal_windows::hold_home_folder(&home, &home)?;
     let (shell, executable_path, _executable, _installation) = checked_shell()?;
@@ -258,7 +273,7 @@ pub fn terminal_start(window: tauri::Window, state: State<'_, TerminalState>) ->
     let reader = thread::Builder::new().name("wanderer-conpty-output".into())
         .spawn(move || reader(output_read, output_reader)).map_err(|_| "ConPTY output reader could not start")?;
     let id = state.next.fetch_add(1, Ordering::Relaxed) + 1;
-    let mut session = Session { id, owner: window.label().into(), pseudo: Some(pseudo), console_input: Some(input_read), console_output: Some(output_write), input_pipe: Some(input_write), sender: None, writer: None, reader: Some(reader), output, job: None, job_assigned: false, process: None, thread: None };
+    let mut session = Session { id, owner: window.label().into(), pseudo: Some(pseudo), console_input: Some(input_read), console_output: Some(output_write), input_pipe: Some(input_write), sender: None, writer: None, reader: Some(reader), closer: None, output, job: None, job_assigned: false, process: None, thread: None };
     let attributes = Attributes::new(session.pseudo.as_ref().unwrap().0)?;
     session.job = Some(new_job()?);
     let mut startup = STARTUPINFOEXW::default();
@@ -321,19 +336,39 @@ pub fn terminal_resize(window: tauri::Window, state: State<'_, TerminalState>, i
 
 #[tauri::command]
 pub fn terminal_take_output(window: tauri::Window, state: State<'_, TerminalState>, id: u64) -> Result<Chunk, String> {
-    let guard = state.session.lock().map_err(|_| "Terminal is unavailable")?;
-    let session = guard.as_ref().filter(|session| session.id == id && session.owner == window.label()).ok_or("Terminal is closed")?;
+    let mut guard = state.session.lock().map_err(|_| "Terminal is unavailable")?;
+    let session = guard.as_mut().filter(|session| session.id == id && session.owner == window.label()).ok_or("Terminal is closed")?;
+    let exited = session.process.as_ref().filter(|process| unsafe { WaitForSingleObject(process.raw(), 0) } == WAIT_OBJECT_0);
+    let process_exited = exited.is_some();
+    let exit_code = exited.and_then(|process| {
+        let mut code = 0;
+        (unsafe { GetExitCodeProcess(process.raw(), &mut code) } != 0).then_some(code)
+    });
+    // Never request ConPTY close while holding the output mutex. The reader
+    // must continue draining until ClosePseudoConsole can finish.
+    if process_exited && session.pseudo.is_some() { session.begin_close(); }
     let mut output = session.output.lock().map_err(|_| "Terminal output is unavailable")?;
     let count = output.bytes.len().min(TAKE_LIMIT);
     let bytes = output.bytes.drain(..count).collect();
     let dropped = std::mem::take(&mut output.dropped);
-    let process_exited = session.process.as_ref().is_some_and(|process| unsafe { WaitForSingleObject(process.raw(), 0) } == WAIT_OBJECT_0);
-    Ok(Chunk { bytes, dropped, ended: process_exited && output.ended && output.bytes.is_empty() })
+    Ok(Chunk { bytes, dropped, ended: process_exited && output.ended && output.bytes.is_empty(), process_exited, exit_code })
 }
 
 #[tauri::command]
-pub fn terminal_close(window: tauri::Window, state: State<'_, TerminalState>, id: u64) -> Result<(), String> {
-    let mut guard = state.session.lock().map_err(|_| "Terminal is unavailable")?;
-    if guard.as_ref().is_some_and(|session| session.id == id && session.owner == window.label()) { guard.take(); }
+pub async fn terminal_close(window: tauri::Window, state: State<'_, TerminalState>, id: u64) -> Result<(), String> {
+    let session = {
+        let mut guard = state.session.lock().map_err(|_| "Terminal is unavailable")?;
+        if guard.as_ref().is_some_and(|session| session.id == id && session.owner == window.label()) {
+            state.closing.store(true, Ordering::Release);
+            guard.take()
+        } else { None }
+    };
+    if let Some(session) = session {
+        let closing = state.closing.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            drop(session);
+            closing.store(false, Ordering::Release);
+        }).await.map_err(|_| "Terminal cleanup failed")?;
+    }
     Ok(())
 }
