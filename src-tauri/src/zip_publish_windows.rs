@@ -3,7 +3,7 @@
 //! unshared staging handle prevents another process from replacing its name.
 #![allow(dead_code)]
 use std::{ffi::OsStr, fs::{self, File, OpenOptions}, mem::{offset_of, size_of}, os::windows::{ffi::OsStrExt, fs::{MetadataExt, OpenOptionsExt}, io::AsRawHandle}, path::{Component, Path, PathBuf}, sync::atomic::{AtomicU64, Ordering}, time::{SystemTime, UNIX_EPOCH}};
-use windows_sys::Win32::{Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS}, Storage::FileSystem::{DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_RENAME_INFO, FILE_RENAME_INFO_0, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FILE_WRITE_DATA, FileDispositionInfo, FileRenameInfo, GetFinalPathNameByHandleW, SetFileInformationByHandle}};
+use windows_sys::Win32::{Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS}, Storage::FileSystem::{DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES, FILE_RENAME_INFO, FILE_RENAME_INFO_0, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FileDispositionInfo, FileRenameInfo, GetFinalPathNameByHandleW, SetFileInformationByHandle}};
 use crate::zip_browser::safe_member;
 
 static NONCE: AtomicU64 = AtomicU64::new(0);
@@ -82,7 +82,7 @@ pub fn publish_new(home: &Path, parent: &Path, name: &str, write: impl FnOnce(&m
         let instant = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| "ZIP staging clock is unavailable")?.as_nanos();
         let stage_path = parent.join(format!(".wanderer-zip-{:x}-{:x}-{:x}.tmp", std::process::id(), instant, nonce));
         let stage = OpenOptions::new().write(true).create_new(true)
-            .access_mode(DELETE | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES)
+            .access_mode(DELETE | FILE_GENERIC_WRITE)
             .share_mode(0).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_ATTRIBUTE_HIDDEN)
             .open(&stage_path);
         let mut stage = match stage {
