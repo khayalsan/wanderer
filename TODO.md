@@ -12,6 +12,7 @@
 - Open with default app and Quick Preview, including large text excerpts and focus return.
 - Context menu: right-click, Shift+F10, multi-select, Escape, and focus return.
 - Rename, Move, batch Move, and drag-to-Move: confirmation, collisions, and partial results.
+- Confirm single-file names/icons and multi-file counts in the drag preview across themes and narrow windows.
 - Trash: recoverable on Linux; unavailable on Windows.
 - New Folder and Copy/Duplicate (drafts): Home scope, links, collisions, and data preservation.
 - Compile and exercise Windows selected-root picker/read-only browser: cancellation, child navigation, junctions, path races, stale IDs, focus, and unchanged Home writes.

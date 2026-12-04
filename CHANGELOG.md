@@ -14,6 +14,7 @@ This is the planned 1.0 scope, not a published release. The changes below are on
 - Tighten workspace, Settings, preview, and action copy while retaining clear sample labeling, errors, confirmations, and keyboard labels.
 - Refresh the active native folder while the app is in the foreground, retaining selection and scroll when contents change.
 - Drag selected regular files onto a visible folder to review a Move; the existing confirmation and no-overwrite rules still apply.
+- Show the dragged file's type and name, or the selected file count, during an in-app Move gesture.
 - Open the in-app context menu by right-click or keyboard for existing available actions.
 - Restore committed folder tabs from locally saved, Home-validated paths; native relaunch behavior remains to be verified.
 - Enlarge the existing Wanderer folder mark on transparent app icons, removing its outer rectangular plate.
