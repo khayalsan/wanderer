@@ -40,7 +40,7 @@ These capabilities are on by default for debug development runs of `dev`. Native
 ### Developer candidate — native verification pending
 
 - Include an explicit Git for Windows Bash dock in debug `dev` builds when the fixed Program Files installation passes native checks, with bounded input/output and suspended-process Job containment. It has not been compiled or verified on Windows; release builds reject startup.
-- Offer checked Windows PowerShell in the same explicit dock when Git Bash is unavailable, using the same ConPTY and Job containment; Windows native verification remains pending.
+- Prefer checked Windows PowerShell in Automatic on Windows while embedded Git Bash input is unresolved. Git Bash remains selectable, with the same ConPTY and Job containment.
 - In `dev`, open the system terminal from the current folder’s blank-space menu, compress selected files from their context menu only, and explicitly move only non-conflicting files in a batch.
 - Move the Home tree to its own left sidebar tab, alongside Places and Pins, with a close control and lightweight outline icons.
 - Drag a single regular folder to a checked destination on Windows `dev`, with confirmation and no replacement.

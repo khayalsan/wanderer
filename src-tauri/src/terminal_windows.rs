@@ -175,15 +175,15 @@ fn checked_executable(path: PathBuf, allow_system_hard_links: bool) -> Result<(P
     Ok((path, executable, held))
 }
 
-fn checked_shell(preference: ShellPreference) -> Result<(Shell, PathBuf, File, Vec<File>), String> {
-    // Auto may fall back only during selection, never after session startup.
-    if !matches!(preference, ShellPreference::WindowsPowerShell) {
-        match checked_executable(PathBuf::from(GIT_BASH), false) {
-            Ok((path, executable, held)) => return Ok((Shell::GitBash, path, executable, held)),
-            Err(error) if matches!(preference, ShellPreference::GitBash) => return Err(format!("Git Bash is unavailable: {error}")),
-            Err(_) => {}
-        }
-    }
+type CheckedShell = (Shell, PathBuf, File, Vec<File>);
+
+fn checked_git_bash() -> Result<CheckedShell, String> {
+    let (path, executable, held) = checked_executable(PathBuf::from(GIT_BASH), false)
+        .map_err(|error| format!("Git Bash is unavailable: {error}"))?;
+    Ok((Shell::GitBash, path, executable, held))
+}
+
+fn checked_powershell() -> Result<CheckedShell, String> {
     let path = system_directory()?.join("WindowsPowerShell").join("v1.0").join("powershell.exe");
     // Windows servicing can hard-link system binaries to WinSxS. Trust only
     // this exact checked system path; the held, share-read executable handle
@@ -191,6 +191,18 @@ fn checked_shell(preference: ShellPreference) -> Result<(Shell, PathBuf, File, V
     let (path, executable, held) = checked_executable(path, true)
         .map_err(|error| format!("Windows PowerShell is unavailable: {error}"))?;
     Ok((Shell::WindowsPowerShell, path, executable, held))
+}
+
+fn checked_shell(preference: ShellPreference) -> Result<CheckedShell, String> {
+    match preference {
+        ShellPreference::GitBash => checked_git_bash(),
+        ShellPreference::WindowsPowerShell => checked_powershell(),
+        // Git Bash can open without usable input on some Windows setups.
+        // Fall back only during executable selection, never after startup.
+        ShellPreference::Auto => checked_powershell().or_else(|powershell_error| {
+            checked_git_bash().map_err(|bash_error| format!("{powershell_error}. {bash_error}"))
+        }),
+    }
 }
 
 pub fn available() -> bool { cfg!(debug_assertions) && checked_shell(ShellPreference::Auto).is_ok() }
