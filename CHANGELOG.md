@@ -2,9 +2,9 @@
 
 Before 1.0, GitHub releases are marked as prereleases.
 
-## Unreleased
+## 1.0.0 (Unreleased)
 
-These changes are on main after 0.4.0; draft features are excluded.
+This is the planned 1.0 scope, not a published release. The changes below are on main after 0.4.0; separate draft features are excluded until integrated and verified.
 
 - Keep independent tabs with per-tab navigation and restore the selected file's focus when switching views or window sizes.
 - Navigate with an editable Path Bar, pinned folders, sorting, and keyboard shortcuts.
