@@ -1,18 +1,17 @@
-//! Development-only, explicit Windows console handoff for an existing Home folder.
+//! Explicit Windows console handoff for a checked local folder.
 //! No command string, executable path, or authority token comes from the webview.
 use std::{fs::{self, File, OpenOptions}, os::windows::{ffi::OsStringExt, fs::{MetadataExt, OpenOptionsExt}, io::AsRawHandle, process::CommandExt}, path::{Component, Path, PathBuf, Prefix}, process::Command};
-use windows_sys::Win32::{Storage::FileSystem::{GetFinalPathNameByHandleW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_TRAVERSE}, System::SystemInformation::GetSystemDirectoryW};
+use windows_sys::Win32::{Storage::FileSystem::{GetFinalPathNameByHandleW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE}, System::SystemInformation::GetSystemDirectoryW};
 
 fn local_disk(path: &Path) -> bool {
     matches!(path.components().next(), Some(Component::Prefix(prefix))
         if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
 }
 
-fn inspect_directory(path: &Path) -> Result<File, String> {
-    // FILE_SHARE_READ excludes both new and already-open write/delete handles.
-    // A junction change requires write access; replacing a path requires delete.
+fn inspect_directory(path: &Path, share_write: bool) -> Result<File, String> {
+    // Only the rename target may share write access; never share delete.
     let file = OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES | FILE_TRAVERSE)
-        .share_mode(FILE_SHARE_READ)
+        .share_mode(FILE_SHARE_READ | if share_write { FILE_SHARE_WRITE } else { 0 })
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
         .open(path).map_err(|_| "Terminal folder is unavailable, locked, or access is denied")?;
     let attributes = file.metadata().map_err(|_| "Terminal folder is unavailable")?.file_attributes();
@@ -31,13 +30,17 @@ fn inspect_directory(path: &Path) -> Result<File, String> {
 }
 
 pub(crate) fn hold_path(path: &Path) -> Result<Vec<File>, String> {
+    hold_path_inner(path, None)
+}
+
+fn hold_path_inner(path: &Path, publication: Option<&Path>) -> Result<Vec<File>, String> {
     let mut current = PathBuf::new();
     let mut held = Vec::new();
     for component in path.components() {
         match component {
             Component::Prefix(prefix) if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) => current.push(prefix.as_os_str()),
-            Component::RootDir => { current.push(component.as_os_str()); held.push(inspect_directory(&current)?); }
-            Component::Normal(name) => { current.push(name); held.push(inspect_directory(&current)?); }
+            Component::RootDir => { current.push(component.as_os_str()); held.push(inspect_directory(&current, publication.is_some_and(|target| current.as_os_str().eq_ignore_ascii_case(target.as_os_str())))?); }
+            Component::Normal(name) => { current.push(name); held.push(inspect_directory(&current, publication.is_some_and(|target| current.as_os_str().eq_ignore_ascii_case(target.as_os_str())))?); }
             _ => return Err("Choose a canonical folder on a local drive".into()),
         }
     }
@@ -46,6 +49,15 @@ pub(crate) fn hold_path(path: &Path) -> Result<Vec<File>, String> {
 }
 
 pub(crate) fn hold_home_folder(home: &Path, requested: &Path) -> Result<Vec<File>, String> {
+    hold_home_inner(home, requested, None)
+}
+
+#[cfg(feature = "dev-file-writes")]
+pub(crate) fn hold_home_for_publication(home: &Path, requested: &Path, publication: &Path) -> Result<Vec<File>, String> {
+    hold_home_inner(home, requested, Some(publication))
+}
+
+fn hold_home_inner(home: &Path, requested: &Path, publication: Option<&Path>) -> Result<Vec<File>, String> {
     if !local_disk(home) || !local_disk(requested) { return Err("Choose a local Home folder".into()); }
     let relative = requested.strip_prefix(home).map_err(|_| "Terminal folder must be inside Home")?;
     if relative.components().any(|part| !matches!(part, Component::Normal(_))) {
@@ -56,7 +68,7 @@ pub(crate) fn hold_home_folder(home: &Path, requested: &Path) -> Result<Vec<File
     if fs::canonicalize(requested).map_err(|_| "Terminal folder is unavailable")?.as_path() != requested {
         return Err("Choose a canonical folder inside Home".into());
     }
-    let held = hold_path(requested)?;
+    let held = hold_path_inner(requested, publication)?;
     if fs::canonicalize(requested).map_err(|_| "Terminal folder changed")?.as_path() != requested {
         return Err("Terminal folder changed".into());
     }

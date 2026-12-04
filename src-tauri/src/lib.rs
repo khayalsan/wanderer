@@ -241,7 +241,7 @@ fn move_folder_available() -> bool {
 }
 
 #[tauri::command]
-fn move_folder(path: String, target_folder: String) -> Result<String, String> {
+fn move_folder(path: String, target_folder: String, new_name: Option<String>) -> Result<String, String> {
     if !move_folder_available() { return Err("Folder moves are unavailable on this platform or build".into()); }
     #[cfg(all(feature = "dev-file-writes", target_os = "windows"))]
     {
@@ -249,11 +249,11 @@ fn move_folder(path: String, target_folder: String) -> Result<String, String> {
         let destination = Path::new(&target_folder);
         if filesystem::home().is_ok_and(|home| path == home.as_path()) { return Err("The startup Home folder cannot be moved".into()); }
         return with_publication_root(&[parent_folder(path)?, destination], destination, |root|
-            folder_move_windows::move_folder_no_replace(root, path, destination)
+            folder_move_windows::move_folder_no_replace(root, path, destination, new_name.as_deref())
                 .map(|path| path.to_string_lossy().into_owned()));
     }
     #[cfg(not(all(feature = "dev-file-writes", target_os = "windows")))]
-    { let _ = (path, target_folder); Err("Folder moves are unavailable on this platform or build".into()) }
+    { let _ = (path, target_folder, new_name); Err("Folder moves are unavailable on this platform or build".into()) }
 }
 
 #[tauri::command]
@@ -430,10 +430,10 @@ fn rename_file(path: String, new_name: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn move_file(path: String, target_folder: String) -> Result<String, String> {
+fn move_file(path: String, target_folder: String, new_name: Option<String>) -> Result<String, String> {
     let source = Path::new(&path);
     let destination = Path::new(&target_folder);
-    let name = source.file_name().and_then(|value| value.to_str()).ok_or("Source name is unavailable")?;
+    let name = new_name.as_deref().or_else(|| source.file_name().and_then(|value| value.to_str())).ok_or("Source name is unavailable")?;
     with_publication_root(&[parent_folder(source)?, destination], destination, |root|
         file_actions::move_file_no_replace(root, source, destination, name).map(|path| path.to_string_lossy().into_owned()))
 }
