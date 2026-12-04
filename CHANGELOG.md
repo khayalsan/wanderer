@@ -19,7 +19,8 @@ The source is versioned 1.0.0. The Windows installer is not published; native ac
 - New Folder, Copy and Duplicate, with no-overwrite checks.
 - Text Save As on Windows and Linux, and original-file Save on Windows when the checked revision is unchanged. Kept drafts cannot overwrite a changed original and remain copyable when the source cannot open.
 - Compress and extract individual ZIP members on Windows and Linux. Windows also offers Extract All into a new folder. No existing file is replaced.
-- Windows folder and multi-folder drag-to-Move with confirmation and per-item results.
+- Drag files and folders together to a folder or Tree destination in Wanderer, with a Move confirmation.
+- On Windows, drop files or folders from Explorer into Wanderer and confirm a copy. Source items stay put and existing destinations are not replaced.
 - Review known move conflicts before proceeding. Choose another name for a single item, or explicitly move only the non-conflicting items in a batch.
 - Windows Rename, Move, and ZIP publication distinguish sharing conflicts from permission errors and avoid the app’s own destination-handle conflict.
 

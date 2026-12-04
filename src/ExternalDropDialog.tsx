@@ -1,0 +1,144 @@
+import { useEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+
+type FolderSummary = { path: string; name: string };
+type Offer = { ticket: string; names: string[]; over_limit: boolean };
+type Review = Offer & { destination: FolderSummary };
+type Result = { name: string; ok: boolean; message: string };
+type Props = {
+  folder: FolderSummary | null;
+  blocked: boolean;
+  onOpenChange: (open: boolean) => void;
+  onCopied: (path: string) => void;
+};
+
+export function ExternalDropDialog(props: Props) {
+  const [review, setReview] = useState<Review | null>(null);
+  const [results, setResults] = useState<Result[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [copying, setCopying] = useState(false);
+  const [prepared, setPrepared] = useState(false);
+  const activeTicket = useRef<string | null>(null);
+  const dialog = useRef<HTMLElement>(null);
+  const first = useRef<HTMLButtonElement>(null);
+  const opener = useRef<HTMLElement | null>(null);
+  const latest = useRef(props);
+  const busy = useRef(false);
+  latest.current = props;
+
+  useEffect(() => {
+    let active = true;
+    const subscription = listen<Offer>("wanderer:external-drop", event => {
+      if (!active || busy.current) return;
+      const { folder, blocked, onOpenChange } = latest.current;
+      if (!folder || blocked) {
+        void invoke("discard_external_drop", { ticket: event.payload.ticket }).catch(() => {});
+        return;
+      }
+      if (!dialog.current) opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      const { ticket, over_limit } = event.payload;
+      activeTicket.current = ticket;
+      setResults(null);
+      setError(null);
+      setPrepared(false);
+      setReview({ ...event.payload, destination: { path: folder.path, name: folder.name } });
+      onOpenChange(true);
+      if (!over_limit) {
+        void invoke("prepare_external_drop", { ticket, destination: folder.path })
+          .then(() => { if (active && activeTicket.current === ticket) setPrepared(true); })
+          .catch(failure => { if (active && activeTicket.current === ticket) setError(String(failure)); });
+      }
+    });
+    void subscription.catch(() => {});
+    return () => { active = false; void subscription.then(unlisten => unlisten(), () => {}); };
+  }, []);
+
+  useEffect(() => {
+    const ticket = review?.ticket;
+    if (!ticket) return;
+    first.current?.focus();
+    const expiry = window.setTimeout(() => {
+      if (busy.current || activeTicket.current !== ticket) return;
+      activeTicket.current = null;
+      void invoke("discard_external_drop", { ticket }).catch(() => {});
+      setPrepared(false);
+      setError("This drop expired. Drop the items again.");
+    }, 5 * 60 * 1000);
+    return () => window.clearTimeout(expiry);
+  }, [review?.ticket]);
+
+  useEffect(() => {
+    if (copying) dialog.current?.focus();
+    else if (results || error) first.current?.focus();
+  }, [copying, results, error]);
+
+  if (!review) return null;
+  const destinationChanged = props.folder?.path !== review.destination.path;
+  const close = () => {
+    if (busy.current) return;
+    void invoke("discard_external_drop", { ticket: review.ticket }).catch(() => {});
+    activeTicket.current = null;
+    setReview(null);
+    props.onOpenChange(false);
+    const restore = opener.current;
+    opener.current = null;
+    requestAnimationFrame(() => { if (restore?.isConnected) restore.focus({ preventScroll: true }); });
+  };
+
+  const copy = async () => {
+    if (busy.current || !prepared || review.over_limit || destinationChanged || results || error) return;
+    busy.current = true;
+    setCopying(true);
+    try {
+      const outcome = await invoke<Result[]>("copy_external_drop", { ticket: review.ticket });
+      setResults(outcome);
+      activeTicket.current = null;
+      latest.current.onCopied(review.destination.path);
+    } catch (failure) {
+      setError(String(failure));
+    } finally {
+      busy.current = false;
+      setCopying(false);
+    }
+  };
+  const finished = Boolean(results || error);
+
+  return <div className="action-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) close(); }}>
+    <section className="action-dialog" ref={dialog} tabIndex={-1} role="dialog" aria-modal="true"
+      aria-labelledby="external-drop-title" aria-describedby="external-drop-destination" aria-busy={copying}
+      onKeyDown={event => {
+        if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(); }
+        if (event.key !== "Tab") return;
+        const buttons = Array.from(dialog.current?.querySelectorAll("button:enabled") ?? []);
+        if (!buttons.length) { event.preventDefault(); return; }
+        const target = document.activeElement;
+        if (event.shiftKey && (target === buttons[0] || target === dialog.current)) {
+          event.preventDefault(); (buttons.at(-1) as HTMLButtonElement | undefined)?.focus();
+        } else if (!event.shiftKey && target === buttons.at(-1)) {
+          event.preventDefault(); (buttons[0] as HTMLButtonElement | undefined)?.focus();
+        }
+      }}>
+      <div className="action-heading"><h2 id="external-drop-title">Copy dropped items</h2></div>
+      <p className="action-description" id="external-drop-destination">Destination: <strong>{review.destination.name}</strong></p>
+      <div className="destination-path" title={review.destination.path}>{review.destination.path}</div>
+      {review.over_limit && <p className="action-error" role="alert">Drop up to 32 files or folders at a time.</p>}
+      {destinationChanged && !finished && <p className="action-error" role="alert">The destination changed. Open the folder and drop the items again.</p>}
+      {!review.over_limit && !finished && <ul className="action-results external-drop-list" aria-label="Items to copy">
+        {review.names.map((name, index) => <li key={index}><strong>{name}</strong></li>)}
+      </ul>}
+      {!prepared && !review.over_limit && !finished && <p className="action-description" role="status">Checking dropped items…</p>}
+      {copying && <p className="action-description" role="status">Copying…</p>}
+      {error && <p className="action-error" role="alert">{error}</p>}
+      {results && <ul className="action-results external-drop-list" aria-live="polite" aria-label="Copy results">
+        {results.map((result, index) => <li key={index} className={result.ok ? "ok" : "failed"}>
+          <strong>{result.name}</strong><span>{result.message}</span>
+        </li>)}
+      </ul>}
+      <div className="action-footer">
+        <button type="button" ref={first} className="action-cancel" disabled={copying} onClick={close}>{finished || review.over_limit ? "Done" : "Cancel"}</button>
+        {!finished && !review.over_limit && <button type="button" className="action-submit" disabled={copying || !prepared || destinationChanged} onClick={() => void copy()}>Copy here</button>}
+      </div>
+    </section>
+  </div>;
+}
