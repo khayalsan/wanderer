@@ -26,6 +26,14 @@ type FileMenu = { x: number; y: number; tabId: TabId; folderPath: string; folder
 const zipBrowseAvailable = isTauri() && /Linux|Win/.test(navigator.platform);
 // Exact native scope error; unavailable, denied and invalid paths keep their own messages.
 const homePathBoundaryError = "Wanderer only browses folders in your home directory";
+function destinationHasName(folder: Folder | null, name: string): boolean {
+  // This is a UI hint; the native no-replace operation still decides races.
+  return Boolean(folder?.entries.some(entry => entry.name === name));
+}
+function reportedMoveCollision(error: string | null): boolean {
+  return Boolean(error && (error.startsWith("A file with that name already exists")
+    || error.startsWith("That destination name is already taken")));
+}
 function blockedFolderMove(source: string, destination: string) {
   const from = source.toLowerCase(), to = destination.toLowerCase();
   return to === from || to.startsWith(`${from}\\`);
@@ -1006,7 +1014,7 @@ function App() {
     if (!targetPath || !sourceStillValid) return;
     actionOpenerRef.current = Array.from(drag.source.querySelectorAll<HTMLElement>(".file-item"))
       .find(row => row.dataset.path === drag.items[0].path) || drag.source;
-    setActionDialog({ kind: "move", item: drag.items[0], items: drag.items, name: "", destination: null, error: null, pending: false, browsing: true, results: null });
+    setActionDialog({ kind: "move", item: drag.items[0], items: drag.items, name: drag.items.length === 1 ? drag.items[0].name : "", destination: null, error: null, pending: false, browsing: true, results: null });
     const id = ++actionBrowseRequestId.current;
     const originRevision = sessionRevisionRef.current;
     void resolveLocation(drag.folderPath, targetPath).then(target => {
@@ -1036,6 +1044,7 @@ function App() {
     if (kind === "rename" && name === item.name) { closeAction(); return; }
     if (kind === "move" && (!destination || destination.path === folderRef.current?.path || items.some(entry => entry.kind === "folder" && (!folderMoveAvailable || blockedFolderMove(entry.path, destination!.path))))) return;
     if (kind === "copy" && (!destination || !name.trim())) return;
+    if (kind === "move" && items.length === 1 && (!name.trim() || destinationHasName(destination, name))) return;
     setActionDialog(current => current ? { ...current, pending: true, error: null } : null);
     if (items.length > 1) {
       const results: ActionResult[] = [];
@@ -1062,7 +1071,9 @@ function App() {
     let resultingPath: string | null = null;
     try {
       if (kind === "rename") resultingPath = await invoke<string>("rename_file", { path: item.path, newName: name });
-      else if (kind === "move") resultingPath = await invoke<string>(item.kind === "folder" ? "move_folder" : "move_file", { path: item.path, targetFolder: destination?.path });
+      else if (kind === "move") resultingPath = await invoke<string>(item.kind === "folder" ? "move_folder" : "move_file", {
+        path: item.path, targetFolder: destination?.path, newName: name === item.name ? undefined : name,
+      });
       else if (kind === "copy") resultingPath = await invoke<string>("copy_file", { path: item.path, targetFolder: destination?.path, newName: name });
       else if (kind === "duplicate") resultingPath = await invoke<string>("duplicate_file", { path: item.path });
       else await invoke<void>("trash_file", { path: item.path });
@@ -1345,6 +1356,10 @@ function App() {
     }
   };
   const inlineRenaming = actionDialog?.kind === "rename";
+  const moveReview = actionDialog?.kind === "move" && actionDialog.destination?.path !== folder?.path ? actionDialog : null;
+  const moveConflicts = moveReview ? moveReview.items.filter(item => destinationHasName(moveReview.destination, item.name)).length : 0;
+  const moveNameEditor = moveReview !== null && moveReview.items.length === 1 && (moveConflicts > 0 || moveReview.name !== moveReview.item.name || reportedMoveCollision(moveReview.error));
+  const moveNameTaken = Boolean(moveNameEditor && moveReview && destinationHasName(moveReview.destination, moveReview.name));
   const rootPickerAvailable = native && navigator.userAgent.includes("Windows");
   // Native Windows listings commit an extended DOS path. Breadcrumbs resolve
   // later, so they must not decide when the Tree is remounted.
@@ -1566,8 +1581,14 @@ function App() {
         <p id="action-description" className="action-description">{actionDialog.results ? `${actionDialog.results.filter(result => result.ok).length} of ${actionDialog.items.length} completed. Failed items remain selected.` : actionDialog.items.length > 1 ? actionDialog.kind === "trash" ? `Move ${actionDialog.items.length} files to your system Trash? Review the results for each file.` : `Choose a destination for ${actionDialog.items.length} ${actionDialog.item.kind === "folder" ? "folders" : "files"}. Conflicts stay at the source.` : actionDialog.kind === "copy" ? <>Choose a name and destination for <strong>{actionDialog.item.name}</strong>.</> : actionDialog.kind === "duplicate" ? <>Create a copy of <strong>{actionDialog.item.name}</strong> in this folder.</> : actionDialog.kind === "trash" ? <>Move <strong>{actionDialog.item.name}</strong> to your system Trash? You can restore it there.</> : <>Choose a new {actionDialog.kind === "rename" ? "name" : "folder"} for <strong>{actionDialog.item.name}</strong>.</>}</p>
         {!actionDialog.results && (actionDialog.kind === "rename" || actionDialog.kind === "copy") && <label className="action-label">File name<input className="action-input action-initial-focus" value={actionDialog.name} disabled={actionDialog.pending} onChange={event => setActionDialog(current => current ? { ...current, name: event.target.value, error: null } : null)} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); void submitAction(); } }}/></label>}
         {!actionDialog.results && (actionDialog.kind === "move" || actionDialog.kind === "copy") && <div className="destination-picker"><div className="destination-heading"><span>Destination</span><button type="button" onClick={() => homePath && browseMoveFolder(homePath)} disabled={actionDialog.pending || actionDialog.browsing}>Home</button></div><div className="destination-path" title={actionDialog.destination?.path}>{actionDialog.destination?.path || "Opening folder…"}</div><div className="destination-list">{actionDialog.destination?.parent && <button type="button" className="destination-row action-initial-focus" onClick={() => browseMoveFolder(actionDialog.destination!.parent!)} disabled={actionDialog.pending || actionDialog.browsing}><Icon name="up" size={16}/> Parent folder</button>}{actionDialog.destination?.entries.filter(entry => entry.kind === "folder").map(entry => <button type="button" className="destination-row" data-folder-name={entry.name} key={entry.path} onClick={() => browseMoveFolder(entry.path)} disabled={actionDialog.pending || actionDialog.browsing}><Icon name="folder" size={16}/><span>{entry.name}</span><Icon name="forward" size={13}/></button>)}{!actionDialog.destination?.entries.some(entry => entry.kind === "folder") && !actionDialog.destination?.parent && <p className="destination-empty">No folders here.</p>}</div></div>}
+        {!actionDialog.results && moveNameEditor && <label className="action-label">{moveNameTaken ? "That name is taken. Move with a different name:" : "New name"}
+          <input className="action-input" value={actionDialog.name} disabled={actionDialog.pending || actionDialog.browsing}
+            onChange={event => setActionDialog(current => current ? { ...current, name: event.target.value, error: null } : null)}
+            onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); void submitAction(); } }}/>
+        </label>}
+        {!actionDialog.results && moveConflicts > 0 && actionDialog.items.length > 1 && <p className="action-description" role="status">{moveConflicts} {moveConflicts === 1 ? "name is" : "names are"} already taken in this folder. Those items will stay where they are.</p>}
         {actionDialog.results && <ul className="action-results" aria-live="polite">{actionDialog.results.map(result => <li key={result.name} className={result.ok ? "ok" : "failed"}><strong>{result.name}</strong><span>{result.message}</span></li>)}</ul>}{actionDialog.error && <p className="action-error" role="alert">{actionDialog.error}</p>}
-        <div className="action-footer"><button type="button" className="action-cancel" onClick={closeAction} disabled={actionDialog.pending}>{actionDialog.results ? "Done" : "Cancel"}</button>{!actionDialog.results && <button type="button" className={`action-submit ${actionDialog.kind === "trash" ? "action-submit-trash" : ""} ${actionDialog.kind === "trash" ? "action-initial-focus" : ""}`} onClick={() => void submitAction()} disabled={actionDialog.pending || actionDialog.browsing || (actionDialog.kind === "rename" && (!actionDialog.name.trim() || actionDialog.name === actionDialog.item.name)) || (actionDialog.kind === "move" && (!actionDialog.destination || actionDialog.destination.path === folder?.path || actionDialog.items.some(entry => entry.kind === "folder" && blockedFolderMove(entry.path, actionDialog.destination!.path)))) || (actionDialog.kind === "copy" && (!actionDialog.destination || !actionDialog.name.trim()))}>{actionDialog.pending ? "Working…" : actionDialog.kind === "rename" ? "Rename" : actionDialog.kind === "copy" ? "Copy here" : actionDialog.kind === "duplicate" ? "Duplicate" : actionDialog.kind === "move" ? (actionDialog.items.length > 1 ? actionDialog.item.kind === "folder" ? "Move non-conflicting folders" : "Move non-conflicting files" : "Move here") : "Move to Trash"}</button>}</div>
+        <div className="action-footer"><button type="button" className="action-cancel" onClick={closeAction} disabled={actionDialog.pending}>{actionDialog.results ? "Done" : "Cancel"}</button>{!actionDialog.results && <button type="button" className={`action-submit ${actionDialog.kind === "trash" ? "action-submit-trash" : ""} ${actionDialog.kind === "trash" ? "action-initial-focus" : ""}`} onClick={() => void submitAction()} disabled={actionDialog.pending || actionDialog.browsing || (actionDialog.kind === "rename" && (!actionDialog.name.trim() || actionDialog.name === actionDialog.item.name)) || (actionDialog.kind === "move" && (!actionDialog.destination || actionDialog.destination.path === folder?.path || actionDialog.items.some(entry => entry.kind === "folder" && blockedFolderMove(entry.path, actionDialog.destination!.path)))) || (actionDialog.kind === "copy" && (!actionDialog.destination || !actionDialog.name.trim())) || (moveNameEditor && (moveNameTaken || !actionDialog.name.trim()))}>{actionDialog.pending ? "Working…" : actionDialog.kind === "rename" ? "Rename" : actionDialog.kind === "copy" ? "Copy here" : actionDialog.kind === "duplicate" ? "Duplicate" : actionDialog.kind === "move" ? (actionDialog.items.length > 1 ? actionDialog.item.kind === "folder" ? "Move non-conflicting folders" : "Move non-conflicting files" : moveNameEditor ? "Move with this name" : "Move here") : "Move to Trash"}</button>}</div>
       </section>
     </div>}
     {newFolderDialog && <div className="action-backdrop" onMouseDown={event => { if (event.target === event.currentTarget && !newFolderDialog.pending) closeNewFolder(); }}>

@@ -57,6 +57,7 @@ pub(crate) fn move_folder_no_replace(
     home: &Path,
     source: &Path,
     destination: &Path,
+    new_name: Option<&str>,
 ) -> Result<PathBuf, String> {
     let relative = source.strip_prefix(home).map_err(|_| "Source folder must be inside Home")?;
     if relative.as_os_str().is_empty() || !relative.components().all(|part| matches!(part, Component::Normal(_))) {
@@ -66,7 +67,7 @@ pub(crate) fn move_folder_no_replace(
     if destination == source_parent || destination.starts_with(source) {
         return Err("Choose a different destination outside the source folder".into());
     }
-    let name = source.file_name().ok_or("Folder name is unavailable")?;
+    let name = new_name.map(OsStr::new).or_else(|| source.file_name()).ok_or("Folder name is unavailable")?;
     check_folder_name(name)?;
 
     // Hold the checked local ancestry from the drive root through each parent.

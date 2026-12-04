@@ -18,6 +18,7 @@
 - Text Save As: exact bytes, source and parent link/junction races, existing-name no overwrite, partial-write disclosure, 64 KB limit, and draft-cache behavior.
 - Context menu: right-click, Shift+F10, multi-select, Escape, and focus return.
 - Folder and empty-space menus: Pin/Unpin, Refresh, no stale activation, actionless selections, hidden Tree, and narrow menu placement.
+- Move conflicts: single file/folder to an occupied destination offers a different name or Cancel, batch review shows known conflicts, and a racing collision still replaces nothing.
 - Rename, Move, batch Move, and drag-to-Move: confirmation, collisions, and partial results. On Windows, retest Rename and Move after the sharing fix, including a move into a parent folder and a locked source; capture any Windows error.
 - Inline Rename: Enter/Escape, blur, offscreen scroll, list/grid, error placement, focus return, and screen-reader semantics.
 - Confirm single-file names/icons and multi-file counts in the drag preview across themes and narrow windows.
