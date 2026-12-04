@@ -23,4 +23,5 @@
 - Dev-gated New Folder and Copy/Duplicate: Home scope, links/junctions, collisions, concurrent targets, partial copies, and exact data preservation.
 - Sidebar drag-to-Move onto available Places/Pins: hit testing, stale targets, confirmation and cancel.
 - Compile and exercise Windows selected-root picker/read-only browser: cancellation, child navigation, junctions, path races, stale IDs, focus, and unchanged Home writes.
-- Editor conflict-safe Save, explicit terminal PTY lifecycle, and bounded ZIP browse/extract/compress designs.
+- Linux dev terminal: explicit start, trusted Bash/cwd, resize, themed dock, shortcuts, rapid close/reopen, process group/job cleanup and screen readers; Windows embedded Bash remains unavailable.
+- Editor conflict-safe replace and bounded ZIP browse/extract/compress designs.
