@@ -26,14 +26,16 @@ This is the planned 1.0 scope, not a published release. The changes below are on
 - Navigate an optional read-only Home tree with lazy expansion, explicit branch refresh, and keyboard controls; native interaction remains to be verified.
 - Browse a picker-selected local Windows folder in a separate read-only view; existing writes remain Home-scoped, and native authorization checks are pending.
 
-### Dev candidate only — gated and unverified
+### Dev candidate only — unverified
 
-- Stage Home-scoped New Folder and regular-file Copy/Duplicate behind the default-off native `dev-file-writes` opt-in; retain no-overwrite behavior and explicit partial-copy reporting.
+These capabilities are on by default for debug development runs of `dev`. Native commands reject them in release builds. This defaults-only branch change is not for promotion to main.
+
+- Stage Home-scoped New Folder and regular-file Copy/Duplicate; retain no-overwrite behavior and explicit partial-copy reporting.
 - Let an internal Move gesture target available Places and Pinned folders after checking the destination, still requiring Move confirmation.
-- Stage exclusive new .txt Save As from an in-session text draft on Linux and Windows behind the separate default-off `dev-editor-save-as` native opt-in; original files are not replaced.
-- Stage an explicit Linux Bash PTY in a collapsible bottom dock with a toolbar control and Ctrl+backtick, behind the default-off `dev-linux-terminal` native opt-in.
-- Stage bounded regular-file Create ZIP and single-member Extract As for Home on Linux and Windows behind `dev-zip-writes`. Windows extraction compares a held archive revision with the shown listing; whole-archive extraction stays unavailable.
-- Stage a Windows folder “Open in Terminal” action behind `dev-windows-folder-terminal`; launch fixed System32 Command Prompt with a held, checked Home working directory. Linux external launch remains unavailable.
+- Stage exclusive new .txt Save As from an in-session text draft on Linux and Windows; original files are not replaced.
+- Stage an explicit Linux Bash PTY in a collapsible bottom dock with a toolbar control and Ctrl+backtick.
+- Stage bounded regular-file Create ZIP and single-member Extract As for Home on Linux and Windows. Windows extraction compares a held archive revision with the shown listing; whole-archive extraction stays unavailable.
+- Stage a Windows folder “Open in Terminal” action with fixed System32 Command Prompt and a held, checked Home working directory. Linux external launch remains unavailable.
 
 ## [0.4.0] - 2026-12-02
 

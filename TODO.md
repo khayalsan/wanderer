@@ -11,16 +11,16 @@
 - Themes, Islands, narrow layouts, reduced motion, tonal focus in forced colors, and screen-reader navigation.
 - Concise copy in sample, Home tree, preview, Settings, and narrow layouts; retain clear action scope and accessible labels.
 - Open with default app and Quick Preview, including large text excerpts and focus return.
-- Read-only ZIP browse: supported/unsupported encodings and records, malformed and oversized archives, Windows Home/reparse checks, keyboard focus, and no extraction without the dev opt-in.
-- In-session text draft: supported/unsupported and oversized files, Unicode limit, keep/discard, Escape, tab/focus return, and no disk write without native opt-in.
-- Dev-gated text Save As: exact bytes, source and parent link/junction races, existing-name no overwrite, partial-write disclosure, 64 KB limit, and draft-cache behavior.
+- Read-only ZIP browse: supported/unsupported encodings and records, malformed and oversized archives, Windows Home/reparse checks, keyboard focus, and no extraction in release builds.
+- In-session text draft: supported/unsupported and oversized files, Unicode limit, keep/discard, Escape, tab/focus return, and no disk write in release builds.
+- Dev text Save As: exact bytes, source and parent link/junction races, existing-name no overwrite, partial-write disclosure, 64 KB limit, and draft-cache behavior.
 - Context menu: right-click, Shift+F10, multi-select, Escape, and focus return.
 - Folder and empty-space menus: Pin/Unpin, Refresh, no stale activation, actionless selections, hidden Tree, and narrow menu placement.
 - Rename, Move, batch Move, and drag-to-Move: confirmation, collisions, and partial results.
 - Inline Rename: Enter/Escape, blur, offscreen scroll, list/grid, error placement, focus return, and screen-reader semantics.
 - Confirm single-file names/icons and multi-file counts in the drag preview across themes and narrow windows.
 - Trash: recoverable on Linux; unavailable on Windows.
-- Dev-gated New Folder and Copy/Duplicate: Home scope, links/junctions, collisions, concurrent targets, partial copies, and exact data preservation.
+- Dev New Folder and Copy/Duplicate: Home scope, links/junctions, collisions, concurrent targets, partial copies, and exact data preservation.
 - Sidebar drag-to-Move onto available Places/Pins: hit testing, stale targets, confirmation and cancel.
 - Compile and exercise Windows selected-root picker/read-only browser: cancellation, child navigation, junctions, path races, stale IDs, focus, and unchanged Home writes.
 - Linux dev terminal: explicit start, trusted Bash/cwd, resize, themed dock, shortcuts, rapid close/reopen, process group/job cleanup and screen readers; Windows embedded Bash remains unavailable.
