@@ -34,6 +34,8 @@ mod editor_save_as;
 mod editor_save_as_windows;
 #[cfg(target_os = "windows")]
 mod selected_roots;
+#[cfg(target_os = "windows")]
+mod workspace_paths_windows;
 use serde::Serialize;
 use std::path::Path;
 
@@ -115,8 +117,10 @@ fn list_places() -> Result<Vec<Place>, String> {
 
 #[tauri::command]
 fn list_folder(path: String) -> Result<Folder, String> {
-    let root = filesystem::home()?;
-    filesystem::browse(&root, Path::new(&path)).map(Into::into)
+    #[cfg(target_os = "windows")]
+    { workspace_paths_windows::list_folder(Path::new(&path)).map(Into::into) }
+    #[cfg(not(target_os = "windows"))]
+    { filesystem::browse(&filesystem::home()?, Path::new(&path)).map(Into::into) }
 }
 
 #[derive(Serialize)]
@@ -139,7 +143,10 @@ impl From<path_navigation::FolderTarget> for FolderLocation {
 #[tauri::command]
 fn resolve_folder_path(base_path: String, input: String) -> Result<FolderLocation, String> {
     let root = filesystem::home()?;
-    path_navigation::resolve_input(&root, Path::new(&base_path), &input).map(Into::into)
+    #[cfg(target_os = "windows")]
+    { workspace_paths_windows::resolve_folder_path(&root, Path::new(&base_path), &input).map(Into::into) }
+    #[cfg(not(target_os = "windows"))]
+    { path_navigation::resolve_input(&root, Path::new(&base_path), &input).map(Into::into) }
 }
 
 #[derive(Serialize)]

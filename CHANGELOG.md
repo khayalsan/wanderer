@@ -45,6 +45,7 @@ These capabilities are on by default for debug development runs of `dev`. Native
 - Move the Home tree to its own left sidebar tab, alongside Places and Pins, with a close control and lightweight outline icons.
 - Drag a single regular folder to a checked destination on Windows `dev`, with confirmation and no replacement.
 - In Windows `dev`, Extract All opens bounded ZIPs into a new folder without replacing existing files. Single-file Extract As can choose a destination and defaults beside the archive.
+- Use Home as the starting folder on Windows, with typed local paths and picked folders opening in the normal workspace.
 
 ## [0.4.0] - 2026-12-02
 
