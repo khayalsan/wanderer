@@ -34,6 +34,10 @@ pub(crate) struct LocalFolder {
 impl LocalFolder {
     pub(crate) fn drive_root(&self) -> &Path { &self.drive_root }
     pub(crate) fn identity(&self) -> &Path { &self.identity }
+    pub(crate) fn volume_root(&self) -> &Path { Path::new(&self.volume_path) }
+    pub(crate) fn io_path(&self) -> PathBuf { self.volume_root().join(&self.relative) }
+    pub(crate) fn directory(&self) -> &File { self._held.last().expect("local scope always keeps a volume handle") }
+    pub(crate) fn same_volume(&self, other: &Self) -> bool { self.volume_path.eq_ignore_ascii_case(&other.volume_path) }
 
     pub(crate) fn verify_drive_mapping(&self) -> Result<(), String> {
         if !volume_for_drive(self.drive)?.eq_ignore_ascii_case(&self.volume_path) {
@@ -87,6 +91,57 @@ fn volume_parts(path: &str) -> Option<(&str, &str)> {
         return None;
     }
     Some((&path[..(VOLUME_PREFIX.len() + guid.len() + 2)], rest))
+}
+
+pub(crate) fn is_volume_path(path: &Path) -> bool {
+    path.to_str().is_some_and(|value| volume_parts(value).is_some())
+}
+
+/// An internal I/O scope. The only input is checked DOS folders; nothing
+/// returned from the webview can supply a volume GUID or choose an I/O root.
+pub(crate) struct BoundWrite {
+    requested: Vec<PathBuf>,
+    checked: Vec<LocalFolder>,
+}
+
+impl BoundWrite {
+    pub(crate) fn new(directories: &[&Path], publication: Option<&Path>) -> Result<Self, String> {
+        let checked = directories.iter().map(|&path| match publication {
+            Some(destination) => local_scope_for_publication(path, destination),
+            None => local_scope(path),
+        }).collect::<Result<Vec<_>, _>>()?;
+        let first = checked.first().ok_or("Choose a folder")?;
+        if checked.iter().any(|folder| folder.drive_root() != first.drive_root() || !folder.same_volume(first)) {
+            return Err("Choose source and destination on the same local drive".into());
+        }
+        for folder in &checked { folder.verify_drive_mapping()?; }
+        Ok(Self { requested: directories.iter().map(|path| path.to_path_buf()).collect(), checked })
+    }
+
+    pub(crate) fn root(&self) -> &Path { self.checked[0].volume_root() }
+
+    pub(crate) fn folder(&self, index: usize) -> PathBuf { self.checked[index].io_path() }
+
+    pub(crate) fn child(&self, index: usize, path: &Path) -> Result<PathBuf, String> {
+        if path.parent() != Some(self.requested[index].as_path()) {
+            return Err("Choose items from the checked source folder".into());
+        }
+        let name = path.file_name().and_then(|name| name.to_str()).ok_or("File name is unavailable")?;
+        check_component(name)?;
+        Ok(self.folder(index).join(name))
+    }
+
+    pub(crate) fn display(&self, output: &Path) -> String {
+        let first = &self.checked[0];
+        // A later mapping change cannot redirect the operation. If it
+        // happened, report the real GUID path, not the reassigned drive.
+        if first.verify_drive_mapping().is_ok() {
+            if let Ok(relative) = output.strip_prefix(first.volume_root()) {
+                return first.drive_root().join(relative).to_string_lossy().into_owned();
+            }
+        }
+        output.to_string_lossy().into_owned()
+    }
 }
 
 fn volume_for_drive(drive: char) -> Result<String, String> {

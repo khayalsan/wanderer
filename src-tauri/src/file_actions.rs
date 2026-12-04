@@ -10,6 +10,43 @@ use std::{io::Write, sync::atomic::{AtomicU64, Ordering}};
 #[cfg(target_os = "linux")]
 static TRASH_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
+// A volume GUID supplied by the native workspace must stay a GUID when
+// canonicalized; Rust's default Windows canonicalize reports a DOS path.
+#[cfg(target_os = "windows")]
+fn action_canonicalize(path: &Path) -> std::io::Result<PathBuf> {
+    use std::{ffi::OsString, fs::OpenOptions, os::windows::{ffi::OsStringExt, fs::{MetadataExt, OpenOptionsExt}, io::AsRawHandle}};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetFinalPathNameByHandleW,
+    };
+    if !is_bound_volume(path) { return fs::canonicalize(path); }
+    let file = OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(std::io::Error::other("Links and reparse points are not allowed"));
+    }
+    let mut wide = vec![0u16; 32_768];
+    let len = unsafe { GetFinalPathNameByHandleW(file.as_raw_handle(), wide.as_mut_ptr(), wide.len() as u32, 1) } as usize;
+    if len == 0 { return Err(std::io::Error::last_os_error()); }
+    if len >= wide.len() { return Err(std::io::Error::other("Windows path is too long")); }
+    let actual = PathBuf::from(OsString::from_wide(&wide[..len]));
+    if !actual.as_os_str().eq_ignore_ascii_case(path.as_os_str()) {
+        return Err(std::io::Error::other("The volume-bound path changed"));
+    }
+    // Keep the requested spelling of the verified GUID so strip_prefix is stable.
+    Ok(path.to_path_buf())
+}
+
+#[cfg(target_os = "windows")]
+fn is_bound_volume(path: &Path) -> bool {
+    path.to_str().is_some_and(|value| value.starts_with(r"\\?\Volume{"))
+}
+
+#[cfg(not(target_os = "windows"))]
+use std::fs::canonicalize as action_canonicalize;
+
 #[cfg(target_os = "linux")]
 fn regular_file_in_home(home: &Path, requested: &Path) -> Result<PathBuf, String> {
     reject_links_in_path(home, requested)?;
@@ -17,7 +54,7 @@ fn regular_file_in_home(home: &Path, requested: &Path) -> Result<PathBuf, String
     if metadata.file_type().is_symlink() || !metadata.is_file() {
         return Err("Choose a regular file, not a link".into());
     }
-    let resolved = fs::canonicalize(requested).map_err(|_| "Source file is unavailable")?;
+    let resolved = action_canonicalize(requested).map_err(|_| "Source file is unavailable")?;
     if !resolved.starts_with(home) {
         return Err("Source must be inside your home folder".into());
     }
@@ -35,7 +72,7 @@ fn destination(home: &Path, directory: &Path, name: &str) -> Result<PathBuf, Str
         return Err("Choose a single file name".into());
     }
     reject_links_in_path(home, directory)?;
-    let folder = fs::canonicalize(directory).map_err(|_| "Destination folder is unavailable")?;
+    let folder = action_canonicalize(directory).map_err(|_| "Destination folder is unavailable")?;
     if !folder.starts_with(home) || !folder.is_dir() {
         return Err("Destination must be a folder inside your home folder".into());
     }
@@ -45,7 +82,7 @@ fn destination(home: &Path, directory: &Path, name: &str) -> Result<PathBuf, Str
 /// Create one direct child folder inside Home. The operating system decides
 /// name collisions atomically; existing files and folders are never replaced.
 pub fn create_folder_no_replace(home: &Path, directory: &Path, name: &str) -> Result<PathBuf, String> {
-    let home = fs::canonicalize(home).map_err(|_| "Home folder is unavailable")?;
+    let home = action_canonicalize(home).map_err(|_| "Home folder is unavailable")?;
     #[cfg(target_os = "windows")]
     // Hold and inspect the raw parent chain before canonicalization can hide
     // a junction that points back inside Home.
@@ -126,7 +163,7 @@ pub fn copy_file_no_replace(home: &Path, source: &Path, directory: &Path, name: 
         }
         Ok(current)
     }
-    let home = fs::canonicalize(home).map_err(|_| "Home folder is unavailable")?;
+    let home = action_canonicalize(home).map_err(|_| "Home folder is unavailable")?;
     let source = regular_file_in_home(&home, source)?;
     let target = destination(&home, directory, name)?;
     let source_parent = dir_fd(&home, source.parent().ok_or("Source folder is unavailable")?)?;
@@ -159,7 +196,7 @@ pub fn copy_file_no_replace(home: &Path, source: &Path, directory: &Path, name: 
 
 #[cfg(target_os = "windows")]
 pub fn copy_file_no_replace(home: &Path, source: &Path, directory: &Path, name: &str) -> Result<PathBuf, String> {
-    let home = fs::canonicalize(home).map_err(|_| "Home folder is unavailable")?;
+    let home = action_canonicalize(home).map_err(|_| "Home folder is unavailable")?;
     // Guard the raw path first: canonicalization alone would hide a junction.
     let _raw_destination = windows_move::guard_directory(&home, directory)?;
     let target = destination(&home, directory, name)?;
@@ -187,7 +224,7 @@ pub fn move_file_no_replace(
     }
     #[cfg(target_os = "windows")]
     {
-        let home = fs::canonicalize(home).map_err(|_| "Home folder is unavailable")?;
+        let home = action_canonicalize(home).map_err(|_| "Home folder is unavailable")?;
         // Inspect the user-supplied directory before canonicalization could
         // hide a junction that happens to point back inside Home.
         let _raw_destination = windows_move::guard_directory(&home, target_directory)?;
@@ -197,7 +234,7 @@ pub fn move_file_no_replace(
     }
     #[cfg(target_os = "linux")]
     {
-    let home = fs::canonicalize(home).map_err(|_| "Home folder is unavailable")?;
+    let home = action_canonicalize(home).map_err(|_| "Home folder is unavailable")?;
     let source = regular_file_in_home(&home, source)?;
     let target = destination(&home, target_directory, new_name)?;
     if source == target {
@@ -322,22 +359,25 @@ mod windows_move {
         let source_name = source.file_name().ok_or("Source name is unavailable")?;
         let target_name = target.file_name().ok_or("Destination name is unavailable")?;
         safe_name(source_name)?;
-        safe_name(target_name)?;
+        let target_leaf = safe_name(target_name)?;
         let source_parent = source.parent().ok_or("Source folder is unavailable")?;
         let target_parent = target.parent().ok_or("Destination folder is unavailable")?;
         let source_dirs = guarded_path(home, source_parent, true)?;
         let target_dirs = guarded_path(home, target_parent, true)?;
         let source_file = open_component(source, false)?;
-        // FILE_RENAME_INFO's Win32 entry point accepts a fully qualified
-        // destination with a null RootDirectory. The held ancestor handles
-        // prevent its absolute path from being redirected during the call.
-        let absolute = target.to_str().ok_or("Destination path is unavailable")?;
-        let dos_path = absolute.strip_prefix("\\\\?\\").unwrap_or(absolute);
-        let bytes = dos_path.as_bytes();
-        if bytes.len() < 3 || bytes[1] != b':' || bytes[2] != b'\\' {
-            return Err("Safe moves require a local Windows home volume".into());
-        }
-        let target_wide: Vec<u16> = std::ffi::OsStr::new(dos_path).encode_wide().collect();
+        // Bind the native target to its held directory on the GUID path.
+        // The legacy DOS path remains for the standalone Windows fixture.
+        let (root_directory, target_wide) = if is_bound_volume(target) {
+            (target_dirs.last().ok_or("Destination folder is unavailable")?.as_raw_handle(), target_leaf)
+        } else {
+            let absolute = target.to_str().ok_or("Destination path is unavailable")?;
+            let dos_path = absolute.strip_prefix(r"\\?\").unwrap_or(absolute);
+            let bytes = dos_path.as_bytes();
+            if bytes.len() < 3 || bytes[1] != b':' || bytes[2] != b'\\' {
+                return Err("Safe moves require a local Windows volume".into());
+            }
+            (std::ptr::null_mut(), std::ffi::OsStr::new(dos_path).encode_wide().collect())
+        };
 
         // A pre-existing target is rejected even when it is a hard link to the
         // source. This check is only a helpful early rejection: the Windows
@@ -357,7 +397,7 @@ mod windows_move {
         unsafe {
             std::ptr::write(info, FILE_RENAME_INFO {
                 Anonymous: FILE_RENAME_INFO_0 { ReplaceIfExists: false },
-                RootDirectory: std::ptr::null_mut(),
+                RootDirectory: root_directory,
                 FileNameLength: (target_wide.len() * size_of::<u16>()) as u32,
                 FileName: [0],
             });
@@ -387,7 +427,7 @@ mod windows_move {
 /// `Trash/files`. If any preparation or rename fails, the source remains.
 #[cfg(target_os = "linux")]
 pub fn trash_file(home: &Path, source: &Path) -> Result<(), String> {
-    let home = fs::canonicalize(home).map_err(|_| "Home folder is unavailable")?;
+    let home = action_canonicalize(home).map_err(|_| "Home folder is unavailable")?;
     let data_home = match std::env::var_os("XDG_DATA_HOME") {
         Some(path) if Path::new(&path).is_absolute() => PathBuf::from(path),
         Some(_) => return Err("System Trash location is unavailable".into()),
@@ -399,7 +439,7 @@ pub fn trash_file(home: &Path, source: &Path) -> Result<(), String> {
 #[cfg(target_os = "linux")]
 fn trash_file_in(home: &Path, source: &Path, data_home: &Path) -> Result<(), String> {
     use std::{ffi::CString, os::{fd::{AsRawFd, FromRawFd}, unix::{ffi::OsStrExt, fs::MetadataExt}}};
-    let home = fs::canonicalize(home).map_err(|_| "Home folder is unavailable")?;
+    let home = action_canonicalize(home).map_err(|_| "Home folder is unavailable")?;
     let source = regular_file_in_home(&home, source)?;
     if !data_home.starts_with(&home) {
         return Err("System Trash must be on the home volume".into());

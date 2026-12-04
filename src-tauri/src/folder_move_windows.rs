@@ -86,11 +86,12 @@ pub(crate) fn move_folder_no_replace(
     if attributes & FILE_ATTRIBUTE_DIRECTORY == 0 || attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Err("Choose a regular folder, not a link or junction".into());
     }
+    let guid = crate::workspace_paths_windows::is_volume_path(source);
     let mut observed = vec![0u16; 32_768];
     let length = unsafe {
-        GetFinalPathNameByHandleW(source_dir.as_raw_handle(), observed.as_mut_ptr(), observed.len() as u32, 0)
+        GetFinalPathNameByHandleW(source_dir.as_raw_handle(), observed.as_mut_ptr(), observed.len() as u32, u32::from(guid))
     } as usize;
-    if length == 0 || length >= observed.len() || Path::new(&OsString::from_wide(&observed[..length])) != source {
+    if length == 0 || length >= observed.len() || !OsString::from_wide(&observed[..length]).as_os_str().eq_ignore_ascii_case(source.as_os_str()) {
         return Err("Source folder changed or is not a canonical local folder".into());
     }
 
@@ -110,21 +111,9 @@ pub(crate) fn move_folder_no_replace(
         return Err("Moving folders between volumes is not supported".into());
     }
 
-    // Mirror regular Windows Move: pass a complete DOS target and a null
-    // RootDirectory. Keep the checked parent handles alive through the call.
-    // Validate every component before removing the verbatim prefix, so DOS
-    // normalization cannot reinterpret a reserved name, dot, or trailing space.
+    // The checked destination handle, not a drive-letter reopen, names the target.
     let target = destination.join(name);
-    let absolute = target.to_str().ok_or("Destination path is unavailable")?;
-    let dos_path = absolute.strip_prefix(r"\\?\").unwrap_or(absolute);
-    let drive = dos_path.as_bytes();
-    if drive.len() < 4 || !drive[0].is_ascii_alphabetic() || drive[1] != b':' || drive[2] != b'\\' {
-        return Err("Moving folders requires a full local Windows drive path".into());
-    }
-    for component in dos_path[3..].split('\\') {
-        check_folder_name(OsStr::new(component))?;
-    }
-    let target_wide: Vec<u16> = OsStr::new(dos_path).encode_wide().collect();
+    let target_wide: Vec<u16> = name.encode_wide().collect();
     // ReplaceIfExists remains false; the Windows rename decides any collision
     // atomically, even if another application creates the name during this call.
     let size = offset_of!(FILE_RENAME_INFO, FileName) + (target_wide.len() + 1) * size_of::<u16>();
@@ -133,7 +122,7 @@ pub(crate) fn move_folder_no_replace(
     let renamed = unsafe {
         std::ptr::write(info, FILE_RENAME_INFO {
             Anonymous: FILE_RENAME_INFO_0 { ReplaceIfExists: false },
-            RootDirectory: std::ptr::null_mut(),
+            RootDirectory: target_dir.as_raw_handle(),
             FileNameLength: (target_wide.len() * size_of::<u16>()) as u32,
             FileName: [0],
         });
