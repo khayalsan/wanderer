@@ -26,6 +26,7 @@ export function ZipBrowser({ item, onClose }: { item: Entry; onClose: () => void
   const [destinationLoading, setDestinationLoading] = useState(false);
   const chooseFolderButton = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLElement>(null);
+  const archiveFolder = item.path.endsWith(item.name) ? item.path.slice(0, item.path.length - item.name.length) : "";
   const browseDestination = (path: string) => {
     setDestinationFolder(null);
     setDestinationError(null);
@@ -119,12 +120,12 @@ export function ZipBrowser({ item, onClose }: { item: Entry; onClose: () => void
         <div className="destination-heading">
           <span>{destination ? destination.name : "Same folder as ZIP"}</span>
           {destination && <button type="button" disabled={extracting} onClick={() => { setDestination(null); closeDestination(); }}>Use ZIP folder</button>}
-          <button type="button" ref={chooseFolderButton} disabled={extracting || destinationBrowse !== null} onClick={() => browseDestination(destination?.path || "")}>Choose folder…</button>
+          <button type="button" ref={chooseFolderButton} disabled={extracting || destinationBrowse !== null} onClick={() => browseDestination(destination?.path || archiveFolder)}>Choose folder…</button>
         </div>
         {destination && <div className="destination-path" title={destination.path}>{destination.path}</div>}
         {destinationBrowse !== null && <>
           <div className="destination-heading">
-            <span>Choose a folder inside Home</span>
+            <span>Choose a destination</span>
             <button type="button" onClick={closeDestination}>Back</button>
           </div>
           {destinationLoading ? <p role="status">Opening folder…</p> : destinationError ? <p role="alert">{destinationError}</p> : destinationFolder && <>

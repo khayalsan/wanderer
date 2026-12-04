@@ -46,6 +46,7 @@ These capabilities are on by default for debug development runs of `dev`. Native
 - Drag a single regular folder to a checked destination on Windows `dev`, with confirmation and no replacement.
 - In Windows `dev`, Extract All opens bounded ZIPs into a new folder without replacing existing files. Single-file Extract As can choose a destination and defaults beside the archive.
 - Use Home as the starting folder on Windows, with typed local paths and picked folders opening in the normal workspace.
+- Apply supported Windows file, editor, terminal and ZIP actions in local folders beyond Home; Tree follows the active drive. No-overwrite checks remain in place and two-location operations stay on one drive.
 
 ## [0.4.0] - 2026-12-02
 

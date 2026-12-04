@@ -1324,6 +1324,7 @@ function App() {
   };
   const inlineRenaming = actionDialog?.kind === "rename";
   const rootPickerAvailable = native && navigator.userAgent.includes("Windows");
+  const treeVolume = rootPickerAvailable && location?.path === folder?.path ? location?.ancestors[0] : undefined;
   const chooseSelectedRoot = async () => {
     if (!rootPickerAvailable || rootPickerPending) return;
     const revision = ++rootPickerRevisionRef.current;
@@ -1442,7 +1443,7 @@ function App() {
           {rootPickerAvailable && <><button type="button" className="place" ref={rootPickerButtonRef} onClick={() => void chooseSelectedRoot()} disabled={rootPickerPending} tabIndex={sidebarOpen ? 0 : -1}><Icon name="folder" size={18}/><span>{rootPickerPending ? "Choosing folder…" : "Browse another folder…"}</span></button>{rootPickerError && <p className="pin-error" role="alert">{rootPickerError}</p>}</>}
           </div>
           <div id="sidebar-tree-panel" className="sidebar-tab-panel sidebar-tree-panel" role="tabpanel" aria-labelledby="sidebar-tree-tab" hidden={!treeOpen} onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setTreeOpen(false); document.getElementById("sidebar-places-tab")?.focus(); } }}>
-          <TreeView key={places[0]?.path || demoStart} root={places[0]?.path || demoStart} enabled={treeOpen && sidebarOpen} native={native} showHidden={showHidden} activeFolder={folder} onOpen={open}/>
+          <TreeView key={treeVolume?.path || places[0]?.path || demoStart} root={treeVolume?.path || places[0]?.path || demoStart} rootLabel={treeVolume?.label || "Home"} enabled={treeOpen && sidebarOpen} native={native} showHidden={showHidden} activeFolder={folder} onOpen={open}/>
           </div>
         </div>
       </aside>
