@@ -12,6 +12,7 @@ This is the planned 1.0 scope, not a published release. The changes below are on
 - Show a bounded excerpt of large text files in Quick Preview.
 - Improve focus, announcements, pane behavior, and reduced-motion handling; use a tonal keyboard focus cue in ordinary themes.
 - Tighten workspace, Settings, preview, and action copy while retaining clear sample labeling, errors, confirmations, and keyboard labels.
+- Refresh the active native folder while the app is in the foreground, retaining selection and scroll when contents change.
 - Drag selected regular files onto a visible folder to review a Move; the existing confirmation and no-overwrite rules still apply.
 - Open the in-app context menu by right-click or keyboard for existing available actions.
 - Restore committed folder tabs from locally saved, Home-validated paths; native relaunch behavior remains to be verified.
