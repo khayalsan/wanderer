@@ -11,12 +11,14 @@ export function ZipBrowser({ item, onClose }: { item: Entry; onClose: () => void
   const [error, setError] = useState<string | null>(null);
   const [parts, setParts] = useState<string[]>([]);
   const [extract, setExtract] = useState<Child | null>(null);
+  const [extractAll, setExtractAll] = useState(false);
   const [outputName, setOutputName] = useState("");
   const [extractError, setExtractError] = useState<string | null>(null);
   const [extractResult, setExtractResult] = useState<string | null>(null);
   const [extracting, setExtracting] = useState(false);
   const [refreshIndex, setRefreshIndex] = useState(0);
   const [canExtract, setCanExtract] = useState(false);
+  const [canExtractAll, setCanExtractAll] = useState(false);
   const [destination, setDestination] = useState<Pick<Folder, "name" | "path"> | null>(null);
   const [destinationBrowse, setDestinationBrowse] = useState<string | null>(null);
   const [destinationFolder, setDestinationFolder] = useState<Folder | null>(null);
@@ -52,7 +54,7 @@ export function ZipBrowser({ item, onClose }: { item: Entry; onClose: () => void
   }, [destinationBrowse]);
   useEffect(() => {
     let current = true;
-    setListing(null); setError(null); setExtract(null); setExtractError(null); setExtractResult(null); setParts([]);
+    setListing(null); setError(null); setExtract(null); setExtractAll(false); setExtractError(null); setExtractResult(null); setParts([]);
     setDestination(null); setDestinationBrowse(null); setDestinationFolder(null); setDestinationError(null); setDestinationLoading(false);
     void invoke<Listing>("browse_zip", { path: item.path }).then(result => { if (current) setListing(result); })
       .catch(reason => { if (current) setError(String(reason)); });
@@ -62,6 +64,7 @@ export function ZipBrowser({ item, onClose }: { item: Entry; onClose: () => void
   useEffect(() => {
     let current = true;
     void invoke<boolean>("zip_extract_available").then(value => { if (current) setCanExtract(value); }).catch(() => { if (current) setCanExtract(false); });
+    void invoke<boolean>("zip_extract_all_available").then(value => { if (current) setCanExtractAll(value); }).catch(() => { if (current) setCanExtractAll(false); });
     return () => { current = false; };
   }, []);
   const children = useMemo(() => {
@@ -83,29 +86,35 @@ export function ZipBrowser({ item, onClose }: { item: Entry; onClose: () => void
 
   return <div className="zip-backdrop" onMouseDown={event => { if (event.target === event.currentTarget && !extracting) onClose(); }}>
     <section className="zip-dialog" ref={panel} role="dialog" aria-modal="true" aria-labelledby="zip-title" onKeyDown={event => {
-      if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); if (destinationBrowse !== null) closeDestination(); else if (extract && !extracting) { setExtract(null); setExtractError(null); } else if (!extracting) onClose(); }
+      if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); if (destinationBrowse !== null) closeDestination(); else if ((extract || extractAll) && !extracting) { setExtract(null); setExtractAll(false); setExtractError(null); } else if (!extracting) onClose(); }
       if (event.key !== "Tab") return;
       const controls = Array.from(panel.current?.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled)") || []);
       if (event.shiftKey && document.activeElement === controls[0]) { event.preventDefault(); controls[controls.length - 1]?.focus(); }
       else if (!event.shiftKey && document.activeElement === controls[controls.length - 1]) { event.preventDefault(); controls[0]?.focus(); }
     }}>
-      <div className="zip-heading"><div><h2 id="zip-title" title={item.name}>{item.name}</h2><p>ZIP contents</p></div><button type="button" disabled={extracting} onClick={onClose}>Close</button></div>
+      <div className="zip-heading"><div><h2 id="zip-title" title={item.name}>{item.name}</h2></div><div className="zip-heading-actions">{canExtractAll && extractionReady && listing?.members.length ? <button type="button" disabled={extracting} onClick={() => {
+        setExtract(null); setExtractAll(true); setOutputName(item.name.replace(/\.zip$/i, "") || "Extracted files");
+        setExtractError(null); setExtractResult(null); setDestination(null); setDestinationBrowse(null); setDestinationFolder(null); setDestinationError(null); setDestinationLoading(false);
+      }}>Extract All…</button> : null}<button type="button" disabled={extracting} onClick={onClose}>Close</button></div></div>
       <div className="zip-path">{parts.length ? parts.join(" / ") : "Archive root"}</div>
       <div className="zip-list" aria-busy={!listing && !error}>
         {parts.length > 0 && <button type="button" onClick={() => setParts(value => value.slice(0, -1))}>← Parent folder</button>}
         {error ? <p role="alert">{error}</p> : !listing ? <p role="status">Reading ZIP directory…</p> : children.length ? children.map(child => child.directory ?
           <button type="button" key={child.name} title={child.name} onClick={() => setParts(value => [...value, child.name])}>▸ {child.name}</button> :
-          <div className="zip-member" key={child.name} title={child.name}><span>{child.name}</span><small>{child.size?.toLocaleString()} B</small>{extractionReady && <button type="button" disabled={extracting} aria-label={`Extract ${child.name} as a new file`} onClick={() => { setExtract(child); setOutputName(child.name); setExtractError(null); setExtractResult(null); setDestination(null); setDestinationBrowse(null); setDestinationFolder(null); setDestinationError(null); setDestinationLoading(false); }}>Extract As…</button>}</div>) : <p>This archive folder is empty.</p>}
+          <div className="zip-member" key={child.name} title={child.name}><span>{child.name}</span><small>{child.size?.toLocaleString()} B</small>{extractionReady && <button type="button" disabled={extracting} aria-label={`Extract ${child.name} as a new file`} onClick={() => { setExtractAll(false); setExtract(child); setOutputName(child.name); setExtractError(null); setExtractResult(null); setDestination(null); setDestinationBrowse(null); setDestinationFolder(null); setDestinationError(null); setDestinationLoading(false); }}>Extract As…</button>}</div>) : <p>This archive folder is empty.</p>}
       </div>
-      {extract && <form className="zip-extract" onSubmit={event => {
+      {(extract || extractAll) && <form className="zip-extract" onSubmit={event => {
         event.preventDefault();
         if (extracting || destinationBrowse !== null) return;
         setExtracting(true); setExtractError(null); setExtractResult(null);
-        void invoke<string>("extract_zip_member", { path: item.path, memberName: extract.fullName, outputName, expectedRevision: listing?.revision ?? null, destinationFolder: destination?.path ?? null })
-          .then(path => { setExtractResult(`Created ${path}`); setExtract(null); })
+        const target = { path: item.path, expectedRevision: listing?.revision ?? null, destinationFolder: destination?.path ?? null };
+        const write = extractAll
+          ? invoke<string>("extract_zip_all", { ...target, outputFolderName: outputName })
+          : invoke<string>("extract_zip_member", { ...target, memberName: extract?.fullName, outputName });
+        void write.then(path => { setExtractResult(`Created ${path}`); setExtract(null); setExtractAll(false); })
           .catch(reason => setExtractError(String(reason)))
           .finally(() => setExtracting(false));
-      }}><label>New file name<input autoFocus value={outputName} maxLength={200} onChange={event => setOutputName(event.target.value)} disabled={extracting} /></label>
+      }}><label>{extractAll ? "New folder name" : "New file name"}<input autoFocus value={outputName} maxLength={200} onChange={event => setOutputName(event.target.value)} disabled={extracting} /></label>
       <div className="destination-picker" role="group" aria-label="Extraction destination">
         <div className="destination-heading">
           <span>{destination ? destination.name : "Same folder as ZIP"}</span>
@@ -129,9 +138,9 @@ export function ZipBrowser({ item, onClose }: { item: Entry; onClose: () => void
           </>}
         </>}
       </div>
-      <button type="button" disabled={extracting} onClick={() => { setExtract(null); setDestinationBrowse(null); }}>Cancel</button><button type="submit" disabled={extracting || destinationBrowse !== null || !outputName.trim()}>Extract</button>{extractError && <p role="alert">{extractError} {extractError.includes("Archive changed") && <button type="button" onClick={() => setRefreshIndex(index => index + 1)}>Reopen ZIP</button>}</p>}</form>}
+      <button type="button" disabled={extracting} onClick={() => { setExtract(null); setExtractAll(false); setDestinationBrowse(null); }}>Cancel</button><button type="submit" disabled={extracting || destinationBrowse !== null || !outputName.trim()}>{extractAll ? "Extract All" : "Extract"}</button>{extractError && <p role="alert">{extractError} {extractError.includes("Archive changed") && <button type="button" onClick={() => setRefreshIndex(index => index + 1)}>Reopen ZIP</button>}</p>}</form>}
       {extractResult && <p className="zip-result" role="status">{extractResult}</p>}
-      <div className="zip-foot">ZIP names are read without unpacking. Where available, Extract As creates one new file beside the ZIP or in another Home folder you choose.{canExtract && listing && !extractionReady && <span> This ZIP exceeds the 64 MiB checked-revision limit; extraction is unavailable.</span>}</div>
+      {canExtract && listing && !extractionReady && <div className="zip-foot">This ZIP exceeds the 64 MiB extraction limit.</div>}
     </section>
   </div>;
 }
