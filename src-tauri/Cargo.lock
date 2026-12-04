@@ -3994,11 +3994,14 @@ dependencies = [
 
 [[package]]
 name = "wanderer"
-version = "0.4.0"
+version = "1.0.0"
 dependencies = [
  "chrono",
+ "crc32fast",
+ "flate2",
  "libc",
  "serde",
+ "sha2",
  "tauri",
  "tauri-build",
  "tauri-plugin-opener",

@@ -2,29 +2,27 @@
 
 Before 1.0, GitHub releases are marked as prereleases.
 
-## 1.0.0 (Unreleased)
+## [1.0.0] - 2026-12-04
 
-This is the planned 1.0 scope, not a published release. The changes below are on main after 0.4.0; separate draft features are excluded until integrated and verified.
+The source is versioned 1.0.0. The Windows installer is not published; native acceptance is tracked in [TODO.md](TODO.md).
 
-- Keep independent tabs with per-tab navigation and restore the selected file's focus when switching views or window sizes.
-- Navigate with an editable Path Bar, pinned folders, sorting, and keyboard shortcuts.
-- Suggest Home-scoped child folders as a path is typed, with keyboard selection before navigation.
-- Render large folders with windowed list and grid views; retain keyboard range selection and offscreen focus.
-- Show a bounded excerpt of large text files in Quick Preview.
-- Browse bounded ZIP directory metadata inside Home on Linux and Windows, without unpacking member data.
-- Edit bounded plain text as a temporary in-session draft, with an explicit keep or discard choice and no file saving.
-- Improve focus, announcements, pane behavior, and reduced-motion handling; use a tonal keyboard focus cue in ordinary themes.
-- Tighten workspace, Settings, preview, and action copy while retaining clear sample labeling, errors, confirmations, and keyboard labels.
-- Refresh the active native folder while the app is in the foreground, retaining selection and scroll when contents change.
-- Drag selected regular files onto a visible folder to review a Move; the existing confirmation and no-overwrite rules still apply.
-- Show the dragged file's type and name, or the selected file count, during an in-app Move gesture.
-- Open the in-app context menu by right-click or keyboard for existing available actions.
-- Use the context menu to pin or unpin a folder, or refresh the current folder from empty canvas space.
-- Rename a regular file directly at its filename, using the existing scoped, no-overwrite native action.
-- Restore committed folder tabs from locally saved, Home-validated paths; native relaunch behavior remains to be verified.
-- Enlarge the existing Wanderer folder mark on transparent app icons, removing its outer rectangular plate.
-- Navigate an optional read-only Home tree with lazy expansion, explicit branch refresh, and keyboard controls; native interaction remains to be verified.
-- Browse a picker-selected local Windows folder in a separate read-only view; existing writes remain Home-scoped, and native authorization checks are pending.
+### In the installer build
+
+- Open independent tabs, restore the previous session, and navigate with typed paths, suggestions, Pins, sorting, and keyboard shortcuts.
+- Browse large folders in windowed list and grid views. Foreground refresh preserves selection and scroll, and pane transitions respect reduced motion.
+- On Windows, browse checked local drives outside Home through the path bar or folder picker. Open the independent Tree panel without replacing Places and Pins.
+- Use file and folder context menus, inline Rename, and drag-to-Move with confirmation. Windows installer Rename and Move remain inside Home; existing files are never replaced.
+- Preview a bounded excerpt of large text files, edit plain text as an in-session draft, and browse supported ZIP contents without extracting.
+- Use the larger transparent icon and quieter interface. Windows Recycle Bin remains unavailable.
+
+### In development builds only
+
+- New Folder, Copy and Duplicate, with no-overwrite checks.
+- Text Save As on Windows and Linux, and original-file Save on Windows when the checked revision is unchanged. Kept drafts cannot overwrite a changed original and remain copyable when the source cannot open.
+- Compress and extract individual ZIP members on Windows and Linux. Windows also offers Extract All into a new folder. No existing file is replaced.
+- A bottom Bash dock on Linux and a PowerShell dock on Windows, with hide, clear, and end controls. On Windows, Settings links to Microsoft’s WSL setup and folders can open in the system terminal.
+- Windows folder and multi-folder drag-to-Move with confirmation and per-item results. The normal installed build does not enable broad Windows writes.
+- Windows Rename, Move, and ZIP publication distinguish sharing conflicts from permission errors and avoid the app’s own destination-handle conflict.
 
 ## [0.4.0] - 2026-12-02
 

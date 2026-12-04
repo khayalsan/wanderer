@@ -1,6 +1,6 @@
 [package]
 name = "wanderer"
-version = "0.4.0"
+version = "1.0.0"
 description = "A quiet local file browser"
 authors = ["Khayal Alizada"]
 edition = "2024"
@@ -17,6 +17,23 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
+[features]
+default = ["dev-file-writes", "dev-editor-save-as", "dev-linux-terminal", "dev-zip-writes", "dev-windows-folder-terminal", "dev-windows-terminal"]
+# Enabled by default on dev; native commands still require debug assertions.
+dev-file-writes = []
+# Experimental exclusive new-file text Save As for synthetic Home review.
+dev-editor-save-as = []
+# Explicit Linux Bash dock for disposable developer sessions.
+dev-linux-terminal = []
+# Bounded ZIP Create and single-member Extract As in synthetic Home.
+dev-zip-writes = []
+# Windows-only folder console handoff for disposable Home review.
+dev-windows-folder-terminal = []
+# Embedded Windows PowerShell in debug development builds only.
+dev-windows-terminal = []
+# Compatibility for older local dev commands; the dock no longer starts Git Bash.
+dev-windows-git-bash = ["dev-windows-terminal"]
+
 [dependencies]
 tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"
@@ -25,9 +42,14 @@ chrono = "0.4"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
+flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
+crc32fast = "=1.5.6"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_SystemInformation", "Win32_System_Console", "Win32_System_Pipes", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_System_IO", "Win32_Security"] }
+flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
+crc32fast = "=1.5.6"
+sha2 = "=0.11.3"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 trash = "5.4"

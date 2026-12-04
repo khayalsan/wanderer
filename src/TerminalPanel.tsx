@@ -1,0 +1,247 @@
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { Terminal } from "@xterm/xterm";
+import { FitAddon } from "@xterm/addon-fit";
+import "@xterm/xterm/css/xterm.css";
+
+type Started = { id: number; shell: string };
+const waitingForOutput = "Waiting for shell output…";
+type Chunk = {
+  bytes: number[]; dropped: boolean; ended: boolean; processExited?: boolean;
+  exitCode?: number | null; inputOpen?: boolean; outputOpen?: boolean;
+};
+const windowsDock = typeof navigator !== "undefined" && /\bWindows\b/i.test(navigator.userAgent);
+// A new panel waits for the previous explicit open to finish closing, including a late start.
+let terminalTurn: Promise<void> = Promise.resolve();
+
+const dockActions = {
+  hide: { label: "Hide terminal", path: "M5 12h14" },
+  clear: { label: "Clear terminal display", path: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v7m4-7v7" },
+  end: { label: "End terminal session and discard scrollback", path: "m6 6 12 12M18 6 6 18" },
+} as const;
+
+function DockButton({ action, onClick }: { action: keyof typeof dockActions; onClick: () => void }) {
+  const { label, path } = dockActions[action];
+  return <button type="button" className={`terminal-control terminal-control-${action}`} aria-label={label} title={label} onClick={onClick}>
+    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={path}/></svg>
+  </button>;
+}
+
+type DockProps = { visible: boolean; onHide: () => void; onEnd: () => void; palette: string; inactive: boolean };
+
+export function TerminalDock({ sessionOpen, ...props }: DockProps & { sessionOpen: boolean }) {
+  const [height, setHeight] = useState(300);
+  return <div className="terminal-slot" data-open={props.visible} style={{ "--terminal-height": `${height}px` } as React.CSSProperties}>
+    <div className="terminal-slot-clip">
+      <div className="terminal-slot-space">
+        {sessionOpen && <TerminalPanel {...props} height={height} onHeightChange={setHeight}/>}
+      </div>
+    </div>
+  </div>;
+}
+
+function TerminalPanel({ visible, height, onHeightChange, onHide, onEnd, palette, inactive }: DockProps & { height: number; onHeightChange: (height: number) => void }) {
+  const mount = useRef<HTMLDivElement>(null);
+  const instance = useRef<Terminal | null>(null);
+  const fitVisible = useRef<(() => void) | null>(null);
+  const drag = useRef<{ pointer: number; y: number; height: number } | null>(null);
+  const [message, setMessage] = useState("Opening terminal…");
+  const [shellName, setShellName] = useState("Terminal");
+
+  useEffect(() => {
+    const host = mount.current;
+    if (!host) return;
+    const colors = getComputedStyle(host);
+    setShellName("Terminal");
+    setMessage("Opening terminal…");
+    const terminal = new Terminal({
+      cursorBlink: false, scrollback: 1000, screenReaderMode: true, minimumContrastRatio: 7,
+      theme: { background: colors.getPropertyValue("--canvas").trim(), foreground: colors.getPropertyValue("--ink").trim(), cursor: colors.getPropertyValue("--accent").trim() },
+      // No OSC 8 link activation or web-links addon. Output is never inserted as HTML.
+      linkHandler: { activate: () => {}, hover: () => {}, leave: () => {} },
+      windowOptions: {},
+    });
+    terminal.parser.registerOscHandler(52, () => true); // Ignore clipboard-write requests from programs.
+    const fit = new FitAddon();
+    terminal.loadAddon(fit);
+    terminal.open(host);
+    instance.current = terminal;
+    fit.fit();
+    if (!host.closest("[inert]")) terminal.focus();
+    let closed = false;
+    let ended = false;
+    let session: Started | null = null;
+    let busy = false;
+    let processExited = false;
+    let hasOutput = false;
+    let hasText = false;
+    let inputOpen = true;
+    let outputOpen = true;
+    let pollStarted: number | undefined;
+    let waiting: number | undefined;
+    let startupStatus = waitingForOutput;
+    const startupWatch = window.setTimeout(() => {
+      if (!closed && !session) setMessage("Terminal startup has not responded yet.");
+    }, 4000);
+    const fittedSize = () => ({
+      cols: Math.max(20, Math.min(300, terminal.cols)),
+      rows: Math.max(5, Math.min(100, terminal.rows)),
+    });
+    const initial = fittedSize();
+    let sent = windowsDock ? initial : { cols: 0, rows: 0 };
+    const dockIsHidden = () => Boolean(host.closest('.terminal-slot[data-open="false"]'));
+    const resizeSession = () => {
+      if (!session || closed || ended || processExited || dockIsHidden() || !host.clientWidth || !host.clientHeight || (windowsDock && !hasOutput)) return;
+      const next = fittedSize();
+      if (sent.cols === next.cols && sent.rows === next.rows) return;
+      sent = next;
+      void invoke("terminal_resize", { id: session.id, ...next }).catch(() => {
+        if (!closed && !ended && !processExited) setMessage("Terminal size could not be updated.");
+      });
+    };
+    let closing: Promise<void> | undefined;
+    const closeSession = (id: number) => closing ??= invoke<void>("terminal_close", { id }).catch(() => {
+      if (!closed) setMessage("Could not finish closing the terminal.");
+    });
+    const input = terminal.onData(value => {
+      if (!session || closed || ended || processExited || !inputOpen) return;
+      void invoke("terminal_input", { id: session.id, bytes: Array.from(new TextEncoder().encode(value)) }).catch(reason => {
+        if (!closed && !ended && !processExited) { window.clearTimeout(waiting); setMessage(String(reason || "Terminal input failed.")); }
+      });
+    });
+    const fitAndResize = () => {
+      if (closed || dockIsHidden() || !host.clientWidth || !host.clientHeight) return;
+      fit.fit();
+      resizeSession();
+    };
+    fitVisible.current = fitAndResize;
+    const resize = new ResizeObserver(fitAndResize);
+    resize.observe(host);
+    const timer = window.setInterval(() => {
+      if (!session || closed || ended) return;
+      if (busy) {
+        if (pollStarted !== undefined && performance.now() - pollStarted >= 3000) {
+          setMessage("The terminal connection is not responding.");
+        }
+        return;
+      }
+      busy = true;
+      pollStarted = performance.now();
+      void invoke<Chunk>("terminal_take_output", { id: session.id }).then(chunk => {
+        if (closed) return;
+        const firstOutput = chunk.bytes.length > 0 && !hasOutput;
+        if (chunk.bytes.length) {
+          hasOutput = true;
+          terminal.write(new Uint8Array(chunk.bytes), () => {
+            if (closed || ended || processExited || !inputOpen || !outputOpen || hasText || chunk.dropped) return;
+            const screen = terminal.buffer.active;
+            for (let row = 0; row < terminal.rows; row++) {
+              if (screen.getLine(screen.viewportY + row)?.translateToString(true).trim()) {
+                hasText = true;
+                window.clearTimeout(waiting);
+                setMessage(current => current === startupStatus ? "" : current);
+                break;
+              }
+            }
+          });
+        }
+        if (chunk.ended || chunk.processExited) {
+          window.clearTimeout(waiting);
+          if (!processExited) {
+            processExited = true;
+            const code = typeof chunk.exitCode === "number" ? ` with code ${chunk.exitCode}` : "";
+            setMessage(`${session?.shell || "Terminal"} exited${code}.`);
+          }
+          if (chunk.ended) { ended = true; if (session) void closeSession(session.id); }
+        } else if (chunk.inputOpen === false || chunk.outputOpen === false) {
+          inputOpen = chunk.inputOpen !== false;
+          outputOpen = chunk.outputOpen !== false;
+          window.clearTimeout(waiting);
+          setMessage(!inputOpen ? "The shell closed its input pipe. End the session and reopen the terminal." : "The shell closed its output pipe. End the session and reopen the terminal.");
+        } else if (chunk.dropped) {
+          window.clearTimeout(waiting);
+          setMessage("Some output was skipped because the terminal was busy.");
+        }
+        if (firstOutput && !processExited && inputOpen && outputOpen) resizeSession();
+      }).catch(reason => { if (!closed) { ended = true; window.clearTimeout(waiting); setMessage(String(reason || "Terminal output is unavailable.")); if (session) void closeSession(session.id); } }).finally(() => { busy = false; pollStarted = undefined; });
+    }, 40);
+    let releaseClose!: () => void;
+    const closedSignal = new Promise<void>(resolve => { releaseClose = resolve; });
+    const start = terminalTurn.then(() => closed ? null : invoke<Started>("terminal_start", windowsDock ? {
+      initialCols: initial.cols, initialRows: initial.rows,
+    } : undefined));
+    terminalTurn = start.then(async started => {
+      await closedSignal;
+      if (started) await closeSession(started.id);
+    }, async () => { await closedSignal; }).catch(() => {});
+    void start.then(started => {
+      if (!started || closed) return;
+      window.clearTimeout(startupWatch);
+      session = started;
+      setShellName(started.shell);
+      setMessage(startupStatus);
+      waiting = window.setTimeout(() => {
+        if (!closed && !ended && !processExited && !hasText && inputOpen && outputOpen) {
+          startupStatus = hasOutput ? `${started.shell} connected, but has not shown a prompt yet.`
+            : `${started.shell} has not sent output. End the session and reopen the terminal.`;
+          setMessage(startupStatus);
+        }
+      }, 3000);
+      resizeSession();
+    }).catch(reason => {
+      if (!closed) { window.clearTimeout(startupWatch); setMessage(String(reason)); }
+    });
+    return () => {
+      closed = true;
+      window.clearInterval(timer);
+      window.clearTimeout(startupWatch);
+      window.clearTimeout(waiting);
+      resize.disconnect();
+      input.dispose();
+      fitVisible.current = null;
+      instance.current = null;
+      terminal.dispose();
+      releaseClose();
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    const host = mount.current;
+    const terminal = instance.current;
+    if (!host || !terminal) return;
+    const colors = getComputedStyle(host);
+    terminal.options.theme = { background: colors.getPropertyValue("--canvas").trim(), foreground: colors.getPropertyValue("--ink").trim(), cursor: colors.getPropertyValue("--accent").trim() };
+  }, [palette]);
+
+  useLayoutEffect(() => {
+    if (!visible) { drag.current = null; return; }
+    fitVisible.current?.();
+    if (!mount.current?.closest("[inert]")) instance.current?.focus();
+  }, [visible]);
+
+  const clearDisplay = () => {
+    const terminal = instance.current;
+    if (!terminal) return;
+    terminal.clear(); // Keep the prompt line; do not send input to the shell.
+    terminal.focus();
+  };
+
+  return <section id="terminal-dock" className="terminal-dock" role="region" aria-hidden={!visible} inert={inactive || !visible} aria-labelledby="terminal-title" onKeyDown={event => { if (event.key === "Escape" && event.target instanceof HTMLButtonElement) { event.stopPropagation(); onHide(); } }}>
+      <div className="terminal-resize" role="separator" aria-label="Resize terminal" aria-orientation="horizontal" aria-valuemin={180} aria-valuemax={Math.max(180, window.innerHeight - 190)} aria-valuenow={Math.min(height, Math.max(180, window.innerHeight - 190))} tabIndex={0}
+        onPointerDown={event => { drag.current = { pointer: event.pointerId, y: event.clientY, height }; event.currentTarget.setPointerCapture(event.pointerId); }}
+        onPointerMove={event => { const from = drag.current; if (from?.pointer === event.pointerId) onHeightChange(Math.max(180, Math.min(window.innerHeight - 190, from.height + from.y - event.clientY))); }}
+        onPointerUp={event => { if (drag.current?.pointer === event.pointerId) drag.current = null; if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId); }}
+        onPointerCancel={() => { drag.current = null; }}
+        onKeyDown={event => { if (event.key === "ArrowUp" || event.key === "ArrowDown") { event.preventDefault(); onHeightChange(Math.max(180, Math.min(window.innerHeight - 190, height + (event.key === "ArrowUp" ? 24 : -24)))); } }}/>
+      <div className="terminal-heading">
+        <h2 id="terminal-title">{shellName}</h2>
+        <div role="group" aria-label="Terminal controls" className="terminal-controls">
+          <DockButton action="clear" onClick={clearDisplay}/>
+          <DockButton action="hide" onClick={onHide}/>
+          <DockButton action="end" onClick={onEnd}/>
+        </div>
+      </div>
+      <div className="terminal-screen" ref={mount} aria-label={`${shellName} terminal`} onClick={() => instance.current?.focus()}/>
+      <p className="terminal-status" role="status">{message}</p>
+  </section>;
+}
