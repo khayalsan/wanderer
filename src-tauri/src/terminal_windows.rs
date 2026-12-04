@@ -203,7 +203,7 @@ fn system_directory() -> Result<PathBuf, String> {
 }
 
 fn environment(home: &Path, system: &Path, shell: Shell) -> Result<Vec<u16>, String> {
-    let home = home.to_str().ok_or("Home path is unavailable")?.strip_prefix(r"\\?\").unwrap_or(home.to_str().ok_or("Home path is unavailable")?);
+    let home = home.to_str().ok_or("Home path is unavailable")?;
     let system = system.to_str().ok_or("Windows system directory is unavailable")?;
     let root = Path::new(system).parent().and_then(Path::to_str).ok_or("Windows installation directory is unavailable")?;
     // An explicit small environment excludes BASH_ENV, ENV, PROMPT_COMMAND,
@@ -280,9 +280,16 @@ pub fn terminal_start(
     if guard.is_some() || state.closing.load(Ordering::Acquire) { return Err("Close the current terminal first".into()); }
     let home = filesystem::home()?;
     let _cwd = open_terminal_windows::hold_home_folder(&home, &home)?;
+    // MSYS reads the Win32 startup directory before converting it to POSIX.
+    // Give either shell ordinary DOS spelling only when it still resolves to
+    // the exact held Home directory, and keep HOME/USERPROFILE consistent.
+    let cwd_path = home.to_str().and_then(|path| path.strip_prefix(r"\\?\")).map(Path::new)
+        .filter(|path| path.as_os_str().encode_wide().count() < 260
+            && fs::canonicalize(path).is_ok_and(|resolved| resolved == home))
+        .unwrap_or(home.as_path());
     let (shell, executable_path, _executable, _installation) = checked_shell(preference.unwrap_or(ShellPreference::Auto))?;
     let system = system_directory()?;
-    let env = environment(&home, &system, shell)?;
+    let env = environment(cwd_path, &system, shell)?;
     let (input_read, input_write) = pipe()?;
     let (output_read, output_write) = pipe()?;
     let mut pseudo = 0isize;
@@ -312,15 +319,6 @@ pub fn terminal_start(
     };
     let mut command = wide(OsStr::new(command.as_str()));
     let application = wide(executable_path.as_os_str());
-    // PowerShell treats the Win32 verbatim prefix as a provider-qualified
-    // location. Use the ordinary spelling only if it still resolves to the
-    // exact held directory. Keep the checked verbatim path when it does not.
-    let cwd_path = if matches!(shell, Shell::WindowsPowerShell) {
-        home.to_str().and_then(|path| path.strip_prefix(r"\\?\")).map(Path::new)
-            .filter(|path| path.as_os_str().encode_wide().count() < 260
-                && fs::canonicalize(path).is_ok_and(|resolved| resolved == home))
-            .unwrap_or(home.as_path())
-    } else { home.as_path() };
     let cwd = wide(cwd_path.as_os_str());
     let mut process = PROCESS_INFORMATION::default();
     let created = unsafe { CreateProcessW(application.as_ptr(), command.as_mut_ptr(), null(), null(), 0,
