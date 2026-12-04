@@ -2,6 +2,20 @@ mod filesystem;
 mod file_actions;
 mod path_navigation;
 mod zip_browser;
+#[cfg(all(feature = "dev-zip-writes", any(target_os = "linux", target_os = "windows")))]
+mod zip_extract_checked;
+#[cfg(all(feature = "dev-zip-writes", any(target_os = "linux", target_os = "windows")))]
+mod zip_writer;
+#[cfg(all(feature = "dev-zip-writes", target_os = "linux"))]
+mod zip_create;
+#[cfg(all(feature = "dev-zip-writes", target_os = "linux"))]
+mod zip_extract_one;
+#[cfg(all(feature = "dev-zip-writes", target_os = "windows"))]
+mod zip_publish_windows;
+#[cfg(all(feature = "dev-zip-writes", target_os = "windows"))]
+mod zip_create_windows;
+#[cfg(all(feature = "dev-zip-writes", target_os = "windows"))]
+mod zip_extract_one_windows;
 #[cfg(target_os = "linux")]
 mod terminal;
 #[cfg(target_os = "linux")]
@@ -144,6 +158,39 @@ fn browse_zip(path: String) -> Result<zip_browser::ZipListing, String> {
 }
 
 #[tauri::command]
+fn zip_create_available() -> bool {
+    cfg!(all(feature = "dev-zip-writes", any(target_os = "linux", target_os = "windows")))
+}
+
+#[tauri::command]
+fn zip_extract_available() -> bool { zip_create_available() }
+
+#[tauri::command]
+fn compress_zip(paths: Vec<String>, archive_name: String) -> Result<String, String> {
+    if !zip_create_available() { return Err("Create ZIP requires the dev ZIP opt-in".into()); }
+    let root = filesystem::home()?;
+    #[cfg(all(feature = "dev-zip-writes", target_os = "linux"))]
+    { return zip_create::create(&root, &paths, &archive_name).map(|path| path.to_string_lossy().into_owned()); }
+    #[cfg(all(feature = "dev-zip-writes", target_os = "windows"))]
+    { return zip_create_windows::create(&root, &paths, &archive_name).map(|path| path.to_string_lossy().into_owned()); }
+    #[cfg(not(all(feature = "dev-zip-writes", any(target_os = "linux", target_os = "windows"))))]
+    { let _ = (root, paths, archive_name); Err("Create ZIP is unavailable on this platform or build".into()) }
+}
+
+#[tauri::command]
+fn extract_zip_member(path: String, member_name: String, output_name: String, expected_revision: Option<String>) -> Result<String, String> {
+    if !zip_extract_available() { return Err("Extract As requires the dev ZIP opt-in".into()); }
+    let root = filesystem::home()?;
+    #[cfg(all(feature = "dev-zip-writes", target_os = "linux"))]
+    { let _ = expected_revision; return zip_extract_one::extract_as(&root, Path::new(&path), &member_name, &output_name).map(|path| path.to_string_lossy().into_owned()); }
+    #[cfg(all(feature = "dev-zip-writes", target_os = "windows"))]
+    { return zip_extract_one_windows::extract_as(&root, Path::new(&path), &member_name, &output_name,
+        expected_revision.as_deref().ok_or("Close and reopen this ZIP before extracting")?).map(|path| path.to_string_lossy().into_owned()); }
+    #[cfg(not(all(feature = "dev-zip-writes", any(target_os = "linux", target_os = "windows"))))]
+    { let _ = (root, path, member_name, output_name, expected_revision); Err("Extract As is unavailable on this platform or build".into()) }
+}
+
+#[tauri::command]
 fn editor_save_as_available() -> bool {
     cfg!(all(feature = "dev-editor-save-as", any(target_os = "linux", target_os = "windows")))
 }
@@ -256,12 +303,14 @@ pub fn run() {
     #[cfg(target_os = "windows")]
     let builder = builder.manage(selected_roots::SelectedRoots::default()).invoke_handler(tauri::generate_handler![
         list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, terminal_available,
+        zip_create_available, zip_extract_available, compress_zip, extract_zip_member,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
         selected_roots::choose_read_root, selected_roots::list_selected_folder,
     ]);
     #[cfg(target_os = "linux")]
     let builder = builder.invoke_handler(tauri::generate_handler![
         list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, terminal_available,
+        zip_create_available, zip_extract_available, compress_zip, extract_zip_member,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
         terminal::terminal_start, terminal::terminal_input, terminal::terminal_resize,
         terminal::terminal_take_output, terminal::terminal_close,
@@ -269,6 +318,7 @@ pub fn run() {
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     let builder = builder.invoke_handler(tauri::generate_handler![
         list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, terminal_available,
+        zip_create_available, zip_extract_available, compress_zip, extract_zip_member,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
     ]);
     builder

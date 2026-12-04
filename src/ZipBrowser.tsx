@@ -3,21 +3,34 @@ import { invoke } from "@tauri-apps/api/core";
 import type { Entry } from "./demo";
 
 type Member = { name: string; directory: boolean; size: number; compressedSize: number; method: number };
-type Listing = { name: string; members: Member[] };
-type Child = { name: string; directory: boolean; size: number | null };
+type Listing = { name: string; members: Member[]; revision: string | null };
+type Child = { name: string; directory: boolean; size: number | null; fullName: string };
 
 export function ZipBrowser({ item, onClose }: { item: Entry; onClose: () => void }) {
   const [listing, setListing] = useState<Listing | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [parts, setParts] = useState<string[]>([]);
+  const [extract, setExtract] = useState<Child | null>(null);
+  const [outputName, setOutputName] = useState("");
+  const [extractError, setExtractError] = useState<string | null>(null);
+  const [extractResult, setExtractResult] = useState<string | null>(null);
+  const [extracting, setExtracting] = useState(false);
+  const [refreshIndex, setRefreshIndex] = useState(0);
+  const [canExtract, setCanExtract] = useState(false);
   const panel = useRef<HTMLElement>(null);
   useEffect(() => {
     let current = true;
+    setListing(null); setError(null); setExtract(null); setExtractError(null); setExtractResult(null); setParts([]);
     void invoke<Listing>("browse_zip", { path: item.path }).then(result => { if (current) setListing(result); })
       .catch(reason => { if (current) setError(String(reason)); });
     panel.current?.querySelector<HTMLButtonElement>("button")?.focus();
     return () => { current = false; };
-  }, [item.path]);
+  }, [item.path, refreshIndex]);
+  useEffect(() => {
+    let current = true;
+    void invoke<boolean>("zip_extract_available").then(value => { if (current) setCanExtract(value); }).catch(() => { if (current) setCanExtract(false); });
+    return () => { current = false; };
+  }, []);
   const children = useMemo(() => {
     const prefix = parts.length ? `${parts.join("/")}/` : "";
     const found = new Map<string, Child>();
@@ -29,28 +42,39 @@ export function ZipBrowser({ item, onClose }: { item: Entry; onClose: () => void
       const name = slash < 0 ? rest : rest.slice(0, slash);
       const directory = slash >= 0 || member.directory;
       const previous = found.get(name);
-      if (!previous || directory) found.set(name, { name, directory, size: directory ? null : member.size });
+      if (!previous || directory) found.set(name, { name, directory, size: directory ? null : member.size, fullName: `${prefix}${name}` });
     }
     return [...found.values()].sort((a, b) => Number(b.directory) - Number(a.directory) || a.name.localeCompare(b.name));
   }, [listing, parts]);
+  const extractionReady = canExtract && (!navigator.platform.toLowerCase().includes("win") || Boolean(listing?.revision));
 
-  return <div className="zip-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
+  return <div className="zip-backdrop" onMouseDown={event => { if (event.target === event.currentTarget && !extracting) onClose(); }}>
     <section className="zip-dialog" ref={panel} role="dialog" aria-modal="true" aria-labelledby="zip-title" onKeyDown={event => {
-      if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onClose(); }
+      if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); if (extract && !extracting) { setExtract(null); setExtractError(null); } else if (!extracting) onClose(); }
       if (event.key !== "Tab") return;
-      const buttons = Array.from(panel.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") || []);
-      if (event.shiftKey && document.activeElement === buttons[0]) { event.preventDefault(); buttons[buttons.length - 1]?.focus(); }
-      else if (!event.shiftKey && document.activeElement === buttons[buttons.length - 1]) { event.preventDefault(); buttons[0]?.focus(); }
+      const controls = Array.from(panel.current?.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled)") || []);
+      if (event.shiftKey && document.activeElement === controls[0]) { event.preventDefault(); controls[controls.length - 1]?.focus(); }
+      else if (!event.shiftKey && document.activeElement === controls[controls.length - 1]) { event.preventDefault(); controls[0]?.focus(); }
     }}>
-      <div className="zip-heading"><div><h2 id="zip-title" title={item.name}>{item.name}</h2><p>ZIP contents · read only</p></div><button type="button" onClick={onClose}>Close</button></div>
+      <div className="zip-heading"><div><h2 id="zip-title" title={item.name}>{item.name}</h2><p>ZIP contents</p></div><button type="button" disabled={extracting} onClick={onClose}>Close</button></div>
       <div className="zip-path">{parts.length ? parts.join(" / ") : "Archive root"}</div>
       <div className="zip-list" aria-busy={!listing && !error}>
         {parts.length > 0 && <button type="button" onClick={() => setParts(value => value.slice(0, -1))}>← Parent folder</button>}
         {error ? <p role="alert">{error}</p> : !listing ? <p role="status">Reading ZIP directory…</p> : children.length ? children.map(child => child.directory ?
           <button type="button" key={child.name} title={child.name} onClick={() => setParts(value => [...value, child.name])}>▸ {child.name}</button> :
-          <div className="zip-member" key={child.name} title={child.name}><span>{child.name}</span><small>{child.size?.toLocaleString()} B</small></div>) : <p>This archive folder is empty.</p>}
+          <div className="zip-member" key={child.name} title={child.name}><span>{child.name}</span><small>{child.size?.toLocaleString()} B</small>{extractionReady && <button type="button" disabled={extracting} aria-label={`Extract ${child.name} as a new file`} onClick={() => { setExtract(child); setOutputName(child.name); setExtractError(null); setExtractResult(null); }}>Extract As…</button>}</div>) : <p>This archive folder is empty.</p>}
       </div>
-      <div className="zip-foot">Browsing names only. Extraction and compression are unavailable.</div>
+      {extract && <form className="zip-extract" onSubmit={event => {
+        event.preventDefault();
+        if (extracting) return;
+        setExtracting(true); setExtractError(null); setExtractResult(null);
+        void invoke<string>("extract_zip_member", { path: item.path, memberName: extract.fullName, outputName, expectedRevision: listing?.revision ?? null })
+          .then(path => { setExtractResult(`Created ${path}`); setExtract(null); })
+          .catch(reason => setExtractError(String(reason)))
+          .finally(() => setExtracting(false));
+      }}><label>New file name in Home<input autoFocus value={outputName} maxLength={200} onChange={event => setOutputName(event.target.value)} disabled={extracting} /></label><button type="button" disabled={extracting} onClick={() => setExtract(null)}>Cancel</button><button type="submit" disabled={extracting || !outputName.trim()}>Extract</button>{extractError && <p role="alert">{extractError} {extractError.includes("Archive changed") && <button type="button" onClick={() => setRefreshIndex(index => index + 1)}>Reopen ZIP</button>}</p>}</form>}
+      {extractResult && <p className="zip-result" role="status">{extractResult}</p>}
+      <div className="zip-foot">ZIP names are read without unpacking. Where available, Extract As creates one new file in Home after checking its size and checksum.{canExtract && listing && !extractionReady && <span> This ZIP exceeds the 64 MiB checked-revision limit; extraction is unavailable.</span>}</div>
     </section>
   </div>;
 }
