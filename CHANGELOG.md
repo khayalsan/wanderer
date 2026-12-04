@@ -11,17 +11,15 @@ The source is versioned 1.0.0. The Windows installer is not published; native ac
 - Open independent tabs, restore the previous session, and navigate with typed paths, suggestions, Pins, sorting, and keyboard shortcuts.
 - Browse large folders in windowed list and grid views. Foreground refresh preserves selection and scroll, and pane transitions respect reduced motion.
 - On Windows, browse checked local drives outside Home through the path bar or folder picker. Open the independent Tree panel without replacing Places and Pins.
-- Use file and folder context menus, inline Rename, and drag-to-Move with confirmation. Windows installer Rename and Move remain inside Home; existing files are never replaced.
+- Use file and folder context menus, inline Rename, and drag-to-Move with confirmation. Windows installer write actions remain inside Home; file moves never replace existing files.
 - Preview a bounded excerpt of large text files, edit plain text as an in-session draft, and browse supported ZIP contents without extracting.
 - Use the larger transparent icon and quieter interface. Windows Recycle Bin remains unavailable.
 - Use the bottom Bash dock on Linux or PowerShell dock on Windows, with hide, clear, and end controls. Windows also offers Open in Terminal for checked folders and links to Microsoft’s WSL setup.
 
-### In development builds only
-
 - New Folder, Copy and Duplicate, with no-overwrite checks.
 - Text Save As on Windows and Linux, and original-file Save on Windows when the checked revision is unchanged. Kept drafts cannot overwrite a changed original and remain copyable when the source cannot open.
 - Compress and extract individual ZIP members on Windows and Linux. Windows also offers Extract All into a new folder. No existing file is replaced.
-- Windows folder and multi-folder drag-to-Move with confirmation and per-item results. The normal installed build does not enable broad Windows writes.
+- Windows folder and multi-folder drag-to-Move with confirmation and per-item results within Home.
 - Windows Rename, Move, and ZIP publication distinguish sharing conflicts from permission errors and avoid the app’s own destination-handle conflict.
 
 ## [0.4.0] - 2026-12-02

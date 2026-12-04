@@ -4,7 +4,7 @@
 - Pane motion: Tree and terminal open/close on narrow and wide windows, both Islands settings, rapid toggles, terminal dragging, and reduced motion.
 - Independent Tree island: open/close while Places and files stay visible, compact layouts, both Islands settings, and keyboard focus return.
 - Lazy folder tree: keyboard expansion/opening, explicit Retry/Refresh, matching active-folder updates, hidden items, stale reads, list-selection restoration, and large folders on native Windows and Linux.
-- Windows installer install, launch, and upgrade.
+- Windows installer install, launch, and upgrade; verify all supported features without flags and reject writes outside Home.
 - Home-folder browsing, tabs, typed paths, pins after restart, sorting, and keyboard navigation.
 - Typed-path suggestions: Windows separators and drive-relative input, Linux literal backslashes, Up/Down/Enter/Escape, stale results, and screen readers.
 - Session restore: duplicate tabs, missing folders, lazy loading, and relaunch.
@@ -15,14 +15,14 @@
 - Open with default app and Quick Preview, including large text excerpts and focus return.
 - Read-only ZIP browse: supported/unsupported encodings and records, malformed and oversized archives, Windows Home/reparse checks, keyboard focus, and no extraction in release builds.
 - In-session text draft: supported/unsupported and oversized files, Unicode limit, keep/discard, Escape, tab/focus return, and no disk write in release builds.
-- Dev text Save As: exact bytes, source and parent link/junction races, existing-name no overwrite, partial-write disclosure, 64 KB limit, and draft-cache behavior.
+- Text Save As: exact bytes, source and parent link/junction races, existing-name no overwrite, partial-write disclosure, 64 KB limit, and draft-cache behavior.
 - Context menu: right-click, Shift+F10, multi-select, Escape, and focus return.
 - Folder and empty-space menus: Pin/Unpin, Refresh, no stale activation, actionless selections, hidden Tree, and narrow menu placement.
 - Rename, Move, batch Move, and drag-to-Move: confirmation, collisions, and partial results. On Windows, retest Rename and Move after the sharing fix, including a move into a parent folder and a locked source; capture any Windows error.
 - Inline Rename: Enter/Escape, blur, offscreen scroll, list/grid, error placement, focus return, and screen-reader semantics.
 - Confirm single-file names/icons and multi-file counts in the drag preview across themes and narrow windows.
 - Trash: recoverable on Linux; unavailable on Windows.
-- Dev New Folder and Copy/Duplicate: Home scope, links/junctions, collisions, concurrent targets, partial copies, and exact data preservation.
+- New Folder and Copy/Duplicate: Home scope, links/junctions, collisions, concurrent targets, partial copies, and exact data preservation.
 - Windows drag single folder: list/grid, Places/Pins, cancel, existing-name refusal, descendant/cross-volume rejection, locked children and intact contents.
 - Sidebar drag-to-Move onto available Places/Pins: hit testing, stale targets, confirmation and cancel.
 - Windows context menus: Compress on selected files and Open in Terminal from empty space; verify explicit non-conflicting batch Move.
@@ -31,7 +31,7 @@
 - Terminal controls on Windows and Linux: hide and restore with the same shell and scrollback, clear display without restarting, end and reopen a fresh session, and check keyboard focus and resizing after restoring.
 - Windows Terminal settings: keyboard focus, Microsoft’s WSL guide opening in the browser, and no silent installation or change to the dock shell.
 - Windows folder terminal in the installed build: exact synthetic cwd, junction/alias/network rejection, rename and reparse races through process creation, locked-folder failure, focus and launch errors; Linux external terminal remains unavailable.
-- ZIP dev writes: retest Windows Compress and single-member Extract As after the sharing fix, beside the archive and into another folder, with a taken output name. Verify native compile, exact bytes/CRC, malformed/oversized archives, links/junctions, concurrent collisions, staging cleanup, Linux stale listing, Windows stale revision, Explorer visibility and installed UI. Windows Extract All: nested classic ZIP, new folder/no-overwrite, filename limits, late CRC failure before writes, stale revision and partial output disclosure.
+- ZIP writes: retest Windows Compress and single-member Extract As after the sharing fix, beside the archive and into another folder, with a taken output name. Verify native compile, exact bytes/CRC, malformed/oversized archives, links/junctions, concurrent collisions, staging cleanup, Linux stale listing, Windows stale revision, Explorer visibility and installed UI. Windows Extract All: nested classic ZIP, new folder/no-overwrite, filename limits, late CRC failure before writes, stale revision and partial output disclosure.
 - Windows editor original Save: Windows dev compile, successful save and Ctrl+S, outside-edit and replaced-file refusal, verified recovery copy, failed-write rollback/readback, locked and linked files, CRLF/BOM preservation. Linux original Save remains unavailable.
 - Reopen a kept text draft: unchanged original allows Save; an outside edit while closed allows Save As only and leaves the newer original intact. Re-keeping a conflicted draft must not restore original Save. If an oversized replacement prevents editing, copy the draft from the read-only view and verify both Save options stay unavailable.
 - Windows Tree: expand two sibling folders, open one with Enter, and keep expansion and keyboard focus. If a second drive is available, switch to it and verify the Tree resets once to the new drive.
