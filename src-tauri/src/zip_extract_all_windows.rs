@@ -1,4 +1,4 @@
-//! Windows developer draft: extract every member of a bounded classic ZIP
+//! Windows Extract All: extract every member of a bounded classic ZIP
 //! into a NEW directory. Archive parsing and all checksums are validated before
 //! any output exists. This is explicitly not a multi-file atomic transaction:
 //! a disk/access/concurrency failure after directory creation leaves the
@@ -15,12 +15,12 @@ use std::{
 };
 use flate2::bufread::DeflateDecoder;
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, HANDLE},
+    Foundation::{CloseHandle, HANDLE, STATUS_OBJECT_NAME_COLLISION},
     Storage::FileSystem::{
-        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
+        DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL,
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
         FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_TRAVERSE,
-        GetFinalPathNameByHandleW,
+        FILE_WRITE_ATTRIBUTES,
     },
 };
 use crate::{zip_browser::{self, MemberRecord}, zip_extract_checked::validate_headers};
@@ -84,32 +84,47 @@ unsafe extern "system" {
 }
 
 fn local_drive(path: &Path) -> bool {
-    matches!(path.components().next(), Some(Component::Prefix(prefix))
-        if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
-        && path.is_absolute()
+    crate::workspace_paths_windows::is_volume_path(path)
+        || (matches!(path.components().next(), Some(Component::Prefix(prefix))
+            if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
+            && path.is_absolute())
 }
 
 fn hold_destination(home: &Path, destination: &Path) -> Result<Vec<File>, String> {
     if !local_drive(home) || !local_drive(destination) {
-        return Err("Extract all requires a local Home drive".into());
+        return Err("Extract All requires a checked local volume".into());
     }
-    let relative = destination.strip_prefix(home).map_err(|_| "Extract into Home")?;
+    let relative = destination.strip_prefix(home).map_err(|_| "Choose a destination on the checked volume")?;
     if relative.components().any(|part| !matches!(part, Component::Normal(_))) {
-        return Err("Choose a folder inside Home".into());
+        return Err("Choose a folder on the checked volume".into());
     }
-    if fs::canonicalize(destination).map_err(|_| "Extraction destination is unavailable")?.as_path() != destination {
-        return Err("Choose a canonical folder inside Home".into());
+    if !crate::workspace_paths_windows::is_volume_path(destination)
+        && fs::canonicalize(destination).map_err(|_| "Extraction destination is unavailable")?.as_path() != destination {
+        return Err("Choose a canonical folder on the checked volume".into());
     }
 
     // Pin the chain from the local drive root, not just the leaf under Home.
     let mut chain = Vec::new();
-    let mut current = PathBuf::new();
-    for component in destination.components() {
-        current.push(component.as_os_str());
-        if matches!(component, Component::Prefix(_)) { continue; }
-        if !matches!(component, Component::RootDir | Component::Normal(_)) {
-            return Err("Choose a canonical folder inside Home".into());
+    let mut pending = Vec::new();
+    if crate::workspace_paths_windows::is_volume_path(home) {
+        let mut current = home.to_path_buf();
+        pending.push(current.clone());
+        for part in relative.components() {
+            current.push(part.as_os_str());
+            pending.push(current.clone());
         }
+    } else {
+        let mut current = PathBuf::new();
+        for component in destination.components() {
+            current.push(component.as_os_str());
+            if matches!(component, Component::Prefix(_)) { continue; }
+            if !matches!(component, Component::RootDir | Component::Normal(_)) {
+                return Err("Choose a canonical folder on the checked volume".into());
+            }
+            pending.push(current.clone());
+        }
+    }
+    for current in pending {
         let handle = OpenOptions::new()
             .access_mode(FILE_READ_ATTRIBUTES | FILE_TRAVERSE)
             .share_mode(FILE_SHARE_READ)
@@ -119,10 +134,7 @@ fn hold_destination(home: &Path, destination: &Path) -> Result<Vec<File>, String
         if attrs & FILE_ATTRIBUTE_DIRECTORY == 0 || attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
             return Err("Extraction destination cannot contain links or junctions".into());
         }
-        let mut final_name = vec![0u16; 32768];
-        let len = unsafe { GetFinalPathNameByHandleW(handle.as_raw_handle(), final_name.as_mut_ptr(), final_name.len() as u32, 0) } as usize;
-        if len == 0 || len >= final_name.len()
-            || !String::from_utf16_lossy(&final_name[..len]).eq_ignore_ascii_case(&current.to_string_lossy()) {
+        if !zip_browser::windows_handle_matches(&handle, &current)? {
             return Err("Extraction destination identity changed".into());
         }
         chain.push(handle);
@@ -149,6 +161,24 @@ fn check_component(name: &str) -> Result<(), String> {
 }
 
 fn create_child(parent: &File, name: &str, directory: bool) -> Result<File, String> {
+    let access = if directory {
+        FILE_READ_ATTRIBUTES | FILE_TRAVERSE
+    } else {
+        FILE_GENERIC_WRITE | FILE_READ_ATTRIBUTES
+    };
+    let attributes = if directory { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_NORMAL };
+    let share = if directory { FILE_SHARE_READ } else { 0 };
+    create_new_child(parent, name, directory, access, attributes, share)?
+        .ok_or_else(|| format!("A file or folder named {name} already exists"))
+}
+
+/// Create a private, exclusive ZIP staging file under an already checked
+/// directory handle. A concurrent reparse change cannot redirect the open.
+pub(crate) fn create_staging_file(parent: &File, name: &str) -> Result<Option<File>, String> {
+    create_new_child(parent, name, false, DELETE | FILE_GENERIC_WRITE | FILE_WRITE_ATTRIBUTES, FILE_ATTRIBUTE_HIDDEN, 0)
+}
+
+fn create_new_child(parent: &File, name: &str, directory: bool, access: u32, attributes: u32, share: u32) -> Result<Option<File>, String> {
     check_component(name)?;
     let mut wide: Vec<u16> = Path::new(name).as_os_str().encode_wide().collect();
     let byte_len = (wide.len() * size_of::<u16>()) as u16;
@@ -163,27 +193,22 @@ fn create_child(parent: &File, name: &str, directory: bool) -> Result<File, Stri
     };
     let mut io = IoStatus { status_or_pointer: 0, information: 0 };
     let mut handle = null_mut();
-    let access = if directory {
-        FILE_READ_ATTRIBUTES | FILE_TRAVERSE
-    } else {
-        FILE_GENERIC_WRITE | FILE_READ_ATTRIBUTES
-    };
     // FILE_CREATE is exclusive for both files and directories. Passing just a
     // checked component against a held directory handle avoids path reopens.
     let status = unsafe {
         NtCreateFile(&mut handle, SYNCHRONIZE | access, &mut object, &mut io,
-            null(), if directory { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_NORMAL },
-            if directory { FILE_SHARE_READ } else { 0 }, FILE_CREATE,
+            null(), attributes, share, FILE_CREATE,
             FILE_SYNCHRONOUS_IO_NONALERT | if directory { FILE_DIRECTORY_FILE } else { FILE_NON_DIRECTORY_FILE },
             null(), 0)
     };
     if status < 0 || handle.is_null() || handle as isize == -1 || io.information != FILE_CREATED {
         if !handle.is_null() && handle as isize != -1 { unsafe { CloseHandle(handle); } }
+        if status == STATUS_OBJECT_NAME_COLLISION { return Ok(None); }
         return Err(format!("Could not exclusively create {name} (Windows status 0x{:08x})", status as u32));
     }
     // Access to the underlying object stays on this handle; no reopen or cleanup
     // by name could follow path replacement to an object we did not create.
-    Ok(unsafe { File::from_raw_handle(handle) })
+    Ok(Some(unsafe { File::from_raw_handle(handle) }))
 }
 
 struct PlannedFile {
@@ -295,9 +320,6 @@ pub(crate) fn extract_all(
     output_folder_name: &str,
     shown_revision: &str,
 ) -> Result<PathBuf, String> {
-    if !cfg!(debug_assertions) {
-        return Err("Extract all is available only in a Windows dev build".into());
-    }
     if EXTRACTING_ALL.swap(true, Ordering::AcqRel) { return Err("An archive is already being extracted".into()); }
     let _slot = ExtractSlot;
     check_component(output_folder_name)?;

@@ -2,6 +2,7 @@
 //! stays exclusive from revision check through write, flush, and readback.
 //! This is an in-place write, not an atomic replacement. Before any mutation,
 //! an independently flushed, current-user-only recovery copy must exist.
+use crate::{editor_save_as_windows::same_bound_volume_path, workspace_paths_windows::is_volume_path};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -31,6 +32,7 @@ use windows_sys::Win32::{
         FILE_BASIC_INFO, FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS,
         FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_WRITE_THROUGH, FILE_GENERIC_READ,
         FILE_GENERIC_WRITE, FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_TRAVERSE,
+        VOLUME_NAME_DOS, VOLUME_NAME_GUID,
     },
     System::Threading::{GetCurrentProcess, OpenProcessToken},
 };
@@ -69,13 +71,19 @@ fn safe_component(name: &OsStr) -> bool {
 }
 
 fn held_path_matches(file: &File, path: &Path) -> Result<(), String> {
+    let bound = is_volume_path(path);
+    let flags = if bound { VOLUME_NAME_GUID } else { VOLUME_NAME_DOS };
     let mut output = vec![0u16; 32768];
     let len = unsafe {
-        GetFinalPathNameByHandleW(file.as_raw_handle(), output.as_mut_ptr(), output.len() as u32, 0)
+        GetFinalPathNameByHandleW(file.as_raw_handle(), output.as_mut_ptr(), output.len() as u32, flags)
     } as usize;
     if len == 0 || len >= output.len() { return Err("File identity is unavailable".into()); }
-    let expected: Vec<_> = path.as_os_str().encode_wide().collect();
-    if output[..len] != expected[..] { return Err("The file or folder path changed".into()); }
+    let matches = if bound {
+        same_bound_volume_path(&output[..len], path)
+    } else {
+        path.as_os_str().encode_wide().eq(output[..len].iter().copied())
+    };
+    if !matches { return Err("The file or folder path changed".into()); }
     Ok(())
 }
 
@@ -88,13 +96,14 @@ fn basic_handle_info(file: &File) -> Result<BY_HANDLE_FILE_INFORMATION, String> 
 }
 
 fn hold_parent(home: &Path, path: &Path) -> Result<Vec<File>, String> {
-    if !matches!(home.components().next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::VerbatimDisk(_)))
-        || !home.is_absolute() {
-        return Err("Save requires a local Windows Home folder".into());
+    let local_root = is_volume_path(home)
+        || matches!(home.components().next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::VerbatimDisk(_)));
+    if !local_root || !home.is_absolute() {
+        return Err("Save requires a checked local Windows volume".into());
     }
-    let relative = path.strip_prefix(home).map_err(|_| "Save requires a file inside Home")?;
+    let relative = path.strip_prefix(home).map_err(|_| "The file is outside the checked location")?;
     if relative.as_os_str().is_empty() || !relative.components().all(|part| matches!(part, Component::Normal(name) if safe_component(name))) {
-        return Err("Choose a valid file path inside Home".into());
+        return Err("Choose a valid file path on the checked volume".into());
     }
     let parent = path.parent().ok_or("The file has no containing folder")?;
     let mut held = Vec::new();

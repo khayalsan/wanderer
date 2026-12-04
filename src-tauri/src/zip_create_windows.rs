@@ -1,14 +1,14 @@
-//! Explicit Windows Create ZIP, compiled only for development opt-in builds.
-//! Source files and every Home ancestor stay open without delete or write
-//! sharing through publication. No source path is reopened after validation.
-use std::{collections::HashSet, fs::{self, File, OpenOptions}, io::Read, os::windows::{fs::{MetadataExt, OpenOptionsExt}, io::AsRawHandle}, path::{Component, Path, PathBuf}};
-use windows_sys::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, GetFileInformationByHandle, GetFinalPathNameByHandleW};
-use crate::{zip_browser::safe_member, zip_publish_windows, zip_writer::{Input, write_zip, MAX_EACH, MAX_FILES, MAX_TOTAL}};
+//! Explicit Windows ZIP compression.
+//! Source files stay open without new writers and their ancestors cannot be
+//! renamed through publication. No source path is reopened after validation.
+use std::{collections::HashSet, fs::{File, OpenOptions}, io::Read, os::windows::{fs::{MetadataExt, OpenOptionsExt}, io::AsRawHandle}, path::{Component, Path, PathBuf}};
+use windows_sys::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, GetFileInformationByHandle};
+use crate::{zip_browser::{safe_member, windows_handle_matches}, zip_publish_windows, zip_writer::{Input, write_zip, MAX_EACH, MAX_FILES, MAX_TOTAL}};
 
 fn held_source(home: &Path, requested: &Path) -> Result<(File, Vec<File>), String> {
-    let relative = requested.strip_prefix(home).map_err(|_| "ZIP sources must be inside Home")?;
+    let relative = requested.strip_prefix(home).map_err(|_| "ZIP sources must be on the checked volume")?;
     let parts: Vec<_> = relative.components().collect();
-    if parts.is_empty() { return Err("Choose regular files inside Home".into()); }
+    if parts.is_empty() { return Err("Choose regular files on the checked volume".into()); }
     let mut current = home.to_path_buf();
     let mut parents = Vec::with_capacity(parts.len());
     for (index, part) in std::iter::once(None).chain(parts.iter().map(Some)).enumerate() {
@@ -28,11 +28,7 @@ fn held_source(home: &Path, requested: &Path) -> Result<(File, Vec<File>), Strin
         if attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 || (attrs & FILE_ATTRIBUTE_DIRECTORY != 0) != directory {
             return Err("ZIP sources cannot include links, junctions, or folders".into());
         }
-        let mut buffer = [0u16; 32768];
-        let len = unsafe { GetFinalPathNameByHandleW(file.as_raw_handle(), buffer.as_mut_ptr(), buffer.len() as u32, 0) } as usize;
-        if len == 0 || len >= buffer.len() { return Err("ZIP source identity could not be checked".into()); }
-        let expected = fs::canonicalize(&current).map_err(|_| "ZIP source changed during access")?;
-        if !String::from_utf16_lossy(&buffer[..len]).eq_ignore_ascii_case(&expected.to_string_lossy()) {
+        if !windows_handle_matches(&file, &current)? {
             return Err("ZIP source changed during access".into());
         }
         if directory { parents.push(file); } else {
@@ -43,7 +39,7 @@ fn held_source(home: &Path, requested: &Path) -> Result<(File, Vec<File>), Strin
             return Ok((file, parents));
         }
     }
-    Err("Choose regular files inside Home".into())
+    Err("Choose regular files on the checked volume".into())
 }
 
 pub fn create(home: &Path, paths: &[String], archive_name: &str) -> Result<PathBuf, String> {
@@ -59,7 +55,7 @@ pub fn create(home: &Path, paths: &[String], archive_name: &str) -> Result<PathB
     let mut held = Vec::with_capacity(paths.len());
     for raw in paths {
         let requested = Path::new(raw);
-        let relative = requested.strip_prefix(home).map_err(|_| "ZIP sources must be inside Home")?;
+        let relative = requested.strip_prefix(home).map_err(|_| "ZIP sources must be on the checked volume")?;
         if relative.components().any(|part| !matches!(part, Component::Normal(_))) { return Err("Invalid ZIP source path".into()); }
         let folder = requested.parent().ok_or("Choose regular files")?;
         if parent.as_deref().is_some_and(|previous| previous != folder) { return Err("Choose files from one folder".into()); }
