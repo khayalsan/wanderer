@@ -49,6 +49,7 @@ These capabilities are on by default for debug development runs of `dev`. Native
 - Apply supported Windows file, editor, terminal and ZIP actions in local folders beyond Home; Tree follows the active drive. No-overwrite checks remain in place and two-location operations stay on one drive.
 - Open Extract All directly from a ZIP file’s context menu on Windows `dev`.
 - Show Tree as an independent closable panel to the left of the main workspace, without replacing Places and Pins.
+- Drag multiple folders together on Windows `dev`, with confirmation and per-folder no-replace results.
 
 ## [0.4.0] - 2026-12-02
 

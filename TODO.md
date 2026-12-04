@@ -42,3 +42,4 @@
 - Windows ZIP menu Extract All opens the destination form directly without writing; check Cancel, focus return, malformed and oversized archives.
 - Before promoting broad Windows writes: carry the checked volume GUID or held directory through each native operation. Verify simulated drive-letter reassignment fails closed without writing to a different volume.
 - Windows dev user pass: Open in Terminal, Extract All, and editor Save As passed. Keep shell input/prompt, folder Move, and original-file Save as separate follow-up checks.
+- Windows multi-folder drag: same-type selection, Places/Pins, cancel, a partial collision, no overwrite, and actionable native error.
