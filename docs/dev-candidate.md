@@ -1,0 +1,37 @@
+# Wanderer dev candidate
+
+`dev` is a manual test branch, not the released installer or a 1.0 build. Main remains unchanged by this candidate. The new New Folder, Copy, and Duplicate native commands are disabled in a normal build. Existing Rename, Move, and Linux Trash retain their prior availability. Selected Windows roots outside Home remain read only; the new writes stay inside Home.
+
+## Start with a disposable synthetic Home
+
+These commands are a **planned manual entry point**, not an executed verification. Use a fresh directory containing only fictional test files. Do not point `HOME` at a real profile for this pass. From the repository root:
+
+Linux shell:
+
+```sh
+mkdir -p /tmp/wanderer-dev-fixture/Studio
+printf 'synthetic source bytes\n' > /tmp/wanderer-dev-fixture/Studio/example.txt
+HOME=/tmp/wanderer-dev-fixture npm run tauri -- dev --features dev-file-writes
+```
+
+Windows PowerShell, after creating a disposable fixture directory:
+
+```powershell
+$env:HOME = Join-Path $env:TEMP 'wanderer-dev-fixture'
+New-Item -ItemType Directory -Force (Join-Path $env:HOME 'Studio') | Out-Null
+[IO.File]::WriteAllText((Join-Path $env:HOME 'Studio\example.txt'), 'synthetic source bytes')
+npm run tauri -- dev --features dev-file-writes
+```
+
+Without `--features dev-file-writes`, these three commands return an opt-in error from Rust and their controls are hidden. Frontend state alone cannot turn them on. No installer or release uses this feature switch.
+
+## Manual acceptance checklist
+
+- Build and launch the exact `dev` SHA on Windows and Linux. Confirm New Folder, Copy, and Duplicate are absent without the native opt-in and present with it. Check an installed app separately before any release.
+- New Folder: occupied file/folder name, concurrent same name, Home boundary, symlink/junction parent, Windows reserved names, unchanged existing bytes, tab switch and focus after refresh.
+- Copy: exact source and destination bytes, occupied destination, concurrent same target, source link/junction and parent swap, locked source, partial write disclosure, selection and focus. Duplicate: next unused suffix, collisions, failure without source loss.
+- Sidebar Move: drag selected regular files onto available Places and Pins; reject same folder, unavailable Pin and stale tab/target. Verify no native Move until confirmation, then collision/partial results and cancellation.
+- Regression: session restore, Tree isolation, selected read-only roots, context menus, foreground refresh, inline Rename, typed suggestions, list/grid and windowed selection, narrow/dark/Islands, keyboard and reduced motion.
+- Do not exercise writes on personal files. Windows Trash remains disabled. Cross-app drag, embedded Windows Bash, whole-archive extraction, and release publication are outside this candidate.
+
+All of these checks remain pending. The branch was integrated by source review only while Khayal's testing pause is active.

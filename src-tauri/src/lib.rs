@@ -54,6 +54,8 @@ impl From<filesystem::Folder> for Folder {
 struct FileActionCapabilities {
     rename_move: bool,
     trash: bool,
+    new_folder: bool,
+    copy: bool,
 }
 
 #[derive(Serialize)]
@@ -146,6 +148,8 @@ fn file_actions_available() -> FileActionCapabilities {
     FileActionCapabilities {
         rename_move: cfg!(any(target_os = "linux", target_os = "windows")),
         trash: cfg!(target_os = "linux"),
+        new_folder: cfg!(all(feature = "dev-file-writes", any(target_os = "linux", target_os = "windows"))),
+        copy: cfg!(all(feature = "dev-file-writes", any(target_os = "linux", target_os = "windows"))),
     }
 }
 
@@ -174,19 +178,54 @@ fn trash_file(path: String) -> Result<(), String> {
     file_actions::trash_file(&root, Path::new(&path))
 }
 
+#[tauri::command]
+fn create_folder(parent_path: String, name: String) -> Result<String, String> {
+    if !cfg!(feature = "dev-file-writes") { return Err("New Folder requires the dev file-write opt-in".into()); }
+    let root = filesystem::home()?;
+    file_actions::create_folder_no_replace(&root, Path::new(&parent_path), &name)
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+fn copy_file(path: String, target_folder: String, new_name: String) -> Result<String, String> {
+    if !cfg!(feature = "dev-file-writes") { return Err("Copy requires the dev file-write opt-in".into()); }
+    let root = filesystem::home()?;
+    file_actions::copy_file_no_replace(&root, Path::new(&path), Path::new(&target_folder), &new_name)
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+fn duplicate_file(path: String) -> Result<String, String> {
+    if !cfg!(feature = "dev-file-writes") { return Err("Duplicate requires the dev file-write opt-in".into()); }
+    let root = filesystem::home()?;
+    let source = Path::new(&path);
+    let parent = source.parent().ok_or("Source folder is unavailable")?;
+    let stem = source.file_stem().and_then(|name| name.to_str()).ok_or("Source name is unavailable")?;
+    let suffix = source.extension().and_then(|name| name.to_str()).map(|name| format!(".{name}")).unwrap_or_default();
+    for number in 1..=100 {
+        let name = if number == 1 { format!("{stem} copy{suffix}") } else { format!("{stem} copy {number}{suffix}") };
+        match file_actions::copy_file_no_replace(&root, source, parent, &name) {
+            Ok(path) => return Ok(path.to_string_lossy().into_owned()),
+            Err(error) if error == "A file or folder with that name already exists" => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err("No available duplicate name was found".into())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();
     #[cfg(target_os = "windows")]
     let builder = builder.manage(selected_roots::SelectedRoots::default()).invoke_handler(tauri::generate_handler![
         list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file,
-        file_actions_available, rename_file, move_file, trash_file,
+        file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
         selected_roots::choose_read_root, selected_roots::list_selected_folder,
     ]);
     #[cfg(not(target_os = "windows"))]
     let builder = builder.invoke_handler(tauri::generate_handler![
         list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file,
-        file_actions_available, rename_file, move_file, trash_file,
+        file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
     ]);
     builder
         .run(tauri::generate_context!())

@@ -26,6 +26,11 @@ This is the planned 1.0 scope, not a published release. The changes below are on
 - Navigate an optional read-only Home tree with lazy expansion, explicit branch refresh, and keyboard controls; native interaction remains to be verified.
 - Browse a picker-selected local Windows folder in a separate read-only view; existing writes remain Home-scoped, and native authorization checks are pending.
 
+### Dev candidate only — gated and unverified
+
+- Stage Home-scoped New Folder and regular-file Copy/Duplicate behind the default-off native `dev-file-writes` opt-in; retain no-overwrite behavior and explicit partial-copy reporting.
+- Let an internal Move gesture target available Places and Pinned folders after checking the destination, still requiring Move confirmation.
+
 ## [0.4.0] - 2026-12-02
 
 - Select multiple files in list or grid view using Shift ranges, Ctrl/Command toggles, keyboard range selection, and Select All. The Details pane shows batch actions for eligible regular files.

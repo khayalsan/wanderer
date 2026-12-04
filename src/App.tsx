@@ -14,10 +14,11 @@ import { TextEditor } from "./TextEditor";
 import "./App.css";
 
 type IconName = "sidebar" | "back" | "forward" | "down" | "up" | "pin" | "search" | "list" | "grid" | "tree" | "info" | "settings" | "folder" | "file" | "image" | "pdf" | "code" | "archive" | "home" | "documents" | "downloads" | "close" | "eye" | "eyeOff" | "link";
-type ActionKind = "rename" | "move" | "trash";
-type FileActionCapabilities = { renameMove: boolean; trash: boolean };
+type ActionKind = "rename" | "move" | "trash" | "copy" | "duplicate";
+type FileActionCapabilities = { renameMove: boolean; trash: boolean; newFolder: boolean; copy: boolean };
 type ActionResult = { name: string; ok: boolean; message: string };
 type ActionDialog = { kind: ActionKind; item: Entry; items: Entry[]; name: string; destination: Folder | null; error: string | null; pending: boolean; browsing: boolean; results: ActionResult[] | null };
+type NewFolderDialog = { originTabId: TabId; parentPath: string; name: string; pending: boolean; error: string | null };
 type InternalDrag = { pointerId: number; tabId: TabId; folderPath: string; source: HTMLElement; items: Entry[]; x: number; y: number; active: boolean; targetPath: string | null };
 type FileMenu = { x: number; y: number; tabId: TabId; folderPath: string; folderSnapshot: Folder; revision: number; paths: string[]; items: Entry[]; scope: "item" | "canvas" };
 const zipBrowseAvailable = isTauri() && /Linux|Win/.test(navigator.platform);
@@ -125,8 +126,9 @@ function App() {
   const [quickPreview, setQuickPreview] = useState<{ item: Entry; result: PreviewResult | null; error: string | null } | null>(null);
   const [zipItem, setZipItem] = useState<Entry | null>(null);
   const [editorItem, setEditorItem] = useState<Entry | null>(null);
-  const [fileActions, setFileActions] = useState<FileActionCapabilities>({ renameMove: false, trash: false });
+  const [fileActions, setFileActions] = useState<FileActionCapabilities>({ renameMove: false, trash: false, newFolder: false, copy: false });
   const [actionDialog, setActionDialog] = useState<ActionDialog | null>(null);
+  const [newFolderDialog, setNewFolderDialog] = useState<NewFolderDialog | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const pathInputRef = useRef<HTMLInputElement>(null);
   const pathOpenerRef = useRef<HTMLElement | null>(null);
@@ -165,6 +167,8 @@ function App() {
   const editorOpenerRef = useRef<HTMLElement | null>(null);
   const editorDraftsRef = useRef(new Map<string, string>());
   const actionDialogRef = useRef<HTMLElement>(null);
+  const newFolderDialogRef = useRef<HTMLElement>(null);
+  const newFolderOpenerRef = useRef<HTMLElement | null>(null);
   const actionOpenerRef = useRef<HTMLElement | null>(null);
   const actionBrowseRequestId = useRef(0);
   const dragRef = useRef<InternalDrag | null>(null);
@@ -175,7 +179,7 @@ function App() {
   const [dragFeedback, setDragFeedback] = useState<{ x: number; y: number; count: number; name: string; icon: IconName; targetPath: string | null; targetName: string | null } | null>(null);
   const interactionEpochRef = useRef(0);
   const interactionBusyRef = useRef(false);
-  interactionBusyRef.current = Boolean(fileMenu || settingsOpen || quickPreview || zipItem || editorItem || actionDialog || selectedRoot || rootPickerPending || pathEditing || pathPending || dragRef.current);
+  interactionBusyRef.current = Boolean(fileMenu || settingsOpen || quickPreview || zipItem || editorItem || actionDialog || newFolderDialog || selectedRoot || rootPickerPending || pathEditing || pathPending || dragRef.current);
   const visible = useMemo(() => sortEntries((folder?.entries || []).filter(item => (showHidden || !item.hidden) && item.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())), sort), [folder, showHidden, query, sort]);
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
@@ -496,7 +500,7 @@ function App() {
     } finally { if (id === pathRequestId.current) setPathPending(false); }
   }, [pathPending, pathDraft, prepareFolder, commitPreparedFolder, closePath]);
   const switchTab = useCallback((id: TabId) => {
-    if (id === tabWorkspaceRef.current.active || settingsOpen || quickPreview || actionDialog) return;
+    if (id === tabWorkspaceRef.current.active || settingsOpen || quickPreview || actionDialog || newFolderDialog) return;
     ++sessionRevisionRef.current;
     const restoreCanvasFocus = document.activeElement === canvasRef.current || Boolean(canvasRef.current?.contains(document.activeElement));
     if (pathEditing) closePath(false);
@@ -518,9 +522,9 @@ function App() {
       const item = Array.from(canvasRef.current?.querySelectorAll<HTMLButtonElement>(".file-item") || []).find(button => button.dataset.path === path);
       (item || canvasRef.current)?.focus();
     });
-  }, [settingsOpen, quickPreview, actionDialog, pathEditing, closePath, saveTabUi, commitTabs, loadTabUi, navigateTab]);
+  }, [settingsOpen, quickPreview, actionDialog, newFolderDialog, pathEditing, closePath, saveTabUi, commitTabs, loadTabUi, navigateTab]);
   const newTab = useCallback(() => {
-    if (settingsOpen || quickPreview || actionDialog || native && !places.length) return;
+    if (settingsOpen || quickPreview || actionDialog || newFolderDialog || native && !places.length) return;
     ++sessionRevisionRef.current;
     if (pathEditing) closePath(false);
     saveTabUi(tabWorkspaceRef.current.active);
@@ -529,9 +533,9 @@ function App() {
     const home = places[0]?.path || demoStart;
     void navigateTab(next.active, { mode: "push", path: home });
     requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(`[data-tab-id="${next.active}"]`)?.focus());
-  }, [settingsOpen, quickPreview, actionDialog, pathEditing, closePath, saveTabUi, commitTabs, loadTabUi, navigateTab, places]);
+  }, [settingsOpen, quickPreview, actionDialog, newFolderDialog, pathEditing, closePath, saveTabUi, commitTabs, loadTabUi, navigateTab, places]);
   const removeTab = useCallback((id: TabId) => {
-    if (settingsOpen || quickPreview || actionDialog) return;
+    if (settingsOpen || quickPreview || actionDialog || newFolderDialog) return;
     const current = tabWorkspaceRef.current;
     if (current.tabs.length === 1) return;
     ++sessionRevisionRef.current;
@@ -545,7 +549,7 @@ function App() {
       else if (tab.folder && !tab.pending && !tab.error) void navigateTab(next.active, { mode: "refresh", path: tab.folder.path });
       requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(`[data-tab-id="${next.active}"]`)?.focus());
     }
-  }, [settingsOpen, quickPreview, actionDialog, pathEditing, closePath, saveTabUi, commitTabs, loadTabUi, navigateTab]);
+  }, [settingsOpen, quickPreview, actionDialog, newFolderDialog, pathEditing, closePath, saveTabUi, commitTabs, loadTabUi, navigateTab]);
 
   useEffect(() => {
     let active = true;
@@ -730,8 +734,58 @@ function App() {
     setActionDialog(null);
     requestAnimationFrame(() => (actionOpenerRef.current?.isConnected ? actionOpenerRef.current : canvasRef.current)?.focus());
   }, []);
+  const closeNewFolder = useCallback(() => {
+    setNewFolderDialog(null);
+    requestAnimationFrame(() => (newFolderOpenerRef.current?.isConnected ? newFolderOpenerRef.current : canvasRef.current)?.focus());
+  }, []);
+  const beginNewFolder = useCallback(() => {
+    if (!native || !fileActions.newFolder || treeOpen || selectedRoot || !folderRef.current || newFolderDialog || actionDialog || quickPreview || settingsOpen) return;
+    newFolderOpenerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : canvasRef.current;
+    setNewFolderDialog({ originTabId: tabWorkspaceRef.current.active, parentPath: folderRef.current.path, name: "", pending: false, error: null });
+  }, [native, fileActions.newFolder, treeOpen, selectedRoot, newFolderDialog, actionDialog, quickPreview, settingsOpen]);
+  const submitNewFolder = useCallback(async () => {
+    if (!newFolderDialog || newFolderDialog.pending || !newFolderDialog.name.trim()) return;
+    const { originTabId, parentPath, name } = newFolderDialog;
+    setNewFolderDialog(current => current ? { ...current, pending: true, error: null } : null);
+    let created: string;
+    try {
+      created = await invoke<string>("create_folder", { parentPath, name });
+    } catch (cause) {
+      setNewFolderDialog(current => current && current.originTabId === originTabId && current.parentPath === parentPath ? { ...current, pending: false, error: String(cause) } : current);
+      return;
+    }
+    closeNewFolder();
+    const [started, token] = beginRead(tabWorkspaceRef.current, originTabId, { mode: "refresh", path: parentPath });
+    if (!token) return;
+    commitTabs(started);
+    try {
+      const next = await invoke<Folder>("list_folder", { path: parentPath });
+      const current = tabWorkspaceRef.current;
+      const finished = finishRead(current, token, { folder: next });
+      if (finished === current) return;
+      commitTabs(finished);
+      if (finished.active !== originTabId || folderRef.current?.path !== parentPath) return;
+      folderRef.current = next; setFolder(next); setError(null);
+      // Retain a scoped search; select the new folder only when it is visible.
+      if (!query.trim() || name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())) {
+        choose(created);
+        requestAnimationFrame(() => {
+          if (tabWorkspaceRef.current.active !== originTabId || folderRef.current?.path !== parentPath) return;
+          if (document.activeElement !== newFolderOpenerRef.current && document.activeElement !== canvasRef.current && document.activeElement !== document.body) return;
+          const button = Array.from(canvasRef.current?.querySelectorAll<HTMLButtonElement>(".file-item") || []).find(item => item.dataset.path === created);
+          button?.focus();
+        });
+      }
+    } catch {
+      const current = tabWorkspaceRef.current;
+      const finished = finishRead(current, token, { error: "Folder created, but its contents could not refresh." });
+      if (finished === current) return;
+      commitTabs(finished);
+      if (finished.active === originTabId && folderRef.current?.path === parentPath) setOpenError("Folder created, but its contents could not refresh.");
+    }
+  }, [newFolderDialog, closeNewFolder, commitTabs, choose, query]);
   const beginAction = useCallback((kind: ActionKind, item: Entry) => {
-    if (!native || !(kind === "trash" ? fileActions.trash : fileActions.renameMove) || item.kind !== "file") return;
+    if (!native || !(kind === "trash" ? fileActions.trash : kind === "copy" || kind === "duplicate" ? fileActions.copy : fileActions.renameMove) || item.kind !== "file") return;
     if (kind === "rename") {
       renameFocusedRef.current = false;
       const index = visible.findIndex(entry => entry.path === item.path);
@@ -743,7 +797,7 @@ function App() {
       }
     }
     actionOpenerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : canvasRef.current;
-    setActionDialog({ kind, item, items: [item], name: item.name, destination: kind === "move" ? folderRef.current : null, error: null, pending: false, browsing: false, results: null });
+    setActionDialog({ kind, item, items: [item], name: item.name, destination: kind === "move" || kind === "copy" ? folderRef.current : null, error: null, pending: false, browsing: false, results: null });
   }, [fileActions, visible, virtualized, columns, rowHeight, view]);
   const beginBatchAction = useCallback((kind: "move" | "trash") => {
     if (!native || !(kind === "trash" ? fileActions.trash : fileActions.renameMove)) return;
@@ -803,12 +857,13 @@ function App() {
     window.addEventListener("resize", resize);
     return () => { window.removeEventListener("pointerdown", dismiss, true); window.removeEventListener("resize", resize); };
   }, [fileMenu]);
-  const activateFileMenu = (action: "open" | "preview" | "rename" | "move" | "trash" | "pin" | "unpin" | "refresh") => {
+  const activateFileMenu = (action: "open" | "preview" | "rename" | "move" | "trash" | "copy" | "duplicate" | "pin" | "unpin" | "refresh" | "new-folder") => {
     const current = fileMenu;
     if (!current || current.tabId !== tabWorkspaceRef.current.active || current.revision !== sessionRevisionRef.current || current.folderSnapshot !== folderRef.current || current.folderSnapshot !== folder) { closeFileMenu(); return; }
     if (current.scope === "canvas") {
       setFileMenu(null);
       if (action === "refresh") void navigateTab(current.tabId, { mode: "refresh", path: current.folderPath });
+      else if (action === "new-folder" && folderRef.current?.path === current.folderPath) beginNewFolder();
       else if (location?.path === current.folderPath && action === "pin") pinCurrent();
       else if (location?.path === current.folderPath && action === "unpin") removePin(current.folderPath);
       requestAnimationFrame(() => { if (tabWorkspaceRef.current.active === current.tabId && folderRef.current?.path === current.folderPath && (document.activeElement === document.body || document.activeElement === canvasRef.current)) canvasRef.current?.focus({ preventScroll: true }); });
@@ -836,7 +891,7 @@ function App() {
     else if (action === "trash" && current.items.length > 1) { beginBatchAction("trash"); actionOpenerRef.current = origin; }
     else if (action === "pin" && current.items.length === 1 && first.kind === "folder") void pinFolder(first.path, current.tabId, current.folderSnapshot, current.revision);
     else if (action === "unpin" && current.items.length === 1 && first.kind === "folder") removePin(first.path);
-    else if (action === "rename" || action === "move" || action === "trash") { beginAction(action, first); actionOpenerRef.current = origin; }
+    else if (action === "rename" || action === "move" || action === "trash" || action === "copy" || action === "duplicate") { beginAction(action, first); actionOpenerRef.current = origin; }
     if (action === "pin" || action === "unpin") requestAnimationFrame(() => {
       if (tabWorkspaceRef.current.active === current.tabId && folderRef.current === current.folderSnapshot && (document.activeElement === document.body || document.activeElement === canvasRef.current)) origin?.focus({ preventScroll: true });
     });
@@ -850,6 +905,25 @@ function App() {
     if (!items.length || items.some(entry => entry.kind !== "file")) return;
     dragRef.current = { pointerId: event.pointerId, tabId: tabWorkspaceRef.current.active, folderPath: folderRef.current.path, source: canvasRef.current!, items, x: event.clientX, y: event.clientY, active: false, targetPath: null };
   };
+  const moveDropTarget = (x: number, y: number, drag: InternalDrag): { path: string; name: string } | null => {
+    const source = folderRef.current;
+    if (!source || source.path !== drag.folderPath || tabWorkspaceRef.current.active !== drag.tabId) return null;
+    const hit = document.elementFromPoint(x, y)?.closest<HTMLElement>(".file-item[data-path], .place[data-drop-folder]");
+    if (!hit) return null;
+    const path = hit.dataset.dropFolder || hit.dataset.path;
+    if (!path || path === source.path) return null;
+    if (hit.classList.contains("file-item")) {
+      const entry = source.entries.find(item => item.path === path && item.kind === "folder");
+      return entry ? { path, name: entry.name } : null;
+    }
+    if (!sidebarOpen) return null;
+    if (hit.dataset.dropKind === "pin") {
+      const pin = pins.find(item => item.path === path && item.available);
+      return pin ? { path, name: pin.label } : null;
+    }
+    const place = places.find(item => item.path === path);
+    return place ? { path, name: place.name } : null;
+  };
   const moveInternalDrag = (event: React.PointerEvent<HTMLDivElement>) => {
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
@@ -858,27 +932,31 @@ function App() {
     if (!drag.active && !selectionRef.current.includes(drag.items[0].path)) choose(drag.items[0].path);
     if (!drag.active) drag.source.setPointerCapture(drag.pointerId);
     drag.active = true;
-    const target = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>(".file-item[data-path]");
-    const entry = folderRef.current.entries.find(item => item.path === target?.dataset.path && item.kind === "folder");
-    drag.targetPath = entry?.path || null;
-    setDragFeedback({ x: Math.max(8, Math.min(event.clientX + 14, window.innerWidth - 288)), y: Math.max(8, Math.min(event.clientY + 18, window.innerHeight - 72)), count: drag.items.length, name: drag.items[0].name, icon: fileIcon(drag.items[0]), targetPath: drag.targetPath, targetName: entry?.name || null });
+    const target = moveDropTarget(event.clientX, event.clientY, drag);
+    drag.targetPath = target?.path || null;
+    setDragFeedback({ x: Math.max(8, Math.min(event.clientX + 14, window.innerWidth - 288)), y: Math.max(8, Math.min(event.clientY + 18, window.innerHeight - 72)), count: drag.items.length, name: drag.items[0].name, icon: fileIcon(drag.items[0]), targetPath: drag.targetPath, targetName: target?.name || null });
   };
   const endInternalDrag = (event: React.PointerEvent<HTMLDivElement>) => {
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
-    const target = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>(".file-item[data-path]");
-    const targetPath = drag.active && drag.tabId === tabWorkspaceRef.current.active && drag.folderPath === folderRef.current?.path && folderRef.current.entries.some(item => item.path === target?.dataset.path && item.kind === "folder") ? target!.dataset.path! : null;
+    const targetPath = drag.active ? moveDropTarget(event.clientX, event.clientY, drag)?.path : null;
+    const sourceStillValid = drag.items.every(item => folderRef.current?.entries.some(current => current.path === item.path && current.kind === "file"));
     if (drag.active) { event.preventDefault(); suppressDragClickRef.current = true; window.setTimeout(() => { suppressDragClickRef.current = false; }, 0); }
     cancelInternalDrag();
-    if (!targetPath) return;
+    if (!targetPath || !sourceStillValid) return;
     actionOpenerRef.current = Array.from(drag.source.querySelectorAll<HTMLElement>(".file-item"))
       .find(row => row.dataset.path === drag.items[0].path) || drag.source;
     setActionDialog({ kind: "move", item: drag.items[0], items: drag.items, name: "", destination: null, error: null, pending: false, browsing: true, results: null });
     const id = ++actionBrowseRequestId.current;
-    void invoke<Folder>("list_folder", { path: targetPath }).then(next => {
-      if (id === actionBrowseRequestId.current) setActionDialog(current => current ? { ...current, destination: next, browsing: false } : null);
+    const originRevision = sessionRevisionRef.current;
+    void resolveLocation(drag.folderPath, targetPath).then(target => {
+      if (target.path !== targetPath || sessionRevisionRef.current !== originRevision || tabWorkspaceRef.current.active !== drag.tabId || folderRef.current?.path !== drag.folderPath) throw new Error("Move destination is no longer available.");
+      return invoke<Folder>("list_folder", { path: target.path });
+    }).then(next => {
+      if (next.path !== targetPath || sessionRevisionRef.current !== originRevision || tabWorkspaceRef.current.active !== drag.tabId || folderRef.current?.path !== drag.folderPath) throw new Error("Move destination changed. Choose it again.");
+      if (id === actionBrowseRequestId.current) setActionDialog(current => current?.kind === "move" ? { ...current, destination: next, browsing: false } : current);
     }).catch(cause => {
-      if (id === actionBrowseRequestId.current) setActionDialog(current => current ? { ...current, browsing: false, error: String(cause) } : null);
+      if (id === actionBrowseRequestId.current) setActionDialog(current => current?.kind === "move" ? { ...current, browsing: false, error: String(cause) } : current);
     });
   };
   const browseMoveFolder = useCallback((path: string) => {
@@ -897,6 +975,7 @@ function App() {
     if (kind === "rename" && !name.trim()) { setActionDialog(current => current ? { ...current, error: "Enter a file name." } : null); return; }
     if (kind === "rename" && name === item.name) { closeAction(); return; }
     if (kind === "move" && (!destination || destination.path === folderRef.current?.path)) return;
+    if (kind === "copy" && (!destination || !name.trim())) return;
     setActionDialog(current => current ? { ...current, pending: true, error: null } : null);
     if (items.length > 1) {
       const results: ActionResult[] = [];
@@ -924,6 +1003,8 @@ function App() {
     try {
       if (kind === "rename") resultingPath = await invoke<string>("rename_file", { path: item.path, newName: name });
       else if (kind === "move") resultingPath = await invoke<string>("move_file", { path: item.path, targetFolder: destination?.path });
+      else if (kind === "copy") resultingPath = await invoke<string>("copy_file", { path: item.path, targetFolder: destination?.path, newName: name });
+      else if (kind === "duplicate") resultingPath = await invoke<string>("duplicate_file", { path: item.path });
       else await invoke<void>("trash_file", { path: item.path });
     } catch (cause) {
       setActionDialog(current => current ? { ...current, pending: false, error: String(cause) } : null);
@@ -970,6 +1051,9 @@ function App() {
     }
   }, [actionDialog, choose, closeAction, selectPaths, commitTabs]);
 
+  useEffect(() => {
+    if (newFolderDialog) requestAnimationFrame(() => newFolderDialogRef.current?.querySelector<HTMLInputElement>(".action-input")?.focus());
+  }, [Boolean(newFolderDialog)]);
   useEffect(() => {
     if (quickPreview) requestAnimationFrame(() => previewDialogRef.current?.querySelector<HTMLButtonElement>(".preview-close")?.focus());
   }, [quickPreview?.item.path]);
@@ -1035,6 +1119,7 @@ function App() {
       if (fileMenu && !tabShortcut) { if (event.key === "Escape") { event.preventDefault(); closeFileMenu(); } return; }
       if (fileMenu) setFileMenu(null);
       if (actionDialog) { if (event.key === "Escape" && !actionDialog.pending) { event.preventDefault(); closeAction(); } return; }
+      if (newFolderDialog) { if (event.key === "Escape" && !newFolderDialog.pending) { event.preventDefault(); closeNewFolder(); } return; }
       if (quickPreview) { if (event.key === "Escape") { event.preventDefault(); closePreview(); } return; }
       if (command && event.code === "Comma") { event.preventDefault(); if (settingsOpen) closeSettings(); else setSettingsOpen(true); return; }
       if (settingsOpen) { if (event.key === "Escape") { event.preventDefault(); closeSettings(); } return; }
@@ -1045,6 +1130,7 @@ function App() {
         if (event.key === "ArrowUp") { event.preventDefault(); goUp(); return; }
       }
       if (command && event.key.toLowerCase() === "t") { event.preventDefault(); newTab(); return; }
+      if (command && event.shiftKey && event.key.toLowerCase() === "n") { event.preventDefault(); beginNewFolder(); return; }
       if (command && event.key.toLowerCase() === "w") { event.preventDefault(); removeTab(tabWorkspaceRef.current.active); return; }
       if ((event.ctrlKey && event.key === "Tab") || (event.metaKey && event.shiftKey && ["[", "]"].includes(event.key))) {
         event.preventDefault(); const tabs = tabWorkspaceRef.current.tabs; const index = tabs.findIndex(tab => tab.id === tabWorkspaceRef.current.active);
@@ -1063,7 +1149,7 @@ function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [goHistory, goUp, choose, settingsOpen, closeSettings, quickPreview, closePreview, actionDialog, closeAction, pathEditing, closePath, editPath, newTab, removeTab, switchTab, cancelInternalDrag, toggleSidebar, toggleInspector, fileMenu, closeFileMenu, selectedRoot, zipItem, editorItem]);
+  }, [goHistory, goUp, choose, settingsOpen, closeSettings, quickPreview, closePreview, actionDialog, closeAction, newFolderDialog, closeNewFolder, beginNewFolder, pathEditing, closePath, editPath, newTab, removeTab, switchTab, cancelInternalDrag, toggleSidebar, toggleInspector, fileMenu, closeFileMenu, selectedRoot, zipItem, editorItem]);
 
   const onSettingsKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
     if (event.key !== "Tab") return;
@@ -1186,7 +1272,7 @@ function App() {
     return <FileItem key={item.path} item={item} index={index} total={visible.length} view={view} selected={selectedSet.has(item.path)} dropTarget={dragFeedback?.targetPath === item.path} locked={Boolean(inlineRenaming)} renaming={Boolean(inlineRenaming && actionDialog?.item.path === item.path)} onDragStart={beginInternalDrag} onSuppressClick={event => { if (suppressDragClickRef.current) { event.preventDefault(); event.stopPropagation(); suppressDragClickRef.current = false; } }} onMenu={onFileContextMenu} focused={focusPath === item.path || (!focusPath && index === 0)} onFocus={focusItem} onSelect={selectAt} onOpen={open}/>;
   });
   return <div className={`app-shell ${appearance.islands ? "islands" : ""} ${sidebarOpen ? "" : "sidebar-collapsed"} ${inspectorOpen ? "" : "inspector-collapsed"}`} data-palette={palette} data-theme={appearance.theme} data-islands={appearance.islands} onPointerDownCapture={() => { ++interactionEpochRef.current; }} onKeyDownCapture={() => { ++interactionEpochRef.current; }}>
-    <header className="toolbar" inert={settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(editorItem) || Boolean(actionDialog) || Boolean(selectedRoot)}>
+    <header className="toolbar" inert={settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(editorItem) || Boolean(actionDialog) || Boolean(newFolderDialog) || Boolean(selectedRoot)}>
       <div className="toolbar-leading">
         <IconButton icon="sidebar" buttonRef={sidebarToggleRef} label={`${sidebarOpen ? "Hide" : "Show"} sidebar (${keyModifier}B)`} pressed={sidebarOpen} onClick={toggleSidebar}/>
         <span className="toolbar-divider"/>
@@ -1217,7 +1303,7 @@ function App() {
         <button type="button" className="settings-button" ref={settingsButtonRef} aria-haspopup="dialog" aria-expanded={settingsOpen} aria-label={`Settings (${shortcut})`} title={`Settings (${shortcut})`} onClick={() => setSettingsOpen(true)}><Icon name="settings" size={17}/><span>Settings</span></button>
       </div>
     </header>
-    <div className="tab-strip" role="tablist" aria-label="Folder tabs" inert={settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(editorItem) || Boolean(actionDialog) || Boolean(selectedRoot)} onKeyDown={event => {
+    <div className="tab-strip" role="tablist" aria-label="Folder tabs" inert={settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(editorItem) || Boolean(actionDialog) || Boolean(newFolderDialog) || Boolean(selectedRoot)} onKeyDown={event => {
       if (!(event.target instanceof HTMLElement) || event.target.getAttribute("role") !== "tab" || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key) || event.metaKey || event.ctrlKey) return;
       event.preventDefault();
       const tabs = tabWorkspaceRef.current.tabs;
@@ -1234,14 +1320,14 @@ function App() {
       <button type="button" className="tab-new" aria-label="New tab (Ctrl+T or Command+T)" title="New tab" onClick={newTab}>+</button>
     </div>
     {tabWorkspace.tabs.filter(tab => tab.id !== tabWorkspace.active).map(tab => <div key={tab.id} id={`folder-panel-${tab.id}`} role="tabpanel" aria-labelledby={`folder-tab-${tab.id}`} hidden/>)}
-    <div className="workspace" inert={settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(editorItem) || Boolean(actionDialog && !inlineRenaming) || Boolean(selectedRoot)}>
+    <div className="workspace" inert={settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(editorItem) || Boolean(actionDialog && !inlineRenaming) || Boolean(newFolderDialog) || Boolean(selectedRoot)}>
       <aside className="sidebar" ref={sidebarRef} aria-label="Places" aria-hidden={!sidebarOpen} inert={!sidebarOpen || inlineRenaming}>
         <div className="sidebar-inner">
           <div className="sidebar-heading"><span>Places</span><span className="sidebar-rule"/></div>
-          <nav>{places.map(place => <button key={place.path} className={`place ${folder?.path === place.path ? "active" : ""}`} onClick={() => void navigate(place.path)} title={place.path} aria-label={place.name} tabIndex={sidebarOpen ? 0 : -1}><Icon name={place.name === "Home" ? "home" : place.name === "Documents" ? "documents" : place.name === "Downloads" ? "downloads" : "folder"} size={18}/><span>{place.name}</span></button>)}</nav>
+          <nav>{places.map(place => <button key={place.path} className={`place ${folder?.path === place.path ? "active" : ""} ${dragFeedback?.targetPath === place.path ? "drop-target" : ""}`} data-drop-folder={native ? place.path : undefined} data-drop-kind="place" onClick={() => void navigate(place.path)} title={place.path} aria-label={place.name} tabIndex={sidebarOpen ? 0 : -1}><Icon name={place.name === "Home" ? "home" : place.name === "Documents" ? "documents" : place.name === "Downloads" ? "downloads" : "folder"} size={18}/><span>{place.name}</span></button>)}</nav>
           <div className="sidebar-heading pins-heading"><span>Pinned</span><span className="sidebar-rule"/><button type="button" className="pin-add" onClick={pinCurrent} disabled={!location || location.path !== folder?.path || pins.some(pin => pin.path === location?.path) || pins.length >= maxPins} title="Pin current folder" aria-label="Pin current folder" tabIndex={sidebarOpen ? 0 : -1}>+</button></div>
           <nav aria-label="Pinned folders">{pins.length ? pins.map(pin => <div className={`pin-row ${pin.available ? "" : "unavailable"}`} key={pin.path}>
-            <button type="button" className={`place pin-place ${folder?.path === pin.path ? "active" : ""}`} onClick={() => void openPin(pin)} title={pin.label} aria-label={`${pin.label}${pin.available ? "" : ", unavailable"}`} tabIndex={sidebarOpen ? 0 : -1}><Icon name="pin" size={16}/><span>{pin.label}</span></button>
+            <button type="button" className={`place pin-place ${folder?.path === pin.path ? "active" : ""} ${dragFeedback?.targetPath === pin.path ? "drop-target" : ""}`} data-drop-folder={native && pin.available ? pin.path : undefined} data-drop-kind="pin" onClick={() => void openPin(pin)} title={pin.label} aria-label={`${pin.label}${pin.available ? "" : ", unavailable"}`} tabIndex={sidebarOpen ? 0 : -1}><Icon name="pin" size={16}/><span>{pin.label}</span></button>
             <button type="button" className="pin-remove" aria-label={`Remove ${pin.label} pin`} title="Remove pin" onClick={() => removePin(pin.path)} tabIndex={sidebarOpen ? 0 : -1}><Icon name="close" size={12}/></button>
           </div>) : <p className="pins-empty">Pin a folder to keep it here.</p>}</nav>
           {pinError && <p className="pin-error" role="alert">{pinError}</p>}
@@ -1250,7 +1336,7 @@ function App() {
         </div>
       </aside>
       <main className="main-pane">
-        <div className="content-header" inert={inlineRenaming}><div>{!native && <div className="content-kicker">SAMPLE FILES</div>}<h1>{treeOpen ? "Home tree" : folder?.name || "Your files"}</h1></div><div className="content-actions">{!treeOpen && <div className="sort-controls"><label className="sort-select"><span>Sort</span><select aria-label="Sort files by" value={sort.key} onChange={event => { const key = event.target.value as SortKey; if (key !== sortRef.current.key) chooseSort(key); }}><option value="name">Name</option><option value="modified">Modified</option><option value="size">Size</option><option value="kind">Kind</option></select></label><IconButton icon={sort.direction === "ascending" ? "up" : "down"} label={`Sort ${sort.direction === "ascending" ? "descending" : "ascending"}`} onClick={() => chooseSort(sort.key)}/></div>}<IconButton icon={showHidden ? "eye" : "eyeOff"} label={showHidden ? "Hide hidden files" : "Show hidden files"} pressed={showHidden} onClick={() => setShowHidden(value => !value)}/></div></div>
+        <div className="content-header" inert={inlineRenaming}><div>{!native && <div className="content-kicker">SAMPLE FILES</div>}<h1>{treeOpen ? "Home tree" : folder?.name || "Your files"}</h1></div><div className="content-actions">{fileActions.newFolder && !treeOpen && <button type="button" className="new-folder-button" onClick={beginNewFolder} title="New folder (Ctrl or Command+Shift+N)"><Icon name="folder" size={15}/>New folder</button>}{!treeOpen && <div className="sort-controls"><label className="sort-select"><span>Sort</span><select aria-label="Sort files by" value={sort.key} onChange={event => { const key = event.target.value as SortKey; if (key !== sortRef.current.key) chooseSort(key); }}><option value="name">Name</option><option value="modified">Modified</option><option value="size">Size</option><option value="kind">Kind</option></select></label><IconButton icon={sort.direction === "ascending" ? "up" : "down"} label={`Sort ${sort.direction === "ascending" ? "descending" : "ascending"}`} onClick={() => chooseSort(sort.key)}/></div>}<IconButton icon={showHidden ? "eye" : "eyeOff"} label={showHidden ? "Hide hidden files" : "Show hidden files"} pressed={showHidden} onClick={() => setShowHidden(value => !value)}/></div></div>
         <div className="file-canvas" ref={canvasRef} id={`folder-panel-${tabWorkspace.active}`} role="tabpanel" aria-labelledby={`folder-tab-${tabWorkspace.active}`} tabIndex={inlineRenaming ? -1 : 0} onKeyDown={onCanvasKey} onContextMenu={event => { if (treeOpen || event.target instanceof Element && event.target.closest("button, input, .inline-rename-layer")) return; event.preventDefault(); openCanvasMenu(event.clientX, event.clientY, event.currentTarget); }} onScroll={event => { onCanvasScroll(event); if (fileMenu) closeFileMenu(); }} onPointerMove={moveInternalDrag} onPointerUp={endInternalDrag} onPointerCancel={cancelInternalDrag} aria-busy={loading && !treeOpen}>
           <TreeView key={places[0]?.path || demoStart} root={places[0]?.path || demoStart} enabled={treeOpen} native={native} showHidden={showHidden} activeFolder={folder} onOpen={open}/>
           {!treeOpen && view === "list" && !loading && !error && visible.length > 0 && <div className="file-columns">{([['name','Name'],['modified','Date modified'],['size','Size']] as const).map(([key,label]) => <button type="button" key={key} className={`sort-column ${sort.key === key ? "active" : ""}`} aria-label={`Sort by ${label}`} aria-pressed={sort.key === key} title={`Sort by ${label}${sort.key === key ? `, ${sort.direction}` : ""}`} onClick={() => chooseSort(key)}>{label}{sort.key === key && <span className="sort-indicator" aria-hidden="true">{sort.direction === "ascending" ? "↑" : "↓"}</span>}</button>)}</div>}
@@ -1258,9 +1344,9 @@ function App() {
           {inlineRenaming && <div className="inline-rename-layer" ref={renameLayerRef} onContextMenu={event => event.stopPropagation()}><input ref={renameInputRef} className="inline-rename-input" aria-label={`Rename ${actionDialog?.item.name || "file"}`} aria-invalid={Boolean(actionDialog?.error)} aria-describedby={actionDialog?.error ? "inline-rename-error" : undefined} value={actionDialog?.name || ""} readOnly={actionDialog?.pending} onChange={event => setActionDialog(current => current?.kind === "rename" ? { ...current, name: event.target.value, error: null } : current)} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); void submitAction(); } else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); if (!actionDialog?.pending) closeAction(); } }} onBlur={() => { if (!actionDialog?.pending) closeAction(); }}/>{actionDialog?.error && <span className="inline-rename-error" id="inline-rename-error" role="alert">{actionDialog.error}</span>}</div>}
         </div>
         <div className="statusbar"><span role={pinError ? "alert" : undefined}>{pinError || (treeOpen ? "Home tree" : selection.length ? `${selection.length} selected · ${status}` : status)}</span>{treeOpen && <span>Read only tree</span>}</div>
-        <div className="sr-only" role="status" aria-atomic="true">{treeOpen ? "" : folderAnnouncement}</div>
+        <div className="sr-only" role="status" aria-atomic="true">{treeOpen ? "" : folderAnnouncement}</div><div className="sr-only" role="status" aria-atomic="true">{dragFeedback?.targetPath ? `Release to review moving ${dragFeedback.count} ${dragFeedback.count === 1 ? "file" : "files"} to ${dragFeedback.targetName}` : ""}</div>
       </main>
-      <aside className="inspector" ref={inspectorRef} aria-label="Details" aria-hidden={!inspectorOpen} inert={!inspectorOpen || inlineRenaming}><div className="inspector-inner"><div className="inspector-top"><span>Details</span><IconButton icon="close" label="Close details" onClick={toggleInspector}/></div>{treeOpen ? <div className="inspector-empty"><div className="empty-symbol"><Icon name="folder" size={28}/></div><h2>Home tree</h2><p>Open a file or folder, or switch to List or Grid for file actions.</p></div> : selection.length > 1 ? <div className="multi-details"><div className="multi-symbol"><Icon name="file" size={36}/></div><h2>{selection.length} items selected</h2><p>{batchEligible ? "Choose a destination or review each item before moving it to system Trash." : "Batch actions require regular files only."}</p>{batchEligible && fileActions.renameMove && <button type="button" className="file-action primary" onClick={() => beginBatchAction("move")}>Move {selection.length} files…</button>}{batchEligible && fileActions.trash && <button type="button" className="file-action trash-action" onClick={() => beginBatchAction("trash")}>Move {selection.length} files to Trash…</button>}<p className="inspector-foot">Shift selects a range. Ctrl or Command toggles an item.</p></div> : selectedEntry ? <><div className={`preview-symbol ${fileIcon(selectedEntry)}`}><Icon name={fileIcon(selectedEntry)} size={48}/></div><h2 title={selectedEntry.name}>{selectedEntry.name}</h2><div className="inspector-subtitle">{typeLabel(selectedEntry)}</div>{selectedEntry.kind === "file" && <div className="file-actions"><button type="button" className="file-action primary" onClick={() => showPreview(selectedEntry)}>Quick Preview <span>Space</span></button><button type="button" className="file-action" onClick={() => { editorOpenerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : canvasRef.current; setEditorItem(selectedEntry); }}>Edit in-session draft…</button>{native && <button type="button" className="file-action" onClick={() => openFile(selectedEntry)}>{zipBrowseAvailable && selectedEntry.name.toLowerCase().endsWith(".zip") ? "Browse ZIP" : "Open with default app"}</button>}{fileActions.renameMove && <div className="file-action-pair"><button type="button" className="file-action" onClick={() => beginAction("rename", selectedEntry)}>Rename</button><button type="button" className="file-action" onClick={() => beginAction("move", selectedEntry)}>Move…</button></div>}{fileActions.trash && <button type="button" className="file-action trash-action" onClick={() => beginAction("trash", selectedEntry)}>Move to Trash…</button>}{openError && <p className="file-action-error" role="alert">{openError}</p>}</div>}<div className="metadata"><div><span>Kind</span><strong>{typeLabel(selectedEntry)}</strong></div><div><span>Size</span><strong>{sizeLabel(selectedEntry.size)}</strong></div><div><span>Modified</span><strong>{dateLabel(selectedEntry.modified)}</strong></div><div><span>Location</span><strong title={folder?.path}>{folder?.name}</strong></div></div></> : <div className="inspector-empty"><div className="empty-symbol"><Icon name="info" size={28}/></div><h2>Nothing selected</h2><p>Choose a file or folder to see its details here.</p></div>}</div></aside>
+      <aside className="inspector" ref={inspectorRef} aria-label="Details" aria-hidden={!inspectorOpen} inert={!inspectorOpen || inlineRenaming}><div className="inspector-inner"><div className="inspector-top"><span>Details</span><IconButton icon="close" label="Close details" onClick={toggleInspector}/></div>{treeOpen ? <div className="inspector-empty"><div className="empty-symbol"><Icon name="folder" size={28}/></div><h2>Home tree</h2><p>Open a file or folder, or switch to List or Grid for file actions.</p></div> : selection.length > 1 ? <div className="multi-details"><div className="multi-symbol"><Icon name="file" size={36}/></div><h2>{selection.length} items selected</h2><p>{batchEligible ? "Choose a destination or review each item before moving it to system Trash." : "Batch actions require regular files only."}</p>{batchEligible && fileActions.renameMove && <button type="button" className="file-action primary" onClick={() => beginBatchAction("move")}>Move {selection.length} files…</button>}{batchEligible && fileActions.trash && <button type="button" className="file-action trash-action" onClick={() => beginBatchAction("trash")}>Move {selection.length} files to Trash…</button>}<p className="inspector-foot">Shift selects a range. Ctrl or Command toggles an item.</p></div> : selectedEntry ? <><div className={`preview-symbol ${fileIcon(selectedEntry)}`}><Icon name={fileIcon(selectedEntry)} size={48}/></div><h2 title={selectedEntry.name}>{selectedEntry.name}</h2><div className="inspector-subtitle">{typeLabel(selectedEntry)}</div>{selectedEntry.kind === "file" && <div className="file-actions"><button type="button" className="file-action primary" onClick={() => showPreview(selectedEntry)}>Quick Preview <span>Space</span></button><button type="button" className="file-action" onClick={() => { editorOpenerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : canvasRef.current; setEditorItem(selectedEntry); }}>Edit in-session draft…</button>{native && <button type="button" className="file-action" onClick={() => openFile(selectedEntry)}>{zipBrowseAvailable && selectedEntry.name.toLowerCase().endsWith(".zip") ? "Browse ZIP" : "Open with default app"}</button>}{fileActions.renameMove && <div className="file-action-pair"><button type="button" className="file-action" onClick={() => beginAction("rename", selectedEntry)}>Rename</button><button type="button" className="file-action" onClick={() => beginAction("move", selectedEntry)}>Move…</button></div>}{fileActions.copy && <div className="file-action-pair"><button type="button" className="file-action" onClick={() => beginAction("copy", selectedEntry)}>Copy…</button><button type="button" className="file-action" onClick={() => beginAction("duplicate", selectedEntry)}>Duplicate</button></div>}{fileActions.trash && <button type="button" className="file-action trash-action" onClick={() => beginAction("trash", selectedEntry)}>Move to Trash…</button>}{openError && <p className="file-action-error" role="alert">{openError}</p>}</div>}<div className="metadata"><div><span>Kind</span><strong>{typeLabel(selectedEntry)}</strong></div><div><span>Size</span><strong>{sizeLabel(selectedEntry.size)}</strong></div><div><span>Modified</span><strong>{dateLabel(selectedEntry.modified)}</strong></div><div><span>Location</span><strong title={folder?.path}>{folder?.name}</strong></div></div></> : <div className="inspector-empty"><div className="empty-symbol"><Icon name="info" size={28}/></div><h2>Nothing selected</h2><p>Choose a file or folder to see its details here.</p></div>}</div></aside>
     </div>
     {dragFeedback && <div className={`internal-drag-feedback ${dragFeedback.targetPath ? "valid" : ""}`} style={{ left: dragFeedback.x, top: dragFeedback.y }} aria-hidden="true"><span className={`file-symbol ${dragFeedback.icon}`}><Icon name={dragFeedback.icon} size={27}/></span><span className="drag-name">{dragFeedback.count > 1 ? `${dragFeedback.count} files` : dragFeedback.name}</span>{dragFeedback.targetName && <span className="drag-target">→ {dragFeedback.targetName}</span>}</div>}
     {selectedRoot && <SelectedRootBrowser root={selectedRoot} onClose={closeSelectedRoot}/>}
@@ -1276,11 +1362,12 @@ function App() {
       items[next]?.focus();
     }}>
       <div className="file-context-label" title={fileMenu.scope === "item" && fileMenu.items.length === 1 ? fileMenu.items[0].name : undefined}>{fileMenu.scope === "canvas" ? folder?.name || "Current folder" : fileMenu.items.length > 1 ? `${fileMenu.items.length} selected` : fileMenu.items[0].name}</div>
-      {fileMenu.scope === "canvas" && <><button type="button" role="menuitem" onClick={() => activateFileMenu("refresh")}>Refresh folder</button>{location?.path === fileMenu.folderPath && <><div className="file-context-rule" role="separator"/><button type="button" role="menuitem" disabled={!pins.some(pin => pin.path === fileMenu.folderPath) && pins.length >= maxPins} onClick={() => activateFileMenu(pins.some(pin => pin.path === fileMenu.folderPath) ? "unpin" : "pin")}>{pins.some(pin => pin.path === fileMenu.folderPath) ? "Unpin folder" : "Pin folder"}</button></>}</>}
+      {fileMenu.scope === "canvas" && <>{fileActions.newFolder && <button type="button" role="menuitem" onClick={() => activateFileMenu("new-folder")}>New folder…</button>}<button type="button" role="menuitem" onClick={() => activateFileMenu("refresh")}>Refresh folder</button>{location?.path === fileMenu.folderPath && <><div className="file-context-rule" role="separator"/><button type="button" role="menuitem" disabled={!pins.some(pin => pin.path === fileMenu.folderPath) && pins.length >= maxPins} onClick={() => activateFileMenu(pins.some(pin => pin.path === fileMenu.folderPath) ? "unpin" : "pin")}>{pins.some(pin => pin.path === fileMenu.folderPath) ? "Unpin folder" : "Pin folder"}</button></>}</>}
       {fileMenu.scope === "item" && fileMenu.items.length === 1 && fileMenu.items[0].kind !== "link" && <button type="button" role="menuitem" onClick={() => activateFileMenu("open")}>{fileMenu.items[0].kind === "folder" ? "Open folder" : native ? zipBrowseAvailable && fileMenu.items[0].name.toLowerCase().endsWith(".zip") ? "Browse ZIP" : "Open with default app" : "Open sample preview"}<span className="file-context-hint" aria-hidden="true">Enter</span></button>}
       {fileMenu.scope === "item" && fileMenu.items.length === 1 && fileMenu.items[0].kind === "file" && <button type="button" role="menuitem" onClick={() => activateFileMenu("preview")}>Quick Preview <span className="file-context-hint" aria-hidden="true">Space</span></button>}
       {fileMenu.scope === "item" && fileMenu.items.length === 1 && fileMenu.items[0].kind === "folder" && <><div className="file-context-rule" role="separator"/><button type="button" role="menuitem" disabled={!pins.some(pin => pin.path === fileMenu.items[0].path) && pins.length >= maxPins} onClick={() => activateFileMenu(pins.some(pin => pin.path === fileMenu.items[0].path) ? "unpin" : "pin")}>{pins.some(pin => pin.path === fileMenu.items[0].path) ? "Unpin folder" : "Pin folder"}</button></>}
       {fileMenu.scope === "item" && fileMenu.items.every(item => item.kind === "file") && fileActions.renameMove && <><div className="file-context-rule" role="separator"/>{fileMenu.items.length === 1 && <button type="button" role="menuitem" onClick={() => activateFileMenu("rename")}>Rename <span className="file-context-hint" aria-hidden="true">F2</span></button>}<button type="button" role="menuitem" onClick={() => activateFileMenu("move")}>{fileMenu.items.length > 1 ? `Move ${fileMenu.items.length} files…` : "Move…"}</button></>}
+      {fileMenu.scope === "item" && fileMenu.items.length === 1 && fileMenu.items[0].kind === "file" && fileActions.copy && <><div className="file-context-rule" role="separator"/><button type="button" role="menuitem" onClick={() => activateFileMenu("copy")}>Copy…</button><button type="button" role="menuitem" onClick={() => activateFileMenu("duplicate")}>Duplicate</button></>}
       {fileMenu.scope === "item" && fileMenu.items.every(item => item.kind === "file") && fileActions.trash && <button type="button" role="menuitem" className="file-context-danger" onClick={() => activateFileMenu("trash")}>Move to Trash…</button>}
       {(fileMenu.items.some(item => item.kind === "link") || fileMenu.items.length > 1 && fileMenu.items.some(item => item.kind !== "file")) && <><div className="file-context-empty">No actions for this selection</div><button type="button" role="menuitem" onClick={() => closeFileMenu()}>Close menu</button></>}
     </div>}
@@ -1318,12 +1405,27 @@ function App() {
         if (event.shiftKey && document.activeElement === focusable[0]) { event.preventDefault(); focusable[focusable.length - 1].focus(); }
         else if (!event.shiftKey && document.activeElement === focusable[focusable.length - 1]) { event.preventDefault(); focusable[0].focus(); }
       }}>
-        <div className="action-heading"><div><h2 id="action-title">{actionDialog.results ? "Action results" : actionDialog.kind === "rename" ? "Rename file" : actionDialog.kind === "move" ? (actionDialog.items.length > 1 ? "Move files" : "Move file") : "Move to Trash"}</h2></div><IconButton icon="close" label="Cancel file action" onClick={closeAction} disabled={actionDialog.pending}/></div>
-        <p id="action-description" className="action-description">{actionDialog.results ? `${actionDialog.results.filter(result => result.ok).length} of ${actionDialog.items.length} completed. Failed items remain selected.` : actionDialog.items.length > 1 ? actionDialog.kind === "trash" ? `Move ${actionDialog.items.length} files to your system Trash? Review the results for each file.` : `Choose a folder for ${actionDialog.items.length} files.` : actionDialog.kind === "trash" ? <>Move <strong>{actionDialog.item.name}</strong> to your system Trash? You can restore it there.</> : <>Choose a new {actionDialog.kind === "rename" ? "name" : "folder"} for <strong>{actionDialog.item.name}</strong>.</>}</p>
-        {!actionDialog.results && actionDialog.kind === "rename" && <label className="action-label">File name<input className="action-input action-initial-focus" value={actionDialog.name} disabled={actionDialog.pending} onChange={event => setActionDialog(current => current ? { ...current, name: event.target.value, error: null } : null)} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); void submitAction(); } }}/></label>}
-        {!actionDialog.results && actionDialog.kind === "move" && <div className="destination-picker"><div className="destination-heading"><span>Destination</span><button type="button" onClick={() => homePath && browseMoveFolder(homePath)} disabled={actionDialog.pending || actionDialog.browsing}>Home</button></div><div className="destination-path" title={actionDialog.destination?.path}>{actionDialog.destination?.path || "Opening folder…"}</div><div className="destination-list">{actionDialog.destination?.parent && <button type="button" className="destination-row action-initial-focus" onClick={() => browseMoveFolder(actionDialog.destination!.parent!)} disabled={actionDialog.pending || actionDialog.browsing}><Icon name="up" size={16}/> Parent folder</button>}{actionDialog.destination?.entries.filter(entry => entry.kind === "folder").map(entry => <button type="button" className="destination-row" data-folder-name={entry.name} key={entry.path} onClick={() => browseMoveFolder(entry.path)} disabled={actionDialog.pending || actionDialog.browsing}><Icon name="folder" size={16}/><span>{entry.name}</span><Icon name="forward" size={13}/></button>)}{!actionDialog.destination?.entries.some(entry => entry.kind === "folder") && !actionDialog.destination?.parent && <p className="destination-empty">No folders here.</p>}</div></div>}
+        <div className="action-heading"><div><h2 id="action-title">{actionDialog.results ? "Action results" : actionDialog.kind === "rename" ? "Rename file" : actionDialog.kind === "copy" ? "Copy file" : actionDialog.kind === "duplicate" ? "Duplicate file" : actionDialog.kind === "move" ? (actionDialog.items.length > 1 ? "Move files" : "Move file") : "Move to Trash"}</h2></div><IconButton icon="close" label="Cancel file action" onClick={closeAction} disabled={actionDialog.pending}/></div>
+        <p id="action-description" className="action-description">{actionDialog.results ? `${actionDialog.results.filter(result => result.ok).length} of ${actionDialog.items.length} completed. Failed items remain selected.` : actionDialog.items.length > 1 ? actionDialog.kind === "trash" ? `Move ${actionDialog.items.length} files to your system Trash? Review the results for each file.` : `Choose a folder for ${actionDialog.items.length} files.` : actionDialog.kind === "copy" ? <>Choose a name and destination for <strong>{actionDialog.item.name}</strong>.</> : actionDialog.kind === "duplicate" ? <>Create a copy of <strong>{actionDialog.item.name}</strong> in this folder.</> : actionDialog.kind === "trash" ? <>Move <strong>{actionDialog.item.name}</strong> to your system Trash? You can restore it there.</> : <>Choose a new {actionDialog.kind === "rename" ? "name" : "folder"} for <strong>{actionDialog.item.name}</strong>.</>}</p>
+        {!actionDialog.results && (actionDialog.kind === "rename" || actionDialog.kind === "copy") && <label className="action-label">File name<input className="action-input action-initial-focus" value={actionDialog.name} disabled={actionDialog.pending} onChange={event => setActionDialog(current => current ? { ...current, name: event.target.value, error: null } : null)} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); void submitAction(); } }}/></label>}
+        {!actionDialog.results && (actionDialog.kind === "move" || actionDialog.kind === "copy") && <div className="destination-picker"><div className="destination-heading"><span>Destination</span><button type="button" onClick={() => homePath && browseMoveFolder(homePath)} disabled={actionDialog.pending || actionDialog.browsing}>Home</button></div><div className="destination-path" title={actionDialog.destination?.path}>{actionDialog.destination?.path || "Opening folder…"}</div><div className="destination-list">{actionDialog.destination?.parent && <button type="button" className="destination-row action-initial-focus" onClick={() => browseMoveFolder(actionDialog.destination!.parent!)} disabled={actionDialog.pending || actionDialog.browsing}><Icon name="up" size={16}/> Parent folder</button>}{actionDialog.destination?.entries.filter(entry => entry.kind === "folder").map(entry => <button type="button" className="destination-row" data-folder-name={entry.name} key={entry.path} onClick={() => browseMoveFolder(entry.path)} disabled={actionDialog.pending || actionDialog.browsing}><Icon name="folder" size={16}/><span>{entry.name}</span><Icon name="forward" size={13}/></button>)}{!actionDialog.destination?.entries.some(entry => entry.kind === "folder") && !actionDialog.destination?.parent && <p className="destination-empty">No folders here.</p>}</div></div>}
         {actionDialog.results && <ul className="action-results" aria-live="polite">{actionDialog.results.map(result => <li key={result.name} className={result.ok ? "ok" : "failed"}><strong>{result.name}</strong><span>{result.message}</span></li>)}</ul>}{actionDialog.error && <p className="action-error" role="alert">{actionDialog.error}</p>}
-        <div className="action-footer"><button type="button" className="action-cancel" onClick={closeAction} disabled={actionDialog.pending}>{actionDialog.results ? "Done" : "Cancel"}</button>{!actionDialog.results && <button type="button" className={`action-submit ${actionDialog.kind === "trash" ? "action-submit-trash" : ""} ${actionDialog.kind === "trash" ? "action-initial-focus" : ""}`} onClick={() => void submitAction()} disabled={actionDialog.pending || actionDialog.browsing || (actionDialog.kind === "rename" && (!actionDialog.name.trim() || actionDialog.name === actionDialog.item.name)) || (actionDialog.kind === "move" && (!actionDialog.destination || actionDialog.destination.path === folder?.path))}>{actionDialog.pending ? "Working…" : actionDialog.kind === "rename" ? "Rename" : actionDialog.kind === "move" ? "Move here" : "Move to Trash"}</button>}</div>
+        <div className="action-footer"><button type="button" className="action-cancel" onClick={closeAction} disabled={actionDialog.pending}>{actionDialog.results ? "Done" : "Cancel"}</button>{!actionDialog.results && <button type="button" className={`action-submit ${actionDialog.kind === "trash" ? "action-submit-trash" : ""} ${actionDialog.kind === "trash" ? "action-initial-focus" : ""}`} onClick={() => void submitAction()} disabled={actionDialog.pending || actionDialog.browsing || (actionDialog.kind === "rename" && (!actionDialog.name.trim() || actionDialog.name === actionDialog.item.name)) || (actionDialog.kind === "move" && (!actionDialog.destination || actionDialog.destination.path === folder?.path)) || (actionDialog.kind === "copy" && (!actionDialog.destination || !actionDialog.name.trim()))}>{actionDialog.pending ? "Working…" : actionDialog.kind === "rename" ? "Rename" : actionDialog.kind === "copy" ? "Copy here" : actionDialog.kind === "duplicate" ? "Duplicate" : actionDialog.kind === "move" ? "Move here" : "Move to Trash"}</button>}</div>
+      </section>
+    </div>}
+    {newFolderDialog && <div className="action-backdrop" onMouseDown={event => { if (event.target === event.currentTarget && !newFolderDialog.pending) closeNewFolder(); }}>
+      <section className="action-dialog" ref={newFolderDialogRef} role="dialog" aria-modal="true" aria-labelledby="new-folder-title" aria-describedby="new-folder-description" onKeyDown={event => {
+        if (event.key !== "Tab") return;
+        const focusable = Array.from(newFolderDialogRef.current?.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled)") || []);
+        if (!focusable.length) return;
+        if (event.shiftKey && document.activeElement === focusable[0]) { event.preventDefault(); focusable[focusable.length - 1].focus(); }
+        else if (!event.shiftKey && document.activeElement === focusable[focusable.length - 1]) { event.preventDefault(); focusable[0].focus(); }
+      }}>
+        <div className="action-heading"><div><span className="action-eyebrow">LOCAL FOLDER</span><h2 id="new-folder-title">New folder</h2></div><IconButton icon="close" label="Cancel new folder" onClick={closeNewFolder} disabled={newFolderDialog.pending}/></div>
+        <p id="new-folder-description" className="action-description">Create a folder in <strong>{folder?.name}</strong>. Existing items will never be replaced.</p>
+        <label className="action-label">Folder name<input className="action-input" value={newFolderDialog.name} disabled={newFolderDialog.pending} onChange={event => setNewFolderDialog(current => current ? { ...current, name: event.target.value, error: null } : null)} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); void submitNewFolder(); } }}/></label>
+        {newFolderDialog.error && <p className="action-error" role="alert">{newFolderDialog.error}</p>}
+        <div className="action-footer"><button type="button" className="action-cancel" onClick={closeNewFolder} disabled={newFolderDialog.pending}>Cancel</button><button type="button" className="action-submit" onClick={() => void submitNewFolder()} disabled={newFolderDialog.pending || !newFolderDialog.name.trim()}>{newFolderDialog.pending ? "Creating…" : "Create folder"}</button></div>
       </section>
     </div>}
   </div>;
