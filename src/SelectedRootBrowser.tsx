@@ -11,7 +11,11 @@ export function SelectedRootBrowser({ root, onClose }: { root: SelectedRoot; onC
   const [pending, setPending] = useState(false);
   const request = useRef(0);
   const dialog = useRef<HTMLElement>(null);
-  const navigate = (next: string[]) => { ++request.current; setFolder(null); setError(null); setPending(true); setParts(next); };
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const navigate = (next: string[]) => {
+    if (dialog.current?.querySelector(".selected-root-list")?.contains(document.activeElement)) closeButton.current?.focus();
+    ++request.current; setFolder(null); setError(null); setPending(true); setParts(next);
+  };
 
   useEffect(() => {
     const id = ++request.current;
@@ -24,7 +28,7 @@ export function SelectedRootBrowser({ root, onClose }: { root: SelectedRoot; onC
     return () => { request.current++; };
   }, [root.id, parts]);
 
-  useEffect(() => { dialog.current?.querySelector<HTMLButtonElement>("button")?.focus(); }, []);
+  useEffect(() => { closeButton.current?.focus(); }, []);
 
   return <div className="selected-root-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
     <section className="selected-root-dialog" ref={dialog} role="dialog" aria-modal="true" aria-labelledby="selected-root-title" onKeyDown={event => {
@@ -34,7 +38,7 @@ export function SelectedRootBrowser({ root, onClose }: { root: SelectedRoot; onC
       if (event.shiftKey && document.activeElement === buttons[0]) { event.preventDefault(); buttons[buttons.length - 1]?.focus(); }
       else if (!event.shiftKey && document.activeElement === buttons[buttons.length - 1]) { event.preventDefault(); buttons[0]?.focus(); }
     }}>
-      <div className="selected-root-heading"><div><h2 id="selected-root-title">{root.label}</h2><p>Read-only selected folder</p></div><button type="button" onClick={onClose} aria-label="Close selected folder">Close</button></div>
+      <div className="selected-root-heading"><div><h2 id="selected-root-title">{root.label}</h2><p>Read-only selected folder</p></div><button type="button" ref={closeButton} onClick={onClose} aria-label="Close selected folder">Close</button></div>
       <div className="selected-root-path" title={folder?.path}>{folder?.path || root.label}</div>
       <div className="selected-root-list" aria-busy={pending}>
         {parts.length > 0 && <button type="button" onClick={() => navigate(parts.slice(0, -1))}>← Parent folder</button>}
