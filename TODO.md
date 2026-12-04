@@ -33,7 +33,7 @@
 - Windows PowerShell fallback: Git present/absent, fixed system executable, no profile, Home cwd with spaces/non-ASCII, input/output, clean close/reopen, unavailable state, and no fallback after PTY startup failure.
 - Windows dev folder terminal: exact synthetic cwd, junction/alias/network rejection, rename and reparse races through process creation, locked-folder failure, focus and launch errors; Linux external terminal remains unavailable.
 - ZIP dev writes: native compile, exact bytes/CRC, malformed/oversized archives, links/junctions, concurrent collisions, staging cleanup, Linux stale listing, Windows stale revision, Explorer visibility and installed UI. Windows Extract All: nested classic ZIP, new folder/no-overwrite, filename limits, late CRC failure before writes, stale revision and partial output disclosure.
-- Editor conflict-safe replace remains unavailable.
+- Windows editor original Save: outside-edit and replaced-file refusal, verified recovery copy, failed-write rollback/readback, locked and linked files, CRLF/BOM preservation. Linux original Save remains unavailable.
 
 - Windows local-drive workspace: typed non-Home folder, drive roots, Home/~, permission and junction rejection, picker-to-tab handoff, Back/Forward, pins and reopening.
 
