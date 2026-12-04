@@ -10,11 +10,11 @@ const RESOLVE_BENEATH: u64 = 0x08;
 #[repr(C)]
 struct OpenHow { flags: u64, mode: u64, resolve: u64 }
 
-fn open_beneath(home: &File, path: &Path, flags: i32) -> Result<File, String> {
-    let path = CString::new(path.as_os_str().as_bytes()).map_err(|_| "Invalid source path")?;
+pub(crate) fn open_beneath(home: &File, path: &Path, flags: i32) -> Result<File, String> {
+    let path = CString::new(path.as_os_str().as_bytes()).map_err(|_| "Invalid ZIP path")?;
     let how = OpenHow { flags: (flags | libc::O_CLOEXEC) as u64, mode: 0, resolve: RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS };
     let fd = unsafe { libc::syscall(libc::SYS_openat2, home.as_raw_fd(), path.as_ptr(), &how, std::mem::size_of::<OpenHow>()) };
-    if fd < 0 { return Err("Safe ZIP creation requires accessible files and Linux openat2".into()); }
+    if fd < 0 { return Err("Safe ZIP writes require an accessible path and Linux openat2".into()); }
     Ok(unsafe { File::from_raw_fd(fd as i32) })
 }
 pub fn create(home: &Path, paths: &[String], archive_name: &str) -> Result<PathBuf, String> {

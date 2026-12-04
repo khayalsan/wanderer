@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import type { Entry } from "./demo";
+import type { Entry, Folder, Place } from "./demo";
 
 type Member = { name: string; directory: boolean; size: number; compressedSize: number; method: number };
 type Listing = { name: string; members: Member[]; revision: string | null };
@@ -17,10 +17,43 @@ export function ZipBrowser({ item, onClose }: { item: Entry; onClose: () => void
   const [extracting, setExtracting] = useState(false);
   const [refreshIndex, setRefreshIndex] = useState(0);
   const [canExtract, setCanExtract] = useState(false);
+  const [destination, setDestination] = useState<Pick<Folder, "name" | "path"> | null>(null);
+  const [destinationBrowse, setDestinationBrowse] = useState<string | null>(null);
+  const [destinationFolder, setDestinationFolder] = useState<Folder | null>(null);
+  const [destinationError, setDestinationError] = useState<string | null>(null);
+  const [destinationLoading, setDestinationLoading] = useState(false);
+  const chooseFolderButton = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLElement>(null);
+  const browseDestination = (path: string) => {
+    setDestinationFolder(null);
+    setDestinationError(null);
+    setDestinationLoading(true);
+    setDestinationBrowse(path);
+  };
+  const closeDestination = () => {
+    setDestinationBrowse(null);
+    setDestinationFolder(null);
+    setDestinationError(null);
+    setDestinationLoading(false);
+    requestAnimationFrame(() => chooseFolderButton.current?.focus());
+  };
+  useEffect(() => {
+    if (destinationBrowse === null) return;
+    let current = true;
+    const browse = async () => {
+      const path = destinationBrowse || (await invoke<Place[]>("list_places")).find(place => place.name === "Home")?.path;
+      if (!path) throw new Error("Home folder is unavailable");
+      return invoke<Folder>("list_folder", { path });
+    };
+    void browse().then(folder => { if (current) setDestinationFolder(folder); })
+      .catch(reason => { if (current) setDestinationError(String(reason)); })
+      .finally(() => { if (current) setDestinationLoading(false); });
+    return () => { current = false; };
+  }, [destinationBrowse]);
   useEffect(() => {
     let current = true;
     setListing(null); setError(null); setExtract(null); setExtractError(null); setExtractResult(null); setParts([]);
+    setDestination(null); setDestinationBrowse(null); setDestinationFolder(null); setDestinationError(null); setDestinationLoading(false);
     void invoke<Listing>("browse_zip", { path: item.path }).then(result => { if (current) setListing(result); })
       .catch(reason => { if (current) setError(String(reason)); });
     panel.current?.querySelector<HTMLButtonElement>("button")?.focus();
@@ -50,7 +83,7 @@ export function ZipBrowser({ item, onClose }: { item: Entry; onClose: () => void
 
   return <div className="zip-backdrop" onMouseDown={event => { if (event.target === event.currentTarget && !extracting) onClose(); }}>
     <section className="zip-dialog" ref={panel} role="dialog" aria-modal="true" aria-labelledby="zip-title" onKeyDown={event => {
-      if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); if (extract && !extracting) { setExtract(null); setExtractError(null); } else if (!extracting) onClose(); }
+      if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); if (destinationBrowse !== null) closeDestination(); else if (extract && !extracting) { setExtract(null); setExtractError(null); } else if (!extracting) onClose(); }
       if (event.key !== "Tab") return;
       const controls = Array.from(panel.current?.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled)") || []);
       if (event.shiftKey && document.activeElement === controls[0]) { event.preventDefault(); controls[controls.length - 1]?.focus(); }
@@ -62,19 +95,43 @@ export function ZipBrowser({ item, onClose }: { item: Entry; onClose: () => void
         {parts.length > 0 && <button type="button" onClick={() => setParts(value => value.slice(0, -1))}>← Parent folder</button>}
         {error ? <p role="alert">{error}</p> : !listing ? <p role="status">Reading ZIP directory…</p> : children.length ? children.map(child => child.directory ?
           <button type="button" key={child.name} title={child.name} onClick={() => setParts(value => [...value, child.name])}>▸ {child.name}</button> :
-          <div className="zip-member" key={child.name} title={child.name}><span>{child.name}</span><small>{child.size?.toLocaleString()} B</small>{extractionReady && <button type="button" disabled={extracting} aria-label={`Extract ${child.name} as a new file`} onClick={() => { setExtract(child); setOutputName(child.name); setExtractError(null); setExtractResult(null); }}>Extract As…</button>}</div>) : <p>This archive folder is empty.</p>}
+          <div className="zip-member" key={child.name} title={child.name}><span>{child.name}</span><small>{child.size?.toLocaleString()} B</small>{extractionReady && <button type="button" disabled={extracting} aria-label={`Extract ${child.name} as a new file`} onClick={() => { setExtract(child); setOutputName(child.name); setExtractError(null); setExtractResult(null); setDestination(null); setDestinationBrowse(null); setDestinationFolder(null); setDestinationError(null); setDestinationLoading(false); }}>Extract As…</button>}</div>) : <p>This archive folder is empty.</p>}
       </div>
       {extract && <form className="zip-extract" onSubmit={event => {
         event.preventDefault();
-        if (extracting) return;
+        if (extracting || destinationBrowse !== null) return;
         setExtracting(true); setExtractError(null); setExtractResult(null);
-        void invoke<string>("extract_zip_member", { path: item.path, memberName: extract.fullName, outputName, expectedRevision: listing?.revision ?? null })
+        void invoke<string>("extract_zip_member", { path: item.path, memberName: extract.fullName, outputName, expectedRevision: listing?.revision ?? null, destinationFolder: destination?.path ?? null })
           .then(path => { setExtractResult(`Created ${path}`); setExtract(null); })
           .catch(reason => setExtractError(String(reason)))
           .finally(() => setExtracting(false));
-      }}><label>New file name in Home<input autoFocus value={outputName} maxLength={200} onChange={event => setOutputName(event.target.value)} disabled={extracting} /></label><button type="button" disabled={extracting} onClick={() => setExtract(null)}>Cancel</button><button type="submit" disabled={extracting || !outputName.trim()}>Extract</button>{extractError && <p role="alert">{extractError} {extractError.includes("Archive changed") && <button type="button" onClick={() => setRefreshIndex(index => index + 1)}>Reopen ZIP</button>}</p>}</form>}
+      }}><label>New file name<input autoFocus value={outputName} maxLength={200} onChange={event => setOutputName(event.target.value)} disabled={extracting} /></label>
+      <div className="destination-picker" role="group" aria-label="Extraction destination">
+        <div className="destination-heading">
+          <span>{destination ? destination.name : "Same folder as ZIP"}</span>
+          {destination && <button type="button" disabled={extracting} onClick={() => { setDestination(null); closeDestination(); }}>Use ZIP folder</button>}
+          <button type="button" ref={chooseFolderButton} disabled={extracting || destinationBrowse !== null} onClick={() => browseDestination(destination?.path || "")}>Choose folder…</button>
+        </div>
+        {destination && <div className="destination-path" title={destination.path}>{destination.path}</div>}
+        {destinationBrowse !== null && <>
+          <div className="destination-heading">
+            <span>Choose a folder inside Home</span>
+            <button type="button" onClick={closeDestination}>Back</button>
+          </div>
+          {destinationLoading ? <p role="status">Opening folder…</p> : destinationError ? <p role="alert">{destinationError}</p> : destinationFolder && <>
+            <div className="destination-path" title={destinationFolder.path}>{destinationFolder.path}</div>
+            <div className="destination-list">
+              {destinationFolder.parent && <button className="destination-row" type="button" onClick={() => browseDestination(destinationFolder.parent!)}>Parent folder</button>}
+              {destinationFolder.entries.filter(entry => entry.kind === "folder").map(entry =>
+                <button className="destination-row" type="button" key={entry.path} onClick={() => browseDestination(entry.path)}>{entry.name}</button>)}
+            </div>
+            <div className="destination-heading"><button type="button" onClick={() => { setDestination({ path: destinationFolder.path, name: destinationFolder.name }); closeDestination(); }}>Use this folder</button></div>
+          </>}
+        </>}
+      </div>
+      <button type="button" disabled={extracting} onClick={() => { setExtract(null); setDestinationBrowse(null); }}>Cancel</button><button type="submit" disabled={extracting || destinationBrowse !== null || !outputName.trim()}>Extract</button>{extractError && <p role="alert">{extractError} {extractError.includes("Archive changed") && <button type="button" onClick={() => setRefreshIndex(index => index + 1)}>Reopen ZIP</button>}</p>}</form>}
       {extractResult && <p className="zip-result" role="status">{extractResult}</p>}
-      <div className="zip-foot">ZIP names are read without unpacking. Where available, Extract As creates one new file in Home after checking its size and checksum.{canExtract && listing && !extractionReady && <span> This ZIP exceeds the 64 MiB checked-revision limit; extraction is unavailable.</span>}</div>
+      <div className="zip-foot">ZIP names are read without unpacking. Where available, Extract As creates one new file beside the ZIP or in another Home folder you choose.{canExtract && listing && !extractionReady && <span> This ZIP exceeds the 64 MiB checked-revision limit; extraction is unavailable.</span>}</div>
     </section>
   </div>;
 }

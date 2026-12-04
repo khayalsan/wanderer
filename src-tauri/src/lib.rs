@@ -196,16 +196,16 @@ fn compress_zip(paths: Vec<String>, archive_name: String) -> Result<String, Stri
 }
 
 #[tauri::command]
-fn extract_zip_member(path: String, member_name: String, output_name: String, expected_revision: Option<String>) -> Result<String, String> {
+fn extract_zip_member(path: String, member_name: String, output_name: String, expected_revision: Option<String>, destination_folder: Option<String>) -> Result<String, String> {
     if !zip_extract_available() { return Err("Extract As is available only in a dev build".into()); }
     let root = filesystem::home()?;
     #[cfg(all(feature = "dev-zip-writes", target_os = "linux"))]
-    { let _ = expected_revision; return zip_extract_one::extract_as(&root, Path::new(&path), &member_name, &output_name).map(|path| path.to_string_lossy().into_owned()); }
+    { let _ = expected_revision; return zip_extract_one::extract_as(&root, Path::new(&path), &member_name, &output_name, destination_folder.as_deref().map(Path::new)).map(|path| path.to_string_lossy().into_owned()); }
     #[cfg(all(feature = "dev-zip-writes", target_os = "windows"))]
     { return zip_extract_one_windows::extract_as(&root, Path::new(&path), &member_name, &output_name,
-        expected_revision.as_deref().ok_or("Close and reopen this ZIP before extracting")?).map(|path| path.to_string_lossy().into_owned()); }
+        expected_revision.as_deref().ok_or("Close and reopen this ZIP before extracting")?, destination_folder.as_deref().map(Path::new)).map(|path| path.to_string_lossy().into_owned()); }
     #[cfg(not(all(feature = "dev-zip-writes", any(target_os = "linux", target_os = "windows"))))]
-    { let _ = (root, path, member_name, output_name, expected_revision); Err("Extract As is unavailable on this platform or build".into()) }
+    { let _ = (root, path, member_name, output_name, expected_revision, destination_folder); Err("Extract As is unavailable on this platform or build".into()) }
 }
 
 #[tauri::command]
