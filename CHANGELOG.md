@@ -51,6 +51,7 @@ These capabilities are on by default for debug development runs of `dev`. Native
 - Show Tree as an independent closable panel to the left of the main workspace, without replacing Places and Pins.
 - Drag multiple folders together on Windows `dev`, with confirmation and per-folder no-replace results.
 - Save to the original plain-text file in Windows `dev` if its checked revision still matches, with a recovery copy before writing. Save As still creates a new file.
+- Use a standard Windows path for the PowerShell prompt when it refers to the checked starting folder.
 
 ## [0.4.0] - 2026-12-02
 

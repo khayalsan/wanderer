@@ -312,7 +312,16 @@ pub fn terminal_start(
     };
     let mut command = wide(OsStr::new(command.as_str()));
     let application = wide(executable_path.as_os_str());
-    let cwd = wide(home.as_os_str());
+    // PowerShell treats the Win32 verbatim prefix as a provider-qualified
+    // location. Use the ordinary spelling only if it still resolves to the
+    // exact held directory. Keep the checked verbatim path when it does not.
+    let cwd_path = if matches!(shell, Shell::WindowsPowerShell) {
+        home.to_str().and_then(|path| path.strip_prefix(r"\\?\")).map(Path::new)
+            .filter(|path| path.as_os_str().encode_wide().count() < 260
+                && fs::canonicalize(path).is_ok_and(|resolved| resolved == home))
+            .unwrap_or(home.as_path())
+    } else { home.as_path() };
+    let cwd = wide(cwd_path.as_os_str());
     let mut process = PROCESS_INFORMATION::default();
     let created = unsafe { CreateProcessW(application.as_ptr(), command.as_mut_ptr(), null(), null(), 0,
         CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
@@ -342,7 +351,7 @@ pub fn terminal_start(
     }
     session.thread.take();
     *guard = Some(session);
-    Ok(Started { id, shell: shell.label(), cwd: home.to_string_lossy().into_owned() })
+    Ok(Started { id, shell: shell.label(), cwd: cwd_path.to_string_lossy().into_owned() })
 }
 
 #[tauri::command]
