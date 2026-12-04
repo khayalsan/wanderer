@@ -26,7 +26,7 @@ use windows_sys::Win32::{
     },
 };
 
-fn folder_name(name: &OsStr) -> Result<Vec<u16>, String> {
+fn check_folder_name(name: &OsStr) -> Result<(), String> {
     let name = name.to_str().ok_or("Folder name cannot be represented")?;
     let stem = name.split('.').next().unwrap_or("").trim_end_matches(' ').to_ascii_uppercase();
     let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
@@ -37,9 +37,8 @@ fn folder_name(name: &OsStr) -> Result<Vec<u16>, String> {
     {
         return Err("Choose a Windows folder with a safe name".into());
     }
-    let wide: Vec<u16> = OsStr::new(name).encode_wide().collect();
-    if wide.len() > 255 { return Err("Folder name is too long".into()); }
-    Ok(wide)
+    if name.encode_utf16().count() > 255 { return Err("Folder name is too long".into()); }
+    Ok(())
 }
 
 fn directory_identity(file: &File) -> Result<(u32, u64), String> {
@@ -68,7 +67,7 @@ pub(crate) fn move_folder_no_replace(
         return Err("Choose a different destination outside the source folder".into());
     }
     let name = source.file_name().ok_or("Folder name is unavailable")?;
-    let leaf = folder_name(name)?;
+    check_folder_name(name)?;
 
     // Hold the checked local ancestry from the drive root through each parent.
     // The terminal helper opens without following reparse points and denies
@@ -81,7 +80,7 @@ pub(crate) fn move_folder_no_replace(
     let source_dir = OpenOptions::new().access_mode(DELETE | FILE_READ_ATTRIBUTES)
         .share_mode(FILE_SHARE_READ)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(source).map_err(|_| "Source folder is unavailable, locked, or access is denied")?;
+        .open(source).map_err(|error| format!("Source folder is unavailable, locked, or access is denied ({error})"))?;
     let attributes = source_dir.metadata().map_err(|_| "Source folder is unavailable")?.file_attributes();
     if attributes & FILE_ATTRIBUTE_DIRECTORY == 0 || attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Err("Choose a regular folder, not a link or junction".into());
@@ -110,29 +109,45 @@ pub(crate) fn move_folder_no_replace(
         return Err("Moving folders between volumes is not supported".into());
     }
 
-    // RootDirectory binds the one-component name to the held destination.
-    // The kernel resolves any racing collision with ReplaceIfExists=false.
-    let size = offset_of!(FILE_RENAME_INFO, FileName) + (leaf.len() + 1) * size_of::<u16>();
+    // Mirror regular Windows Move: pass a complete DOS target and a null
+    // RootDirectory. Keep the checked parent handles alive through the call.
+    // Validate every component before removing the verbatim prefix, so DOS
+    // normalization cannot reinterpret a reserved name, dot, or trailing space.
+    let target = destination.join(name);
+    let absolute = target.to_str().ok_or("Destination path is unavailable")?;
+    let dos_path = absolute.strip_prefix(r"\\?\").unwrap_or(absolute);
+    let drive = dos_path.as_bytes();
+    if drive.len() < 4 || !drive[0].is_ascii_alphabetic() || drive[1] != b':' || drive[2] != b'\\' {
+        return Err("Moving folders requires a full local Windows drive path".into());
+    }
+    for component in dos_path[3..].split('\\') {
+        check_folder_name(OsStr::new(component))?;
+    }
+    let target_wide: Vec<u16> = OsStr::new(dos_path).encode_wide().collect();
+    // ReplaceIfExists remains false; the Windows rename decides any collision
+    // atomically, even if another application creates the name during this call.
+    let size = offset_of!(FILE_RENAME_INFO, FileName) + (target_wide.len() + 1) * size_of::<u16>();
     let mut buffer = vec![0u64; size.div_ceil(size_of::<u64>())];
     let info = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
     let renamed = unsafe {
         std::ptr::write(info, FILE_RENAME_INFO {
             Anonymous: FILE_RENAME_INFO_0 { ReplaceIfExists: false },
-            RootDirectory: target_dir.as_raw_handle(),
-            FileNameLength: (leaf.len() * size_of::<u16>()) as u32,
+            RootDirectory: std::ptr::null_mut(),
+            FileNameLength: (target_wide.len() * size_of::<u16>()) as u32,
             FileName: [0],
         });
-        std::ptr::copy_nonoverlapping(leaf.as_ptr(), std::ptr::addr_of_mut!((*info).FileName).cast::<u16>(), leaf.len());
+        std::ptr::copy_nonoverlapping(target_wide.as_ptr(), std::ptr::addr_of_mut!((*info).FileName).cast::<u16>(), target_wide.len());
         SetFileInformationByHandle(source_dir.as_raw_handle(), FileRenameInfo, info.cast(), size as u32)
     };
     if renamed == 0 {
-        let error = std::io::Error::last_os_error().raw_os_error().map(|code| code as u32);
-        return match error {
-            Some(ERROR_ALREADY_EXISTS | ERROR_FILE_EXISTS | ERROR_DIR_NOT_EMPTY) => Err("That destination name is already taken; neither item was replaced".into()),
-            Some(ERROR_NOT_SAME_DEVICE) => Err("Moving folders between volumes is not supported".into()),
-            Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION) => Err("A folder or one of its contents is locked, or access is denied".into()),
-            _ => Err("The folder could not be moved; no copy or replacement was attempted".into()),
+        let error = std::io::Error::last_os_error();
+        let reason = match error.raw_os_error().map(|code| code as u32) {
+            Some(ERROR_ALREADY_EXISTS | ERROR_FILE_EXISTS | ERROR_DIR_NOT_EMPTY) => "That destination name is already taken; neither item was replaced",
+            Some(ERROR_NOT_SAME_DEVICE) => "Moving folders between volumes is not supported",
+            Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION) => "A folder or one of its contents is locked, or access is denied",
+            _ => "The folder could not be moved; no copy or replacement was attempted",
         };
+        return Err(format!("{reason} ({error})"));
     }
-    Ok(destination.join(name))
+    Ok(target)
 }
