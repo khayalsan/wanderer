@@ -11,7 +11,7 @@ use std::{
     mem::{size_of, MaybeUninit},
     os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::{AsRawHandle, FromRawHandle, OwnedHandle}},
     path::{Component, Path, PathBuf, Prefix},
-    ptr::{null, null_mut},
+    ptr::null_mut,
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -221,7 +221,10 @@ fn revision(file: &File, path: &Path, bytes: &[u8]) -> Result<String, String> {
         // handle closes. Use durable file identity and exact original bytes.
         for unit in path.as_os_str().encode_wide().chain(Some(0)) { digest.update(unit.to_le_bytes()); }
         digest.update(bytes);
-        Ok(format!("{:x}", digest.finalize()))
+        use std::fmt::Write as _;
+        let mut revision = String::with_capacity(64);
+        for byte in digest.finalize().iter() { let _ = write!(revision, "{byte:02x}"); }
+        Ok(revision)
     }
 }
 
