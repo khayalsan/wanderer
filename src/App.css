@@ -188,6 +188,10 @@ button:disabled { cursor: default; }
 .sort-select { height: 32px; display: flex; align-items: center; gap: 6px; padding: 0 7px 0 9px; border: 1px solid var(--control-border); border-radius: 8px; background: var(--control); color: var(--subtle); font-size: 11px; font-weight: 620; }
 .sort-select select { max-width: 95px; border: 0; outline: 0; background: transparent; color: var(--ink); font: inherit; font-size: 11px; font-weight: 650; cursor: pointer; }
 .sort-select:focus-within { background: var(--accent-soft); color: var(--accent-ink); }
+.new-folder-button { min-height: 32px; display: inline-flex; align-items: center; gap: 7px; padding: 0 10px; border: 1px solid var(--control-border); border-radius: 8px; background: var(--control); color: var(--ink); font: inherit; font-size: 11.5px; font-weight: 650; white-space: nowrap; }
+.new-folder-button:hover:not(:disabled) { background: var(--control-hover); }
+.new-folder-button:disabled { opacity: .5; }
+.new-folder-button svg { color: var(--folder); }
 .file-canvas { flex: 1; min-height: 0; overflow: auto; padding: 0 24px 20px; outline: 0; scrollbar-color: var(--subtle) transparent; }
 .file-canvas:focus-visible { background: color-mix(in srgb, var(--accent) 4%, var(--canvas)); }
 .folder-tree { min-height: 100%; padding: 12px 4px 25px; outline: 0; }

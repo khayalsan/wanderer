@@ -54,6 +54,7 @@ impl From<filesystem::Folder> for Folder {
 struct FileActionCapabilities {
     rename_move: bool,
     trash: bool,
+    new_folder: bool,
 }
 
 #[derive(Serialize)]
@@ -146,6 +147,7 @@ fn file_actions_available() -> FileActionCapabilities {
     FileActionCapabilities {
         rename_move: cfg!(any(target_os = "linux", target_os = "windows")),
         trash: cfg!(target_os = "linux"),
+        new_folder: cfg!(all(feature = "dev-file-writes", any(target_os = "linux", target_os = "windows"))),
     }
 }
 
@@ -174,19 +176,27 @@ fn trash_file(path: String) -> Result<(), String> {
     file_actions::trash_file(&root, Path::new(&path))
 }
 
+#[tauri::command]
+fn create_folder(parent_path: String, name: String) -> Result<String, String> {
+    if !cfg!(feature = "dev-file-writes") { return Err("New Folder requires the dev file-write opt-in".into()); }
+    let root = filesystem::home()?;
+    file_actions::create_folder_no_replace(&root, Path::new(&parent_path), &name)
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();
     #[cfg(target_os = "windows")]
     let builder = builder.manage(selected_roots::SelectedRoots::default()).invoke_handler(tauri::generate_handler![
         list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file,
-        file_actions_available, rename_file, move_file, trash_file,
+        file_actions_available, rename_file, move_file, trash_file, create_folder,
         selected_roots::choose_read_root, selected_roots::list_selected_folder,
     ]);
     #[cfg(not(target_os = "windows"))]
     let builder = builder.invoke_handler(tauri::generate_handler![
         list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file,
-        file_actions_available, rename_file, move_file, trash_file,
+        file_actions_available, rename_file, move_file, trash_file, create_folder,
     ]);
     builder
         .run(tauri::generate_context!())
