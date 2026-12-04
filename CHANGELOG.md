@@ -17,6 +17,7 @@ This is the planned 1.0 scope, not a published release. The changes below are on
 - Drag selected regular files onto a visible folder to review a Move; the existing confirmation and no-overwrite rules still apply.
 - Show the dragged file's type and name, or the selected file count, during an in-app Move gesture.
 - Open the in-app context menu by right-click or keyboard for existing available actions.
+- Rename a regular file directly at its filename, using the existing scoped, no-overwrite native action.
 - Restore committed folder tabs from locally saved, Home-validated paths; native relaunch behavior remains to be verified.
 - Enlarge the existing Wanderer folder mark on transparent app icons, removing its outer rectangular plate.
 - Navigate an optional read-only Home tree with lazy expansion, explicit branch refresh, and keyboard controls; native interaction remains to be verified.
