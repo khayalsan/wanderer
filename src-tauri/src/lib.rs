@@ -165,9 +165,20 @@ fn parent_folder(path: &Path) -> Result<&Path, String> {
 // Windows file actions work within one checked local drive. Keep each
 // needed directory held while the existing guarded backend does the work.
 fn with_operation_root<T>(directories: &[&Path], operation: impl FnOnce(&Path) -> Result<T, String>) -> Result<T, String> {
+    with_checked_operation_root(directories, None, operation)
+}
+
+fn with_publication_root<T>(directories: &[&Path], destination: &Path, operation: impl FnOnce(&Path) -> Result<T, String>) -> Result<T, String> {
+    with_checked_operation_root(directories, Some(destination), operation)
+}
+
+fn with_checked_operation_root<T>(directories: &[&Path], publication: Option<&Path>, operation: impl FnOnce(&Path) -> Result<T, String>) -> Result<T, String> {
     #[cfg(target_os = "windows")]
     {
-        let checked = directories.iter().map(|path| workspace_paths_windows::local_scope(path))
+        let checked = directories.iter().map(|path| match publication {
+            Some(destination) => workspace_paths_windows::local_scope_for_publication(path, destination),
+            None => workspace_paths_windows::local_scope(path),
+        })
             .collect::<Result<Vec<_>, _>>()?;
         let root = checked.first().ok_or("Choose a folder")?.drive_root();
         if checked.iter().any(|folder| folder.drive_root() != root) {
@@ -177,7 +188,7 @@ fn with_operation_root<T>(directories: &[&Path], operation: impl FnOnce(&Path) -
         operation(root)
     }
     #[cfg(not(target_os = "windows"))]
-    { let _ = directories; operation(&filesystem::home()?) }
+    { let _ = (directories, publication); operation(&filesystem::home()?) }
 }
 
 #[tauri::command]
@@ -249,7 +260,8 @@ fn compress_zip(paths: Vec<String>, archive_name: String) -> Result<String, Stri
     #[cfg(all(feature = "dev-zip-writes", target_os = "windows"))]
     {
         let first = paths.first().ok_or("Choose files to compress")?;
-        return with_operation_root(&[parent_folder(Path::new(first))?], |root|
+        let destination = parent_folder(Path::new(first))?;
+        return with_publication_root(&[destination], destination, |root|
             zip_create_windows::create(root, &paths, &archive_name).map(|path| path.to_string_lossy().into_owned()));
     }
     #[cfg(not(all(feature = "dev-zip-writes", any(target_os = "linux", target_os = "windows"))))]
@@ -267,7 +279,7 @@ fn extract_zip_member(path: String, member_name: String, output_name: String, ex
         let parent = parent_folder(path)?;
         let destination = destination_folder.as_deref().map(Path::new).unwrap_or(parent);
         let revision = expected_revision.as_deref().ok_or("Close and reopen this ZIP before extracting")?;
-        return with_operation_root(&[parent, destination], |root|
+        return with_publication_root(&[parent, destination], destination, |root|
             zip_extract_one_windows::extract_as(root, path, &member_name, &output_name, revision, Some(destination))
                 .map(|path| path.to_string_lossy().into_owned()));
     }
@@ -402,7 +414,7 @@ fn file_actions_available() -> FileActionCapabilities {
 fn rename_file(path: String, new_name: String) -> Result<String, String> {
     let source = Path::new(&path);
     let parent = parent_folder(source)?;
-    with_operation_root(&[parent], |root| file_actions::move_file_no_replace(root, source, parent, &new_name)
+    with_publication_root(&[parent], parent, |root| file_actions::move_file_no_replace(root, source, parent, &new_name)
         .map(|path| path.to_string_lossy().into_owned()))
 }
 
@@ -411,7 +423,7 @@ fn move_file(path: String, target_folder: String) -> Result<String, String> {
     let source = Path::new(&path);
     let destination = Path::new(&target_folder);
     let name = source.file_name().and_then(|value| value.to_str()).ok_or("Source name is unavailable")?;
-    with_operation_root(&[parent_folder(source)?, destination], |root|
+    with_publication_root(&[parent_folder(source)?, destination], destination, |root|
         file_actions::move_file_no_replace(root, source, destination, name).map(|path| path.to_string_lossy().into_owned()))
 }
 
