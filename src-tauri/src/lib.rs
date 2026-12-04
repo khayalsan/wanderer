@@ -1,6 +1,8 @@
 mod filesystem;
 mod file_actions;
 mod path_navigation;
+#[cfg(target_os = "windows")]
+mod selected_roots;
 use serde::Serialize;
 use std::path::Path;
 
@@ -167,18 +169,19 @@ fn trash_file(path: String) -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![
-            list_places,
-            list_folder,
-            resolve_folder_path,
-            preview_file,
-            open_file,
-            file_actions_available,
-            rename_file,
-            move_file,
-            trash_file
-        ])
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "windows")]
+    let builder = builder.manage(selected_roots::SelectedRoots::default()).invoke_handler(tauri::generate_handler![
+        list_places, list_folder, resolve_folder_path, preview_file, open_file,
+        file_actions_available, rename_file, move_file, trash_file,
+        selected_roots::choose_read_root, selected_roots::list_selected_folder,
+    ]);
+    #[cfg(not(target_os = "windows"))]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        list_places, list_folder, resolve_folder_path, preview_file, open_file,
+        file_actions_available, rename_file, move_file, trash_file,
+    ]);
+    builder
         .run(tauri::generate_context!())
         .expect("error while running Wanderer");
 }

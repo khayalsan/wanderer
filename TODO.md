@@ -12,3 +12,5 @@
 - Rename, Move, batch Move, and drag-to-Move: confirmation, collisions, and partial results.
 - Trash: recoverable on Linux; unavailable on Windows.
 - New Folder and Copy/Duplicate (drafts): Home scope, links, collisions, and data preservation.
+- Compile and exercise Windows selected-root picker/read-only browser: cancellation, child navigation, junctions, path races, stale IDs, focus, and unchanged Home writes.
+- Editor conflict-safe Save, explicit terminal PTY lifecycle, and bounded ZIP browse/extract/compress designs.

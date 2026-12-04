@@ -17,6 +17,8 @@ This is the planned 1.0 scope, not a published release. The changes below are on
 - Enlarge the existing Wanderer folder mark on transparent app icons, removing its outer rectangular plate.
 - Navigate an optional read-only Home tree with lazy expansion, explicit branch refresh, and keyboard controls; native interaction remains to be verified.
 
+- Browse a picker-selected local Windows folder in a separate read-only view; existing writes remain Home-scoped, and native authorization checks are pending.
+
 
 ## [0.4.0] - 2026-12-02
 
