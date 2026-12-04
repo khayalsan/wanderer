@@ -51,7 +51,7 @@ These capabilities are on by default for debug development runs of `dev`. Native
 - Show Tree as an independent closable panel to the left of the main workspace without replacing Places and Pins. On Windows, navigating within one drive preserves expanded branches and Tree focus.
 - Drag multiple folders together on Windows `dev`, with confirmation and per-folder no-replace results.
 - Save to the original plain-text file in Windows `dev` if its checked revision still matches, with a recovery copy before writing. Save As still creates a new file. A kept draft cannot overwrite a changed original after reopening. If the source can no longer be opened for editing, the draft remains available to copy.
-- Use a standard Windows path for the PowerShell prompt when it refers to the checked starting folder.
+- Use a standard Windows path for the PowerShell prompt and find the standard Git for Windows launcher with `git` in the dock.
 - Resolve `git` in the embedded Bash dock through Git for Windows’ stable launcher, including on newer installs.
 
 ## [0.4.0] - 2026-12-02

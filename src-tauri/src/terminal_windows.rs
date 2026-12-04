@@ -19,6 +19,7 @@ use crate::{filesystem, open_terminal_windows};
 // Git for Windows’ bin\bash.exe is a launcher with its own console-routing logic.
 // Attach the actual, checked shell directly to our ConPTY instead.
 const GIT_BASH: &str = r"C:\Program Files\Git\usr\bin\bash.exe";
+const GIT_CMD_DIR: &str = r"C:\Program Files\Git\cmd";
 #[derive(Clone, Copy)]
 enum Shell { GitBash, WindowsPowerShell }
 #[derive(Clone, Copy, Deserialize)]
@@ -227,9 +228,19 @@ fn environment(home: &Path, system: &Path, shell: Shell) -> Result<Vec<u16>, Str
             // cmd/git.exe picks the native Git binary for this installation.
             // Its location stays stable across the MINGW64-to-UCRT64 change.
             values.extend(["HISTFILE=/dev/null".into(), "HISTSIZE=0".into(), "MSYSTEM=MINGW64".into(),
-                format!("PATH=C:\\Program Files\\Git\\cmd;C:\\Program Files\\Git\\mingw64\\bin;C:\\Program Files\\Git\\usr\\bin;C:\\Program Files\\Git\\bin;{system}")]);
+                format!("PATH={GIT_CMD_DIR};C:\\Program Files\\Git\\mingw64\\bin;C:\\Program Files\\Git\\usr\\bin;C:\\Program Files\\Git\\bin;{system}")]);
         }
-        Shell::WindowsPowerShell => values.push(format!("PATH={system}")),
+        Shell::WindowsPowerShell => {
+            // Expose the stable Git launcher without inheriting PATH or adding
+            // Git's internal DLL directories to this native shell.
+            let git_launcher = Path::new(GIT_CMD_DIR).join("git.exe");
+            let path = if checked_executable(git_launcher, true).is_ok() {
+                format!("{system};{GIT_CMD_DIR}")
+            } else {
+                system.to_owned()
+            };
+            values.extend([format!("PATH={path}"), "PATHEXT=.COM;.EXE;.BAT;.CMD".into()]);
+        }
     }
     values.sort_unstable_by_key(|value| value.to_ascii_lowercase());
     let mut block = Vec::new();
