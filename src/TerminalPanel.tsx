@@ -5,7 +5,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 
 type Started = { id: number; shell: string; cwd: string };
-type Chunk = { bytes: number[]; dropped: boolean; ended: boolean };
+type Chunk = { bytes: number[]; dropped: boolean; ended: boolean; processExited?: boolean; exitCode?: number | null };
 // A new panel waits for the previous explicit open to finish closing, including a late start.
 let terminalTurn: Promise<void> = Promise.resolve();
 
@@ -40,13 +40,22 @@ export function TerminalPanel({ onClose, palette, inactive }: { onClose: () => v
     let ended = false;
     let session: Started | null = null;
     let busy = false;
+    let processExited = false;
+    let hasOutput = false;
+    let waiting: number | undefined;
+    let closing: Promise<void> | undefined;
+    const closeSession = (id: number) => closing ??= invoke<void>("terminal_close", { id }).catch(() => {
+      if (!closed) setMessage("Could not finish closing the terminal.");
+    });
     const input = terminal.onData(value => {
-      if (!session || closed || ended) return;
-      void invoke("terminal_input", { id: session.id, bytes: Array.from(new TextEncoder().encode(value)) }).catch(() => setMessage("Terminal input failed"));
+      if (!session || closed || ended || processExited) return;
+      void invoke("terminal_input", { id: session.id, bytes: Array.from(new TextEncoder().encode(value)) }).catch(() => {
+        if (!closed && !ended && !processExited) { window.clearTimeout(waiting); setMessage("Terminal input failed."); }
+      });
     });
     const resize = new ResizeObserver(() => {
       fit.fit();
-      if (session && !closed) void invoke("terminal_resize", { id: session.id, cols: terminal.cols, rows: terminal.rows });
+      if (session && !closed && !processExited && !ended) void invoke("terminal_resize", { id: session.id, cols: terminal.cols, rows: terminal.rows }).catch(() => {});
     });
     resize.observe(host);
     const timer = window.setInterval(() => {
@@ -55,29 +64,50 @@ export function TerminalPanel({ onClose, palette, inactive }: { onClose: () => v
       void invoke<Chunk>("terminal_take_output", { id: session.id }).then(chunk => {
         if (closed) return;
         if (chunk.bytes.length) terminal.write(new Uint8Array(chunk.bytes));
-        if (chunk.dropped) setMessage("Some output was skipped because the terminal was busy.");
-        if (chunk.ended) { ended = true; setMessage(`${session?.shell || "Terminal"} exited.`); if (session) void invoke("terminal_close", { id: session.id }); }
-      }).catch(() => { if (!closed) { ended = true; setMessage("Terminal output is unavailable."); if (session) void invoke("terminal_close", { id: session.id }); } }).finally(() => { busy = false; });
+        if (chunk.ended || chunk.processExited) {
+          window.clearTimeout(waiting);
+          if (!processExited) {
+            processExited = true;
+            const code = typeof chunk.exitCode === "number" ? ` with code ${chunk.exitCode}` : "";
+            setMessage(`${session?.shell || "Terminal"} exited${code}.`);
+          }
+          if (chunk.ended) { ended = true; if (session) void closeSession(session.id); }
+        } else if (chunk.dropped) {
+          hasOutput = true;
+          window.clearTimeout(waiting);
+          setMessage("Some output was skipped because the terminal was busy.");
+        } else if (!hasOutput && chunk.bytes.length) {
+          hasOutput = true;
+          window.clearTimeout(waiting);
+          setMessage("Commands run as you, with your OS permissions.");
+        }
+      }).catch(() => { if (!closed) { ended = true; window.clearTimeout(waiting); setMessage("Terminal output is unavailable."); if (session) void closeSession(session.id); } }).finally(() => { busy = false; });
     }, 40);
     let releaseClose!: () => void;
     const closedSignal = new Promise<void>(resolve => { releaseClose = resolve; });
     const start = terminalTurn.then(() => closed ? null : invoke<Started>("terminal_start"));
     terminalTurn = start.then(async started => {
       await closedSignal;
-      if (started) await invoke("terminal_close", { id: started.id });
+      if (started) await closeSession(started.id);
     }, async () => { await closedSignal; }).catch(() => {});
     void start.then(started => {
       if (!started || closed) return;
       session = started;
       setShellName(started.shell);
       setLocation(started.cwd);
-      setMessage("Commands run as you, with your OS permissions.");
-      void invoke("terminal_resize", { id: started.id, cols: terminal.cols, rows: terminal.rows });
+      setMessage("Waiting for shell output…");
+      waiting = window.setTimeout(() => {
+        if (!closed && !ended && !processExited && !hasOutput) {
+          setMessage(`${started.shell} has not produced output. Close and reopen the terminal to retry.`);
+        }
+      }, 3000);
+      void invoke("terminal_resize", { id: started.id, cols: terminal.cols, rows: terminal.rows }).catch(() => {});
       terminal.focus();
     }).catch(reason => { if (!closed) setMessage(String(reason)); });
     return () => {
       closed = true;
       window.clearInterval(timer);
+      window.clearTimeout(waiting);
       resize.disconnect();
       input.dispose();
       instance.current = null;
