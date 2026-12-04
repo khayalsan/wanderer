@@ -1,6 +1,6 @@
 # Wanderer dev candidate
 
-`dev` is the manual test branch. A normal 1.0.0 installer is different from a debug development run. In a debug development build, New Folder, Copy/Duplicate, text editing with Windows Save and exclusive new-file Save As, and ZIP writes are available by default. These native file-write commands reject calls in release builds. The supported terminal actions are available in both development and installer builds. Existing Rename, Move, and Linux Trash retain their prior availability. Windows starts in Home, but you can browse other local folders and use supported actions there. Moves, copies and ZIP extraction stay on one checked drive. Linux still uses its existing Home boundary. A disposable Home is not a Windows sandbox, so use only throwaway files for write checks.
+`dev` is the manual test branch. The terminal, New Folder, Copy/Duplicate, editor Save/Save As, and supported ZIP write actions are available without build flags. Windows starts in Home and browses other checked local folders; Windows installer write actions remain Home-scoped until the broader write paths are bound to the checked volume. Linux uses its existing Home boundary. Use only throwaway files for ZIP, editor, and file-write checks.
 
 ## Start with a disposable synthetic Home
 
@@ -37,11 +37,11 @@ try {
 }
 ```
 
-Plain `npm run tauri dev` uses the branch's default Cargo features and debug assertions; no feature flags are needed for the integrated candidate. The Linux dock starts Bash only when explicitly opened. On Windows, the dock runs the checked Windows PowerShell executable from the system directory. It never starts before explicit Open and uses fixed no-profile arguments. If PowerShell does not pass native checks, the dock is unavailable. Settings opens Microsoft’s WSL setup guide in the default browser; WSL Bash is external for now. The separate folder context action opens System32 Command Prompt (`cmd.exe /D`) in a new console with the checked folder as its working directory. User commands run with their normal OS permissions. Frontend state alone cannot enable an unavailable native command. A standard release-profile installer also includes the supported terminal actions.
+Plain `npm run tauri dev` uses the branch's default Cargo features and debug assertions; no feature flags are needed for the integrated candidate. The Linux dock starts Bash only when explicitly opened. On Windows, the dock runs the checked Windows PowerShell executable from the system directory. It never starts before explicit Open and uses fixed no-profile arguments. If PowerShell does not pass native checks, the dock is unavailable. Settings opens Microsoft’s WSL setup guide in the default browser; WSL Bash is external for now. The separate folder context action opens System32 Command Prompt (`cmd.exe /D`) in a new console with the checked folder as its working directory. User commands run with their normal OS permissions. Frontend state alone cannot enable an unavailable native command. A standard release-profile installer also includes the terminal and supported file actions.
 
 ## Manual acceptance checklist
 
-- Build and launch the exact `dev` SHA on Windows and Linux. Confirm the terminal actions work in both build profiles and debug-only file writes are rejected by native commands in a release build. Check an installed app separately before any release.
+- Build and launch the exact `dev` SHA on Windows and Linux. Verify the supported terminal and file actions in both profiles without extra flags, and confirm Windows installer write actions outside Home are rejected. Check an installed app separately before any release.
 - Windows editor Save: save an unchanged-on-disk file; change it externally and confirm Save refuses without altering it. Check a locked file, CRLF, BOM, recovery after interrupted writes, and Save As fallback.
 - Editor Save As: new .txt only, existing name, source link/junction or replacement, 64 KB boundary, partial write disclosure, saved-draft cache and failed-save retention. Never replace the original.
 - New Folder: occupied file/folder name, concurrent same name, supported local Windows folder (or Home on Linux), symlink/junction parent, Windows reserved names, unchanged existing bytes, tab switch and focus after refresh.
