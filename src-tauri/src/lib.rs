@@ -1,6 +1,7 @@
 mod filesystem;
 mod file_actions;
 mod path_navigation;
+mod zip_browser;
 #[cfg(target_os = "windows")]
 mod selected_roots;
 use serde::Serialize;
@@ -127,6 +128,12 @@ fn preview_file(path: String) -> Result<Preview, String> {
 }
 
 #[tauri::command]
+fn browse_zip(path: String) -> Result<zip_browser::ZipListing, String> {
+    let root = filesystem::home()?;
+    zip_browser::browse(&root, Path::new(&path))
+}
+
+#[tauri::command]
 fn open_file(path: String) -> Result<(), String> {
     let root = filesystem::home()?;
     let file = filesystem::openable_file(&root, Path::new(&path))?;
@@ -172,13 +179,13 @@ pub fn run() {
     let builder = tauri::Builder::default();
     #[cfg(target_os = "windows")]
     let builder = builder.manage(selected_roots::SelectedRoots::default()).invoke_handler(tauri::generate_handler![
-        list_places, list_folder, resolve_folder_path, preview_file, open_file,
+        list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file,
         file_actions_available, rename_file, move_file, trash_file,
         selected_roots::choose_read_root, selected_roots::list_selected_folder,
     ]);
     #[cfg(not(target_os = "windows"))]
     let builder = builder.invoke_handler(tauri::generate_handler![
-        list_places, list_folder, resolve_folder_path, preview_file, open_file,
+        list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file,
         file_actions_available, rename_file, move_file, trash_file,
     ]);
     builder
