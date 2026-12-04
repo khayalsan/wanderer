@@ -12,7 +12,7 @@ const MAX_TOTAL: u64 = 512 * 1024 * 1024;
 pub struct ZipMember { pub name: String, pub directory: bool, pub size: u64, pub compressed_size: u64, pub method: u16 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ZipListing { pub name: String, pub members: Vec<ZipMember> }
+pub struct ZipListing { pub name: String, pub members: Vec<ZipMember>, pub revision: Option<String> }
 pub(crate) struct MemberRecord { pub name: String, pub directory: bool, pub size: u64, pub compressed: u64, pub method: u16, pub flags: u16, pub crc: u32, pub local: u64 }
 pub(crate) struct ParsedZip { pub listing: ZipListing, pub records: Vec<MemberRecord>, pub directory_start: u64 }
 
@@ -112,7 +112,7 @@ fn parse(file: &mut File, name: String) -> Result<ParsedZip, String> {
             if files.contains(&prefix.to_lowercase()) { return Err("Archive contains a file-directory conflict".into()); }
         }
     }
-    Ok(ParsedZip { listing: ZipListing { name, members }, records, directory_start: start })
+    Ok(ParsedZip { listing: ZipListing { name, members, revision: None }, records, directory_start: start })
 }
 
 #[cfg(target_os = "linux")]
@@ -180,7 +180,69 @@ fn open_home_file(_home: &Path, _requested: &Path, _deny_write: bool) -> Result<
 }
 
 pub fn browse(home: &Path, requested: &Path) -> Result<ZipListing, String> {
-    opened(home, requested).map(|(_, _, parsed)| parsed.listing)
+    #[cfg(all(target_os = "windows", feature = "windows-zip-extract-dev"))]
+    {
+        // The same scoped open used by Extract As denies new writers and
+        // deleters while the bounded revision is computed. Larger archives
+        // remain browsable, but cannot offer Extract As from this listing.
+        if !requested.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("zip")) {
+            return Err("Choose a ZIP archive".into());
+        }
+        let (mut archive, _held) = open_home_file(home, requested, true)?;
+        let before = archive_revision(&mut archive)?;
+        let name = requested.file_name().ok_or("Choose a ZIP archive")?.to_string_lossy().into_owned();
+        let mut parsed = parse(&mut archive, name)?;
+        let after = archive_revision(&mut archive)?;
+        if before != after { return Err("Archive changed while browsing. Reopen the ZIP".into()); }
+        parsed.listing.revision = after;
+        return Ok(parsed.listing);
+    }
+    #[cfg(not(all(target_os = "windows", feature = "windows-zip-extract-dev")))]
+    { opened(home, requested).map(|(_, _, parsed)| parsed.listing) }
+}
+
+#[cfg(all(target_os = "windows", feature = "windows-zip-extract-dev"))]
+pub(crate) fn archive_revision(file: &mut File) -> Result<Option<String>, String> {
+    use std::{fmt::Write as _, mem::MaybeUninit, os::windows::io::AsRawHandle};
+    use sha2::{Digest, Sha256};
+    use windows_sys::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
+
+    // A full content digest, including every local member, binds what was
+    // listed without trusting timestamps or a frontend-provided path token.
+    // Never scan an unbounded archive merely because its directory is small.
+    const MAX_REVISION_BYTES: u64 = 64 * 1024 * 1024;
+    let length = file.metadata().map_err(|_| "Archive changed during access")?.len();
+    if length > MAX_REVISION_BYTES { return Ok(None); }
+    let mut identity = MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::zeroed();
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), identity.as_mut_ptr()) } == 0 {
+        return Err("Archive identity could not be checked".into());
+    }
+    let identity = unsafe { identity.assume_init() };
+    file.seek(SeekFrom::Start(0)).map_err(|_| "Archive could not be read")?;
+    let mut hash = Sha256::new();
+    let mut remaining = length;
+    let mut chunk = [0u8; 32 * 1024];
+    while remaining > 0 {
+        let count = remaining.min(chunk.len() as u64) as usize;
+        file.read_exact(&mut chunk[..count]).map_err(|_| "Archive changed during access")?;
+        hash.update(&chunk[..count]);
+        remaining -= count as u64;
+    }
+    if file.metadata().map_err(|_| "Archive changed during access")?.len() != length {
+        return Err("Archive changed during access".into());
+    }
+    let mut revision = format!("{:08x}{:08x}{:08x}{:016x}", identity.dwVolumeSerialNumber,
+        identity.nFileIndexHigh, identity.nFileIndexLow, length);
+    let digest = hash.finalize();
+    for byte in digest.iter() { let _ = write!(revision, "{byte:02x}"); }
+    Ok(Some(revision))
+}
+
+#[cfg(all(target_os = "windows", feature = "windows-zip-extract-dev"))]
+pub(crate) fn require_revision(file: &mut File, shown: &str) -> Result<(), String> {
+    const STALE: &str = "Archive changed. Close and reopen this ZIP to review its contents before extracting";
+    if shown.len() != 104 || archive_revision(file)?.as_deref() != Some(shown) { return Err(STALE.into()); }
+    Ok(())
 }
 
 pub(crate) fn opened(home: &Path, requested: &Path) -> Result<(File, Vec<File>, ParsedZip), String> {

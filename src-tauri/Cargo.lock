@@ -4001,6 +4001,7 @@ dependencies = [
  "flate2",
  "libc",
  "serde",
+ "sha2",
  "tauri",
  "tauri-build",
  "tauri-plugin-opener",

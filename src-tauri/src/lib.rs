@@ -162,14 +162,15 @@ fn zip_create_available() -> bool {
 }
 
 #[tauri::command]
-fn extract_zip_member(path: String, member_name: String, output_name: String) -> Result<String, String> {
+fn extract_zip_member(path: String, member_name: String, output_name: String, expected_revision: Option<String>) -> Result<String, String> {
     let root = filesystem::home()?;
     #[cfg(target_os = "linux")]
-    { return zip_extract_one::extract_as(&root, Path::new(&path), &member_name, &output_name).map(|path| path.to_string_lossy().into_owned()); }
+    { let _ = expected_revision; return zip_extract_one::extract_as(&root, Path::new(&path), &member_name, &output_name).map(|path| path.to_string_lossy().into_owned()); }
     #[cfg(all(target_os = "windows", feature = "windows-zip-extract-dev"))]
-    { return zip_extract_one_windows::extract_as(&root, Path::new(&path), &member_name, &output_name).map(|path| path.to_string_lossy().into_owned()); }
+    { return zip_extract_one_windows::extract_as(&root, Path::new(&path), &member_name, &output_name,
+        expected_revision.as_deref().ok_or("Close and reopen this ZIP before extracting")?).map(|path| path.to_string_lossy().into_owned()); }
     #[cfg(not(any(target_os = "linux", all(target_os = "windows", feature = "windows-zip-extract-dev"))))]
-    { let _ = (root, path, member_name, output_name); Err("Extract As is unavailable on this platform or build".into()) }
+    { let _ = (root, path, member_name, output_name, expected_revision); Err("Extract As is unavailable on this platform or build".into()) }
 }
 
 #[tauri::command]
