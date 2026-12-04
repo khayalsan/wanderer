@@ -18,7 +18,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [features]
-default = ["dev-file-writes", "dev-editor-save-as", "dev-linux-terminal", "dev-zip-writes", "dev-windows-folder-terminal"]
+default = ["dev-file-writes", "dev-editor-save-as", "dev-linux-terminal", "dev-zip-writes", "dev-windows-folder-terminal", "dev-windows-git-bash"]
 # Enabled by default on dev; native commands still require debug assertions.
 dev-file-writes = []
 # Experimental exclusive new-file text Save As for synthetic Home review.
@@ -29,7 +29,7 @@ dev-linux-terminal = []
 dev-zip-writes = []
 # Windows-only folder console handoff for disposable Home review.
 dev-windows-folder-terminal = []
-# Explicit embedded Git for Windows Bash, never enabled in normal builds.
+# Explicit embedded Git for Windows Bash in debug dev builds only.
 dev-windows-git-bash = []
 
 [dependencies]

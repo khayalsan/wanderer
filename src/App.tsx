@@ -95,6 +95,8 @@ function App() {
   const [terminalAvailable, setTerminalAvailable] = useState(false);
   const [terminalOpen, setTerminalOpen] = useState(false);
   const [selectedRoot, setSelectedRoot] = useState<SelectedRoot | null>(null);
+  const selectedRootRef = useRef<SelectedRoot | null>(null);
+  const rootPickerRevisionRef = useRef(0);
   const [rootPickerPending, setRootPickerPending] = useState(false);
   const [rootPickerError, setRootPickerError] = useState<string | null>(null);
   const [places, setPlaces] = useState<Place[]>(native ? [] : demoPlaces);
@@ -1145,7 +1147,7 @@ function App() {
       if (editorItem) return;
       if (zipCreate) return;
       if (zipItem) { if (event.key === "Escape") { event.preventDefault(); setZipItem(null); requestAnimationFrame(() => (zipOpenerRef.current?.isConnected ? zipOpenerRef.current : canvasRef.current)?.focus()); } return; }
-      if (selectedRoot) { if (event.key === "Escape") { event.preventDefault(); closeSelectedRoot(); } return; }
+      if (selectedRoot) { if (event.key === "Escape") { event.preventDefault(); closeSelectedRoot(selectedRoot.id); } return; }
       if (dragRef.current) { cancelInternalDrag(); if (event.key === "Escape") { event.preventDefault(); return; } }
       const command = event.metaKey || event.ctrlKey;
       const tabShortcut = (event.ctrlKey && event.key === "Tab") || (command && ["t", "w"].includes(event.key.toLowerCase()));
@@ -1304,16 +1306,28 @@ function App() {
   };
   const inlineRenaming = actionDialog?.kind === "rename";
   const chooseSelectedRoot = async () => {
-    if (rootPickerPending || selectedRoot) return;
+    if (rootPickerPending || selectedRootRef.current) return;
+    ++rootPickerRevisionRef.current;
     setRootPickerPending(true); setRootPickerError(null);
     try {
       const chosen = await invoke<SelectedRoot | null>("choose_read_root");
-      if (chosen) setSelectedRoot(chosen);
+      if (chosen) { selectedRootRef.current = chosen; setSelectedRoot(chosen); }
       else requestAnimationFrame(() => rootPickerButtonRef.current?.focus());
     } catch (reason) { setRootPickerError(String(reason)); requestAnimationFrame(() => rootPickerButtonRef.current?.focus()); }
     finally { setRootPickerPending(false); }
   };
-  const closeSelectedRoot = () => { setSelectedRoot(null); requestAnimationFrame(() => rootPickerButtonRef.current?.focus()); };
+  const closeSelectedRoot = (rootId: number) => {
+    if (selectedRootRef.current?.id !== rootId) return;
+    selectedRootRef.current = null;
+    const revision = ++rootPickerRevisionRef.current;
+    setSelectedRoot(current => current?.id === rootId ? null : current);
+    void invoke<void>("release_read_root", { rootId }).catch(reason => {
+      if (rootPickerRevisionRef.current === revision) setRootPickerError(`Could not release folder access: ${String(reason)}. Restart Wanderer to clear it.`);
+    });
+    requestAnimationFrame(() => {
+      if (rootPickerRevisionRef.current === revision && !selectedRootRef.current) rootPickerButtonRef.current?.focus();
+    });
+  };
   const crumbs = location && location.path === folder?.path ? location.ancestors : homePath ? [{ label: native ? "Home" : "Sample", path: homePath }] : [];
   const loading = Boolean(activeTab.pending && activeTab.pending.mode !== "refresh");
   const status = loading ? "Loading folder…" : error ? error : query ? `${visible.length} of ${folder?.entries.filter(item => showHidden || !item.hidden).length || 0} items` : `${visible.length} ${visible.length === 1 ? "item" : "items"}`;
@@ -1405,7 +1419,7 @@ function App() {
     </div>
     {terminalOpen && terminalAvailable && <TerminalPanel onClose={closeTerminal} palette={palette} inactive={settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(zipCreate) || Boolean(editorItem) || Boolean(actionDialog) || Boolean(newFolderDialog) || Boolean(selectedRoot)}/>}
     {dragFeedback && <div className={`internal-drag-feedback ${dragFeedback.targetPath ? "valid" : ""}`} style={{ left: dragFeedback.x, top: dragFeedback.y }} aria-hidden="true"><span className={`file-symbol ${dragFeedback.icon}`}><Icon name={dragFeedback.icon} size={27}/></span><span className="drag-name">{dragFeedback.count > 1 ? `${dragFeedback.count} files` : dragFeedback.name}</span>{dragFeedback.targetName && <span className="drag-target">→ {dragFeedback.targetName}</span>}</div>}
-    {selectedRoot && <SelectedRootBrowser root={selectedRoot} onClose={closeSelectedRoot}/>}
+    {selectedRoot && <SelectedRootBrowser root={selectedRoot} onClose={() => closeSelectedRoot(selectedRoot.id)}/>}
     {zipItem && <ZipBrowser item={zipItem} onClose={closeZip}/>}
     {zipCreate && <ZipCreateDialog items={zipCreate.items} onClose={closeZipCreate}/>}
     {editorItem && <TextEditor item={editorItem} native={native} saveAsAvailable={editorSaveAsAvailable} sessionDraft={editorDraftsRef.current.get(editorItem.path) ?? null} onKeepDraft={value => { const drafts = editorDraftsRef.current; drafts.delete(editorItem.path); drafts.set(editorItem.path, value); if (drafts.size > 12) drafts.delete(drafts.keys().next().value!); }} onDiscard={() => editorDraftsRef.current.delete(editorItem.path)} onSavedDraft={expected => { if (expected !== null && editorDraftsRef.current.get(editorItem.path) === expected) editorDraftsRef.current.delete(editorItem.path); }} onClose={() => { setEditorItem(null); requestAnimationFrame(() => (editorOpenerRef.current?.isConnected ? editorOpenerRef.current : canvasRef.current)?.focus()); }}/>}
