@@ -24,7 +24,8 @@
 - Sidebar drag-to-Move onto available Places/Pins: hit testing, stale targets, confirmation and cancel.
 - Compile and exercise Windows selected-root picker/read-only browser: cancellation, child navigation, junctions, path races, stale IDs, focus, and unchanged Home writes.
 - Windows selected-root release: rename a disposable folder after Close, Escape, and backdrop; stale release ID and immediate new selection while a listing finishes.
-- Linux dev terminal: explicit start, trusted Bash/cwd, resize, themed dock, shortcuts, rapid close/reopen, process group/job cleanup and screen readers; Windows embedded Bash remains unavailable.
+- Linux dev terminal: explicit start, trusted Bash/cwd, resize, themed dock, shortcuts, rapid close/reopen, process group/job cleanup and screen readers.
+- Windows Git Bash dev dock: compile against pinned Win32 APIs, Windows 10 1809+ ConPTY, fixed Program Files install and sanitized environment, no-profile startup and visible prompt, Home cwd with spaces/non-ASCII, suspended Job assignment and nested-job failure, input cancellation, final output before close, pre-24H2 drain, rapid reopen/window teardown, descendant containment and screen readers.
 - Windows dev folder terminal: exact synthetic cwd, junction/alias/network rejection, rename and reparse races through process creation, locked-folder failure, focus and launch errors; Linux external terminal remains unavailable.
 - ZIP dev writes: native compile, exact bytes/CRC, malformed/oversized archives, links/junctions, concurrent collisions, staging cleanup, Linux stale listing, Windows stale revision, Explorer visibility and installed UI. Whole-archive extraction remains unavailable.
 - Editor conflict-safe replace remains unavailable.

@@ -30,7 +30,7 @@ fn inspect_directory(path: &Path) -> Result<File, String> {
     Ok(file)
 }
 
-fn hold_path(path: &Path) -> Result<Vec<File>, String> {
+pub(crate) fn hold_path(path: &Path) -> Result<Vec<File>, String> {
     let mut current = PathBuf::new();
     let mut held = Vec::new();
     for component in path.components() {
@@ -45,7 +45,7 @@ fn hold_path(path: &Path) -> Result<Vec<File>, String> {
     Ok(held)
 }
 
-pub fn open(home: &Path, requested: &Path) -> Result<(), String> {
+pub(crate) fn hold_home_folder(home: &Path, requested: &Path) -> Result<Vec<File>, String> {
     if !local_disk(home) || !local_disk(requested) { return Err("Choose a local Home folder".into()); }
     let relative = requested.strip_prefix(home).map_err(|_| "Terminal folder must be inside Home")?;
     if relative.components().any(|part| !matches!(part, Component::Normal(_))) {
@@ -60,6 +60,11 @@ pub fn open(home: &Path, requested: &Path) -> Result<(), String> {
     if fs::canonicalize(requested).map_err(|_| "Terminal folder changed")?.as_path() != requested {
         return Err("Terminal folder changed".into());
     }
+    Ok(held)
+}
+
+pub fn open(home: &Path, requested: &Path) -> Result<(), String> {
+    let held = hold_home_folder(home, requested)?;
     let mut buffer = [0u16; 32768];
     let length = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
     if length == 0 || length >= buffer.len() { return Err("Windows system folder is unavailable".into()); }

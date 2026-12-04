@@ -37,6 +37,10 @@ These capabilities are on by default for debug development runs of `dev`. Native
 - Stage bounded regular-file Create ZIP and single-member Extract As for Home on Linux and Windows. Windows extraction compares a held archive revision with the shown listing; whole-archive extraction stays unavailable.
 - Stage a Windows folder “Open in Terminal” action with fixed System32 Command Prompt and a held, checked Home working directory. Linux external launch remains unavailable.
 
+### Developer candidate — native verification pending
+
+- Include an explicit Git for Windows Bash dock in debug `dev` builds when the fixed Program Files installation passes native checks, with bounded input/output and suspended-process Job containment. It has not been compiled or verified on Windows; release builds reject startup.
+
 ## [0.4.0] - 2026-12-02
 
 - Select multiple files in list or grid view using Shift ranges, Ctrl/Command toggles, keyboard range selection, and Select All. The Details pane shows batch actions for eligible regular files.

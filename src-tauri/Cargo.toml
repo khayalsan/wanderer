@@ -18,7 +18,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [features]
-default = ["dev-file-writes", "dev-editor-save-as", "dev-linux-terminal", "dev-zip-writes", "dev-windows-folder-terminal"]
+default = ["dev-file-writes", "dev-editor-save-as", "dev-linux-terminal", "dev-zip-writes", "dev-windows-folder-terminal", "dev-windows-git-bash"]
 # Enabled by default on dev; native commands still require debug assertions.
 dev-file-writes = []
 # Experimental exclusive new-file text Save As for synthetic Home review.
@@ -29,6 +29,8 @@ dev-linux-terminal = []
 dev-zip-writes = []
 # Windows-only folder console handoff for disposable Home review.
 dev-windows-folder-terminal = []
+# Explicit embedded Git for Windows Bash in debug dev builds only.
+dev-windows-git-bash = []
 
 [dependencies]
 tauri = { version = "2", features = [] }
@@ -42,7 +44,7 @@ flate2 = { version = "=1.1.11", default-features = false, features = ["rust_back
 crc32fast = "=1.5.6"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_SystemInformation"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_SystemInformation", "Win32_System_Console", "Win32_System_Pipes", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_System_IO", "Win32_Security"] }
 flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
 crc32fast = "=1.5.6"
 sha2 = "=0.11.3"
