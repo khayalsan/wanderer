@@ -107,6 +107,7 @@ function App() {
   const [quickPreview, setQuickPreview] = useState<{ item: Entry; result: PreviewResult | null; error: string | null } | null>(null);
   const [zipItem, setZipItem] = useState<Entry | null>(null);
   const [zipCreate, setZipCreate] = useState<{ items: Entry[]; tabId: TabId; folderPath: string } | null>(null);
+  const [zipCreateAvailable, setZipCreateAvailable] = useState(native && navigator.platform.toLowerCase().includes("linux"));
   const zipOpenerRef = useRef<HTMLElement | null>(null);
   const zipCreateButtonRef = useRef<HTMLButtonElement>(null);
   const [fileActions, setFileActions] = useState<FileActionCapabilities>({ renameMove: false, trash: false });
@@ -209,7 +210,7 @@ function App() {
   const selectedEntry = selected ? entryByPath.get(selected) || null : null;
   const selectedEntries = useMemo(() => selection.map(path => entryByPath.get(path)).filter((item): item is Entry => Boolean(item)), [selection, entryByPath]);
   const batchEligible = selectedEntries.length > 1 && selectedEntries.length === selection.length && selectedEntries.every(item => item.kind === "file");
-  const canCreateZip = native && navigator.platform.toLowerCase().includes("linux") && selection.length > 0 && selection.length <= 32 && selectedEntries.length === selection.length && selectedEntries.every(item => item.kind === "file");
+  const canCreateZip = zipCreateAvailable && selection.length > 0 && selection.length <= 32 && selectedEntries.length === selection.length && selectedEntries.every(item => item.kind === "file");
   const palette = appearance.theme === "system" ? (systemDark ? "dark" : "light") : appearance.theme;
   const shortcut = navigator.platform.toLowerCase().includes("mac") ? "⌘," : "Ctrl+,";
 
@@ -410,6 +411,7 @@ function App() {
     if (!native) { void navigate(demoStart); return; }
     let active = true;
     void invoke<FileActionCapabilities>("file_actions_available").then(value => { if (active) setFileActions(value); }).catch(() => {});
+    void invoke<boolean>("zip_create_available").then(value => { if (active) setZipCreateAvailable(value); }).catch(() => {});
     invoke<Place[]>("list_places").then(items => {
       if (!active) return;
       setPlaces(items);

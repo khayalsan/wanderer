@@ -8,6 +8,8 @@ mod zip_writer;
 mod zip_publish_windows;
 #[cfg(target_os = "linux")]
 mod zip_create;
+#[cfg(all(target_os = "windows", feature = "windows-zip-create-dev"))]
+mod zip_create_windows;
 #[cfg(target_os = "linux")]
 mod zip_extract_one;
 use serde::Serialize;
@@ -139,11 +141,20 @@ fn browse_zip(path: String) -> Result<zip_browser::ZipListing, String> {
     zip_browser::browse(&root, Path::new(&path))
 }
 
-#[cfg(target_os = "linux")]
 #[tauri::command]
 fn compress_zip(paths: Vec<String>, archive_name: String) -> Result<String, String> {
     let root = filesystem::home()?;
-    zip_create::create(&root, &paths, &archive_name).map(|path| path.to_string_lossy().into_owned())
+    #[cfg(target_os = "linux")]
+    { return zip_create::create(&root, &paths, &archive_name).map(|path| path.to_string_lossy().into_owned()); }
+    #[cfg(all(target_os = "windows", feature = "windows-zip-create-dev"))]
+    { return zip_create_windows::create(&root, &paths, &archive_name).map(|path| path.to_string_lossy().into_owned()); }
+    #[cfg(not(any(target_os = "linux", all(target_os = "windows", feature = "windows-zip-create-dev"))))]
+    { let _ = (root, paths, archive_name); Err("Create ZIP is unavailable on this platform or build".into()) }
+}
+
+#[tauri::command]
+fn zip_create_available() -> bool {
+    cfg!(target_os = "linux") || cfg!(all(target_os = "windows", feature = "windows-zip-create-dev"))
 }
 
 #[cfg(target_os = "linux")]
@@ -201,7 +212,7 @@ pub fn run() {
     #[cfg(target_os = "linux")]
     let builder = builder.invoke_handler(tauri::generate_handler![
         list_places, list_folder, resolve_folder_path, preview_file, browse_zip,
-        open_file, file_actions_available, rename_file, move_file, trash_file, compress_zip, extract_zip_member
+        open_file, file_actions_available, rename_file, move_file, trash_file, compress_zip, zip_create_available, extract_zip_member
     ]);
     #[cfg(not(target_os = "linux"))]
     let builder = builder
@@ -215,7 +226,9 @@ pub fn run() {
             file_actions_available,
             rename_file,
             move_file,
-            trash_file
+            trash_file,
+            compress_zip,
+            zip_create_available,
         ]);
     builder.run(tauri::generate_context!())
         .expect("error while running Wanderer");
