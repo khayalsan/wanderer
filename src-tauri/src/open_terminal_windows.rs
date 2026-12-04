@@ -1,0 +1,74 @@
+//! Development-only, explicit Windows console handoff for an existing Home folder.
+//! No command string, executable path, or authority token comes from the webview.
+use std::{fs::{self, File, OpenOptions}, os::windows::{ffi::OsStringExt, fs::{MetadataExt, OpenOptionsExt}, io::AsRawHandle, process::CommandExt}, path::{Component, Path, PathBuf, Prefix}, process::Command};
+use windows_sys::Win32::{Storage::FileSystem::{GetFinalPathNameByHandleW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_TRAVERSE}, System::SystemInformation::GetSystemDirectoryW};
+
+fn local_disk(path: &Path) -> bool {
+    matches!(path.components().next(), Some(Component::Prefix(prefix))
+        if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
+}
+
+fn inspect_directory(path: &Path) -> Result<File, String> {
+    // FILE_SHARE_READ excludes both new and already-open write/delete handles.
+    // A junction change requires write access; replacing a path requires delete.
+    let file = OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES | FILE_TRAVERSE)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path).map_err(|_| "Terminal folder is unavailable, locked, or access is denied")?;
+    let attributes = file.metadata().map_err(|_| "Terminal folder is unavailable")?.file_attributes();
+    if attributes & FILE_ATTRIBUTE_DIRECTORY == 0 || attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err("Terminal folders cannot contain links or junctions".into());
+    }
+    let mut buffer = [0u16; 32768];
+    let length = unsafe { GetFinalPathNameByHandleW(file.as_raw_handle(), buffer.as_mut_ptr(), buffer.len() as u32, 0) } as usize;
+    if length == 0 || length >= buffer.len() { return Err("Terminal folder identity is unavailable".into()); }
+    let observed = String::from_utf16_lossy(&buffer[..length]);
+    let expected = fs::canonicalize(path).map_err(|_| "Terminal folder changed")?;
+    if !observed.eq_ignore_ascii_case(&expected.to_string_lossy()) || !local_disk(&expected) {
+        return Err("Terminal folder changed or is not on a local drive".into());
+    }
+    Ok(file)
+}
+
+fn hold_path(path: &Path) -> Result<Vec<File>, String> {
+    let mut current = PathBuf::new();
+    let mut held = Vec::new();
+    for component in path.components() {
+        match component {
+            Component::Prefix(prefix) if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) => current.push(prefix.as_os_str()),
+            Component::RootDir => { current.push(component.as_os_str()); held.push(inspect_directory(&current)?); }
+            Component::Normal(name) => { current.push(name); held.push(inspect_directory(&current)?); }
+            _ => return Err("Choose a canonical folder on a local drive".into()),
+        }
+    }
+    if held.is_empty() { return Err("Choose a folder on a local drive".into()); }
+    Ok(held)
+}
+
+pub fn open(home: &Path, requested: &Path) -> Result<(), String> {
+    if !local_disk(home) || !local_disk(requested) { return Err("Choose a local Home folder".into()); }
+    let relative = requested.strip_prefix(home).map_err(|_| "Terminal folder must be inside Home")?;
+    if relative.components().any(|part| !matches!(part, Component::Normal(_))) {
+        return Err("Choose a canonical folder inside Home".into());
+    }
+    // Reject aliases before opening the raw chain. The handles below then
+    // prevent an ancestor replacement or reparse change through spawn().
+    if fs::canonicalize(requested).map_err(|_| "Terminal folder is unavailable")? != requested {
+        return Err("Choose a canonical folder inside Home".into());
+    }
+    let held = hold_path(requested)?;
+    if fs::canonicalize(requested).map_err(|_| "Terminal folder changed")? != requested {
+        return Err("Terminal folder changed".into());
+    }
+    let mut buffer = [0u16; 32768];
+    let length = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
+    if length == 0 || length >= buffer.len() { return Err("Windows system folder is unavailable".into()); }
+    let executable = PathBuf::from(std::ffi::OsString::from_wide(&buffer[..length])).join("cmd.exe");
+    // /D disables AutoRun. CWD is a separate CreateProcess parameter; no path
+    // is interpolated into shell text and the child inherits no held handles.
+    Command::new(executable).arg("/D").current_dir(requested)
+        .creation_flags(0x0000_0010) // CREATE_NEW_CONSOLE; Windows selects its console host.
+        .spawn().map_err(|_| "Windows could not open Command Prompt in this folder")?;
+    drop(held);
+    Ok(())
+}

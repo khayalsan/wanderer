@@ -20,10 +20,10 @@ Windows PowerShell, after creating a disposable fixture directory:
 $env:HOME = Join-Path $env:TEMP 'wanderer-dev-fixture'
 New-Item -ItemType Directory -Force (Join-Path $env:HOME 'Studio') | Out-Null
 [IO.File]::WriteAllText((Join-Path $env:HOME 'Studio\example.txt'), 'synthetic source bytes')
-npm run tauri -- dev --features dev-file-writes,dev-editor-save-as,dev-zip-writes
+npm run tauri -- dev --features dev-file-writes,dev-editor-save-as,dev-zip-writes,dev-windows-folder-terminal
 ```
 
-The comma-separated feature list is the combined manual entry point. `dev-linux-terminal` applies only on Linux and permits an explicitly opened Bash PTY dock; Windows has no embedded Bash capability. Omit any feature to keep its respective commands unavailable: `dev-file-writes` controls New Folder/Copy/Duplicate, `dev-editor-save-as` controls exclusive text Save As, and `dev-zip-writes` controls bounded Create ZIP and single-member Extract As. Frontend state alone cannot turn them on. No installer or release uses these feature switches.
+The comma-separated feature list is the combined manual entry point. `dev-linux-terminal` applies only on Linux and permits an explicitly opened Bash PTY dock; Windows has no embedded Bash capability. Windows `dev-windows-folder-terminal` adds an explicit folder context action that opens System32 Command Prompt (`cmd.exe /D`) in a new console using the checked folder as its working directory; it does not embed Bash or choose a custom shell. User commands in that console run with their normal OS permissions. Omit any feature to keep its respective commands unavailable: `dev-file-writes` controls New Folder/Copy/Duplicate, `dev-editor-save-as` controls exclusive text Save As, and `dev-zip-writes` controls bounded Create ZIP and single-member Extract As. Frontend state alone cannot turn them on. No installer or release uses these feature switches.
 
 ## Manual acceptance checklist
 
@@ -33,6 +33,7 @@ The comma-separated feature list is the combined manual entry point. `dev-linux-
 - Copy: exact source and destination bytes, occupied destination, concurrent same target, source link/junction and parent swap, locked source, partial write disclosure, selection and focus. Duplicate: next unused suffix, collisions, failure without source loss.
 - ZIP writes: confirm Create ZIP/Extract As are absent without `dev-zip-writes`; use only synthetic regular files. Check exact member bytes/CRC, collisions, malformed archives, unsafe names, links/junctions, 32-file/16 MB each/64 MB total limits, staging cleanup, and no replacement. On Windows check stale listing/reopen after archive replacement, >64 MB browse-only behavior, and Explorer visibility of published files. Whole-archive extraction is unavailable.
 - Linux Bash dock: confirm absent without `dev-linux-terminal`; explicitly open it with the toolbar button or Ctrl+backtick, verify fixed Home cwd, no profile startup, resizing, tab/Settings shortcuts, closing/reopening and process cleanup. User-entered commands run with their OS permissions.
+- Windows folder terminal: confirm absent without `dev-windows-folder-terminal`; right-click a synthetic Home folder to launch a separate Command Prompt. Check exact cwd with spaces/non-ASCII, alias/junction/reparse and network paths rejected, folder rename/reparse races, locked folders failing closed, tab/menu focus and launch errors. No application-generated shell command is run. Linux external terminal stays unavailable.
 - Sidebar Move: drag selected regular files onto available Places and Pins; reject same folder, unavailable Pin and stale tab/target. Verify no native Move until confirmation, then collision/partial results and cancellation.
 - Regression: session restore, Tree isolation, selected read-only roots, context menus, foreground refresh, inline Rename, typed suggestions, list/grid and windowed selection, narrow/dark/Islands, keyboard and reduced motion.
 - Do not exercise writes on personal files. Windows Trash remains disabled. Cross-app drag, embedded Windows Bash, whole-archive extraction, and release publication are outside this candidate.

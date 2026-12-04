@@ -33,6 +33,7 @@ This is the planned 1.0 scope, not a published release. The changes below are on
 - Stage exclusive new .txt Save As from an in-session text draft on Linux and Windows behind the separate default-off `dev-editor-save-as` native opt-in; original files are not replaced.
 - Stage an explicit Linux Bash PTY in a collapsible bottom dock with a toolbar control and Ctrl+backtick, behind the default-off `dev-linux-terminal` native opt-in.
 - Stage bounded regular-file Create ZIP and single-member Extract As for Home on Linux and Windows behind `dev-zip-writes`. Windows extraction compares a held archive revision with the shown listing; whole-archive extraction stays unavailable.
+- Stage a Windows folder “Open in Terminal” action behind `dev-windows-folder-terminal`; launch fixed System32 Command Prompt with a held, checked Home working directory. Linux external launch remains unavailable.
 
 ## [0.4.0] - 2026-12-02
 
