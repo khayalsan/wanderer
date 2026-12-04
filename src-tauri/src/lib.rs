@@ -185,6 +185,15 @@ fn with_checked_operation_root<T>(directories: &[&Path], publication: Option<&Pa
             return Err("Choose source and destination on the same local drive".into());
         }
         for folder in &checked { folder.verify_drive_mapping()?; }
+        // Keep the previously supported installed-file write scope until the
+        // broader Windows mutation paths are bound to the checked volume.
+        if !cfg!(debug_assertions) && publication.is_some() {
+            let home = filesystem::home()?;
+            if checked.iter().any(|folder| !folder.identity().starts_with(&home)) {
+                return Err("The installed app can only rename or move files inside Home".into());
+            }
+            return operation(&home);
+        }
         operation(root)
     }
     #[cfg(not(target_os = "windows"))]

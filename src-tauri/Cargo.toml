@@ -1,6 +1,6 @@
 [package]
 name = "wanderer"
-version = "0.4.0"
+version = "1.0.0"
 description = "A quiet local file browser"
 authors = ["Khayal Alizada"]
 edition = "2024"
@@ -29,7 +29,7 @@ dev-linux-terminal = []
 dev-zip-writes = []
 # Windows-only folder console handoff for disposable Home review.
 dev-windows-folder-terminal = []
-# Explicit embedded Git for Windows Bash in debug dev builds only.
+# Embedded Windows PowerShell in debug development builds only.
 dev-windows-terminal = []
 # Compatibility for older local dev commands; the dock no longer starts Git Bash.
 dev-windows-git-bash = ["dev-windows-terminal"]
