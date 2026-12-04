@@ -39,7 +39,7 @@ impl Drop for Pseudo { fn drop(&mut self) { unsafe { ClosePseudoConsole(self.0);
 
 struct Attributes { _storage: Vec<usize>, list: *mut c_void }
 impl Attributes {
-    fn new(pseudo: &HPCON) -> Result<Self, String> {
+    fn new(pseudo: HPCON) -> Result<Self, String> {
         let mut needed = 0usize;
         unsafe { InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut needed); }
         if needed == 0 { return Err("ConPTY process attributes are unavailable".into()); }
@@ -50,7 +50,7 @@ impl Attributes {
         }
         let attributes = Self { _storage: storage, list };
         if unsafe { UpdateProcThreadAttribute(attributes.list, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE as usize,
-            (pseudo as *const HPCON).cast(), size_of::<HPCON>(), null_mut(), null()) } == 0 {
+            pseudo as *const c_void, size_of::<HPCON>(), null_mut(), null()) } == 0 {
             return Err("ConPTY could not be attached to Bash".into());
         }
         Ok(attributes)
@@ -247,7 +247,7 @@ pub fn terminal_start(window: tauri::Window, state: State<'_, TerminalState>) ->
         .spawn(move || reader(output_read, output_reader)).map_err(|_| "ConPTY output reader could not start")?;
     let id = state.next.fetch_add(1, Ordering::Relaxed) + 1;
     let mut session = Session { id, owner: window.label().into(), pseudo: Some(pseudo), console_input: Some(input_read), console_output: Some(output_write), input_pipe: Some(input_write), sender: None, writer: None, reader: Some(reader), output, job: None, job_assigned: false, process: None, thread: None };
-    let attributes = Attributes::new(&session.pseudo.as_ref().unwrap().0)?;
+    let attributes = Attributes::new(session.pseudo.as_ref().unwrap().0)?;
     session.job = Some(new_job()?);
     let mut startup = STARTUPINFOEXW::default();
     startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
