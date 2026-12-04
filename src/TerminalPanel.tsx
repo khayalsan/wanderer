@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
@@ -9,8 +9,9 @@ type Chunk = { bytes: number[]; dropped: boolean; ended: boolean };
 // A new panel waits for the previous explicit open to finish closing, including a late start.
 let terminalTurn: Promise<void> = Promise.resolve();
 
-export function TerminalPanel({ onClose }: { onClose: () => void }) {
+export function TerminalPanel({ onClose, palette }: { onClose: () => void; palette: string }) {
   const mount = useRef<HTMLDivElement>(null);
+  const instance = useRef<Terminal | null>(null);
   const drag = useRef<{ pointer: number; y: number; height: number } | null>(null);
   const [height, setHeight] = useState(300);
   const [message, setMessage] = useState("Opening Bash…");
@@ -31,6 +32,7 @@ export function TerminalPanel({ onClose }: { onClose: () => void }) {
     const fit = new FitAddon();
     terminal.loadAddon(fit);
     terminal.open(host);
+    instance.current = terminal;
     fit.fit();
     terminal.focus();
     let closed = false;
@@ -76,10 +78,19 @@ export function TerminalPanel({ onClose }: { onClose: () => void }) {
       window.clearInterval(timer);
       resize.disconnect();
       input.dispose();
+      instance.current = null;
       terminal.dispose();
       releaseClose();
     };
   }, []);
+
+  useLayoutEffect(() => {
+    const host = mount.current;
+    const terminal = instance.current;
+    if (!host || !terminal) return;
+    const colors = getComputedStyle(host);
+    terminal.options.theme = { background: colors.getPropertyValue("--canvas").trim(), foreground: colors.getPropertyValue("--ink").trim(), cursor: colors.getPropertyValue("--accent").trim() };
+  }, [palette]);
 
   return <section id="terminal-dock" className="terminal-dock" role="region" aria-labelledby="terminal-title" style={{ height: Math.min(height, Math.max(180, window.innerHeight - 190)) }} onKeyDown={event => { if (event.key === "Escape" && event.target instanceof HTMLButtonElement) { event.stopPropagation(); onClose(); } }}>
       <div className="terminal-resize" role="separator" aria-label="Resize terminal" aria-orientation="horizontal" aria-valuemin={180} aria-valuemax={Math.max(180, window.innerHeight - 190)} aria-valuenow={height} tabIndex={0}

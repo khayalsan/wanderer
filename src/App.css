@@ -475,7 +475,7 @@ button:disabled { cursor: default; }
 .islands .tab-strip { background: var(--backdrop); border-bottom: 0; }
 .islands .tab-shell.active { border-radius: 9px 9px 0 0; }
 @media (max-width: 740px) { .tab-strip { padding-left: 8px; } .tab-shell { min-width: 96px; flex-basis: 130px; } }
-.terminal-dock { position: relative; flex: none; min-height: 180px; width: 100%; display: flex; flex-direction: column; overflow: hidden; border-top: 1px solid var(--line); background: var(--canvas); color: var(--ink); }
+.terminal-dock { position: relative; flex: none; min-height: 180px; max-height: calc(100dvh - 190px); width: 100%; display: flex; flex-direction: column; overflow: hidden; border-top: 1px solid var(--line); background: var(--canvas); color: var(--ink); }
 .islands .terminal-dock { width: auto; margin: 0 10px 10px; border: 0; border-radius: 13px; box-shadow: 0 2px 8px #101d2510; }
 .terminal-resize { height: 9px; flex: none; cursor: ns-resize; touch-action: none; position: relative; }
 .terminal-resize::after { content: ""; position: absolute; width: 34px; height: 3px; left: calc(50% - 17px); top: 3px; border-radius: 3px; background: var(--control-border); }
