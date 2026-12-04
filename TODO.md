@@ -24,6 +24,7 @@
 - Dev New Folder and Copy/Duplicate: Home scope, links/junctions, collisions, concurrent targets, partial copies, and exact data preservation.
 - Sidebar drag-to-Move onto available Places/Pins: hit testing, stale targets, confirmation and cancel.
 - Compile and exercise Windows selected-root picker/read-only browser: cancellation, child navigation, junctions, path races, stale IDs, focus, and unchanged Home writes.
+- Windows feedback: investigate the blank embedded Git Bash prompt; check empty-space Open in Terminal, Compress to ZIP in the file menu, and explicit non-conflicting batch Move.
 - Windows selected-root release: rename a disposable folder after Close, Escape, and backdrop; stale release ID and immediate new selection while a listing finishes.
 - Linux dev terminal: explicit start, trusted Bash/cwd, resize, themed dock, shortcuts, rapid close/reopen, process group/job cleanup and screen readers.
 - Windows Git Bash dev dock: compile against pinned Win32 APIs, Windows 10 1809+ ConPTY, fixed Program Files install and sanitized environment, no-profile startup and visible prompt, Home cwd with spaces/non-ASCII, suspended Job assignment and nested-job failure, input cancellation, final output before close, pre-24H2 drain, rapid reopen/window teardown, descendant containment and screen readers.
