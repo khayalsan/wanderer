@@ -9,18 +9,32 @@ These commands are a **planned manual entry point**, not an executed verificatio
 Linux shell:
 
 ```sh
-mkdir -p /tmp/wanderer-dev-fixture/Studio
-printf 'synthetic source bytes\n' > /tmp/wanderer-dev-fixture/Studio/example.txt
-HOME=/tmp/wanderer-dev-fixture npm run tauri -- dev --features dev-file-writes,dev-editor-save-as,dev-linux-terminal,dev-zip-writes
+wanderer_original_home=${HOME:?}
+wanderer_cargo_home=${CARGO_HOME:-$wanderer_original_home/.cargo}
+wanderer_rustup_home=${RUSTUP_HOME:-$wanderer_original_home/.rustup}
+wanderer_fixture=$(mktemp -d "${TMPDIR:-/tmp}/wanderer-dev-XXXXXX")
+mkdir -p "$wanderer_fixture/Studio"
+printf 'synthetic source bytes\n' > "$wanderer_fixture/Studio/example.txt"
+printf 'Synthetic fixture retained at %s\n' "$wanderer_fixture"
+HOME="$wanderer_fixture" CARGO_HOME="$wanderer_cargo_home" RUSTUP_HOME="$wanderer_rustup_home" npm run tauri -- dev --features dev-file-writes,dev-editor-save-as,dev-linux-terminal,dev-zip-writes
 ```
 
-Windows PowerShell, after creating a disposable fixture directory:
+Windows PowerShell:
 
 ```powershell
-$env:HOME = Join-Path $env:TEMP 'wanderer-dev-fixture'
-New-Item -ItemType Directory -Force (Join-Path $env:HOME 'Studio') | Out-Null
-[IO.File]::WriteAllText((Join-Path $env:HOME 'Studio\example.txt'), 'synthetic source bytes')
-npm run tauri -- dev --features dev-file-writes,dev-editor-save-as,dev-zip-writes,dev-windows-folder-terminal
+$wandererHadHome = Test-Path Env:HOME
+$wandererOriginalHome = if ($wandererHadHome) { (Get-Item Env:HOME).Value } else { $null }
+$wandererFixture = Join-Path $env:TEMP ('wanderer-dev-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force (Join-Path $wandererFixture 'Studio') | Out-Null
+[IO.File]::WriteAllText((Join-Path $wandererFixture 'Studio\example.txt'), 'synthetic source bytes')
+Write-Host "Synthetic fixture retained at $wandererFixture"
+try {
+    $env:HOME = $wandererFixture
+    npm run tauri -- dev --features dev-file-writes,dev-editor-save-as,dev-zip-writes,dev-windows-folder-terminal
+} finally {
+    if ($wandererHadHome) { $env:HOME = $wandererOriginalHome }
+    else { Remove-Item Env:HOME -ErrorAction SilentlyContinue }
+}
 ```
 
 The comma-separated feature list is the combined manual entry point. `dev-linux-terminal` applies only on Linux and permits an explicitly opened Bash PTY dock; Windows has no embedded Bash capability. Windows `dev-windows-folder-terminal` adds an explicit folder context action that opens System32 Command Prompt (`cmd.exe /D`) in a new console using the checked folder as its working directory; it does not embed Bash or choose a custom shell. User commands in that console run with their normal OS permissions. Omit any feature to keep its respective commands unavailable: `dev-file-writes` controls New Folder/Copy/Duplicate, `dev-editor-save-as` controls exclusive text Save As, and `dev-zip-writes` controls bounded Create ZIP and single-member Extract As. Frontend state alone cannot turn them on. No installer or release uses these feature switches.
