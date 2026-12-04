@@ -2,8 +2,10 @@ mod filesystem;
 mod file_actions;
 mod path_navigation;
 mod zip_browser;
-#[cfg(all(feature = "dev-windows-folder-terminal", target_os = "windows"))]
+#[cfg(all(target_os = "windows", any(feature = "dev-windows-folder-terminal", feature = "dev-windows-git-bash")))]
 mod open_terminal_windows;
+#[cfg(all(target_os = "windows", feature = "dev-windows-git-bash"))]
+mod terminal_windows;
 #[cfg(all(feature = "dev-zip-writes", any(target_os = "linux", target_os = "windows")))]
 mod zip_extract_checked;
 #[cfg(all(feature = "dev-zip-writes", any(target_os = "linux", target_os = "windows")))]
@@ -20,7 +22,7 @@ mod zip_create_windows;
 mod zip_extract_one_windows;
 #[cfg(target_os = "linux")]
 mod terminal;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", all(target_os = "windows", feature = "dev-windows-git-bash")))]
 use tauri::Manager;
 #[cfg(target_os = "linux")]
 mod editor_save_as;
@@ -213,7 +215,10 @@ fn editor_save_as_available() -> bool {
 
 #[tauri::command]
 fn terminal_available() -> bool {
-    cfg!(all(target_os = "linux", feature = "dev-linux-terminal"))
+    #[cfg(all(target_os = "windows", feature = "dev-windows-git-bash"))]
+    { return terminal_windows::available(); }
+    #[cfg(not(all(target_os = "windows", feature = "dev-windows-git-bash")))]
+    { cfg!(all(target_os = "linux", feature = "dev-linux-terminal")) }
 }
 
 #[tauri::command]
@@ -317,7 +322,25 @@ pub fn run() {
             }
         });
     #[cfg(target_os = "windows")]
-    let builder = builder.manage(selected_roots::SelectedRoots::default()).invoke_handler(tauri::generate_handler![
+    let builder = builder.manage(selected_roots::SelectedRoots::default());
+    #[cfg(all(target_os = "windows", feature = "dev-windows-git-bash"))]
+    let builder = builder.manage(terminal_windows::TerminalState::default())
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                window.state::<terminal_windows::TerminalState>().close_owner(window.label());
+            }
+        });
+    #[cfg(all(target_os = "windows", feature = "dev-windows-git-bash"))]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, terminal_available, external_terminal_available, open_folder_in_terminal,
+        zip_create_available, zip_extract_available, compress_zip, extract_zip_member,
+        file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
+        selected_roots::choose_read_root, selected_roots::list_selected_folder,
+        terminal_windows::terminal_start, terminal_windows::terminal_input, terminal_windows::terminal_resize,
+        terminal_windows::terminal_take_output, terminal_windows::terminal_close,
+    ]);
+    #[cfg(all(target_os = "windows", not(feature = "dev-windows-git-bash")))]
+    let builder = builder.invoke_handler(tauri::generate_handler![
         list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, terminal_available, external_terminal_available, open_folder_in_terminal,
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
