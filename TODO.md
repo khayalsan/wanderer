@@ -4,7 +4,7 @@
 - Pane motion: Tree and terminal open/close on narrow and wide windows, both Islands settings, rapid toggles, terminal dragging, and reduced motion.
 - Independent Tree island: open/close while Places and files stay visible, compact layouts, both Islands settings, and keyboard focus return.
 - Lazy folder tree: keyboard expansion/opening, explicit Retry/Refresh, matching active-folder updates, hidden items, stale reads, list-selection restoration, and large folders on native Windows and Linux.
-- Windows installer install, launch, and upgrade; verify all supported features without flags and reject writes outside Home.
+- Windows installer install, launch, and upgrade; verify supported features without flags and exercise writes inside and outside Home.
 - Home-folder browsing, tabs, typed paths, pins after restart, sorting, and keyboard navigation.
 - Typed-path suggestions: Windows separators and drive-relative input, Linux literal backslashes, Up/Down/Enter/Escape, stale results, and screen readers.
 - Session restore: duplicate tabs, missing folders, lazy loading, and relaunch.
@@ -13,7 +13,7 @@
 - Themes, Islands, narrow layouts, reduced motion, tonal focus in forced colors, and screen-reader navigation.
 - Concise copy in sample, Home tree, preview, Settings, and narrow layouts; retain clear action scope and accessible labels.
 - Open with default app and Quick Preview, including large text excerpts and focus return.
-- Read-only ZIP browse: supported/unsupported encodings and records, malformed and oversized archives, Windows Home/reparse checks, keyboard focus, and no extraction in release builds.
+- ZIP browse and extraction: supported/unsupported encodings and records, malformed and oversized archives, Windows local-volume/reparse checks, and keyboard focus.
 - In-session text draft: supported/unsupported and oversized files, Unicode limit, keep/discard, Escape, tab/focus return, and no disk write in release builds.
 - Text Save As: exact bytes, source and parent link/junction races, existing-name no overwrite, partial-write disclosure, 64 KB limit, and draft-cache behavior.
 - Context menu: right-click, Shift+F10, multi-select, Escape, and focus return.
@@ -23,7 +23,7 @@
 - Inline Rename: Enter/Escape, blur, offscreen scroll, list/grid, error placement, focus return, and screen-reader semantics.
 - Confirm single-file names/icons and multi-file counts in the drag preview across themes and narrow windows.
 - Trash: recoverable on Linux; unavailable on Windows.
-- New Folder and Copy/Duplicate: Home scope, links/junctions, collisions, concurrent targets, partial copies, and exact data preservation.
+- New Folder and Copy/Duplicate: checked folder scope, links/junctions, collisions, concurrent targets, partial copies, and exact data preservation.
 - Windows drag single folder: list/grid, Places/Pins, cancel, existing-name refusal, descendant/cross-volume rejection, locked children and intact contents.
 - Sidebar drag-to-Move onto available Places/Pins: hit testing, stale targets, confirmation and cancel.
 - Windows context menus: Compress on selected files and Open in Terminal from empty space; verify explicit non-conflicting batch Move.
@@ -39,5 +39,5 @@
 - Windows local-drive workspace: typed non-Home folder, drive roots, Home/~, permission and junction rejection, picker cancel, focus return and picker-to-tab handoff, Back/Forward, pins and reopening.
 - Windows local-drive actions beyond Home: preview/open, new folder, rename, Copy/Duplicate/Move, Save As, terminal and ZIP; verify collision, alias and cross-drive rejection.
 - Windows ZIP menu Extract All opens the destination form directly without writing; check Cancel, focus return, malformed and oversized archives.
-- Before enabling broad Windows writes in the installer: carry the checked volume GUID or held directory through each native operation. Verify simulated drive-letter reassignment fails closed without writing to a different volume.
+- Windows installed volume binding: verify that remapping a test drive letter during Rename, Copy, ZIP publication, or editor Save never redirects a write to the newly assigned drive. Check the reported path after remapping and rejects for junctions and cross-drive moves.
 - Windows multi-folder drag: same-type selection, Places/Pins, cancel, a partial collision, no overwrite, and actionable native error.

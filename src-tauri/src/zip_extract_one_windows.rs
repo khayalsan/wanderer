@@ -1,5 +1,5 @@
-//! Development-gated Windows Extract As: one checked regular member becomes
-//! one new file in a Home directory. The archive handle stays open and denies new
+//! Windows Extract As: one checked regular member becomes one new file in a
+//! checked directory. The archive handle stays open and denies new
 //! writers/deleters throughout validation, decoding, and publication.
 use std::path::{Path, PathBuf};
 use crate::{zip_browser, zip_extract_checked::{validate_headers, write_checked}, zip_publish_windows};
