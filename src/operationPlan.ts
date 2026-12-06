@@ -167,13 +167,14 @@ function planMoves(
   return { readyForNativeReview: issues.length === 0, moves, untouched, issues };
 }
 
-/** Only direct regular files of the open folder are included in this preview. */
+/** Rules apply to direct files; the optional Others rule can include folders. */
 export function previewOrganize(
   entries: PlanEntry[],
   rules: OrganizeRule[],
   destinations: PlanDestination[],
   options: PlanOptions,
   otherDestinationId?: string,
+  includeOtherFolders = false,
 ): OperationPreview {
   const issues: PlanIssue[] = [];
   const byExtension = new Map<string, string>();
@@ -198,6 +199,13 @@ export function previewOrganize(
   const proposed: { source: PlanEntry; destinationId: string }[] = [];
   const untouched: PlanEntry[] = [];
   for (const entry of entries) {
+    if (entry.kind === "folder") {
+      const containsOutput = destinations.some(destination => destination.kind === "existing" &&
+        sameOrNestedPath(entry.path, destination.path, options));
+      if (includeOtherFolders && otherDestinationId && !containsOutput) proposed.push({ source: entry, destinationId: otherDestinationId });
+      else untouched.push(entry);
+      continue;
+    }
     if (entry.kind !== "file") { untouched.push(entry); continue; }
     const destinationId = byExtension.get(extensionOf(entry.name) ?? "") ?? otherDestinationId;
     if (destinationId) proposed.push({ source: entry, destinationId });

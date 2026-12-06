@@ -191,16 +191,22 @@ fn prepare(request: BatchRequest) -> Result<Plan, String> {
             Mode::Merge => (parent_path == scope_path && selected.contains(source))
                 || (parent_path.parent() == Some(scope_path) && selected.contains(parent_path)),
         };
-        if !source_in_scope || !sources.insert(source.to_owned())
-            || (movement.directory && (!matches!(request.mode, Mode::Merge) || parent_path == scope_path)) {
+        let may_move_directory = match request.mode {
+            Mode::Organize => movement.destination_id == "others",
+            Mode::Merge => parent_path != scope_path,
+        };
+        if !source_in_scope || !sources.insert(source.to_owned()) || movement.directory && !may_move_directory {
             return Err("A source is outside the reviewed selection or appears twice".into());
         }
         let parent = local_scope(parent_path)?;
         if parent.identity() != parent_path { return Err("A source folder changed. Review again.".into()); }
         in_same_volume(&scope, &parent)?;
         let output = outputs.get(&movement.destination_id).ok_or("A move has no reviewed destination")?;
-        if output.path == parent_path || (movement.directory && output.path.starts_with(source)) {
+        if output.path == parent_path {
             return Err("Choose a destination different from the source folder".into());
+        }
+        if movement.directory && outputs.values().any(|destination| destination.path.starts_with(source)) {
+            return Err("A folder containing a reviewed destination must stay in place".into());
         }
         let name = file_name(source)?;
         if !targets.insert(output.path.join(name).to_string_lossy().to_lowercase()) {
