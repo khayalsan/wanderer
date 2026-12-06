@@ -239,7 +239,10 @@ export function previewMerge(input: MergeInput, destination: PlanDestination, op
       issues.push(issue("unavailable_source", "Could not read the folder.", selected.path));
       continue;
     }
-    for (const child of children) proposed.push({ source: child, destinationId: destination.id });
+    for (const child of children) {
+      if (child.kind === "file") proposed.push({ source: child, destinationId: destination.id });
+      else untouched.push(child);
+    }
   }
   return planMoves(proposed, [destination], issues, untouched, options);
 }
@@ -251,7 +254,7 @@ export function suggestMergeDestination(input: MergeInput, eligibleDestinationPa
     if (entry.kind !== "folder" || !eligible.has(entry.path)) return [];
     const children = input.folderChildren[entry.path];
     if (!children) return [];
-    const avoidableMoves = children.reduce((count, child) => count + Number(child.kind !== "link"), 0);
+    const avoidableMoves = children.reduce((count, child) => count + Number(child.kind === "file"), 0);
     return [{ entry, avoidableMoves }];
   });
   folders.sort((a, b) => b.avoidableMoves - a.avoidableMoves ||

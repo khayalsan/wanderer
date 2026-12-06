@@ -6,24 +6,28 @@ import "./OrganizeDialog.css";
 
 type Output = { kind: "new" | "existing"; value: string };
 type RuleDraft = { id: string; extensions: string; output: Output };
-type Mode = "organize" | "merge";
+type Mode = "organize" | "merge" | "undo";
+const maxMoves = 256;
+const maxRules = 16;
+const maxListedItems = 10_000;
 
 export type CheckedOperationFolder = {
   path: string;
   name: string;
   entries: PlanEntry[];
-  /** Opaque native evidence for this complete listing and its item identities. */
-  reviewToken: string;
   /** Advisory for both moves and the Merge suggestion. Native execution must recheck it. */
   moveEligible: boolean;
   caseSensitiveNames: boolean;
 };
 
-export type ConfirmedOperation = {
-  mode: Mode;
+type BatchDestination = { id: string; kind: "new"; parentPath: string; name: string }
+  | { id: string; kind: "existing"; path: string };
+
+export type BatchRequest = {
+  mode: Exclude<Mode, "undo">;
   scopePath: string;
-  folderReviewTokens: readonly string[];
-  destinations: PlanDestination[];
+  selectedPaths: string[];
+  destinations: BatchDestination[];
   /** Execute only this explicit list. Never expand it from rules or a new listing. */
   moves: ReadonlyArray<{ sourcePath: string; destinationId: string }>;
 };
@@ -31,8 +35,10 @@ export type ConfirmedOperation = {
 export type OperationResult = {
   sourcePath: string;
   status: "moved" | "skipped" | "failed";
-  message?: string;
+  message?: string | null;
 };
+
+export type BatchResult = { items: OperationResult[]; undoId: string | null; warning: string | null };
 
 type Props = {
   mode: Mode;
@@ -41,20 +47,23 @@ type Props = {
   platform: "windows" | "posix";
   /** Integration must keep this dialog bound to its original scope and unmount it on a context change. */
   onClose: () => void;
-  /** Native validation only; must reject inaccessible paths and never return a partial listing. */
+  /** Advisory listing. No listing or renderer payload authorizes a move. */
   listFolder: (path: string) => Promise<CheckedOperationFolder>;
-  /** Native preconditions, journal, and no-replace dispatch are required before wiring this up. */
-  executeConfirmed: (operation: ConfirmedOperation) => Promise<OperationResult[]>;
+  prepare: (operation: BatchRequest) => Promise<{ planId: string }>;
+  execute: (planId: string) => Promise<BatchResult>;
+  undo: (undoId: string) => Promise<BatchResult>;
+  initialUndoId?: string;
 };
 
-type Review = { preview: OperationPreview; destinations: PlanDestination[]; scopePath: string; folderReviewTokens: string[] };
+type Review = { preview: OperationPreview; destinations: PlanDestination[]; planId: string | null };
 type MergeSources = { input: MergeInput; eligiblePaths: string[] };
 const defaultOutput: Output = { kind: "new", value: "" };
 const firstRule: RuleDraft = { id: "rule-1", extensions: "", output: defaultOutput };
 
 function absolutePath(value: string, platform: Props["platform"]): boolean {
   if (platform === "posix") return value.startsWith("/");
-  return /^(?:[a-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+)/i.test(value);
+  const dos = value.startsWith("\\\\?\\") ? value.slice(4) : value;
+  return /^[a-z]:[\\/]/i.test(dos);
 }
 
 function folderName(value: string, platform: Props["platform"]): boolean {
@@ -110,13 +119,13 @@ function OutputFields({ label, output, onChange }: { label: string; output: Outp
     </select></label>
     <label><span>{output.kind === "new" ? "Folder name" : "Absolute path"}</span>
       <input aria-label={`${label} ${output.kind === "new" ? "folder name" : "absolute path"}`}
-        type="text" spellCheck={false} value={output.value} onChange={event => onChange({ ...output, value: event.target.value })} />
+        type="text" maxLength={output.kind === "new" ? 255 : 1024} spellCheck={false} value={output.value} onChange={event => onChange({ ...output, value: event.target.value })} />
     </label>
   </div>;
 }
 
-/** Mount one instance for a single invocation; currently not connected to the app. */
-export function OrganizeDialog({ mode, scopePath, selected, platform, onClose, listFolder, executeConfirmed }: Props) {
+/** Mount a fresh modal for one tab and one captured folder/selection. */
+export function OrganizeDialog({ mode, scopePath, selected, platform, onClose, listFolder, prepare, execute, undo, initialUndoId }: Props) {
   const titleId = useId();
   const dialog = useRef<HTMLDialogElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -128,8 +137,9 @@ export function OrganizeDialog({ mode, scopePath, selected, platform, onClose, l
   const [mergeOutput, setMergeOutput] = useState<Output>(defaultOutput);
   const [suggestion, setSuggestion] = useState<PlanEntry | null>(null);
   const [review, setReview] = useState<Review | null>(null);
-  const [result, setResult] = useState<OperationResult[] | null>(null);
-  const [busy, setBusy] = useState<"checking" | "moving" | null>(null);
+  const [result, setResult] = useState<BatchResult | null>(null);
+  const [showingUndo, setShowingUndo] = useState(mode === "undo");
+  const [busy, setBusy] = useState<"checking" | "moving" | "undoing" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [executionFailed, setExecutionFailed] = useState(false);
   const name = mode === "merge" ? "Merge" : "Organize";
@@ -144,8 +154,15 @@ export function OrganizeDialog({ mode, scopePath, selected, platform, onClose, l
   useEffect(() => {
     if (mode !== "merge") return;
     let valid = true;
-    void loadMergeSources(selected, listFolder).then(({ input, eligiblePaths }) => {
-      if (valid) setSuggestion(suggestMergeDestination(input, eligiblePaths));
+    let entriesRead = 0;
+    void loadMergeSources(selected, async path => {
+      if (!valid || entriesRead > maxListedItems) throw new Error("Suggestion no longer available.");
+      const listing = await listFolder(path);
+      entriesRead += listing.entries.length;
+      if (entriesRead > maxListedItems) throw new Error("Too many items for a suggestion.");
+      return listing;
+    }).then(({ input, eligiblePaths }) => {
+      if (valid && entriesRead <= maxListedItems) setSuggestion(suggestMergeDestination(input, eligiblePaths));
     });
     return () => { valid = false; };
   }, [mode, selected, listFolder]);
@@ -154,18 +171,20 @@ export function OrganizeDialog({ mode, scopePath, selected, platform, onClose, l
 
   async function check(event: FormEvent) {
     event.preventDefault();
-    if (lock.current) return;
+    if (lock.current || mode === "undo") return;
     lock.current = true;
     setBusy("checking");
     setError(null);
     try {
       const reviewedFolders = new Map<string, Promise<CheckedOperationFolder>>();
-      const folderReviewTokens: string[] = [];
+      let listedItems = 0;
       function readForReview(path: string) {
+        if (!active.current || listedItems > maxListedItems) return Promise.reject(new Error("Too many items to review. Choose fewer folders."));
         let pending = reviewedFolders.get(path);
         if (!pending) {
           pending = listFolder(path).then(folder => {
-            folderReviewTokens.push(folder.reviewToken);
+            listedItems += folder.entries.length;
+            if (listedItems > maxListedItems) throw new Error("Too many items to review. Choose fewer folders.");
             return folder;
           });
           reviewedFolders.set(path, pending);
@@ -175,6 +194,8 @@ export function OrganizeDialog({ mode, scopePath, selected, platform, onClose, l
       const scope = await readForReview(scopePath);
       if (!active.current) return;
       const options = { caseSensitiveNames: scope.caseSensitiveNames, pathSeparator: platform === "windows" ? "\\" as const : "/" as const };
+      let preview: OperationPreview;
+      let destinations: PlanDestination[];
       if (mode === "merge") {
         const listed = new Map(scope.entries.map(entry => [entry.path, entry]));
         const eligible = selected.flatMap(entry => {
@@ -186,9 +207,10 @@ export function OrganizeDialog({ mode, scopePath, selected, platform, onClose, l
         // Missing or changed selections are not silently replaced by a different item.
         input.unavailable = unavailable;
         const destination = await resolveOutput("output", mergeOutput, scope, platform, readForReview);
-        if (active.current) setReview({ destinations: [destination], preview: previewMerge(input, destination, options), scopePath: scope.path, folderReviewTokens });
+        destinations = [destination];
+        preview = previewMerge(input, destination, options);
       } else {
-        const destinations: PlanDestination[] = [];
+        destinations = [];
         const plannedRules: OrganizeRule[] = [];
         for (const rule of rules) {
           const extensions = rule.extensions.split(/[\s,]+/).filter(Boolean);
@@ -197,8 +219,25 @@ export function OrganizeDialog({ mode, scopePath, selected, platform, onClose, l
           plannedRules.push({ id: rule.id, destinationId: rule.id, extensions });
         }
         if (others) destinations.push(await resolveOutput("others", others, scope, platform, readForReview));
-        if (active.current) setReview({ destinations, preview: previewOrganize(scope.entries.map(entry => ({ ...entry, parentPath: scope.path })), plannedRules, destinations, options, others ? "others" : undefined), scopePath: scope.path, folderReviewTokens });
+        preview = previewOrganize(scope.entries.map(entry => ({ ...entry, parentPath: scope.path })), plannedRules, destinations, options, others ? "others" : undefined);
       }
+      if (!active.current) return;
+      if (listedItems > maxListedItems) throw new Error("Too many items to review. Choose fewer folders.");
+      const allowed = preview.issues.some(issue => !issue.sourcePath) ? [] : preview.moves.filter(move => !move.blocked);
+      if (allowed.length > maxMoves) throw new Error(`Review up to ${maxMoves} moves at a time.`);
+      if (!allowed.length) {
+        setReview({ destinations, preview, planId: null });
+        return;
+      }
+      const used = new Set(allowed.map(move => move.destinationId));
+      const { planId } = await prepare({
+        mode, scopePath: scope.path, selectedPaths: mode === "merge" ? selected.map(entry => entry.path) : [],
+        destinations: destinations.filter(destination => used.has(destination.id)).map(destination =>
+          destination.kind === "existing" ? { id: destination.id, kind: "existing", path: destination.path }
+            : { id: destination.id, kind: "new", parentPath: destination.parentPath, name: destination.name }),
+        moves: allowed.map(move => ({ sourcePath: move.source.path, destinationId: move.destinationId })),
+      });
+      if (active.current) setReview({ destinations, preview, planId });
     } catch (failure) {
       if (active.current) setError(String(failure instanceof Error ? failure.message : failure));
     } finally {
@@ -211,15 +250,11 @@ export function OrganizeDialog({ mode, scopePath, selected, platform, onClose, l
   const moves = hardIssue ? [] : review?.preview.moves.filter(move => !move.blocked) ?? [];
   const partial = Boolean(review?.preview.issues.some(issue => issue.sourcePath));
   async function confirm() {
-    if (!review || hardIssue || !moves.length || lock.current || result || error) return;
+    if (!review?.planId || hardIssue || !moves.length || lock.current || result || error) return;
     lock.current = true;
     setBusy("moving");
     try {
-      const used = new Set(moves.map(move => move.destinationId));
-      const outcome = await executeConfirmed({ mode, scopePath: review.scopePath, folderReviewTokens: review.folderReviewTokens,
-        destinations: review.destinations.filter(destination => used.has(destination.id)),
-        moves: moves.map(move => ({ sourcePath: move.source.path, destinationId: move.destinationId })),
-      });
+      const outcome = await execute(review.planId);
       if (active.current) setResult(outcome);
     } catch (failure) {
       if (active.current) {
@@ -231,27 +266,53 @@ export function OrganizeDialog({ mode, scopePath, selected, platform, onClose, l
       if (active.current) setBusy(null);
     }
   }
+  async function restore() {
+    const undoId = result ? result.undoId : initialUndoId;
+    if (!undoId || lock.current) return;
+    lock.current = true;
+    setBusy("undoing");
+    setError(null);
+    try {
+      const outcome = await undo(undoId);
+      if (active.current) { setShowingUndo(true); setResult(outcome); }
+    } catch (failure) {
+      if (active.current) setError(String(failure instanceof Error ? failure.message : failure));
+    } finally {
+      lock.current = false;
+      if (active.current) setBusy(null);
+    }
+  }
 
   const destinationsById = new Map<string, PlanDestination>(review?.destinations.map(destination => [destination.id, destination]));
   const counts = new Map<string, number>();
   for (const move of moves) counts.set(move.destinationId, (counts.get(move.destinationId) ?? 0) + 1);
-  const action = <button className="action-submit" type="button" disabled={Boolean(busy || hardIssue || !moves.length || error)}
+  const action = <button className="action-submit" type="button" disabled={Boolean(busy || !review?.planId || hardIssue || !moves.length || error)}
     onClick={() => void confirm()}>{partial ? "Move non-conflicting" : `Move ${moves.length} ${moves.length === 1 ? "item" : "items"}`}</button>;
 
   return <dialog ref={dialog} className="organize-dialog" aria-labelledby={titleId} aria-busy={Boolean(busy)}
     onCancel={event => { event.preventDefault(); if (!lock.current) onClose(); }}
     onKeyDown={event => event.stopPropagation()}>
     <header className="organize-heading"><h2 id={titleId} ref={heading} tabIndex={-1}>
-      {result ? "Move results" : review ? `Review ${name.toLowerCase()}` : name}
+      {result ? showingUndo ? "Undo results" : "Move results" : mode === "undo" ? "Undo last batch" : review ? `Review ${name.toLowerCase()}` : name}
     </h2></header>
     {error && <p className="action-error organize-error" role="alert">{error}</p>}
     {result ? <>
       <div className="organize-content">
         <ul className="organize-list">{result.map((entry, index) => <li key={index}>
-          <span>{entry.sourcePath}</span><strong>{entry.status === "moved" ? "Moved" : entry.message ?? (entry.status === "skipped" ? "Skipped" : "Failed")}</strong>
+          <span>{entry.sourcePath}</span><strong>{entry.status === "moved" ? showingUndo ? "Restored" : "Moved" : entry.message ?? (entry.status === "skipped" ? "Skipped" : "Failed")}</strong>
         </li>)}</ul>
+        {result.warning && <p className="organize-status" role="status">{result.warning}</p>}
       </div>
-      <footer className="organize-footer"><button type="button" className="action-submit" onClick={onClose}>Done</button></footer>
+      <footer className="organize-footer">
+        {result.undoId && <button type="button" className="action-cancel" disabled={Boolean(busy)} onClick={() => void restore()}>{busy === "undoing" ? "Undoing…" : showingUndo ? "Retry remaining" : "Undo"}</button>}
+        <button type="button" className="action-submit" disabled={Boolean(busy)} onClick={onClose}>Done</button>
+      </footer>
+    </> : mode === "undo" ? <>
+      <div className="organize-content"><p className="organize-status">Only unchanged files with an available original name can be restored. Folders stay in place.</p></div>
+      <footer className="organize-footer">
+        <button type="button" className="action-cancel" disabled={Boolean(busy)} onClick={onClose}>Cancel</button>
+        <button type="button" className="action-submit" disabled={Boolean(busy)} onClick={() => void restore()}>{busy === "undoing" ? "Undoing…" : "Undo"}</button>
+      </footer>
     </> : review ? <>
       <div className="organize-content">
         <ul className="organize-list">
@@ -267,16 +328,18 @@ export function OrganizeDialog({ mode, scopePath, selected, platform, onClose, l
         </details>}
         {review.preview.issues.length > 0 && <section className="organize-issues">
           <h3>{hardIssue ? "Needs attention" : "Will be skipped"}</h3>
-          <ul className="organize-list">{review.preview.issues.map((issue, index) => <li key={index}>
+          <ul className="organize-list">{review.preview.issues.slice(0, 256).map((issue, index) => <li key={index}>
             <span>{issue.sourcePath ?? destinationsById.get(issue.destinationId ?? "")?.name}</span><strong>{issue.message}</strong>
           </li>)}</ul>
+          {review.preview.issues.length > 256 && <p className="organize-status">Showing 256 of {review.preview.issues.length} issues.</p>}
         </section>}
         {review.preview.untouched.length > 0 && <details className="organize-details">
           <summary>{review.preview.untouched.length} left in place</summary>
-          <ul className="organize-list">{review.preview.untouched.map((entry, index) => <li key={index}><span>{entry.path}</span></li>)}</ul>
+              <ul className="organize-list">{review.preview.untouched.slice(0, 256).map((entry, index) => <li key={index}><span>{entry.path}</span></li>)}</ul>
+              {review.preview.untouched.length > 256 && <p className="organize-status">Showing the first 256.</p>}
         </details>}
         {!moves.length && !review.preview.issues.length && <p className="organize-status">Nothing to move.</p>}
-        {mode === "merge" && moves.length > 0 && <p className="organize-status">Source folders stay in place.</p>}
+        {mode === "merge" && moves.length > 0 && <p className="organize-status">Moves files only. Source and nested folders stay in place.</p>}
         {busy === "moving" && <p className="organize-status" role="status">Moving…</p>}
       </div>
       <footer className="organize-footer">
@@ -294,7 +357,7 @@ export function OrganizeDialog({ mode, scopePath, selected, platform, onClose, l
               <legend>Rule {index + 1}</legend>
               <div className="organize-rule-line">
                 <label><span>Extensions</span><input aria-label={`Rule ${index + 1} extensions`} placeholder=".png, .jpg"
-                  value={rule.extensions} type="text" spellCheck={false}
+                  value={rule.extensions} type="text" maxLength={256} spellCheck={false}
                   onChange={event => setRules(current => current.map(item => item.id === rule.id ? { ...item, extensions: event.target.value } : item))} /></label>
                 <OutputFields label={`Rule ${index + 1}`} output={rule.output}
                   onChange={output => setRules(current => current.map(item => item.id === rule.id ? { ...item, output } : item))} />
@@ -302,7 +365,7 @@ export function OrganizeDialog({ mode, scopePath, selected, platform, onClose, l
                   title="Remove rule" onClick={() => setRules(current => current.filter(item => item.id !== rule.id))}>×</button>
               </div>
             </fieldset>)}
-            <button className="organize-text-button" type="button" onClick={() => {
+            <button className="organize-text-button" type="button" disabled={rules.length >= maxRules} onClick={() => {
               const id = `rule-${++ruleId.current}`;
               setRules(current => [...current, { ...firstRule, id }]);
             }}>+ Add rule</button>
