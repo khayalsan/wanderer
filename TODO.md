@@ -2,6 +2,8 @@
 
 - Windows image Quick Preview: PNG/JPEG on local drives, size and dimension limits, animated or malformed images, links, stale selection, and text preview/editor parity.
 
+- Windows Organize/Merge: context menu and focus return, rule and optional Others destinations, same-drive existing/new paths, largest-folder suggestion, nested folders left in place, conflicts, stale reviews, and partial results. Verify Undo only restores unchanged files with vacant original names; keep folders intact.
+
 - Windows virtual tags: assign/unassign files and folders, relaunch, delete tags without file changes, reveal files in place, replace a path with a different item, reassign a test drive letter, and check stale replies and keyboard access.
 
 - Dock layout: drag and keyboard placement, both sides and bottom, crowded zones, Settings reset, relaunch, compact fallback, and a running terminal that retains its session and refits when moved.

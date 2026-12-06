@@ -16,6 +16,7 @@ import { ExternalDropDialog } from "./ExternalDropDialog";
 import { UpdateSettings } from "./UpdateSettings";
 import { TagsPane, TagAssignmentEditor } from "./TagsPane";
 import { useTags } from "./useTags";
+import { OrganizeDialog, type BatchRequest, type BatchResult, type CheckedOperationFolder } from "./OrganizeDialog";
 import { SelectionTypes } from "./SelectionTypes";
 import { useMarquee } from "./useMarquee";
 import { DockHandle, DockTargets, type DockTarget } from "./DockHandle";
@@ -31,6 +32,9 @@ type ActionDialog = { kind: ActionKind; item: Entry; items: Entry[]; name: strin
 type NewFolderDialog = { originTabId: TabId; parentPath: string; name: string; pending: boolean; error: string | null };
 type InternalDrag = { pointerId: number; tabId: TabId; folderPath: string; source: HTMLElement; items: Entry[]; x: number; y: number; active: boolean; targetPath: string | null };
 type FileMenu = { x: number; y: number; tabId: TabId; folderPath: string; folderSnapshot: Folder; revision: number; paths: string[]; items: Entry[]; scope: "item" | "canvas" };
+type BatchDialog = { mode: "organize" | "merge" | "undo"; tabId: TabId; folderPath: string; items: Entry[]; undoId?: string };
+const driveOf = (path: string) => (path.startsWith("\\\\?\\") ? path.slice(4) : path).slice(0, 2).toUpperCase();
+const canMerge = (items: Entry[]) => items.length >= 2 && items.length <= 32 && items.some(item => item.kind === "folder") && items.every(item => item.kind !== "link");
 const zipBrowseAvailable = isTauri() && /Linux|Win/.test(navigator.platform);
 // Exact native scope error; unavailable, denied and invalid paths keep their own messages.
 const homePathBoundaryError = "Wanderer only browses folders in your home directory";
@@ -191,6 +195,9 @@ function App() {
   const [fileActions, setFileActions] = useState<FileActionCapabilities>({ renameMove: false, trash: false, newFolder: false, copy: false });
   const [actionDialog, setActionDialog] = useState<ActionDialog | null>(null);
   const [newFolderDialog, setNewFolderDialog] = useState<NewFolderDialog | null>(null);
+  const [batchDialog, setBatchDialog] = useState<BatchDialog | null>(null);
+  const [batchUndoId, setBatchUndoId] = useState<string | null>(null);
+  const batchOpenerRef = useRef<HTMLElement | null>(null);
   const [externalDropOpen, setExternalDropOpen] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
   const pathInputRef = useRef<HTMLInputElement>(null);
@@ -244,7 +251,7 @@ function App() {
   const interactionEpochRef = useRef(0);
   const interactionBusyRef = useRef(false);
   const marqueeBusyRef = useRef(false);
-  interactionBusyRef.current = Boolean(externalDropOpen || fileMenu || settingsOpen || quickPreview || zipItem || zipCreate || editorItem || actionDialog || newFolderDialog || pathEditing || pathPending || dragRef.current);
+  interactionBusyRef.current = Boolean(externalDropOpen || fileMenu || settingsOpen || quickPreview || zipItem || zipCreate || editorItem || actionDialog || newFolderDialog || batchDialog || pathEditing || pathPending || dragRef.current);
   const visible = useMemo(() => sortEntries((folder?.entries || []).filter(item => (showHidden || !item.hidden) && item.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())), sort), [folder, showHidden, query, sort]);
   const extensionChoices = useMemo(() => [...new Set([...selectionTypes, ...(folder?.entries || []).flatMap(entry => { const ext = selectionExtension(entry); return ext ? [ext] : []; })])].sort(), [folder, selectionTypes]);
   const visibleRef = useRef(visible);
@@ -287,7 +294,7 @@ function App() {
     const pending = tabFocusRestoreRef.current;
     const canvas = canvasRef.current;
     if (!pending || !pending.applied || !canvas || pending.tabId !== tabWorkspace.active) return;
-    if (settingsOpen || quickPreview || zipItem || zipCreate || editorItem || actionDialog) { tabFocusRestoreRef.current = null; return; }
+    if (settingsOpen || quickPreview || zipItem || zipCreate || editorItem || actionDialog || batchDialog) { tabFocusRestoreRef.current = null; return; }
     if (document.activeElement !== canvas && document.activeElement !== document.body) { tabFocusRestoreRef.current = null; return; }
     const index = visible.findIndex(item => item.path === pending.path);
     if (index < 0) { tabFocusRestoreRef.current = null; canvas.focus({ preventScroll: true }); return; }
@@ -304,7 +311,7 @@ function App() {
     const top = Math.floor(index / columns) * rowHeight + (view === "list" ? 36 : 0);
     canvas.scrollTop = Math.max(0, top - Math.max(0, (canvas.clientHeight - rowHeight) / 2));
     setCanvasMetrics(current => current.scroll === canvas.scrollTop ? current : { ...current, scroll: canvas.scrollTop });
-  }, [tabWorkspace.active, tabRestoreTick, canvasMetrics.scroll, virtualWindow, folder?.path, focusPath, visible, columns, rowHeight, view, settingsOpen, quickPreview, zipItem, editorItem, actionDialog]);
+  }, [tabWorkspace.active, tabRestoreTick, canvasMetrics.scroll, virtualWindow, folder?.path, focusPath, visible, columns, rowHeight, view, settingsOpen, quickPreview, zipItem, editorItem, actionDialog, batchDialog]);
   const selected = selection.length === 1 ? selection[0] : null;
   const selectedEntry = selected ? entryByPath.get(selected) || null : null;
   const tagLibrary = useTags(windowsNative && tagsOpen && sidebarOpen, selectedEntry, tabWorkspace.active);
@@ -462,6 +469,42 @@ function App() {
       return false;
     }
   }, [commitTabs]);
+  const batchScope = batchDialog?.folderPath;
+  const listBatchFolder = useCallback(async (path: string): Promise<CheckedOperationFolder> => {
+    if (!batchScope || driveOf(path) !== driveOf(batchScope)) throw new Error("Choose a folder on the same local drive.");
+    const listing = await invoke<Folder>("list_folder", { path });
+    return { ...listing, moveEligible: driveOf(listing.path) === driveOf(batchScope), caseSensitiveNames: false };
+  }, [batchScope]);
+  const closeBatchDialog = useCallback(() => {
+    const opener = batchOpenerRef.current;
+    batchOpenerRef.current = null;
+    setBatchDialog(null);
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body || document.activeElement === canvasRef.current) {
+        (opener?.isConnected ? opener : canvasRef.current)?.focus({ preventScroll: true });
+      }
+    });
+  }, []);
+  useEffect(() => {
+    if (batchDialog && (batchDialog.tabId !== tabWorkspace.active || batchDialog.folderPath !== folder?.path)) closeBatchDialog();
+  }, [batchDialog, tabWorkspace.active, folder?.path, closeBatchDialog]);
+  const batchContextMatches = () => Boolean(batchDialog && tabWorkspaceRef.current.active === batchDialog.tabId && folderRef.current?.path === batchDialog.folderPath);
+  const prepareBatch = (request: BatchRequest): Promise<{ planId: string }> => {
+    if (!batchContextMatches()) return Promise.reject(new Error("The current folder changed. Open the action again."));
+    return invoke("prepare_file_batch", { request });
+  };
+  async function changeBatch(args: { planId: string } | { undoId: string }): Promise<BatchResult> {
+    if (!batchContextMatches()) throw new Error("The current folder changed. Open the action again.");
+    // Refresh the visible folder even if command delivery failed after a move.
+    try {
+      const outcome = await invoke<BatchResult>("planId" in args ? "execute_file_batch" : "undo_file_batch", args);
+      setBatchUndoId(outcome.undoId);
+      return outcome;
+    } finally {
+      const path = folderRef.current?.path;
+      if (path) void navigateTab(tabWorkspaceRef.current.active, { mode: "refresh", path });
+    }
+  }
   useEffect(() => {
     // Foreground checks are hints. The existing scoped list_folder command remains the authority.
     if (!native || !folder?.path || externalDropOpen || settingsOpen || quickPreview || zipItem || zipCreate || editorItem || actionDialog || fileMenu || pathEditing || pathPending || dragFeedback) return;
@@ -945,11 +988,16 @@ function App() {
     window.addEventListener("resize", resize);
     return () => { window.removeEventListener("pointerdown", dismiss, true); window.removeEventListener("resize", resize); };
   }, [fileMenu]);
-  const activateFileMenu = (action: "open" | "preview" | "rename" | "move" | "trash" | "copy" | "duplicate" | "pin" | "unpin" | "refresh" | "new-folder" | "terminal" | "compress" | "extract-all") => {
+  const activateFileMenu = (action: "open" | "preview" | "rename" | "move" | "trash" | "copy" | "duplicate" | "pin" | "unpin" | "refresh" | "new-folder" | "terminal" | "compress" | "extract-all" | "organize" | "merge" | "undo-batch") => {
     const current = fileMenu;
     if (!current || current.tabId !== tabWorkspaceRef.current.active || current.revision !== sessionRevisionRef.current || current.folderSnapshot !== folderRef.current || current.folderSnapshot !== folder) { closeFileMenu(); return; }
     if (current.scope === "canvas") {
       setFileMenu(null);
+      if (windowsNative && fileActions.renameMove && (action === "organize" || action === "undo-batch" && batchUndoId)) {
+        batchOpenerRef.current = fileMenuOpenerRef.current;
+        setBatchDialog({ mode: action === "organize" ? "organize" : "undo", tabId: current.tabId, folderPath: current.folderPath, items: [], undoId: batchUndoId ?? undefined });
+        return;
+      }
       if (action === "refresh") void navigateTab(current.tabId, { mode: "refresh", path: current.folderPath });
       else if (action === "new-folder" && folderRef.current?.path === current.folderPath) beginNewFolder();
       else if (action === "terminal" && externalTerminalAvailable && native) {
@@ -969,7 +1017,11 @@ function App() {
     const origin = fileMenuOpenerRef.current?.isConnected ? fileMenuOpenerRef.current : canvasRef.current;
     setFileMenu(null);
     const first = live[0];
-    if (action === "terminal" && current.items.length === 1 && first.kind === "folder" && externalTerminalAvailable && native) {
+    if (action === "merge" && windowsNative && fileActions.renameMove && canMerge(live)) {
+      batchOpenerRef.current = origin;
+      setBatchDialog({ mode: "merge", tabId: current.tabId, folderPath: current.folderPath, items: live });
+    }
+    else if (action === "terminal" && current.items.length === 1 && first.kind === "folder" && externalTerminalAvailable && native) {
       setExternalTerminalError(null);
       void invoke<void>("open_folder_in_terminal", { path: first.path }).catch(reason => {
         if (tabWorkspaceRef.current.active === current.tabId && folderRef.current === current.folderSnapshot) setExternalTerminalError(String(reason));
@@ -1238,7 +1290,7 @@ function App() {
   }, []);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (externalDropOpen || document.activeElement?.closest("#terminal-dock")) return;
+      if (externalDropOpen || batchDialog || document.activeElement?.closest("#terminal-dock")) return;
       if (editorItem) return;
       if (zipCreate) return;
       if (zipItem) { if (event.key === "Escape") { event.preventDefault(); setZipItem(null); requestAnimationFrame(() => (zipOpenerRef.current?.isConnected ? zipOpenerRef.current : canvasRef.current)?.focus()); } return; }
@@ -1278,12 +1330,12 @@ function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [goHistory, goUp, choose, settingsOpen, closeSettings, quickPreview, closePreview, actionDialog, closeAction, newFolderDialog, closeNewFolder, beginNewFolder, pathEditing, closePath, editPath, newTab, removeTab, switchTab, cancelInternalDrag, toggleSidebar, toggleInspector, fileMenu, closeFileMenu, zipItem, zipCreate, editorItem, externalDropOpen]);
+  }, [goHistory, goUp, choose, settingsOpen, closeSettings, quickPreview, closePreview, actionDialog, closeAction, newFolderDialog, closeNewFolder, beginNewFolder, pathEditing, closePath, editPath, newTab, removeTab, switchTab, cancelInternalDrag, toggleSidebar, toggleInspector, fileMenu, closeFileMenu, zipItem, zipCreate, editorItem, externalDropOpen, batchDialog]);
   useEffect(() => {
     if (!terminalAvailable) return;
     const toggle = (event: KeyboardEvent) => {
       if (!event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || (event.code !== "Backquote" && event.key !== "`")) return;
-      if (externalDropOpen || settingsOpen || quickPreview || actionDialog || newFolderDialog || editorItem || zipItem || zipCreate || fileMenu || pathEditing) return;
+      if (externalDropOpen || batchDialog || settingsOpen || quickPreview || actionDialog || newFolderDialog || editorItem || zipItem || zipCreate || fileMenu || pathEditing) return;
       event.preventDefault();
       event.stopPropagation();
       if (event.repeat) return;
@@ -1291,7 +1343,7 @@ function App() {
     };
     window.addEventListener("keydown", toggle, true);
     return () => window.removeEventListener("keydown", toggle, true);
-  }, [terminalAvailable, terminalOpen, hideTerminal, settingsOpen, quickPreview, actionDialog, newFolderDialog, editorItem, zipItem, zipCreate, fileMenu, pathEditing, externalDropOpen]);
+  }, [terminalAvailable, terminalOpen, hideTerminal, settingsOpen, quickPreview, actionDialog, newFolderDialog, editorItem, zipItem, zipCreate, fileMenu, pathEditing, externalDropOpen, batchDialog]);
 
   const onSettingsKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
     if (event.key !== "Tab") return;
@@ -1569,6 +1621,10 @@ function App() {
     {dragFeedback && <div className={`internal-drag-feedback ${dragFeedback.targetPath ? "valid" : ""}`} style={{ left: dragFeedback.x, top: dragFeedback.y }} aria-hidden="true"><span className={`file-symbol ${dragFeedback.icon}`}><Icon name={dragFeedback.icon} size={27}/></span><span className="drag-name">{dragFeedback.count > 1 ? `${dragFeedback.count} ${dragFeedback.icon === "folder" ? "folders" : "files"}` : dragFeedback.name}</span>{dragFeedback.targetName && <span className="drag-target">→ {dragFeedback.targetName}</span>}</div>}
     {zipItem && <ZipBrowser item={zipItem.entry} startWithExtractAll={zipItem.extractAll} onClose={closeZip}/>}
     {zipCreate && <ZipCreateDialog items={zipCreate.items} onClose={closeZipCreate}/>}
+    {batchDialog && batchDialog.tabId === tabWorkspace.active && batchDialog.folderPath === folder?.path &&
+      <OrganizeDialog mode={batchDialog.mode} scopePath={batchDialog.folderPath} selected={batchDialog.items}
+        extensionChoices={extensionChoices} platform="windows" listFolder={listBatchFolder} prepare={prepareBatch} execute={planId => changeBatch({ planId })}
+        undo={undoId => changeBatch({ undoId })} initialUndoId={batchDialog.undoId} onClose={closeBatchDialog}/>}
     {editorItem && <TextEditor key={editorItem.path} item={editorItem} native={native} saveAsAvailable={editorSaveAsAvailable} saveOriginalAvailable={editorSaveOriginalAvailable} sessionDraft={editorDraftsRef.current.get(editorItem.path) ?? null} onKeepDraft={value => { const drafts = editorDraftsRef.current; drafts.delete(editorItem.path); drafts.set(editorItem.path, value); if (drafts.size > 12) drafts.delete(drafts.keys().next().value!); }} onDiscard={() => editorDraftsRef.current.delete(editorItem.path)} onSavedDraft={expected => { if (expected !== null && editorDraftsRef.current.get(editorItem.path) === expected) editorDraftsRef.current.delete(editorItem.path); }} onClose={() => { setEditorItem(null); requestAnimationFrame(() => (editorOpenerRef.current?.isConnected ? editorOpenerRef.current : canvasRef.current)?.focus()); }}/>}
     {fileMenu && <div className="file-context-menu" ref={fileMenuRef} role="menu" aria-label={fileMenu.scope === "canvas" ? `Actions for ${folder?.name || "current folder"}` : fileMenu.items.length > 1 ? `${fileMenu.items.length} selected items` : `Actions for ${fileMenu.items[0].name}`} onKeyDown={event => {
       if (event.key === "Tab") { event.preventDefault(); closeFileMenu(); return; }
@@ -1588,12 +1644,19 @@ function App() {
       {fileMenu.scope === "item" && fileMenu.items.length === 1 && fileMenu.items[0].kind === "folder" && <><div className="file-context-rule" role="separator"/><button type="button" role="menuitem" disabled={!pins.some(pin => pin.path === fileMenu.items[0].path) && pins.length >= maxPins} onClick={() => activateFileMenu(pins.some(pin => pin.path === fileMenu.items[0].path) ? "unpin" : "pin")}>{pins.some(pin => pin.path === fileMenu.items[0].path) ? "Unpin folder" : "Pin folder"}</button></>}
       {fileMenu.scope === "item" && fileMenu.items.every(item => item.kind === "file") && fileActions.renameMove && <><div className="file-context-rule" role="separator"/>{fileMenu.items.length === 1 && <button type="button" role="menuitem" onClick={() => activateFileMenu("rename")}>Rename <span className="file-context-hint" aria-hidden="true">F2</span></button>}<button type="button" role="menuitem" onClick={() => activateFileMenu("move")}>{fileMenu.items.length > 1 ? `Move ${fileMenu.items.length} files…` : "Move…"}</button></>}
       {fileMenu.scope === "item" && canCreateZip && fileMenu.items.length > 0 && fileMenu.items.every(item => item.kind === "file") && <button type="button" role="menuitem" onClick={() => activateFileMenu("compress")}>Compress…</button>}
+      {windowsNative && fileActions.renameMove && fileMenu.scope === "canvas" && <>
+        <div className="file-context-rule" role="separator"/>
+        <button type="button" role="menuitem" onClick={() => activateFileMenu("organize")}>Organize…</button>
+        {batchUndoId && <button type="button" role="menuitem" onClick={() => activateFileMenu("undo-batch")}>Undo last batch…</button>}
+      </>}
+      {windowsNative && fileActions.renameMove && fileMenu.scope === "item" && canMerge(fileMenu.items) &&
+        <button type="button" role="menuitem" onClick={() => activateFileMenu("merge")}>Merge…</button>}
       {fileMenu.scope === "item" && fileMenu.items.length === 1 && fileMenu.items[0].kind === "file" && fileActions.copy && <><div className="file-context-rule" role="separator"/><button type="button" role="menuitem" onClick={() => activateFileMenu("copy")}>Copy…</button><button type="button" role="menuitem" onClick={() => activateFileMenu("duplicate")}>Duplicate</button></>}
       {fileMenu.scope === "item" && fileMenu.items.every(item => item.kind === "file") && fileActions.trash && <button type="button" role="menuitem" className="file-context-danger" onClick={() => activateFileMenu("trash")}>Move to Trash…</button>}
-      {(fileMenu.items.some(item => item.kind === "link") || fileMenu.items.length > 1 && fileMenu.items.some(item => item.kind !== "file")) && <><div className="file-context-empty">No actions for this selection</div><button type="button" role="menuitem" onClick={() => closeFileMenu()}>Close menu</button></>}
+      {(fileMenu.items.some(item => item.kind === "link") || fileMenu.items.length > 1 && fileMenu.items.some(item => item.kind !== "file") && !(windowsNative && fileActions.renameMove && canMerge(fileMenu.items))) && <><div className="file-context-empty">No actions for this selection</div><button type="button" role="menuitem" onClick={() => closeFileMenu()}>Close menu</button></>}
     </div>}
     {windowsNative && <ExternalDropDialog folder={folder}
-      blocked={Boolean(settingsOpen || quickPreview || zipItem || zipCreate || editorItem || actionDialog || newFolderDialog || pathEditing || pathPending || fileMenu || dragRef.current || marqueeBusyRef.current || dockBusyRef.current)}
+      blocked={Boolean(settingsOpen || quickPreview || zipItem || zipCreate || editorItem || actionDialog || newFolderDialog || batchDialog || pathEditing || pathPending || fileMenu || dragRef.current || marqueeBusyRef.current || dockBusyRef.current)}
       onOpenChange={setExternalDropOpen}
       onCopied={path => { if (folderRef.current?.path === path) void navigateTab(tabWorkspaceRef.current.active, { mode: "refresh", path }); }}/>}
     {settingsOpen && <div className="settings-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) closeSettings(); }}>
