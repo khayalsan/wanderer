@@ -14,6 +14,8 @@ import { TextEditor, type KeptEditorDraft } from "./TextEditor";
 import { TerminalDock } from "./TerminalPanel";
 import { ExternalDropDialog } from "./ExternalDropDialog";
 import { UpdateSettings } from "./UpdateSettings";
+import { SelectionTypes } from "./SelectionTypes";
+import { matchesSelectionTypes, selectionExtension } from "./selectionTypes";
 import "./App.css";
 
 type IconName = "sidebar" | "back" | "forward" | "down" | "up" | "pin" | "search" | "list" | "grid" | "tree" | "info" | "settings" | "terminal" | "folder" | "file" | "image" | "video" | "audio" | "pdf" | "code" | "archive" | "home" | "documents" | "downloads" | "close" | "eye" | "eyeOff" | "link";
@@ -140,6 +142,7 @@ function App() {
   const history = activeTab.history.paths;
   const historyIndex = activeTab.history.index;
   const [selection, setSelection] = useState<string[]>([]);
+  const [selectionTypes, setSelectionTypes] = useState<Set<string>>(() => new Set());
   const [focusPath, setFocusPath] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<SortOrder>(defaultSort);
@@ -218,6 +221,7 @@ function App() {
   const interactionBusyRef = useRef(false);
   interactionBusyRef.current = Boolean(externalDropOpen || fileMenu || settingsOpen || quickPreview || zipItem || zipCreate || editorItem || actionDialog || newFolderDialog || pathEditing || pathPending || dragRef.current);
   const visible = useMemo(() => sortEntries((folder?.entries || []).filter(item => (showHidden || !item.hidden) && item.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())), sort), [folder, showHidden, query, sort]);
+  const extensionChoices = useMemo(() => [...new Set([...selectionTypes, ...(folder?.entries || []).flatMap(entry => { const ext = selectionExtension(entry); return ext ? [ext] : []; })])].sort(), [folder, selectionTypes]);
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
   const virtualized = visible.length > 400;
@@ -729,13 +733,18 @@ function App() {
       const start = visible.findIndex(item => item.path === (anchorRef.current || selectedRef.current || path));
       const end = visible.findIndex(item => item.path === path);
       if (start < 0 || end < 0) return choose(path);
-      const range = visible.slice(Math.min(start, end), Math.max(start, end) + 1).map(item => item.path);
-      selectPaths(toggle ? [...new Set([...selectionRef.current, ...range])] : range, path, visible[start].path);
+      const range = visible.slice(Math.min(start, end), Math.max(start, end) + 1)
+        .filter(item => matchesSelectionTypes(item, selectionTypes)).map(item => item.path);
+      const prior = toggle ? selectionRef.current.filter(key => {
+        const item = entryByPath.get(key);
+        return item && matchesSelectionTypes(item, selectionTypes);
+      }) : [];
+      selectPaths(toggle ? [...new Set([...prior, ...range])] : range, path, visible[start].path);
     } else if (toggle) {
       const next = selectionRef.current.includes(path) ? selectionRef.current.filter(item => item !== path) : [...selectionRef.current, path];
       selectPaths(next, path, path);
     } else choose(path);
-  }, [visible, choose, selectPaths]);
+  }, [visible, choose, selectPaths, selectionTypes, entryByPath]);
   const focusItem = useCallback((path: string) => { selectedRef.current = path; setFocusPath(path); }, []);
   const closePreview = useCallback(() => {
     ++previewRequestId.current;
@@ -1299,8 +1308,10 @@ function App() {
       return;
     }
     if (!visible.length) return;
-    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "a") {
-      event.preventDefault(); selectPaths(visible.map(item => item.path), visible[0].path, visible[0].path); return;
+    if (!event.altKey && (event.metaKey || event.ctrlKey || event.shiftKey && selectionTypes.size > 0) && event.key.toLowerCase() === "a") {
+      const matching = visible.filter(item => matchesSelectionTypes(item, selectionTypes));
+      const first = matching[0]?.path ?? null;
+      event.preventDefault(); selectPaths(matching.map(item => item.path), first, first); return;
     }
     if (["ArrowDown", "ArrowRight", "ArrowUp", "ArrowLeft", "Home", "End"].includes(event.key) && !event.metaKey && !event.ctrlKey && !event.altKey) {
       event.preventDefault();
@@ -1459,7 +1470,7 @@ function App() {
         </aside>
       </div>
       <main className="main-pane">
-        <div className={`content-header ${showFolderHeading ? "" : "content-header-compact"}`} inert={inlineRenaming}>{showFolderHeading && <div>{!native && <div className="content-kicker">SAMPLE FILES</div>}<h1>{folder?.name || "Your files"}</h1></div>}<div className="content-actions">{fileActions.newFolder && <button type="button" className="new-folder-button" onClick={beginNewFolder} title="New folder (Ctrl or Command+Shift+N)"><Icon name="folder" size={15}/>New folder</button>}<div className="sort-controls"><label className="sort-select"><span>Sort</span><select aria-label="Sort files by" value={sort.key} onChange={event => { const key = event.target.value as SortKey; if (key !== sortRef.current.key) chooseSort(key); }}><option value="name">Name</option><option value="modified">Modified</option><option value="size">Size</option><option value="kind">Kind</option></select></label><IconButton icon={sort.direction === "ascending" ? "up" : "down"} label={`Sort ${sort.direction === "ascending" ? "descending" : "ascending"}`} onClick={() => chooseSort(sort.key)}/></div><IconButton icon={showHidden ? "eye" : "eyeOff"} label={showHidden ? "Hide hidden files" : "Show hidden files"} pressed={showHidden} onClick={() => setShowHidden(value => !value)}/></div></div>
+        <div className={`content-header ${showFolderHeading ? "" : "content-header-compact"}`} inert={inlineRenaming}>{showFolderHeading && <div>{!native && <div className="content-kicker">SAMPLE FILES</div>}<h1>{folder?.name || "Your files"}</h1></div>}<div className="content-actions"><SelectionTypes choices={extensionChoices} selected={selectionTypes} onChange={setSelectionTypes}/>{fileActions.newFolder && <button type="button" className="new-folder-button" onClick={beginNewFolder} title="New folder (Ctrl or Command+Shift+N)"><Icon name="folder" size={15}/>New folder</button>}<div className="sort-controls"><label className="sort-select"><span>Sort</span><select aria-label="Sort files by" value={sort.key} onChange={event => { const key = event.target.value as SortKey; if (key !== sortRef.current.key) chooseSort(key); }}><option value="name">Name</option><option value="modified">Modified</option><option value="size">Size</option><option value="kind">Kind</option></select></label><IconButton icon={sort.direction === "ascending" ? "up" : "down"} label={`Sort ${sort.direction === "ascending" ? "descending" : "ascending"}`} onClick={() => chooseSort(sort.key)}/></div><IconButton icon={showHidden ? "eye" : "eyeOff"} label={showHidden ? "Hide hidden files" : "Show hidden files"} pressed={showHidden} onClick={() => setShowHidden(value => !value)}/></div></div>
         <div className="file-canvas" ref={canvasRef} id={`folder-panel-${tabWorkspace.active}`} role="tabpanel" aria-labelledby={`folder-tab-${tabWorkspace.active}`} tabIndex={inlineRenaming ? -1 : 0} onKeyDown={onCanvasKey} onContextMenu={event => { if (event.target instanceof Element && event.target.closest("button, input, .inline-rename-layer")) return; event.preventDefault(); openCanvasMenu(event.clientX, event.clientY, event.currentTarget); }} onScroll={event => { onCanvasScroll(event); if (fileMenu) closeFileMenu(); }} onPointerMove={moveInternalDrag} onPointerUp={endInternalDrag} onPointerCancel={cancelInternalDrag} aria-busy={loading}>
           {view === "list" && !loading && !error && visible.length > 0 && <div className="file-columns">{([['name','Name'],['modified','Date modified'],['size','Size']] as const).map(([key,label]) => <button type="button" key={key} className={`sort-column ${sort.key === key ? "active" : ""}`} aria-label={`Sort by ${label}`} aria-pressed={sort.key === key} title={`Sort by ${label}${sort.key === key ? `, ${sort.direction}` : ""}`} onClick={() => chooseSort(key)}>{label}{sort.key === key && <span className="sort-indicator" aria-hidden="true">{sort.direction === "ascending" ? "↑" : "↓"}</span>}</button>)}</div>}
           {loading ? <div className="state-view"><div className="loading-mark"/><h2>Opening folder</h2></div> : error ? <div className="state-view"><div className="state-icon"><Icon name="folder" size={30}/></div><h2>Unable to open folder</h2><p>{error}</p><button className="state-action" onClick={goUp} disabled={!folder?.parent}>Go to parent folder</button></div> : !visible.length ? <div className="state-view"><div className="state-icon"><Icon name={query ? "search" : "folder"} size={30}/></div><h2>{query ? "No matching files" : "This folder is empty"}</h2><p>{query ? `Nothing in this folder matches “${query}”.` : "Files added here will appear in this space."}</p>{query && <button className="state-action" onClick={() => { setQuery(""); canvasRef.current?.focus(); }}>Clear search</button>}</div> : <div className={`file-items ${view} ${virtualized ? "virtualized" : ""}`} role="listbox" aria-multiselectable="true" aria-label="Files and folders" style={virtualized ? { height: virtualWindow.height } : undefined}>{virtualized ? <div className={`virtual-window ${view}`} style={{ top: virtualWindow.top }}>{fileRows}</div> : fileRows}</div>}
