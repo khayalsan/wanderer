@@ -171,6 +171,8 @@ impl Journal {
         Ok(Self { file, next, len, state, poisoned: false })
     }
 
+    pub(crate) fn frame_count(&self) -> u32 { self.next }
+
     pub(crate) fn append(&mut self, operation: Event) -> Result<(), String> {
         if self.poisoned { return Err("This operation needs review before continuing".into()); }
         let mut updated = self.state.clone();

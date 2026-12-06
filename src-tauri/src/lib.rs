@@ -26,7 +26,7 @@ mod zip_extract_one_windows;
 mod zip_extract_all_windows;
 #[cfg(target_os = "linux")]
 mod terminal;
-#[cfg(any(target_os = "linux", all(target_os = "windows", feature = "dev-windows-terminal")))]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 use tauri::Manager;
 #[cfg(target_os = "linux")]
 mod editor_save_as;
@@ -44,6 +44,12 @@ mod tag_identity_windows;
 mod image_preview_windows;
 #[cfg(target_os = "windows")]
 mod external_drop_windows;
+#[cfg(target_os = "windows")]
+mod operation_journal;
+#[cfg(target_os = "windows")]
+mod operation_windows_io;
+#[cfg(target_os = "windows")]
+mod file_batches_windows;
 use serde::Serialize;
 use std::path::Path;
 
@@ -579,6 +585,7 @@ pub fn run() {
     #[cfg(target_os = "windows")]
     let builder = builder.manage(selected_roots::SelectedRoots::default())
         .manage(external_drop_windows::DropInbox::default())
+        .manage(file_batches_windows::BatchState::default())
         .on_window_event(external_drop_windows::record_event);
     #[cfg(all(target_os = "windows", feature = "dev-windows-terminal"))]
     let builder = builder.manage(terminal_windows::TerminalState::default())
@@ -593,6 +600,7 @@ pub fn run() {
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member, zip_extract_all_available, extract_zip_all,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
         capture_tag_item, check_tag_items, reveal_tag_item,
+        file_batches_windows::prepare_file_batch, file_batches_windows::execute_file_batch, file_batches_windows::undo_file_batch,
         external_drop_windows::prepare_external_drop, external_drop_windows::copy_external_drop, external_drop_windows::discard_external_drop,
         selected_roots::choose_read_root, selected_roots::list_selected_folder,
         open_wsl_setup_guide, open_update_release, terminal_windows::terminal_start, terminal_windows::terminal_input, terminal_windows::terminal_resize,
@@ -604,6 +612,7 @@ pub fn run() {
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member, zip_extract_all_available, extract_zip_all,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
         capture_tag_item, check_tag_items, reveal_tag_item,
+        file_batches_windows::prepare_file_batch, file_batches_windows::execute_file_batch, file_batches_windows::undo_file_batch,
         external_drop_windows::prepare_external_drop, external_drop_windows::copy_external_drop, external_drop_windows::discard_external_drop,
         selected_roots::choose_read_root, selected_roots::list_selected_folder, selected_roots::release_read_root, open_update_release,
     ]);
