@@ -113,6 +113,22 @@ export function useTags(enabled: boolean, selected: Entry | null, tabId: number)
     removeReference: async (selectedTagId: string, referenceId: string) => {
       persist(removeReference(catalogRef.current, referenceId, selectedTagId));
     },
+    findMoved: async (selectedTagId: string, referenceId: string) => {
+      const reference = catalogRef.current.assignments.find(ref =>
+        ref.id === referenceId && ref.tagIds.includes(selectedTagId));
+      if (!enabled || !reference) throw new Error("This tag reference is unavailable.");
+      const [present] = await invoke<boolean[]>("check_tag_items", { items: [reference.identity] });
+      if (present) { setCheckRevision(value => value + 1); return; }
+      const resolved = await invoke<TagIdentity | null>("relink_tag_item", { identity: reference.identity });
+      if (!resolved) throw new Error("This item couldn't be found by ID on its original drive.");
+      const current = catalogRef.current;
+      const unchanged = current.assignments.find(ref => ref.id === referenceId &&
+        ref.tagIds.includes(selectedTagId) && sameTagIdentity(ref.identity, reference.identity));
+      if (!unchanged) throw new Error("The tag changed. Select it again.");
+      const updated = relocateTag(current, reference.identity.path, resolved);
+      if (updated === current) throw new Error("The item changed. Select it again.");
+      persist(updated);
+    },
     assign: async (sessionKey: string, id: string, assigned: boolean) => {
       const checked = targetRef.current;
       if (!enabled || checked?.sessionKey !== sessionKey) throw new Error("Select the item again.");

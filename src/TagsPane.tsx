@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { maxTags, validTagName, type Tag } from "./tagModel";
 import "./TagsPane.css";
 
@@ -22,11 +22,12 @@ type TagsPaneProps = {
   onSelectTag: (tagId: string) => void;
   onCreateTag: (name: string) => Promise<void>;
   onOpenReference: (tagId: string, referenceId: string) => Promise<void>;
+  onFindMoved: (tagId: string, referenceId: string) => Promise<void>;
   onRemoveReference: (tagId: string, referenceId: string) => Promise<void>;
   onDeleteTag: (tagId: string) => Promise<void>;
 };
 
-export function TagsPane({ tags, activeTagId, results, onSelectTag, onCreateTag, onOpenReference, onRemoveReference, onDeleteTag }: TagsPaneProps) {
+export function TagsPane({ tags, activeTagId, results, onSelectTag, onCreateTag, onOpenReference, onFindMoved, onRemoveReference, onDeleteTag }: TagsPaneProps) {
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
   const [saving, setSaving] = useState(false);
@@ -83,14 +84,15 @@ export function TagsPane({ tags, activeTagId, results, onSelectTag, onCreateTag,
         </button>
       </li>)}</ul>
     </nav> : !creating && <p className="tag-status">No tags yet</p>}
-    {active && <TagContents key={active.id} tag={active} results={matchingResults} onOpenReference={onOpenReference} onRemoveReference={onRemoveReference} onDeleteTag={onDeleteTag}/>}
+    {active && <TagContents key={active.id} tag={active} results={matchingResults} onOpenReference={onOpenReference} onFindMoved={onFindMoved} onRemoveReference={onRemoveReference} onDeleteTag={onDeleteTag}/>}
   </section>;
 }
 
-function TagContents({ tag, results, onOpenReference, onRemoveReference, onDeleteTag }: {
+function TagContents({ tag, results, onOpenReference, onFindMoved, onRemoveReference, onDeleteTag }: {
   tag: Tag;
   results: TagResults | null;
   onOpenReference: TagsPaneProps["onOpenReference"];
+  onFindMoved: TagsPaneProps["onFindMoved"];
   onRemoveReference: TagsPaneProps["onRemoveReference"];
   onDeleteTag: TagsPaneProps["onDeleteTag"];
 }) {
@@ -99,7 +101,18 @@ function TagContents({ tag, results, onOpenReference, onRemoveReference, onDelet
   const [deletePending, setDeletePending] = useState(false);
   const [opening, setOpening] = useState<string | null>(null);
   const [error, setError] = useState("");
+  const section = useRef<HTMLElement>(null);
+  const pendingFocus = useRef<{ id: string; opener: HTMLButtonElement } | null>(null);
   const items = results?.status === "ready" ? results.items : [];
+  useEffect(() => {
+    const pending = pendingFocus.current;
+    if (!pending || !items.some(item => item.referenceId === pending.id && item.available)) return;
+    pendingFocus.current = null;
+    if (document.activeElement !== pending.opener && document.activeElement !== document.body) return;
+    const target = Array.from(section.current?.querySelectorAll<HTMLButtonElement>("button[data-tag-reference]") ?? [])
+      .find(button => button.dataset.tagReference === pending.id);
+    target?.focus({ preventScroll: true });
+  }, [items]);
   const summary = !results || results.status === "loading" ? "Checking items…" :
     results.status === "error" ? "Could not load tagged items" :
     items.length ? `${items.length} ${items.length === 1 ? "item" : "items"}` : "No tagged items";
@@ -116,7 +129,17 @@ function TagContents({ tag, results, onOpenReference, onRemoveReference, onDelet
     }
   }
 
-  return <section className="tag-results" aria-labelledby={heading}>
+  async function findMoved(item: TagResult, opener: HTMLButtonElement) {
+    if (opening || item.available) return;
+    setOpening(item.referenceId);
+    setError("");
+    pendingFocus.current = { id: item.referenceId, opener };
+    try { await onFindMoved(tag.id, item.referenceId); }
+    catch (cause) { pendingFocus.current = null; setError(String(cause)); }
+    finally { setOpening(null); }
+  }
+
+  return <section ref={section} className="tag-results" aria-labelledby={heading}>
     <div className="tags-header"><h3 id={heading}>{tag.name}</h3><button type="button" className="tag-tool" onClick={() => setDeletePending(value => !value)}>Delete tag</button></div>
     {deletePending && <div className="tag-actions">
       <button type="button" className="tag-tool" onClick={() => setDeletePending(false)}>Cancel</button>
@@ -125,12 +148,15 @@ function TagContents({ tag, results, onOpenReference, onRemoveReference, onDelet
     <p className="tag-status" role="status">{summary}</p>
     {error && <p className="tag-status" role="alert">{error}</p>}
     {items.length > 0 && <ul className="tag-list">{items.slice(0, limit).map(item => <li key={item.referenceId} className="tag-result-row">
-      {item.available ? <button type="button" className="tag-row" aria-disabled={opening !== null}
+      {item.available ? <button type="button" className="tag-row" data-tag-reference={item.referenceId} aria-disabled={opening !== null}
         aria-busy={opening === item.referenceId} title={item.kind === "folder" ? "Open folder" : "Show file in its folder"} onClick={() => void open(item)}>
         <TagGlyph kind={item.kind}/><TagItemLabel item={item}/>
       </button> : <div className="tag-row tag-unavailable">
         <TagGlyph kind={item.kind}/><TagItemLabel item={item}/>
       </div>}
+      {!item.available && <button type="button" className="tag-tool" title="Look up by file ID on the same drive"
+        aria-label={`Find moved ${item.name}`} disabled={opening !== null}
+        onClick={event => void findMoved(item, event.currentTarget)}>Find</button>}
       <button type="button" className="tag-tool" title="Remove tag from this item" aria-label={"Remove " + tag.name + " from " + item.name}
         onClick={() => void onRemoveReference(tag.id, item.referenceId).catch(() => setError("Could not remove the tag from this item."))}>×</button>
     </li>)}</ul>}
