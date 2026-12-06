@@ -6,16 +6,17 @@
 export type PlanEntry = {
   path: string;
   name: string;
+  parentPath?: string;
   kind: "file" | "folder" | "link";
 };
 
 export type PlanDestination =
-  | { id: string; kind: "existing"; path: string; name: string; existingNames: string[] }
-  | { id: string; kind: "new"; parentPath: string; name: string; parentExistingNames: string[] };
+  | { id: string; kind: "existing"; path: string; name: string; existingNames: string[]; caseSensitiveNames?: boolean }
+  | { id: string; kind: "new"; parentPath: string; name: string; parentExistingNames: string[]; caseSensitiveNames?: boolean };
 
 export type PlanIssue = {
   code: "invalid_rule" | "ambiguous_extension" | "invalid_destination" | "duplicate_destination" |
-    "occupied_name" | "duplicate_name" | "unsupported_entry" | "source_is_destination";
+    "occupied_name" | "duplicate_name" | "unsupported_entry" | "source_is_destination" | "unavailable_source";
   message: string;
   sourcePath?: string;
   destinationId?: string;
@@ -37,7 +38,7 @@ export type OperationPreview = {
 };
 
 export type OrganizeRule = { id: string; extensions: string[]; destinationId: string };
-export type PlanOptions = { caseSensitiveNames: boolean };
+export type PlanOptions = { caseSensitiveNames: boolean; pathSeparator?: "/" | "\\" };
 
 function folded(value: string): string { return value.toLocaleLowerCase("en-US"); }
 function nameKey(value: string, options: PlanOptions): string {
@@ -62,7 +63,19 @@ function issue(code: PlanIssue["code"], message: string, sourcePath?: string, de
 
 function reservationKey(destination: PlanDestination, options: PlanOptions): string {
   return destination.kind === "existing" ? `existing\0${nameKey(destination.path, options)}` :
-    `new\0${nameKey(destination.parentPath, options)}\0${nameKey(destination.name, options)}`;
+    `new\0${nameKey(destination.parentPath, options)}\0${destinationNameKey(destination.name, destination, options)}`;
+}
+
+function destinationNameKey(value: string, destination: PlanDestination, options: PlanOptions): string {
+  return (destination.caseSensitiveNames ?? options.caseSensitiveNames) ? value : folded(value);
+}
+
+function sameOrNestedPath(parent: string, candidate: string, options: PlanOptions): boolean {
+  const parentKey = nameKey(parent, options);
+  const candidateKey = nameKey(candidate, options);
+  if (parentKey === candidateKey) return true;
+  const separator = options.pathSeparator;
+  return Boolean(separator && candidateKey.startsWith(parentKey.endsWith(separator) ? parentKey : parentKey + separator));
 }
 
 function validDestination(destination: PlanDestination): boolean {
@@ -90,46 +103,66 @@ function planMoves(
     }
     destinationById.set(destination.id, destination);
     if (destination.kind === "new") {
-      if (destination.parentExistingNames.some(name => nameKey(name, options) === nameKey(destination.name, options)))
+      if (destination.parentExistingNames.some(name => destinationNameKey(name, destination, options) === destinationNameKey(destination.name, destination, options)))
         issues.push(issue("occupied_name", "An output folder with this name already exists.", undefined, destination.id));
-      const key = `${nameKey(destination.parentPath, options)}\0${nameKey(destination.name, options)}`;
+      const key = `${nameKey(destination.parentPath, options)}\0${destinationNameKey(destination.name, destination, options)}`;
       const previous = newByParentAndName.get(key);
       if (previous) issues.push(issue("duplicate_destination", "Two output folders have the same name.", undefined, destination.id));
       newByParentAndName.set(key, destination.id);
     }
   }
 
-  const reserved = new Map<string, Set<string>>();
+  const occupied = new Map<string, Set<string>>();
   for (const destination of destinations) {
-    if (destination.kind === "existing") {
-      const key = reservationKey(destination, options);
-      const names = reserved.get(key) ?? new Set<string>();
-      for (const name of destination.existingNames) names.add(nameKey(name, options));
-      reserved.set(key, names);
-    }
+    if (destination.kind !== "existing") continue;
+    const key = reservationKey(destination, options);
+    const names = occupied.get(key) ?? new Set<string>();
+    for (const name of destination.existingNames) names.add(destinationNameKey(name, destination, options));
+    occupied.set(key, names);
   }
+
   const moves: PlannedMove[] = [];
-  for (const proposal of proposed) {
-    const { source, destinationId } = proposal;
+  const planned = new Map<string, PlannedMove[]>();
+  for (const { source, destinationId } of proposed) {
     const destination = destinationById.get(destinationId);
-    let blocked = false;
-    if (!destination) { issues.push(issue("invalid_destination", "Choose a destination for this item.", source.path, destinationId)); blocked = true; }
-    if (source.kind === "link") { issues.push(issue("unsupported_entry", "Linked items stay in place.", source.path, destinationId)); blocked = true; }
-    if (destination?.kind === "existing" && nameKey(source.path, options) === nameKey(destination.path, options)) {
-      issues.push(issue("source_is_destination", "A folder cannot move into itself.", source.path, destinationId)); blocked = true;
+    if (destination?.kind === "existing" && source.parentPath &&
+      nameKey(source.parentPath, options) === nameKey(destination.path, options)) {
+      untouched.push(source);
+      continue;
     }
-    const key = destination ? reservationKey(destination, options) : `invalid\0${destinationId}`;
-    const names = reserved.get(key) ?? new Set<string>();
-    if (destination && names.has(nameKey(source.name, options))) {
-      const existing = destination.kind === "existing" && destination.existingNames.some(name => nameKey(name, options) === nameKey(source.name, options));
-      issues.push(issue(existing ? "occupied_name" : "duplicate_name",
-        existing ? "An item with this name is already in the destination." : "Two planned items have the same output name.",
-        source.path, destinationId));
-      blocked = true;
+
+    const move = { source, destinationId, blocked: false };
+    const block = (code: PlanIssue["code"], message: string) => {
+      issues.push(issue(code, message, source.path, destinationId));
+      move.blocked = true;
+    };
+    if (!destination) block("invalid_destination", "Choose a destination for this item.");
+    if (source.kind === "link") block("unsupported_entry", "Linked item.");
+    if (destination) {
+      const target = destination.kind === "existing" ? destination.path : destination.parentPath;
+      if (source.kind === "folder" && sameOrNestedPath(source.path, target, options)) {
+        block("source_is_destination", "The destination is inside this folder.");
+      }
+      const key = reservationKey(destination, options);
+      const name = destinationNameKey(source.name, destination, options);
+      if (occupied.get(key)?.has(name)) {
+        block("occupied_name", "That name already exists in the destination.");
+      }
+      if (!move.blocked) {
+        const plannedKey = `${key}\0${name}`;
+        const pair = planned.get(plannedKey) ?? [];
+        pair.push(move);
+        planned.set(plannedKey, pair);
+      }
     }
-    names.add(nameKey(source.name, options));
-    reserved.set(key, names);
-    moves.push({ source, destinationId, blocked });
+    moves.push(move);
+  }
+  for (const collisions of planned.values()) {
+    if (collisions.length < 2) continue;
+    for (const move of collisions) {
+      move.blocked = true;
+      issues.push(issue("duplicate_name", "Another item has the same output name.", move.source.path, move.destinationId));
+    }
   }
   return { readyForNativeReview: issues.length === 0, moves, untouched, issues };
 }
@@ -176,6 +209,8 @@ export function previewOrganize(
 export type MergeInput = {
   /** Selected direct children of the open folder. */
   selected: PlanEntry[];
+  /** Items no longer present or of the reviewed kind in the refreshed scope. */
+  unavailable?: PlanEntry[];
   /** Immediate children of each selected folder, keyed by its canonical path. */
   folderChildren: Record<string, PlanEntry[]>;
 };
@@ -184,7 +219,8 @@ export type MergeInput = {
 export function previewMerge(input: MergeInput, destination: PlanDestination, options: PlanOptions): OperationPreview {
   const proposed: { source: PlanEntry; destinationId: string }[] = [];
   const untouched: PlanEntry[] = [];
-  const issues: PlanIssue[] = [];
+  const issues: PlanIssue[] = (input.unavailable ?? []).map(entry =>
+    issue("unavailable_source", "The selected item changed or is missing.", entry.path));
   for (const selected of input.selected) {
     if (selected.kind === "link") {
       untouched.push(selected);
@@ -200,12 +236,11 @@ export function previewMerge(input: MergeInput, destination: PlanDestination, op
     }
     const children = input.folderChildren[selected.path];
     if (!children) {
-      issues.push(issue("invalid_rule", "Load every selected folder before reviewing.", selected.path));
+      issues.push(issue("unavailable_source", "Could not read the folder.", selected.path));
       continue;
     }
     for (const child of children) proposed.push({ source: child, destinationId: destination.id });
   }
-  if (issues.length) return { readyForNativeReview: false, moves: [], untouched: input.selected, issues };
   return planMoves(proposed, [destination], issues, untouched, options);
 }
 

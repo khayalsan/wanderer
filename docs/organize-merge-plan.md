@@ -1,13 +1,19 @@
-# Organize and Merge: first 1.1 design slice
+# Organize and Merge
 
-`src/operationPlan.ts` produces a preview only. It is not connected to the app, does not read or modify files, and must not be treated as a write authorization. The native backend and installed Windows behavior still need implementation and verification.
+`src/operationPlan.ts` produces an advisory preview. `src/OrganizeDialog.tsx` renders a two-step review and results surface, but remains unmounted. No Organize or Merge command is registered, and no filesystem changes or Undo are implemented by these files.
 
 ## User flow
 
 - **Organize** starts from an open folder's context menu. Add rules such as `.png` + `.jpg` → Images and `.mp4` → Videos. Each destination can be a new child folder or an existing folder chosen by path. Rules apply to direct, regular files in the current folder only. Folders and links stay put. “Others” is optional; without it, unmatched files stay put. The review shows every proposed move, every untouched item, and conflicts before confirmation.
 - **Merge** starts from a selection of folders and optionally loose files in one folder. Inspect each selected folder's *immediate* children. The output may be an existing selected folder, another chosen folder on the same volume, or a new folder. A selected output folder's contents already belong there. Other selected folders contribute their immediate children as move units. Loose selected files move into the output. Nested folders move intact, not recursively item by item.
 - Offer the selected existing folder with the most immediate children as a **suggestion**, never an automatic choice. On the same volume, retaining that folder avoids the most individual child moves. Equal counts break by canonical path. An explicitly chosen output always wins. Counts are not a substitute for checking write authority, parent/descendant relationships, collisions, or whether a different volume is involved. Current Move is same-volume only; do not silently substitute a copy/delete operation.
-- An Organize or Merge preview with known conflicts cannot proceed. Show the names and offer Cancel, edit destination, or an explicit non-conflicting-only operation. An occupied name must never be overwritten by default. Replacement is a separate feature with its own reviewed recovery design.
+- Rule and destination issues block the entire review. Item-level conflicts list the items left in place and permit an explicit non-conflicting-only move, Back, or Cancel. Two proposed items with the same output name both stay put, so traversal order never decides a winner. Replacement is a separate feature with its own reviewed recovery design.
+
+## Dialog integration still needed
+
+Mount a fresh instance for a single tab and folder. Keep that identity and selection stable until the dialog closes; suspend conflicting actions and unmount if its context becomes invalid. The caller supplies the native folder listing and dispatch callbacks, and refreshes the relevant views from the native receipt. The modal does not call Tauri or register context-menu entries.
+
+The listing callback is bound to the source scope. It returns complete canonical folder snapshots (or an error), whether each folder can receive this operation, its name-sensitivity policy, and an opaque native review token containing or referencing the checked identities. Tokens must be short-lived and scoped to their invocation/window; suggestion tokens are not dispatch tokens. If a source is inaccessible or goes missing during review, it is listed as skipped. Configuration errors are shown before confirmation. Provide deliberate native bounds for request size, item count, receipt and review-token lifetime. A submitted move must refer to the exact approved source path and destination and their checked token; do not reconstruct moves from extensions or apply newly found files. Return one receipt per attempted or skipped request, including partial outcomes. Reserve rejected requests for pre-dispatch errors where possible; after an interrupted response check the journal instead of assuming nothing changed.
 
 ## Native execution contract still needed
 
