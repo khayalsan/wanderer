@@ -500,11 +500,8 @@ function App() {
     try {
       const outcome = await invoke<BatchResult>("planId" in args ? "execute_file_batch" : "undo_file_batch", args);
       setBatchUndoId(outcome.undoId);
-      if (windowsNative) void (async () => {
-        for (const item of outcome.items) {
-          if (item.status === "moved" && item.destinationPath) await noteTaggedMove(item.sourcePath, item.destinationPath);
-        }
-      })();
+      if (windowsNative) void tagLibrary.noteMoves(outcome.items.flatMap(item =>
+        item.status === "moved" && item.destinationPath ? [{ source: item.sourcePath, destination: item.destinationPath }] : []));
       return outcome;
     } finally {
       const path = folderRef.current?.path;

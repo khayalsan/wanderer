@@ -487,7 +487,7 @@ pub(crate) async fn undo_file_batch(window: Window, undo_id: String) -> Result<B
         for receipt in receipts.iter().rev().filter(|receipt| !receipt.undone) {
             let path = Path::new(&receipt.planned.destination_display);
             match undo_item(&mut undo.log, receipt) {
-                Ok(disposition) => result.add(path, Some(PathBuf::from(&receipt.planned.source_display)), disposition),
+                Ok(disposition) => result.add(path, Some(PathBuf::from(receipt.planned.source_display.as_str())), disposition),
                 Err(reason) => {
                     result.warning = Some(reason);
                     break;
