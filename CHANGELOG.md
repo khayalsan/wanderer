@@ -4,6 +4,8 @@ Before 1.0, GitHub releases are marked as prereleases.
 
 ## [Unreleased]
 
+- Choose file types for Select All and Shift-range selection without hiding files.
+
 - Check for stable updates from Settings and open the official GitHub release to install manually.
 
 - Keep folder tabs steady during refresh, simplify the drive-root header, and remove the redundant folder-picker shortcut.
