@@ -41,6 +41,8 @@ mod workspace_paths_windows;
 #[cfg(target_os = "windows")]
 mod tag_identity_windows;
 #[cfg(target_os = "windows")]
+mod image_preview_windows;
+#[cfg(target_os = "windows")]
 mod external_drop_windows;
 use serde::Serialize;
 use std::path::Path;
@@ -188,6 +190,8 @@ fn resolve_folder_path(base_path: String, input: String) -> Result<FolderLocatio
 struct Preview {
     status: &'static str,
     text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    data_url: Option<String>,
 }
 
 fn parent_folder(path: &Path) -> Result<&Path, String> {
@@ -214,12 +218,22 @@ fn with_operation_root<T>(directories: &[&Path], operation: impl FnOnce(&Path) -
 }
 
 #[tauri::command]
-fn preview_file(path: String) -> Result<Preview, String> {
-    let path = Path::new(&path);
-    with_operation_root(&[parent_folder(path)?], |root| {
-        let result = filesystem::preview(root, path)?;
-        Ok(Preview { status: result.status, text: result.text })
-    })
+async fn preview_file(path: String, include_image: Option<bool>) -> Result<Preview, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = Path::new(&path);
+        #[cfg(not(target_os = "windows"))]
+        let _ = include_image;
+        #[cfg(target_os = "windows")]
+        if include_image.unwrap_or(false) {
+            if let Some(data_url) = image_preview_windows::preview(path)? {
+                return Ok(Preview { status: "image", text: None, data_url: Some(data_url) });
+            }
+        }
+        with_operation_root(&[parent_folder(path)?], |root| {
+            let result = filesystem::preview(root, path)?;
+            Ok(Preview { status: result.status, text: result.text, data_url: None })
+        })
+    }).await.map_err(|_| "Preview was interrupted")?
 }
 
 #[tauri::command]
