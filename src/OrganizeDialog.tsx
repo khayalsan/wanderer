@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { previewMerge, previewOrganize, suggestMergeDestination } from "./operationPlan";
+import { normalizeExtension, previewMerge, previewOrganize, suggestMergeDestination } from "./operationPlan";
 import type { MergeInput, OperationPreview, OrganizeRule, PlanDestination, PlanEntry } from "./operationPlan";
 import "./OrganizeDialog.css";
 
@@ -44,6 +44,7 @@ type Props = {
   mode: Mode;
   scopePath: string;
   selected: PlanEntry[];
+  extensionChoices?: readonly string[];
   platform: "windows" | "posix";
   /** Integration must keep this dialog bound to its original scope and unmount it on a context change. */
   onClose: () => void;
@@ -125,7 +126,7 @@ function OutputFields({ label, output, onChange }: { label: string; output: Outp
 }
 
 /** Mount a fresh modal for one tab and one captured folder/selection. */
-export function OrganizeDialog({ mode, scopePath, selected, platform, onClose, listFolder, prepare, execute, undo, initialUndoId }: Props) {
+export function OrganizeDialog({ mode, scopePath, selected, extensionChoices = [], platform, onClose, listFolder, prepare, execute, undo, initialUndoId }: Props) {
   const titleId = useId();
   const dialog = useRef<HTMLDialogElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -143,6 +144,7 @@ export function OrganizeDialog({ mode, scopePath, selected, platform, onClose, l
   const [error, setError] = useState<string | null>(null);
   const [executionFailed, setExecutionFailed] = useState(false);
   const name = mode === "merge" ? "Merge" : "Organize";
+  const offeredExtensions = extensionChoices.filter(extension => normalizeExtension(extension) === extension).slice(0, 128);
 
   useEffect(() => {
     active.current = true;
@@ -364,6 +366,23 @@ export function OrganizeDialog({ mode, scopePath, selected, platform, onClose, l
                 <button type="button" className="organize-text-button organize-remove" aria-label={`Remove rule ${index + 1}`}
                   title="Remove rule" onClick={() => setRules(current => current.filter(item => item.id !== rule.id))}>×</button>
               </div>
+              {offeredExtensions.length > 0 && <details className="organize-details organize-types">
+                <summary aria-label={`Choose types for rule ${index + 1}`}>Choose types</summary>
+                <div className="organize-type-options">
+                  {offeredExtensions.map(extension => {
+                    const tokens = rule.extensions.split(/[\s,]+/).filter(Boolean);
+                    const checked = tokens.some(value => normalizeExtension(value) === extension);
+                    const full = !checked && [...tokens, extension].join(", ").length > 256;
+                    return <label className="organize-toggle" key={extension}>
+                      <input type="checkbox" checked={checked} disabled={full} onChange={event => {
+                        const values = event.target.checked ? [...tokens, extension] : tokens.filter(value => normalizeExtension(value) !== extension);
+                        const extensions = values.join(", ");
+                        if (extensions.length <= 256) setRules(current => current.map(item => item.id === rule.id ? { ...item, extensions } : item));
+                      }}/>{extension}
+                    </label>;
+                  })}
+                </div>
+              </details>}
             </fieldset>)}
             <button className="organize-text-button" type="button" disabled={rules.length >= maxRules} onClick={() => {
               const id = `rule-${++ruleId.current}`;

@@ -50,6 +50,8 @@
 .organize-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 12px; padding: 6px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 .organize-list li strong { max-width: 27ch; font-weight: 600; color: var(--muted); }
 .organize-details summary { width: fit-content; padding: 5px 0; font-size: 12px; cursor: pointer; }
+.organize-types { margin-top: 3px; }
+.organize-type-options { display: flex; flex-wrap: wrap; gap: 8px 12px; max-height: 120px; overflow: auto; padding: 4px 2px; }
 .organize-issues h3 { margin: 0; font-size: 12px; }
 .organize-footer { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding: 12px 22px; border-top: 1px solid var(--line); background: var(--canvas); }
 @media (max-width: 550px) {
