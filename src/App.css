@@ -244,7 +244,7 @@ button:disabled { cursor: default; }
 .internal-drag-feedback.valid { background: var(--accent-soft); color: var(--accent-ink); }
 .file-symbol { display: grid; place-items: center; flex: none; color: var(--symbol); }
 .file-symbol.folder, .preview-symbol.folder { color: var(--folder); }
-.file-symbol.image, .preview-symbol.image { color: var(--image); }
+.file-symbol.image, .preview-symbol.image, .file-symbol.video, .preview-symbol.video, .file-symbol.audio, .preview-symbol.audio { color: var(--image); }
 .file-symbol.code, .preview-symbol.code { color: var(--code); }
 .file-symbol.pdf, .preview-symbol.pdf { color: var(--pdf); }
 .file-symbol.archive, .preview-symbol.archive { color: var(--archive); }
@@ -499,6 +499,7 @@ button:disabled { cursor: default; }
 .tab-close { width: 24px; height: 24px; margin-right: 5px; }
 .tab-new { width: 28px; height: 28px; margin: 0 4px 3px; font-size: 19px; }
 .tab-close:hover, .tab-new:hover, .tab-shell:not(.active):hover { background: var(--control-hover); }
+.tab-loading-slot { display: grid; place-items: center; width: 15px; height: 15px; flex: none; }
 .tab-loading { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--accent); animation: tab-pulse 1s ease-in-out infinite alternate; }
 @keyframes tab-pulse { to { opacity: .35; } }
 .islands .tab-strip { background: var(--backdrop); border-bottom: 0; }
@@ -633,3 +634,6 @@ button:disabled { cursor: default; }
 .external-drop-list { max-height: min(240px, 32dvh); overflow-y: auto; }
 .external-drop-list strong { overflow-wrap: anywhere; }
 .tree-island .tree-row.drop-target { background: var(--accent-soft); color: var(--accent-ink); }
+
+.content-header.content-header-compact { min-height: 0; justify-content: flex-end; padding-top: 12px; padding-bottom: 10px; }
+.content-header-compact .content-actions { padding-top: 0; }

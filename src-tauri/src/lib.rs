@@ -320,6 +320,20 @@ fn open_wsl_setup_guide() -> Result<(), String> {
 }
 
 #[tauri::command]
+fn open_update_release(tag: String) -> Result<(), String> {
+    let version = tag.strip_prefix('v').unwrap_or(&tag);
+    if tag.len() > 32 || version.split('.').count() != 3
+        || version.split('.').any(|part| part.is_empty() || part.len() > 10
+            || (part.len() > 1 && part.starts_with('0'))
+            || !part.bytes().all(|byte| byte.is_ascii_digit())) {
+        return Err("This release tag is unavailable.".into());
+    }
+    let url = format!("https://github.com/khayalsan/wanderer/releases/tag/{tag}");
+    tauri_plugin_opener::open_url(url, None::<&str>)
+        .map_err(|_| "Could not open the release page.".into())
+}
+
+#[tauri::command]
 fn terminal_available() -> bool {
     #[cfg(all(target_os = "windows", feature = "dev-windows-terminal"))]
     { return terminal_windows::available(); }
@@ -536,7 +550,7 @@ pub fn run() {
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
         external_drop_windows::prepare_external_drop, external_drop_windows::copy_external_drop, external_drop_windows::discard_external_drop,
         selected_roots::choose_read_root, selected_roots::list_selected_folder,
-        open_wsl_setup_guide, terminal_windows::terminal_start, terminal_windows::terminal_input, terminal_windows::terminal_resize,
+        open_wsl_setup_guide, open_update_release, terminal_windows::terminal_start, terminal_windows::terminal_input, terminal_windows::terminal_resize,
         terminal_windows::terminal_take_output, terminal_windows::terminal_close,
     ]);
     #[cfg(all(target_os = "windows", not(feature = "dev-windows-terminal")))]
@@ -545,21 +559,21 @@ pub fn run() {
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member, zip_extract_all_available, extract_zip_all,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
         external_drop_windows::prepare_external_drop, external_drop_windows::copy_external_drop, external_drop_windows::discard_external_drop,
-        selected_roots::choose_read_root, selected_roots::list_selected_folder, selected_roots::release_read_root,
+        selected_roots::choose_read_root, selected_roots::list_selected_folder, selected_roots::release_read_root, open_update_release,
     ]);
     #[cfg(target_os = "linux")]
     let builder = builder.invoke_handler(tauri::generate_handler![
         list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, move_folder_available, move_folder,
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member, zip_extract_all_available, extract_zip_all,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
-        terminal::terminal_start, terminal::terminal_input, terminal::terminal_resize,
+        open_update_release, terminal::terminal_start, terminal::terminal_input, terminal::terminal_resize,
         terminal::terminal_take_output, terminal::terminal_close,
     ]);
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     let builder = builder.invoke_handler(tauri::generate_handler![
         list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, move_folder_available, move_folder,
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member, zip_extract_all_available, extract_zip_all,
-        file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
+        file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file, open_update_release,
     ]);
     builder
         .run(tauri::generate_context!())

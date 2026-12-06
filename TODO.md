@@ -1,5 +1,9 @@
 # To be tested
 
+- Desktop update check: equal/newer release, malformed or unavailable response, rate limit, close Settings while checking, and official release link; no automatic install.
+
+- Check tab labels during foreground refresh and actual navigation; verify compact drive-root layout, typed navigation without the sidebar picker, and media glyphs across list, grid, Details, and drag.
+
 - Enlarged transparent icon at tiny Windows taskbar and macOS Dock sizes.
 - Pane motion: Tree and terminal open/close on narrow and wide windows, both Islands settings, rapid toggles, terminal dragging, and reduced motion.
 - Independent Tree island: open/close while Places and files stay visible, compact layouts, both Islands settings, and keyboard focus return.
@@ -14,7 +18,7 @@
 - Concise copy in sample, Home tree, preview, Settings, and narrow layouts; retain clear action scope and accessible labels.
 - Open with default app and Quick Preview, including large text excerpts and focus return.
 - ZIP browse and extraction: supported/unsupported encodings and records, malformed and oversized archives, Windows local-volume/reparse checks, and keyboard focus.
-- In-session text draft: supported/unsupported and oversized files, Unicode limit, keep/discard, Escape, tab/focus return, and no disk write in release builds.
+- In-session text draft: supported/unsupported and oversized files, Unicode limit, keep/discard, Escape, tab/focus return, and typing, Keep Draft, and Discard leave the original unchanged until explicit Save.
 - Text Save As: exact bytes, source and parent link/junction races, existing-name no overwrite, partial-write disclosure, 64 KB limit, and draft-cache behavior.
 - Context menu: right-click, Shift+F10, multi-select, Escape, and focus return.
 - Folder and empty-space menus: Pin/Unpin, Refresh, no stale activation, actionless selections, hidden Tree, and narrow menu placement.
