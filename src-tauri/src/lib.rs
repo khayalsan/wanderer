@@ -218,16 +218,22 @@ fn with_operation_root<T>(directories: &[&Path], operation: impl FnOnce(&Path) -
 }
 
 #[tauri::command]
-fn preview_file(path: String) -> Result<Preview, String> {
-    let path = Path::new(&path);
-    #[cfg(target_os = "windows")]
-    if let Some(data_url) = image_preview_windows::preview(path)? {
-        return Ok(Preview { status: "image", text: None, data_url: Some(data_url) });
-    }
-    with_operation_root(&[parent_folder(path)?], |root| {
-        let result = filesystem::preview(root, path)?;
-        Ok(Preview { status: result.status, text: result.text, data_url: None })
-    })
+async fn preview_file(path: String, include_image: Option<bool>) -> Result<Preview, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = Path::new(&path);
+        #[cfg(not(target_os = "windows"))]
+        let _ = include_image;
+        #[cfg(target_os = "windows")]
+        if include_image.unwrap_or(false) {
+            if let Some(data_url) = image_preview_windows::preview(path)? {
+                return Ok(Preview { status: "image", text: None, data_url: Some(data_url) });
+            }
+        }
+        with_operation_root(&[parent_folder(path)?], |root| {
+            let result = filesystem::preview(root, path)?;
+            Ok(Preview { status: result.status, text: result.text, data_url: None })
+        })
+    }).await.map_err(|_| "Preview was interrupted")?
 }
 
 #[tauri::command]

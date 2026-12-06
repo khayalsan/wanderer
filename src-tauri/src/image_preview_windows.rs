@@ -31,8 +31,25 @@ fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
         || &bytes[8..12] != b"\0\0\0\r" || &bytes[12..16] != b"IHDR" {
         return None;
     }
-    Some((u32::from_be_bytes(bytes[16..20].try_into().ok()?),
-          u32::from_be_bytes(bytes[20..24].try_into().ok()?)))
+    let dimensions = (u32::from_be_bytes(bytes[16..20].try_into().ok()?),
+        u32::from_be_bytes(bytes[20..24].try_into().ok()?));
+    // No APNG frames: a per-frame size cap is not a total decode budget.
+    let mut offset = 33usize;
+    let mut has_pixels = false;
+    while offset < bytes.len() {
+        let header = bytes.get(offset..offset.checked_add(8)?)?;
+        let length = u32::from_be_bytes(header[..4].try_into().ok()?) as usize;
+        let next = offset.checked_add(12)?.checked_add(length)?;
+        if next > bytes.len() { return None; }
+        match &header[4..8] {
+            b"acTL" | b"fcTL" | b"fdAT" | b"IHDR" => return None,
+            b"IDAT" => has_pixels = true,
+            b"IEND" => return (has_pixels && length == 0 && next == bytes.len()).then_some(dimensions),
+            _ => {}
+        }
+        offset = next;
+    }
+    None
 }
 
 fn jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
