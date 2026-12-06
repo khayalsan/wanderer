@@ -654,3 +654,64 @@ button:disabled { cursor: default; }
 
 .marquee-selection { position: fixed; z-index: 12; pointer-events: none; border: 1px solid var(--accent); border-radius: 3px; background: color-mix(in srgb, var(--accent) 13%, transparent); }
 @media (forced-colors: active) { .marquee-selection { background: transparent; border-color: Highlight; } }
+
+.dock-heading-actions { display: flex; align-items: center; gap: 3px; }
+.dock-handle-wrap { display: none; position: relative; flex: none; }
+.dock-handle { width: 26px; height: 26px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 6px; color: var(--subtle); background: transparent; cursor: grab; touch-action: none; }
+.dock-handle:hover { color: var(--ink); background: var(--control-hover); }
+.dock-handle:active { cursor: grabbing; }
+.dock-placement-menu { position: fixed; z-index: 16; width: 148px; padding: 5px; display: grid; gap: 2px; border: 1px solid var(--line); border-radius: 9px; background: var(--control); box-shadow: 0 8px 24px #17263830; }
+.dock-placement-menu button { padding: 7px 9px; border: 0; border-radius: 6px; background: transparent; color: var(--ink); text-align: left; font-size: 12px; }
+.dock-placement-menu button:hover:not(:disabled) { background: var(--control-hover); }
+.dock-placement-menu button:disabled { opacity: .48; }
+.dock-targets { display: none; position: fixed; inset: 102px 10px 10px; z-index: 18; pointer-events: none; }
+.dock-target { position: absolute; display: grid; place-items: center; border-radius: 12px; border: 1px solid var(--control-border); background: color-mix(in srgb, var(--control) 86%, transparent); color: var(--muted); font-size: 12px; font-weight: 650; }
+.dock-target[data-active="true"] { border-color: var(--accent); color: var(--accent-ink); background: color-mix(in srgb, var(--accent-soft) 93%, transparent); }
+.dock-target-left, .dock-target-right { width: 24%; top: 0; bottom: 26%; }
+.dock-target-left { left: 0; }
+.dock-target-right { right: 0; }
+.dock-target-bottom { height: 24%; left: 0; right: 0; bottom: 0; }
+.terminal-setting h3 { font-size: 13px; margin: 0; }
+
+@media (min-width: 900px) and (min-height: 540px) {
+  .islands .dock-handle-wrap, .islands .dock-targets { display: block; }
+  .app-shell[data-custom-docks="true"] {
+    --dock-gap: 10px;
+    display: grid;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    grid-template-rows: 64px 38px minmax(0, 1fr) auto;
+    column-gap: var(--dock-gap);
+    padding: 0 var(--dock-gap) var(--dock-gap);
+  }
+  .app-shell[data-custom-docks="true"] > .toolbar,
+  .app-shell[data-custom-docks="true"] > .tab-strip { grid-column: 1 / -1; margin-inline: calc(-1 * var(--dock-gap)); }
+  .app-shell[data-custom-docks="true"] > .toolbar { grid-row: 1; }
+  .app-shell[data-custom-docks="true"] > .tab-strip { grid-row: 2; }
+  .app-shell[data-custom-docks="true"] > .workspace { display: contents; }
+  .app-shell[data-custom-docks="true"] :is(.main-pane, [data-dock]) {
+    grid-column: var(--dock-col);
+    grid-row: var(--dock-row, 3);
+    min-width: 0; min-height: 0;
+    margin: 0;
+  }
+  .app-shell[data-custom-docks="true"] [data-dock-shown="false"] { visibility: hidden; position: absolute; width: 0; height: 0; overflow: hidden; }
+  .app-shell[data-custom-docks="true"] .inspector[data-dock-shown="true"] { position: relative; inset: auto; width: auto; transform: none; }
+  .app-shell[data-custom-docks="true"] .tree-island { width: 100%; }
+  .app-shell[data-custom-docks="true"] :is(.sidebar-inner, .inspector-inner) { min-width: 0; padding: 12px; }
+  .app-shell[data-custom-docks="true"] .sidebar-heading { padding-inline: 4px; gap: 4px; }
+  .app-shell[data-custom-docks="true"] .place { padding-inline: 7px; gap: 6px; }
+  .app-shell[data-custom-docks="true"] .place span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .app-shell[data-custom-docks="true"] .inspector-inner { overflow: auto; }
+  .app-shell[data-custom-docks="true"] [data-dock-side="bottom"][data-dock-shown="true"] { margin-top: var(--dock-gap); }
+  .app-shell[data-custom-docks="true"] [data-dock-side="bottom"]:not(.terminal-slot) { height: min(220px, 33dvh); }
+  .app-shell[data-custom-docks="true"] .terminal-slot { --terminal-gap: 0px; --terminal-pane-height: clamp(180px, var(--terminal-height), calc(100dvh - 280px)); }
+  .app-shell[data-custom-docks="true"] .terminal-dock { margin: 0; }
+  .app-shell[data-custom-docks="true"] .terminal-slot:not([data-dock-side="bottom"]) .terminal-slot-space,
+  .app-shell[data-custom-docks="true"] .terminal-slot:not([data-dock-side="bottom"]) .terminal-dock { height: 100%; }
+  .app-shell[data-custom-docks="true"] .terminal-slot:not([data-dock-side="bottom"]) .terminal-resize { display: none; }
+  .app-shell[data-custom-docks="true"] .terminal-heading { flex-wrap: wrap; gap: 5px; padding: 9px; }
+  .app-shell[data-custom-docks="true"] .terminal-controls { gap: 1px; }
+  .app-shell[data-custom-docks="true"] .terminal-controls .terminal-control { width: 26px; height: 26px; }
+  .app-shell[data-custom-docks="true"] .content-header { flex-wrap: wrap; gap: 8px; }
+  .app-shell[data-custom-docks="true"] .content-actions { flex: 0 1 auto; flex-wrap: wrap; padding-top: 0; }
+}

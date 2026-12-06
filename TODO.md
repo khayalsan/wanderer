@@ -1,5 +1,7 @@
 # To be tested
 
+- Dock layout: drag and keyboard placement, both sides and bottom, crowded zones, Settings reset, relaunch, compact fallback, and a running terminal that retains its session and refits when moved.
+
 - Marquee selection: blank start, list/grid, offscreen virtual rows, scroll at both edges, Types filter, additive selection, Escape, tab/view change, resize, touch scrolling and existing file drag-to-Move.
 
 - Selection types: multiple extensions, Ctrl/Command+A, Shift+A, Shift-click and Shift-arrow, active scope across tabs, clearing, keyboard/focus and large folders.

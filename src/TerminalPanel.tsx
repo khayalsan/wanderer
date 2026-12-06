@@ -27,11 +27,11 @@ function DockButton({ action, onClick }: { action: keyof typeof dockActions; onC
   </button>;
 }
 
-type DockProps = { visible: boolean; onHide: () => void; onEnd: () => void; palette: string; inactive: boolean };
+type DockProps = { visible: boolean; onHide: () => void; onEnd: () => void; palette: string; inactive: boolean; handle?: React.ReactNode };
 
-export function TerminalDock({ sessionOpen, ...props }: DockProps & { sessionOpen: boolean }) {
+export function TerminalDock({ sessionOpen, placement, ...props }: DockProps & { sessionOpen: boolean; placement: React.HTMLAttributes<HTMLDivElement> }) {
   const [height, setHeight] = useState(300);
-  return <div className="terminal-slot" data-open={props.visible} style={{ "--terminal-height": `${height}px` } as React.CSSProperties}>
+  return <div {...placement} className="terminal-slot" data-open={props.visible} style={{ ...placement.style, "--terminal-height": `${height}px` } as React.CSSProperties}>
     <div className="terminal-slot-clip">
       <div className="terminal-slot-space">
         {sessionOpen && <TerminalPanel {...props} height={height} onHeightChange={setHeight}/>}
@@ -40,7 +40,7 @@ export function TerminalDock({ sessionOpen, ...props }: DockProps & { sessionOpe
   </div>;
 }
 
-function TerminalPanel({ visible, height, onHeightChange, onHide, onEnd, palette, inactive }: DockProps & { height: number; onHeightChange: (height: number) => void }) {
+function TerminalPanel({ visible, height, onHeightChange, onHide, onEnd, palette, inactive, handle }: DockProps & { height: number; onHeightChange: (height: number) => void }) {
   const mount = useRef<HTMLDivElement>(null);
   const instance = useRef<Terminal | null>(null);
   const fitVisible = useRef<(() => void) | null>(null);
