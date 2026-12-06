@@ -18,7 +18,7 @@ use windows_sys::Win32::{
     Storage::FileSystem::{
         FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_ENCRYPTED, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
         FILE_GENERIC_WRITE, FILE_ID_BOTH_DIR_INFO, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
-        FILE_READ_DATA, FILE_SHARE_READ, FILE_STREAM_INFO, FILE_TRAVERSE, FileIdBothDirectoryInfo, FileStreamInfo,
+        FILE_READ_DATA, FILE_SHARE_READ, FILE_STREAM_INFO, FILE_TRAVERSE, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, FileStreamInfo,
         GetFileInformationByHandleEx, GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, VOLUME_NAME_GUID,
     },
 };
@@ -270,7 +270,7 @@ fn open_child_with(parent: &File, name: &str, directory: Option<bool>, create: b
     if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
         || directory.is_some_and(|expected| expected != metadata.is_dir())
         || (!metadata.is_file() && !metadata.is_dir()) {
-        return Err(format!("Links and junctions are not copied: {name}"));
+        return Err(format!("Links and junctions are not supported: {name}"));
     }
     Ok(file)
 }
@@ -281,6 +281,12 @@ fn field_u32(bytes: &[u8], at: usize) -> Result<u32, String> {
 }
 
 fn children(folder: &File, entries_left: usize) -> Result<Vec<(String, bool)>, String> {
+    checked_children(folder, entries_left, false)
+}
+
+/// Read one bounded, ordinary directory through its held native handle.
+pub(crate) fn checked_children(folder: &File, entries_left: usize, restart: bool) -> Result<Vec<(String, bool)>, String> {
+    let mut first = restart;
     let mut children = Vec::new();
     // FILE_ID_BOTH_DIR_INFO requires eight-byte alignment; parse its variable
     // length records as bytes instead of borrowing a partially filled struct.
@@ -289,12 +295,13 @@ fn children(folder: &File, entries_left: usize) -> Result<Vec<(String, bool)>, S
         aligned.fill(0);
         let size = aligned.len() * size_of::<u64>();
         let result = unsafe {
-            GetFileInformationByHandleEx(folder.as_raw_handle(), FileIdBothDirectoryInfo, aligned.as_mut_ptr().cast(), size as u32)
+            GetFileInformationByHandleEx(folder.as_raw_handle(), if first { FileIdBothDirectoryRestartInfo } else { FileIdBothDirectoryInfo }, aligned.as_mut_ptr().cast(), size as u32)
         };
+        first = false;
         if result == 0 {
             let error = io::Error::last_os_error();
             if error.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) { return Ok(children); }
-            return Err(format!("Could not list a dropped folder: {error}"));
+            return Err(format!("Could not list the folder: {error}"));
         }
         let bytes = unsafe { std::slice::from_raw_parts(aligned.as_ptr().cast::<u8>(), size) };
         let mut at = 0;
@@ -309,13 +316,13 @@ fn children(folder: &File, entries_left: usize) -> Result<Vec<(String, bool)>, S
             }
             let name = row.get(name_at..name_at + length).ok_or("Unexpected folder name")?;
             let units: Vec<u16> = name.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
-            let name = String::from_utf16(&units).map_err(|_| "A dropped folder contains an unsupported name")?;
+            let name = String::from_utf16(&units).map_err(|_| "A folder contains an unsupported name")?;
             if name != "." && name != ".." {
                 plain_name(OsStr::new(&name))?;
                 if attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-                    return Err(format!("Links and junctions are not copied: {name}"));
+                    return Err(format!("Links and junctions are not supported: {name}"));
                 }
-                if children.len() == entries_left { return Err("Dropped items exceed the copy entry limit".into()); }
+                if children.len() == entries_left { return Err("The folder listing exceeds the entry limit".into()); }
                 children.push((name, attrs & FILE_ATTRIBUTE_DIRECTORY != 0));
             }
             if next == 0 { break; }

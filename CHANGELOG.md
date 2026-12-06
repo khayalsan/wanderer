@@ -6,7 +6,7 @@ Before 1.0, GitHub releases are marked as prereleases.
 
 - On Windows, open small PNG and JPEG images in Quick Preview without launching another app.
 
-- On Windows, organize files by extension or merge files from selected folders. Review conflicts before moving, and undo eligible moves from the latest batch during the same session.
+- On Windows, organize files by extension or merge files and nested folders from selected folders. Review conflicts before moving, and undo eligible moves from the latest batch during the same session.
 
 - On Windows, tag files and folders and browse their original locations from Tags without creating copies.
 

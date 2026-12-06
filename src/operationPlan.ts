@@ -240,7 +240,7 @@ export function previewMerge(input: MergeInput, destination: PlanDestination, op
       continue;
     }
     for (const child of children) {
-      if (child.kind === "file") proposed.push({ source: child, destinationId: destination.id });
+      if (child.kind !== "link") proposed.push({ source: child, destinationId: destination.id });
       else untouched.push(child);
     }
   }
@@ -254,7 +254,7 @@ export function suggestMergeDestination(input: MergeInput, eligibleDestinationPa
     if (entry.kind !== "folder" || !eligible.has(entry.path)) return [];
     const children = input.folderChildren[entry.path];
     if (!children) return [];
-    const avoidableMoves = children.reduce((count, child) => count + Number(child.kind === "file"), 0);
+    const avoidableMoves = children.reduce((count, child) => count + Number(child.kind !== "link"), 0);
     return [{ entry, avoidableMoves }];
   });
   folders.sort((a, b) => b.avoidableMoves - a.avoidableMoves ||
