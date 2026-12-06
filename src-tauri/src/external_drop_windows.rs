@@ -372,7 +372,7 @@ fn supports_named_streams(folder: &File) -> Result<bool, String> {
     Ok(flags & FILE_NAMED_STREAMS != 0)
 }
 
-fn check_default_stream(source: &File, name: &str, directory: bool) -> Result<(), String> {
+pub(crate) fn check_default_stream(source: &File, name: &str, directory: bool) -> Result<(), String> {
     // Don't strip alternate streams such as a download's Zone.Identifier.
     // A directory is permitted to have no streams at all.
     let mut aligned = [0u64; 512];
