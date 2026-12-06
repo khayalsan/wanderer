@@ -16,6 +16,8 @@ import { ExternalDropDialog } from "./ExternalDropDialog";
 import { UpdateSettings } from "./UpdateSettings";
 import { SelectionTypes } from "./SelectionTypes";
 import { useMarquee } from "./useMarquee";
+import { DockHandle, DockTargets, type DockTarget } from "./DockHandle";
+import { defaultDockLayout, dockPositions, dockZone, isDefaultDockLayout, moveDock, readDockLayout, saveDockLayout, type DockId, type DockZone } from "./dockLayout";
 import { matchesSelectionTypes, selectionExtension } from "./selectionScope";
 import "./App.css";
 
@@ -112,6 +114,20 @@ const themeChoices: { id: Theme; label: string; description: string }[] = [
 ];
 function App() {
   const [appearance, setAppearance] = useState(readAppearance);
+  const [dockLayout, setDockLayout] = useState(readDockLayout);
+  const [dockTarget, setDockTarget] = useState<DockTarget | null>(null);
+  const dockBusyRef = useRef(false);
+  const updateDockTarget = useCallback((target: DockTarget | null) => {
+    dockBusyRef.current = Boolean(target);
+    setDockTarget(current => current?.panel === target?.panel && current?.zone === target?.zone ? current : target);
+  }, []);
+  useEffect(() => { saveDockLayout(dockLayout); }, [dockLayout]);
+  useEffect(() => {
+    const clear = () => updateDockTarget(null);
+    window.addEventListener("blur", clear);
+    window.addEventListener("resize", clear);
+    return () => { window.removeEventListener("blur", clear); window.removeEventListener("resize", clear); };
+  }, [updateDockTarget]);
   const [systemDark, setSystemDark] = useState(() => window.matchMedia("(prefers-color-scheme: dark)").matches);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [terminalAvailable, setTerminalAvailable] = useState(false);
@@ -450,14 +466,14 @@ function App() {
     const refresh = async () => {
       if (stopped) return;
       const tab = tabWorkspaceRef.current.tabs.find(item => item.id === tabId);
-      if (reading || document.hidden || !document.hasFocus() || interactionBusyRef.current || marqueeBusyRef.current || tabWorkspaceRef.current.active !== tabId || folderRef.current?.path !== path || tab?.pending) {
+      if (reading || document.hidden || !document.hasFocus() || interactionBusyRef.current || marqueeBusyRef.current || dockBusyRef.current || tabWorkspaceRef.current.active !== tabId || folderRef.current?.path !== path || tab?.pending) {
         timer = window.setTimeout(() => { void refresh(); }, 800);
         return;
       }
       reading = true;
       const epoch = interactionEpochRef.current;
       try {
-        const changed = await navigateTab(tabId, { mode: "refresh", path }, { canApply: () => !stopped && interactionEpochRef.current === epoch && !interactionBusyRef.current && !marqueeBusyRef.current && tabWorkspaceRef.current.active === tabId && folderRef.current?.path === path });
+        const changed = await navigateTab(tabId, { mode: "refresh", path }, { canApply: () => !stopped && interactionEpochRef.current === epoch && !interactionBusyRef.current && !marqueeBusyRef.current && !dockBusyRef.current && tabWorkspaceRef.current.active === tabId && folderRef.current?.path === path });
         quietChecks = changed ? 0 : Math.min(quietChecks + 1, 4);
       } finally {
         reading = false;
@@ -1403,7 +1419,20 @@ function App() {
     const index = virtualized ? virtualWindow.first + offset : offset;
     return <FileItem key={item.path} item={item} index={index} total={visible.length} view={view} selected={(marquee.frame?.paths ?? selectedSet).has(item.path)} dropTarget={dragFeedback?.targetPath === item.path} locked={Boolean(inlineRenaming)} renaming={Boolean(inlineRenaming && actionDialog?.item.path === item.path)} onDragStart={beginInternalDrag} onSuppressClick={event => { if (suppressDragClickRef.current) { event.preventDefault(); event.stopPropagation(); suppressDragClickRef.current = false; } }} onMenu={onFileContextMenu} focused={focusPath === item.path || (!focusPath && index === 0)} onFocus={focusItem} onSelect={selectAt} onOpen={open}/>;
   });
-  return <div className={`app-shell ${appearance.islands ? "islands" : ""} ${sidebarOpen ? "" : "sidebar-collapsed"} ${treeOpen ? "sidebar-tree-active" : ""} ${inspectorOpen ? "" : "inspector-collapsed"}`} data-palette={palette} data-theme={appearance.theme} data-islands={appearance.islands} onPointerDownCapture={() => { ++interactionEpochRef.current; }} onKeyDownCapture={() => { ++interactionEpochRef.current; }}>
+  const customDocks = appearance.islands && !isDefaultDockLayout(dockLayout);
+  const positions = dockPositions(dockLayout, {
+    places: sidebarOpen, tree: treeOpen, details: inspectorOpen, terminal: terminalAvailable && terminalOpen,
+  });
+  const dockProps = (id: DockId) => {
+    const position = positions.panels[id];
+    return { "data-dock": id, "data-dock-side": dockZone(dockLayout, id), "data-dock-shown": Boolean(position),
+      style: { "--dock-col": position?.column, "--dock-row": position?.row } as React.CSSProperties };
+  };
+  const canMoveDock = (id: DockId, zone: DockZone) => moveDock(dockLayout, id, zone) !== dockLayout;
+  const dockHandle = (id: DockId) => appearance.islands && <DockHandle id={id} current={dockZone(dockLayout, id)}
+    canMove={zone => canMoveDock(id, zone)} onTarget={updateDockTarget}
+    onMove={zone => setDockLayout(current => moveDock(current, id, zone))}/>;
+  return <div className={`app-shell ${appearance.islands ? "islands" : ""} ${sidebarOpen ? "" : "sidebar-collapsed"} ${treeOpen ? "sidebar-tree-active" : ""} ${inspectorOpen ? "" : "inspector-collapsed"}`} data-palette={palette} data-theme={appearance.theme} data-islands={appearance.islands} data-custom-docks={customDocks} onPointerDownCapture={() => { ++interactionEpochRef.current; }} onKeyDownCapture={() => { ++interactionEpochRef.current; }}>
     <header className="toolbar" inert={settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(zipCreate) || Boolean(editorItem) || Boolean(actionDialog) || Boolean(newFolderDialog)}>
       <div className="toolbar-leading">
         <IconButton icon="sidebar" buttonRef={sidebarToggleRef} label={`${sidebarOpen ? "Hide" : "Show"} sidebar (${keyModifier}B)`} pressed={sidebarOpen} onClick={toggleSidebar}/>
@@ -1455,9 +1484,9 @@ function App() {
     </div>
     {tabWorkspace.tabs.filter(tab => tab.id !== tabWorkspace.active).map(tab => <div key={tab.id} id={`folder-panel-${tab.id}`} role="tabpanel" aria-labelledby={`folder-tab-${tab.id}`} hidden/>)}
     <div className="workspace" inert={settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(zipCreate) || Boolean(editorItem) || Boolean(actionDialog && !inlineRenaming) || Boolean(newFolderDialog)}>
-      <aside className="sidebar" ref={sidebarRef} aria-label="Folder navigation" aria-hidden={!sidebarOpen} inert={!sidebarOpen || inlineRenaming}>
+      <aside className="sidebar" {...dockProps("places")} ref={sidebarRef} aria-label="Folder navigation" aria-hidden={!sidebarOpen} inert={!sidebarOpen || inlineRenaming}>
         <div className="sidebar-inner">
-          <div className="sidebar-heading"><span>Places</span><span className="sidebar-rule"/></div>
+          <div className="sidebar-heading"><span>Places</span><span className="sidebar-rule"/>{dockHandle("places")}</div>
           <div className="sidebar-tab-panel">
           <nav>{places.map(place => <button key={place.path} className={`place ${folder?.path === place.path ? "active" : ""} ${dragFeedback?.targetPath === place.path ? "drop-target" : ""}`} data-drop-folder={native ? place.path : undefined} data-drop-kind="place" onClick={() => void navigate(place.path)} title={place.path} aria-label={place.name} tabIndex={sidebarOpen ? 0 : -1}><Icon name={place.name === "Home" ? "home" : place.name === "Documents" ? "documents" : place.name === "Downloads" ? "downloads" : "folder"} size={18}/><span>{place.name}</span></button>)}</nav>
           <div className="sidebar-heading pins-heading"><span>Pinned</span><span className="sidebar-rule"/><button type="button" className="pin-add" onClick={pinCurrent} disabled={!location || location.path !== folder?.path || pins.some(pin => pin.path === location?.path) || pins.length >= maxPins} title="Pin current folder" aria-label="Pin current folder" tabIndex={sidebarOpen ? 0 : -1}>+</button></div>
@@ -1469,17 +1498,17 @@ function App() {
           </div>
         </div>
       </aside>
-      <div className="tree-slot" data-open={treeOpen}>
+      <div className="tree-slot" data-open={treeOpen} {...dockProps("tree")}>
         <aside className="tree-island" aria-label="Folder tree" aria-hidden={!treeOpen} inert={!treeOpen || inlineRenaming} onKeyDown={event => {
           if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeTree(); }
         }}>
-          <div className="tree-island-header"><h2>Tree</h2><IconButton icon="close" label="Close folder tree" onClick={closeTree}/></div>
+          <div className="tree-island-header"><h2>Tree</h2><div className="dock-heading-actions">{dockHandle("tree")}<IconButton icon="close" label="Close folder tree" onClick={closeTree}/></div></div>
           <div className="tree-island-body">
             <TreeView key={treeRoot} root={treeRoot} rootLabel={treeDriveRoot?.slice(4) ?? "Home"} enabled={treeOpen} dropTarget={dragFeedback?.targetPath} native={native} showHidden={showHidden} activeFolder={folder} onOpen={open}/>
           </div>
         </aside>
       </div>
-      <main className="main-pane">
+      <main className="main-pane" style={{ "--dock-col": positions.center } as React.CSSProperties}>
         <div className={`content-header ${showFolderHeading ? "" : "content-header-compact"}`} inert={inlineRenaming}>{showFolderHeading && <div>{!native && <div className="content-kicker">SAMPLE FILES</div>}<h1>{folder?.name || "Your files"}</h1></div>}<div className="content-actions"><SelectionTypes choices={extensionChoices} selected={selectionTypes} onChange={setSelectionTypes}/>{fileActions.newFolder && <button type="button" className="new-folder-button" onClick={beginNewFolder} title="New folder (Ctrl or Command+Shift+N)"><Icon name="folder" size={15}/>New folder</button>}<div className="sort-controls"><label className="sort-select"><span>Sort</span><select aria-label="Sort files by" value={sort.key} onChange={event => { const key = event.target.value as SortKey; if (key !== sortRef.current.key) chooseSort(key); }}><option value="name">Name</option><option value="modified">Modified</option><option value="size">Size</option><option value="kind">Kind</option></select></label><IconButton icon={sort.direction === "ascending" ? "up" : "down"} label={`Sort ${sort.direction === "ascending" ? "descending" : "ascending"}`} onClick={() => chooseSort(sort.key)}/></div><IconButton icon={showHidden ? "eye" : "eyeOff"} label={showHidden ? "Hide hidden files" : "Show hidden files"} pressed={showHidden} onClick={() => setShowHidden(value => !value)}/></div></div>
         <div className="file-canvas" ref={canvasRef} id={`folder-panel-${tabWorkspace.active}`} role="tabpanel" aria-labelledby={`folder-tab-${tabWorkspace.active}`} tabIndex={inlineRenaming ? -1 : 0} onKeyDown={onCanvasKey} onContextMenu={event => { if (event.target instanceof Element && event.target.closest("button, input, .inline-rename-layer")) return; event.preventDefault(); openCanvasMenu(event.clientX, event.clientY, event.currentTarget); }} onScroll={event => { onCanvasScroll(event); if (fileMenu) closeFileMenu(); }} onPointerDown={event => {
           if (dragRef.current) return;
@@ -1496,9 +1525,10 @@ function App() {
         <div className="statusbar"><span role={pinError || externalTerminalError ? "alert" : undefined}>{externalTerminalError || pinError || (selection.length ? `${selection.length} selected · ${status}` : status)}</span></div>
         <div className="sr-only" role="status" aria-atomic="true">{folderAnnouncement}</div><div className="sr-only" role="status" aria-atomic="true">{dragFeedback?.targetPath ? `Release to review moving ${dragFeedback.count} ${dragFeedback.icon === "folder" ? dragFeedback.count === 1 ? "folder" : "folders" : dragFeedback.count === 1 ? "file" : "files"} to ${dragFeedback.targetName}` : ""}</div>
       </main>
-      <aside className="inspector" ref={inspectorRef} aria-label="Details" aria-hidden={!inspectorOpen} inert={!inspectorOpen || inlineRenaming}><div className="inspector-inner"><div className="inspector-top"><span>Details</span><IconButton icon="close" label="Close details" onClick={toggleInspector}/></div>{selection.length > 1 ? <div className="multi-details"><div className="multi-symbol"><Icon name="file" size={36}/></div><h2>{selection.length} items selected</h2><p>{batchEligible ? "Choose a destination or review each item before moving it to system Trash." : "Batch actions require regular files only."}</p>{batchEligible && fileActions.renameMove && <button type="button" className="file-action primary" onClick={() => beginBatchAction("move")}>Move {selection.length} files…</button>}{batchEligible && fileActions.trash && <button type="button" className="file-action trash-action" onClick={() => beginBatchAction("trash")}>Move {selection.length} files to Trash…</button>}<p className="inspector-foot">Shift selects a range. Ctrl or Command toggles an item.</p></div> : selectedEntry ? <><div className={`preview-symbol ${fileIcon(selectedEntry)}`}><Icon name={fileIcon(selectedEntry)} size={48}/></div><h2 title={selectedEntry.name}>{selectedEntry.name}</h2><div className="inspector-subtitle">{typeLabel(selectedEntry)}</div>{selectedEntry.kind === "file" && <div className="file-actions"><button type="button" className="file-action primary" onClick={() => showPreview(selectedEntry)}>Quick Preview <span>Space</span></button><button type="button" className="file-action" onClick={() => { editorOpenerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : canvasRef.current; setEditorItem(selectedEntry); }}>Edit text…</button>{native && <button type="button" className="file-action" onClick={() => openFile(selectedEntry)}>{zipBrowseAvailable && selectedEntry.name.toLowerCase().endsWith(".zip") ? "Browse ZIP" : "Open with default app"}</button>}{fileActions.renameMove && <div className="file-action-pair"><button type="button" className="file-action" onClick={() => beginAction("rename", selectedEntry)}>Rename</button><button type="button" className="file-action" onClick={() => beginAction("move", selectedEntry)}>Move…</button></div>}{fileActions.copy && <div className="file-action-pair"><button type="button" className="file-action" onClick={() => beginAction("copy", selectedEntry)}>Copy…</button><button type="button" className="file-action" onClick={() => beginAction("duplicate", selectedEntry)}>Duplicate</button></div>}{fileActions.trash && <button type="button" className="file-action trash-action" onClick={() => beginAction("trash", selectedEntry)}>Move to Trash…</button>}{openError && <p className="file-action-error" role="alert">{openError}</p>}</div>}<div className="metadata"><div><span>Kind</span><strong>{typeLabel(selectedEntry)}</strong></div><div><span>Size</span><strong>{sizeLabel(selectedEntry.size)}</strong></div><div><span>Modified</span><strong>{dateLabel(selectedEntry.modified)}</strong></div><div><span>Location</span><strong title={folder?.path}>{folder?.name}</strong></div></div></> : <div className="inspector-empty"><div className="empty-symbol"><Icon name="info" size={28}/></div><h2>Nothing selected</h2><p>Choose a file or folder to see its details here.</p></div>}</div></aside>
+      <aside className="inspector" {...dockProps("details")} ref={inspectorRef} aria-label="Details" aria-hidden={!inspectorOpen} inert={!inspectorOpen || inlineRenaming}><div className="inspector-inner"><div className="inspector-top"><span>Details</span><div className="dock-heading-actions">{dockHandle("details")}<IconButton icon="close" label="Close details" onClick={toggleInspector}/></div></div>{selection.length > 1 ? <div className="multi-details"><div className="multi-symbol"><Icon name="file" size={36}/></div><h2>{selection.length} items selected</h2><p>{batchEligible ? "Choose a destination or review each item before moving it to system Trash." : "Batch actions require regular files only."}</p>{batchEligible && fileActions.renameMove && <button type="button" className="file-action primary" onClick={() => beginBatchAction("move")}>Move {selection.length} files…</button>}{batchEligible && fileActions.trash && <button type="button" className="file-action trash-action" onClick={() => beginBatchAction("trash")}>Move {selection.length} files to Trash…</button>}<p className="inspector-foot">Shift selects a range. Ctrl or Command toggles an item.</p></div> : selectedEntry ? <><div className={`preview-symbol ${fileIcon(selectedEntry)}`}><Icon name={fileIcon(selectedEntry)} size={48}/></div><h2 title={selectedEntry.name}>{selectedEntry.name}</h2><div className="inspector-subtitle">{typeLabel(selectedEntry)}</div>{selectedEntry.kind === "file" && <div className="file-actions"><button type="button" className="file-action primary" onClick={() => showPreview(selectedEntry)}>Quick Preview <span>Space</span></button><button type="button" className="file-action" onClick={() => { editorOpenerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : canvasRef.current; setEditorItem(selectedEntry); }}>Edit text…</button>{native && <button type="button" className="file-action" onClick={() => openFile(selectedEntry)}>{zipBrowseAvailable && selectedEntry.name.toLowerCase().endsWith(".zip") ? "Browse ZIP" : "Open with default app"}</button>}{fileActions.renameMove && <div className="file-action-pair"><button type="button" className="file-action" onClick={() => beginAction("rename", selectedEntry)}>Rename</button><button type="button" className="file-action" onClick={() => beginAction("move", selectedEntry)}>Move…</button></div>}{fileActions.copy && <div className="file-action-pair"><button type="button" className="file-action" onClick={() => beginAction("copy", selectedEntry)}>Copy…</button><button type="button" className="file-action" onClick={() => beginAction("duplicate", selectedEntry)}>Duplicate</button></div>}{fileActions.trash && <button type="button" className="file-action trash-action" onClick={() => beginAction("trash", selectedEntry)}>Move to Trash…</button>}{openError && <p className="file-action-error" role="alert">{openError}</p>}</div>}<div className="metadata"><div><span>Kind</span><strong>{typeLabel(selectedEntry)}</strong></div><div><span>Size</span><strong>{sizeLabel(selectedEntry.size)}</strong></div><div><span>Modified</span><strong>{dateLabel(selectedEntry.modified)}</strong></div><div><span>Location</span><strong title={folder?.path}>{folder?.name}</strong></div></div></> : <div className="inspector-empty"><div className="empty-symbol"><Icon name="info" size={28}/></div><h2>Nothing selected</h2><p>Choose a file or folder to see its details here.</p></div>}</div></aside>
     </div>
-    {terminalAvailable && <TerminalDock visible={terminalOpen} sessionOpen={terminalState !== "closed"} onHide={hideTerminal} onEnd={endTerminal} palette={palette} inactive={externalDropOpen || settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(zipCreate) || Boolean(editorItem) || Boolean(actionDialog) || Boolean(newFolderDialog)}/>}
+    {terminalAvailable && <TerminalDock placement={dockProps("terminal")} handle={dockHandle("terminal")} visible={terminalOpen} sessionOpen={terminalState !== "closed"} onHide={hideTerminal} onEnd={endTerminal} palette={palette} inactive={externalDropOpen || settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(zipCreate) || Boolean(editorItem) || Boolean(actionDialog) || Boolean(newFolderDialog)}/>}
+    {appearance.islands && dockTarget && <DockTargets target={dockTarget} canMove={zone => canMoveDock(dockTarget.panel, zone)}/>}
     {dragFeedback && <div className={`internal-drag-feedback ${dragFeedback.targetPath ? "valid" : ""}`} style={{ left: dragFeedback.x, top: dragFeedback.y }} aria-hidden="true"><span className={`file-symbol ${dragFeedback.icon}`}><Icon name={dragFeedback.icon} size={27}/></span><span className="drag-name">{dragFeedback.count > 1 ? `${dragFeedback.count} ${dragFeedback.icon === "folder" ? "folders" : "files"}` : dragFeedback.name}</span>{dragFeedback.targetName && <span className="drag-target">→ {dragFeedback.targetName}</span>}</div>}
     {zipItem && <ZipBrowser item={zipItem.entry} startWithExtractAll={zipItem.extractAll} onClose={closeZip}/>}
     {zipCreate && <ZipCreateDialog items={zipCreate.items} onClose={closeZipCreate}/>}
@@ -1526,7 +1556,7 @@ function App() {
       {(fileMenu.items.some(item => item.kind === "link") || fileMenu.items.length > 1 && fileMenu.items.some(item => item.kind !== "file")) && <><div className="file-context-empty">No actions for this selection</div><button type="button" role="menuitem" onClick={() => closeFileMenu()}>Close menu</button></>}
     </div>}
     {windowsNative && <ExternalDropDialog folder={folder}
-      blocked={Boolean(settingsOpen || quickPreview || zipItem || zipCreate || editorItem || actionDialog || newFolderDialog || pathEditing || pathPending || fileMenu || dragRef.current || marqueeBusyRef.current)}
+      blocked={Boolean(settingsOpen || quickPreview || zipItem || zipCreate || editorItem || actionDialog || newFolderDialog || pathEditing || pathPending || fileMenu || dragRef.current || marqueeBusyRef.current || dockBusyRef.current)}
       onOpenChange={setExternalDropOpen}
       onCopied={path => { if (folderRef.current?.path === path) void navigateTab(tabWorkspaceRef.current.active, { mode: "refresh", path }); }}/>}
     {settingsOpen && <div className="settings-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) closeSettings(); }}>
@@ -1541,6 +1571,11 @@ function App() {
         </div></fieldset>
         <div className="settings-rule"/>
         <label className="islands-setting"><span className="islands-copy"><strong>Islands</strong><span>Separated panels</span></span><input type="checkbox" role="switch" checked={appearance.islands} onChange={event => setAppearance(current => ({ ...current, islands: event.target.checked }))}/><span className="switch-track" aria-hidden="true"><span/></span></label>
+        {(appearance.islands || !isDefaultDockLayout(dockLayout)) && <>
+          <div className="settings-rule"/>
+          <div className="terminal-setting"><h3>Dock layout</h3><button type="button" disabled={isDefaultDockLayout(dockLayout)}
+            onClick={() => { updateDockTarget(null); setDockLayout(defaultDockLayout()); }}>Reset layout</button></div>
+        </>}
         {windowsNative && terminalAvailable && <>
           <div className="settings-rule"/>
           <section aria-labelledby="terminal-settings-title">
