@@ -1,6 +1,6 @@
 import { useCallback, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
 import type { Entry } from "./demo";
-import { matchesSelectionTypes } from "./selectionTypes";
+import { matchesSelectionTypes } from "./selectionScope";
 
 type Rect = { left: number; top: number; width: number; height: number };
 type Frame = { rect: Rect; paths: Set<string> };

@@ -16,7 +16,7 @@ import { ExternalDropDialog } from "./ExternalDropDialog";
 import { UpdateSettings } from "./UpdateSettings";
 import { SelectionTypes } from "./SelectionTypes";
 import { useMarquee } from "./useMarquee";
-import { matchesSelectionTypes, selectionExtension } from "./selectionTypes";
+import { matchesSelectionTypes, selectionExtension } from "./selectionScope";
 import "./App.css";
 
 type IconName = "sidebar" | "back" | "forward" | "down" | "up" | "pin" | "search" | "list" | "grid" | "tree" | "info" | "settings" | "terminal" | "folder" | "file" | "image" | "video" | "audio" | "pdf" | "code" | "archive" | "home" | "documents" | "downloads" | "close" | "eye" | "eyeOff" | "link";
