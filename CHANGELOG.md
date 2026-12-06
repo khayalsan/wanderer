@@ -4,6 +4,8 @@ Before 1.0, GitHub releases are marked as prereleases.
 
 ## [Unreleased]
 
+- Drag from empty space in the file list or grid to select items; the selection follows the active Types filter.
+
 - Choose file types for Select All and Shift-range selection without hiding files.
 
 - Check for stable updates from Settings and open the official GitHub release to install manually.

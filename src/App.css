@@ -651,3 +651,6 @@ button:disabled { cursor: default; }
 .selection-types-options span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .selection-types-options input { accent-color: var(--accent); }
 .selection-types-options p { padding: 4px 6px; margin: 0; color: var(--muted); }
+
+.marquee-selection { position: fixed; z-index: 12; pointer-events: none; border: 1px solid var(--accent); border-radius: 3px; background: color-mix(in srgb, var(--accent) 13%, transparent); }
+@media (forced-colors: active) { .marquee-selection { background: transparent; border-color: Highlight; } }
