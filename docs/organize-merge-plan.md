@@ -5,7 +5,7 @@
 ## User flow
 
 - **Organize** starts from an open folder's context menu. Add rules such as `.png` + `.jpg` → Images and `.mp4` → Videos. Each destination can be a new child folder or an existing folder chosen by path. Rules apply to direct, regular files in the current folder only. Folders and links stay put. “Others” is optional; without it, unmatched files stay put. The review shows every proposed move, every untouched item, and conflicts before confirmation.
-- **Merge** starts from two or more selected items, including at least one folder and optionally loose files. Inspect each selected folder's *immediate* children. The output may be an existing selected folder, another chosen folder on the same local drive, or a new folder. Other selected folders contribute only their immediate regular files. Nested folders, links, and the source folders themselves stay in place. Files in a selected output folder already belong there.
+- **Merge** starts from two or more selected items, including at least one folder and optionally loose files. Inspect each selected folder's *immediate* children. The output may be an existing selected folder, another chosen folder on the same local drive, or a new folder. Other selected folders contribute their immediate files and regular folders. Nested folders move intact rather than being flattened or recursively merged; links and the source folders themselves stay in place. Files in a selected output folder already belong there.
 - Offer the selected existing folder with the most movable immediate children as a **suggestion**, never an automatic choice. On the same volume, retaining that folder avoids the most individual child moves. Equal counts break by canonical path. An explicitly chosen output always wins. Counts are not a substitute for checking write authority, parent/descendant relationships, collisions, or whether a different volume is involved. Current Move is same-volume only; do not silently substitute a copy/delete operation.
 - Rule and destination issues block the entire review. Item-level conflicts list the items left in place and permit an explicit non-conflicting-only move, Back, or Cancel. Two proposed items with the same output name both stay put, so traversal order never decides a winner. Replacement is a separate feature with its own reviewed recovery design.
 
@@ -17,7 +17,7 @@ Review is bounded to 256 moves. Create only new child folders of the current fol
 
 ## Undo
 
-Use Undo after moving or from the folder canvas menu for the latest eligible batch in the current session. A file must still be the same unchanged item in the checked destination, and its old name must be vacant. Neither newly created folders nor the source folders are removed. The journal is not an automatic replay queue; restart recovery is not offered in the UI.
+Use Undo after moving or from the folder canvas menu for the latest eligible batch in the current session. An item must still be in the checked destination and the original name must be vacant. For a moved folder, Undo checks a bounded snapshot of its descendants (names, identity and revision metadata). Changes or an unavailable item leave it in place. Folder moves are checked against 512 descendants per subtree, 4,096 per review, and at most 24 levels. Linked, uncheckable, or oversized subtrees require a narrower selection. Neither newly created folders nor the source folders are removed. The journal is not an automatic replay queue; restart recovery is not offered in the UI.
 
 ## Preview-model limits
 

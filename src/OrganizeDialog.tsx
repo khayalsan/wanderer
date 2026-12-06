@@ -29,7 +29,7 @@ export type BatchRequest = {
   selectedPaths: string[];
   destinations: BatchDestination[];
   /** Execute only this explicit list. Never expand it from rules or a new listing. */
-  moves: ReadonlyArray<{ sourcePath: string; destinationId: string }>;
+  moves: ReadonlyArray<{ sourcePath: string; destinationId: string; directory: boolean }>;
 };
 
 export type OperationResult = {
@@ -237,7 +237,7 @@ export function OrganizeDialog({ mode, scopePath, selected, extensionChoices = [
         destinations: destinations.filter(destination => used.has(destination.id)).map(destination =>
           destination.kind === "existing" ? { id: destination.id, kind: "existing", path: destination.path }
             : { id: destination.id, kind: "new", parentPath: destination.parentPath, name: destination.name }),
-        moves: allowed.map(move => ({ sourcePath: move.source.path, destinationId: move.destinationId })),
+        moves: allowed.map(move => ({ sourcePath: move.source.path, destinationId: move.destinationId, directory: move.source.kind === "folder" })),
       });
       if (active.current) setReview({ destinations, preview, planId });
     } catch (failure) {
@@ -341,7 +341,7 @@ export function OrganizeDialog({ mode, scopePath, selected, extensionChoices = [
               {review.preview.untouched.length > 256 && <p className="organize-status">Showing the first 256.</p>}
         </details>}
         {!moves.length && !review.preview.issues.length && <p className="organize-status">Nothing to move.</p>}
-        {mode === "merge" && moves.length > 0 && <p className="organize-status">Moves files only. Source and nested folders stay in place.</p>}
+        {mode === "merge" && moves.length > 0 && <p className="organize-status">Source folders stay in place. Nested folders move intact.</p>}
         {busy === "moving" && <p className="organize-status" role="status">Moving…</p>}
       </div>
       <footer className="organize-footer">
@@ -395,7 +395,7 @@ export function OrganizeDialog({ mode, scopePath, selected, extensionChoices = [
             <OutputFields label="Merge" output={mergeOutput} onChange={setMergeOutput} />
             {suggestion && (mergeOutput.kind !== "existing" || mergeOutput.value !== suggestion.path) &&
               <button className="organize-text-button organize-suggestion" type="button" title={suggestion.path}
-                onClick={() => setMergeOutput({ kind: "existing", value: suggestion.path })}>Use {suggestion.name} · Most items</button>}
+                onClick={() => setMergeOutput({ kind: "existing", value: suggestion.path })}>Use {suggestion.name} · Fewest moves</button>}
           </>}
         </fieldset>
         {busy === "checking" && <p className="organize-status" role="status">Checking folders…</p>}
