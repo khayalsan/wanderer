@@ -43,6 +43,8 @@ mod tag_identity_windows;
 #[cfg(target_os = "windows")]
 mod tag_relink_windows;
 #[cfg(target_os = "windows")]
+mod cross_drive_move_windows;
+#[cfg(target_os = "windows")]
 mod image_preview_windows;
 #[cfg(target_os = "windows")]
 mod external_drop_windows;
@@ -498,6 +500,16 @@ fn rename_file(path: String, new_name: String) -> Result<String, String> {
     { file_actions::move_file_no_replace(&filesystem::home()?, source, parent, &new_name).map(|output| output.to_string_lossy().into_owned()) }
 }
 
+#[cfg(target_os = "windows")]
+#[tauri::command]
+async fn move_file_across_drives(window: tauri::Window, path: String, target_folder: String, name: String) -> Result<cross_drive_move_windows::CrossDriveOutcome, String> {
+    if window.label() != "main" { return Err("Use the main window to move a file".into()); }
+    let directory = window.path().app_local_data_dir().map_err(|_| "Wanderer data folder is unavailable")?;
+    tauri::async_runtime::spawn_blocking(move ||
+        cross_drive_move_windows::move_candidate(Path::new(&path), Path::new(&target_folder), &name, &directory)
+    ).await.map_err(|_| "Move was interrupted. Check the destination and recovery folder.".to_owned())?
+}
+
 #[tauri::command]
 fn move_file(path: String, target_folder: String, new_name: Option<String>) -> Result<String, String> {
     let source = Path::new(&path);
@@ -608,6 +620,7 @@ pub fn run() {
         list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, move_folder_available, move_folder,
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member, zip_extract_all_available, extract_zip_all,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
+        move_file_across_drives,
         capture_tag_item, check_tag_items, reveal_tag_item, relink_tag_item,
         file_batches_windows::prepare_file_batch, file_batches_windows::execute_file_batch, file_batches_windows::undo_file_batch,
         external_drop_windows::prepare_external_drop, external_drop_windows::copy_external_drop, external_drop_windows::discard_external_drop,
@@ -620,6 +633,7 @@ pub fn run() {
         list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, move_folder_available, move_folder,
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member, zip_extract_all_available, extract_zip_all,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
+        move_file_across_drives,
         capture_tag_item, check_tag_items, reveal_tag_item, relink_tag_item,
         file_batches_windows::prepare_file_batch, file_batches_windows::execute_file_batch, file_batches_windows::undo_file_batch,
         external_drop_windows::prepare_external_drop, external_drop_windows::copy_external_drop, external_drop_windows::discard_external_drop,

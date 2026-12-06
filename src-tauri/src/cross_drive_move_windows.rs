@@ -1,29 +1,29 @@
-//! Unregistered cross-volume copy candidate for an ordinary regular file.
-//! This deliberately preserves the source. It must not be called "Move"
-//! until source retirement is recoverable and Windows-native tested.
+//! Unregistered, recoverable cross-volume Move prototype for a regular file.
+//! It never permanently deletes or overwrites data. Native Windows acceptance
+//! is required before any command exposes it.
 
 use crate::{
-    external_drop_windows::check_default_stream,
-    operation_windows_io::{checked_name, inspect, rename},
+    external_drop_windows::{check_default_stream, create_private_batch_child},
+    operation_windows_io::{checked_name, folder_id, inspect, rename, requires_vacant},
     workspace_paths_windows::{local_scope, local_scope_for_publication},
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
-    ffi::OsStr, fs::{File, OpenOptions}, io::{self, Read, Seek, SeekFrom},
+    ffi::OsStr, fs::{File, OpenOptions}, io::{self, Read, Seek, SeekFrom, Write},
     os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle},
-    path::Path, ptr::null_mut, sync::atomic::{AtomicU64, Ordering},
+    path::Path, ptr::{null, null_mut}, sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 use windows_sys::Win32::{
-    Security::GetKernelObjectSecurity,
+    Security::{GetKernelObjectSecurity, SetKernelObjectSecurity},
     Storage::FileSystem::{
-        CopyFileExW, GetFileInformationByHandle, GetVolumeInformationByHandleW,
+        CopyFileExW, GetFileInformationByHandle, GetVolumeInformationByHandleW, SetFileTime,
         BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_COMPRESSED,
         FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_ENCRYPTED, FILE_ATTRIBUTE_OFFLINE,
         FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SPARSE_FILE,
         FILE_ATTRIBUTE_SYSTEM, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
-        FILE_SHARE_READ, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_SHARE_READ, FILE_FLAG_OPEN_REPARSE_POINT, WRITE_DAC, WRITE_OWNER,
     },
 };
 
@@ -39,7 +39,8 @@ static NONCE: AtomicU64 = AtomicU64::new(1);
 pub(crate) struct CrossDriveOutcome {
     pub source_path: String,
     pub destination_path: String,
-    /// Always `copied_source_retained`; this is not a completed Move.
+    pub recovery_path: Option<String>,
+    pub warning: Option<String>,
     pub status: &'static str,
 }
 
@@ -116,12 +117,13 @@ fn same_metadata(a: &BY_HANDLE_FILE_INFORMATION, b: &BY_HANDLE_FILE_INFORMATION)
 
 /// Caller passes display paths from a fresh native folder listing. The
 /// authoritative I/O paths are bound separately to both checked volume GUIDs.
-pub(crate) fn copy_candidate(source: &Path, target_directory: &Path, name: &str) -> Result<CrossDriveOutcome, String> {
+pub(crate) fn move_candidate(source: &Path, target_directory: &Path, name: &str, profile_directory: &Path) -> Result<CrossDriveOutcome, String> {
     checked_name(name)?;
     let source_name = source.file_name().and_then(OsStr::to_str).ok_or("Source name is unavailable")?;
     checked_name(source_name)?;
     let origin = local_scope(source.parent().ok_or("Source folder is unavailable")?)?;
     let target = local_scope_for_publication(target_directory, target_directory)?;
+    let profile = local_scope(profile_directory)?;
     if origin.same_volume(&target) { return Err("Use the ordinary same-drive Move".into()); }
     if volume_flags(origin.directory())? & (PERSISTENT_ACLS | NAMED_STREAMS) != (PERSISTENT_ACLS | NAMED_STREAMS)
         || volume_flags(target.directory())? & (PERSISTENT_ACLS | NAMED_STREAMS) != (PERSISTENT_ACLS | NAMED_STREAMS) {
@@ -129,6 +131,8 @@ pub(crate) fn copy_candidate(source: &Path, target_directory: &Path, name: &str)
     }
     let source_io = origin.io_path().join(source_name);
     let target_io = target.io_path().join(name);
+    let source_display = origin.identity().join(source_name);
+    let target_display = target.identity().join(name);
     let mut source_file = OpenOptions::new().access_mode(FILE_GENERIC_READ)
         .share_mode(FILE_SHARE_READ).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(&source_io).map_err(|_| "Source file is unavailable or in use")?;
@@ -136,33 +140,36 @@ pub(crate) fn copy_candidate(source: &Path, target_directory: &Path, name: &str)
     let source_id = inspect(&source_file, &source_io, origin.volume_root(), false)?.identity;
     let bytes = (u64::from(before.nFileSizeHigh) << 32) | u64::from(before.nFileSizeLow);
     let source_hash = hash(&mut source_file, bytes)?;
-    let source_security = security(&source_file)?;
-    if std::fs::symlink_metadata(&target_io).is_ok() {
-        return Err("That destination name already exists. Nothing was replaced.".into());
-    }
+    let mut source_security = security(&source_file)?;
+    requires_vacant(&target.io_path(), name)?;
     origin.verify_drive_mapping()?;
     target.verify_drive_mapping()?;
 
-    let (stage_io, stage_display) = {
-        let mut chosen = None;
-        for _ in 0..12 {
-            let n = NONCE.fetch_add(1, Ordering::Relaxed);
-            let t = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| "Clock is unavailable")?.as_nanos();
-            let temporary = format!(".wanderer-move-{t:x}-{n:x}.tmp");
-            let stage_io = target.io_path().join(&temporary);
-            let from = wide(&source_io);
-            let into = wide(&stage_io);
-            let copied = unsafe { CopyFileExW(from.as_ptr(), into.as_ptr(), None, null_mut(), null_mut(), FAIL_IF_EXISTS) };
-            if copied != 0 { chosen = Some((stage_io, target.identity().join(temporary))); break; }
-            let error = io::Error::last_os_error();
-            if error.kind() == io::ErrorKind::AlreadyExists { continue; }
-            return Err(format!("Copy stopped; source remains. Check for a partial staging file at {} ({error})", target.identity().join(temporary).display()));
-        }
-        chosen.ok_or("A unique staging name could not be created")?
-    };
-    let mut staged = OpenOptions::new().access_mode(FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE)
-        .share_mode(0).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(&stage_io).map_err(|_| format!("The source remains; inspect the copied file at {}", stage_display.display()))?;
+    let n = NONCE.fetch_add(1, Ordering::Relaxed);
+    let t = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| "Clock is unavailable")?.as_nanos();
+    let token = format!("{t:x}-{:x}-{n:x}", std::process::id());
+    let stage_dir_name = format!(".wanderer-staging-{token}");
+    let staged_dir = create_private_batch_child(target.directory(), &stage_dir_name, true)?;
+    let staged_directory = target.io_path().join(&stage_dir_name);
+    inspect(&staged_dir, &staged_directory, target.volume_root(), true)?;
+    let stage_io = staged_directory.join("content");
+    let stage_display = target.identity().join(&stage_dir_name).join("content");
+    let (from, into) = (wide(&source_io), wide(&stage_io));
+    if unsafe { CopyFileExW(from.as_ptr(), into.as_ptr(), None, null_mut(), null_mut(), FAIL_IF_EXISTS) } == 0 {
+        return Err(format!("Copy stopped; the source remains. Private staging folder: {} ({})", stage_display.display(), io::Error::last_os_error()));
+    }
+    let mut staged = OpenOptions::new().access_mode(FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE | WRITE_DAC | WRITE_OWNER)
+        .share_mode(0).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(&stage_io)
+        .map_err(|_| format!("The source remains; the copy is at {}", stage_display.display()))?;
+    admissible(&staged, &stage_io, target.volume_root())?;
+    if unsafe { SetFileTime(staged.as_raw_handle(), &before.ftCreationTime, null(), &before.ftLastWriteTime) } == 0 {
+        return Err(format!("Could not preserve file timestamps. The source remains. Private copy: {}", stage_display.display()));
+    }
+    if security(&staged)? != source_security && unsafe {
+        SetKernelObjectSecurity(staged.as_raw_handle(), OWNER_GROUP_DACL, source_security.as_mut_ptr().cast())
+    } == 0 {
+        return Err(format!("Could not preserve file security. The source remains. Private copy: {}", stage_display.display()));
+    }
     let staged_info = admissible(&staged, &stage_io, target.volume_root())?;
     let staged_hash = hash(&mut staged, bytes)?;
     if !same_metadata(&before, &staged_info) || staged_hash != source_hash || security(&staged)? != source_security {
@@ -170,7 +177,7 @@ pub(crate) fn copy_candidate(source: &Path, target_directory: &Path, name: &str)
     }
     staged.sync_all().map_err(|_| format!("The copy could not be flushed; the source remains. Inspect {}", stage_display.display()))?;
     drop(source_file);
-    let mut exclusive_source = OpenOptions::new().access_mode(FILE_GENERIC_READ)
+    let mut exclusive_source = OpenOptions::new().access_mode(FILE_GENERIC_READ | DELETE)
         .share_mode(0).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(&source_io).map_err(|_| "Source changed or is in use; the staged copy remains".to_owned())?;
     let current = admissible(&exclusive_source, &source_io, origin.volume_root())?;
@@ -181,12 +188,70 @@ pub(crate) fn copy_candidate(source: &Path, target_directory: &Path, name: &str)
     }
     origin.verify_drive_mapping()?;
     target.verify_drive_mapping()?;
-    rename(&staged, target.directory(), name).map_err(|reason| format!("The source remains; staging copy is at {}. {reason}", stage_display.display()))?;
-    // This code never retires the source. Promotion to a Move requires a
-    // recoverable, journaled retirement and an exact native item receipt.
-    Ok(CrossDriveOutcome {
-        source_path: origin.identity().join(source_name).to_string_lossy().into_owned(),
-        destination_path: target.identity().join(name).to_string_lossy().into_owned(),
-        status: "copied_source_retained",
-    })
+    profile.verify_drive_mapping()?;
+    let mut outcome = CrossDriveOutcome {
+        source_path: source_display.to_string_lossy().into_owned(),
+        destination_path: target_display.to_string_lossy().into_owned(),
+        recovery_path: None, warning: None, status: "copied_source_retained",
+    };
+    // Retire the exact held original into an owner-private, exclusive directory
+    // on the source drive. No temporary or final name is ever reopened for a
+    // destructive operation. Keep a durable record even if the process stops.
+    let recovery_name = format!("Wanderer Recovery {token}");
+    let recovery = create_private_batch_child(origin.directory(), &recovery_name, true)?;
+    let recovery_io = origin.io_path().join(&recovery_name);
+    let recovery_display = origin.identity().join(&recovery_name).join(source_name);
+    let recovery_dir = inspect(&recovery, &recovery_io, origin.volume_root(), true)?.identity;
+    let name_for_log = format!("cross-move-{token}.jsonl");
+    let mut journal = create_private_batch_child(profile.directory(), &name_for_log, false)?;
+    let record = serde_json::json!({
+        "version": 1,
+        "phase": "publish_destination",
+        "source": source_display,
+        "destination": target_display,
+        "recovery": recovery_display,
+        "sourceNative": source_io,
+        "destinationNative": target_io,
+        "recoveryNative": recovery_io.join(source_name),
+        "sourceId": source_id,
+        "sourceParentId": folder_id(&origin)?,
+        "destinationParentId": folder_id(&target)?,
+        "recoveryParentId": recovery_dir,
+        "stagedId": inspect(&staged, &stage_io, target.volume_root(), false)?.identity,
+    });
+    append_record(&mut journal, &record)?;
+    rename(&staged, target.directory(), name)
+        .map_err(|reason| format!("The source remains; the staging copy is at {}. {reason}", stage_display.display()))?;
+    let retirement = (|| -> Result<(), String> {
+        let destination = inspect(&staged, &target_io, target.volume_root(), false)?;
+        if !same_metadata(&before, &metadata(&staged)?) || security(&staged)? != source_security {
+            return Err("The destination metadata changed after publication".into());
+        }
+        append_record(&mut journal, &serde_json::json!({ "phase": "retire_source", "destinationId": destination.identity }))?;
+        rename(&exclusive_source, &recovery, source_name)?;
+        Ok(())
+    })();
+    if let Err(reason) = retirement {
+        outcome.warning = Some(format!("The destination was published and the original remains in place. {reason}"));
+        return Ok(outcome);
+    }
+    outcome.recovery_path = Some(recovery_display.to_string_lossy().into_owned());
+    outcome.status = "moved_recoverable";
+    let verify = (|| -> Result<(), String> {
+        let recovered = inspect(&exclusive_source, &recovery_io.join(source_name), origin.volume_root(), false)?;
+        if !source_id.same_object(&recovered.identity) { return Err("Could not confirm the recovery file".into()); }
+        append_record(&mut journal, &serde_json::json!({ "phase": "completed", "recoveryId": recovered.identity }))
+    })();
+    if let Err(reason) = verify {
+        outcome.status = "recovery_needs_review";
+        outcome.warning = Some(format!("Check the destination and the recovery path before retrying. {reason}"));
+    }
+    Ok(outcome)
+}
+
+fn append_record(file: &mut File, record: &serde_json::Value) -> Result<(), String> {
+    let mut bytes = serde_json::to_vec(record).map_err(|_| "Could not encode the Move receipt")?;
+    if bytes.len() > 64 * 1024 { return Err("The Move receipt is too large".into()); }
+    bytes.push(b'\n');
+    file.write_all(&bytes).and_then(|_| file.sync_all()).map_err(|_| "Could not save the Move receipt".into())
 }

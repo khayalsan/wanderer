@@ -222,7 +222,7 @@ fn open_child(parent: &File, name: &str, directory: Option<bool>, create: bool) 
         let access = if directory == Some(true) { FILE_LIST_DIRECTORY | FILE_TRAVERSE } else { FILE_READ_DATA };
         (access | FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_OPEN, 0, FILE_OPENED)
     };
-    open_child_with(parent, name, directory, create, options, access, share, disposition, attributes, expected)
+    open_child_with(parent, name, directory, create, options, access, share, disposition, attributes, expected, null_mut())
 }
 
 /// The batch caller holds a checked local directory. FILE_CREATE returns the
@@ -237,11 +237,32 @@ pub(crate) fn create_batch_child(parent: &File, name: &str, directory: bool) -> 
     let options = FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT
         | if directory { FILE_DIRECTORY_FILE } else { FILE_NON_DIRECTORY_FILE | FILE_WRITE_THROUGH };
     open_child_with(parent, name, Some(directory), true, options, access, share, FILE_CREATE,
-        if directory { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_NORMAL }, FILE_CREATED)
+        if directory { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_NORMAL }, FILE_CREATED, null_mut())
+}
+
+/// Create a fresh owner-private directory or journal. Protect the DACL at
+/// creation time, before the object can contain staged or recovery data.
+pub(crate) fn create_private_batch_child(parent: &File, name: &str, directory: bool) -> Result<File, String> {
+    use windows_sys::Win32::{Foundation::LocalFree, Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW};
+    let sddl = if directory { "D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)" } else { "D:P(A;;FA;;;OW)(A;;FA;;;SY)" };
+    let sddl: Vec<u16> = sddl.encode_utf16().chain([0]).collect();
+    let mut descriptor = null_mut();
+    if unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), 1, &mut descriptor, null_mut()) } == 0 {
+        return Err("Could not prepare a private Move location".into());
+    }
+    let options = FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT
+        | if directory { FILE_DIRECTORY_FILE } else { FILE_NON_DIRECTORY_FILE | FILE_WRITE_THROUGH };
+    let access = FILE_READ_ATTRIBUTES | if directory { FILE_TRAVERSE } else { FILE_GENERIC_WRITE };
+    let share = if directory { FILE_SHARE_READ | windows_sys::Win32::Storage::FileSystem::FILE_SHARE_WRITE } else { 0 };
+    let result = open_child_with(parent, name, Some(directory), true, options, access, share, FILE_CREATE,
+        if directory { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_NORMAL }, FILE_CREATED, descriptor);
+    unsafe { LocalFree(descriptor); }
+    result
 }
 
 fn open_child_with(parent: &File, name: &str, directory: Option<bool>, create: bool,
     options: u32, access: u32, share: u32, disposition: u32, attributes: u32, expected: usize,
+    security: *mut core::ffi::c_void,
 ) -> Result<File, String> {
     let mut wide: Vec<u16> = plain_name(OsStr::new(name))?.encode_utf16().collect();
     let bytes = (wide.len() * size_of::<u16>()) as u16;
@@ -249,7 +270,7 @@ fn open_child_with(parent: &File, name: &str, directory: Option<bool>, create: b
     let mut object = ObjectAttributes {
         length: size_of::<ObjectAttributes>() as u32, root: parent.as_raw_handle(),
         name: &mut unicode, attributes: OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE,
-        security: null_mut(), qos: null_mut(),
+        security, qos: null_mut(),
     };
     let mut io_status = IoStatus { status_or_pointer: 0, information: 0 };
     let mut handle = null_mut();

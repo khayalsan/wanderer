@@ -1,29 +1,43 @@
-# Cross-drive Move (Windows design gate)
+# Cross-drive Move (Windows draft)
 
-Same-drive Move uses the existing atomic, no-replace directory-entry rename.
-Cross-drive Move is not an atomic rename. A verified copy is not yet a Move:
-the original remains, and the UI must explicitly say both copies exist. Never
-report copy-only success as a completed Move or transfer a tag based only on a
-matching string path.
+This branch adds a single-file cross-drive Move candidate to the normal Move
+dialog. Enter a full destination path, choose Go, review the cross-drive
+notice, and choose Move here. This branch is not integrated into dev. Do not
+promote it until native Windows acceptance proves the recovery behavior.
 
-`cross_drive_move_windows.rs` is an **unregistered draft**, not available in
-the app. It only stages, verifies, flushes and publishes a no-replace regular
-file copy. It deliberately leaves the source in place. Folder trees, links,
-special file attributes, nonmatching metadata, and files over 1 GiB are
-rejected. A failed copy may leave a partial staging file; the error must name
-that path so it can be reviewed, not silently removed.
+1. Bind both paths to checked local volume GUIDs and keep their parents held.
+2. Stage the copy in an exclusively created, owner-private destination folder.
+   Compare length, SHA-256, supported timestamps, attributes, and checked
+   owner/group/DACL. Refuse unverified representation rather than degrade it.
+3. Flush the copy and journal the source, destination, and recovery identities
+   in an exclusive, owner-private file under Wanderer's local profile.
+4. Publish the staged file without replacing any existing file. Recheck the
+   published handle and flush the retirement intent.
+5. Rename the exact held original, on its own volume, into the reserved
+   owner-private **Wanderer Recovery** folder. Never permanently delete it.
+   Flush completion; an ambiguous result identifies both locations to check.
 
-Before wiring this to Move, add a current-user-only, durable operation journal
-whose intent records the exact source identity, source and destination parent
-identities, destination identity after publication, and a unique recovery
-location. Create an exclusive recovery directory under the held source parent,
-with restrictive ACL and a fresh no-replace name. Flush the journal intent
-*before* the checked same-volume no-replace rename of the exact held source
-handle into that directory. Append and flush the completed receipt afterward.
-On any failure, preserve the recovery copy and report its path. Never fall
-back to permanent deletion. The recovery copy must survive process exit and
-make Undo/reconciliation possible. A source→destination tag transfer requires
-this exact native receipt; existing same-volume ID matching cannot prove a
-cross-volume identity transition. Do not claim tags follow across drives yet.
+The recovery copy stays on the source volume and must be removed or restored
+manually for now. This does not reclaim space on that drive. If source
+retirement fails, the dialog reports the verified destination plus the
+original still in place, rather than claiming Move succeeded. Empty staging
+directories and recovery journals remain for now; no cleanup by path is done.
 
-Native Windows verification is deferred with the project's testing hold.
+## Native Windows acceptance required
+
+- Use disposable fixtures on two local NTFS drives in an ordinary account.
+  Confirm source/destination timestamp, attributes, and file security match,
+  and byte-check the destination and recovery files.
+- Demonstrate that recovery is accessible by the owner but not another
+  unprivileged account, and that the owner can manually restore the original
+  under a vacant name. Reopening the app must not replay the operation.
+- Verify both original and destination behavior for same-name collisions,
+  locked source, lost permissions, insufficient space, drive remapping, and
+  interruption before publication, before retirement, and after retirement.
+- Confirm a refused copy, failed retirement, and uncertain final receipt are
+  distinct and actionable, without source data loss or automatic overwrites.
+- Retest same-drive Move, and show the path chooser only on Windows. In this
+  draft folders, multiple selections, links, streams beyond the default, and
+  files over 1 GiB are not supported cross-drive. Organize/Merge and session
+  Undo are unchanged. Transferring tags across volumes needs a separate native
+  receipt-based mapping and is not wired.
