@@ -47,7 +47,7 @@ impl LocalFolder {
     }
 }
 
-fn check_component(name: &str) -> Result<(), String> {
+pub(crate) fn check_component(name: &str) -> Result<(), String> {
     let stem = name.split('.').next().unwrap_or("").trim_end_matches(' ').to_ascii_uppercase();
     let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
         || stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT"))

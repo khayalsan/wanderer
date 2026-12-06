@@ -21,15 +21,15 @@ impl Identity {
     fn valid(&self) -> bool {
         !self.volume.is_empty() && self.volume.len() <= 64 && self.file_id != [0; 16]
     }
-    fn same_volume(&self, other: &Self) -> bool {
+    pub(super) fn same_volume(&self, other: &Self) -> bool {
         self.volume.eq_ignore_ascii_case(&other.volume) && self.serial == other.serial
     }
-    fn same_object(&self, other: &Self) -> bool {
+    pub(super) fn same_object(&self, other: &Self) -> bool {
         self.same_volume(other) && self.file_id == other.file_id && self.created == other.created
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Revision {
     pub identity: Identity,
