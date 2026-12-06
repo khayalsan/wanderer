@@ -1,14 +1,16 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { Entry, Folder } from "./demo";
-import { assignTag, createTag, deleteTag, newTagId, readTags, removeReference, sameTagIdentity, saveTags, type Catalog, type TagIdentity } from "./tagModel";
+import { assignTag, createTag, deleteTag, newTagId, readTags, relocateTag, removeReference, sameTagIdentity, saveTags, type Catalog, type TagIdentity } from "./tagModel";
 import type { TagResult, TagResults } from "./TagsPane";
 
 type Selected = { sessionKey: string; name: string; identity: TagIdentity };
+type KnownMove = { source: string; destination: string };
 export type TagReveal = { folder: Folder; selected: string | null };
 export function useTags(enabled: boolean, selected: Entry | null, tabId: number) {
   const [catalog, setCatalog] = useState(readTags);
   const catalogRef = useRef(catalog);
+  const moveQueue = useRef(Promise.resolve());
   const [tagId, setTagId] = useState<string | null>(null);
   const [checkRevision, setCheckRevision] = useState(0);
   const [results, setResults] = useState<TagResults | null>(null);
@@ -59,14 +61,33 @@ export function useTags(enabled: boolean, selected: Entry | null, tabId: number)
     return () => { current = false; };
   }, [enabled, tagId, catalog, tabId, checkRevision]);
 
-  const persist = (next: Catalog) => {
+  const persist = useCallback((next: Catalog) => {
     saveTags(next);
     catalogRef.current = next;
     setCatalog(next);
-  };
+  }, []);
+  const noteMoves = useCallback((moves: KnownMove[]) => {
+    const apply = async () => {
+      for (const { source, destination } of moves) {
+        if (!catalogRef.current.assignments.some(ref => ref.identity.path === source)) continue;
+        try {
+          const identity = await invoke<TagIdentity>("capture_tag_item", { path: destination });
+          const current = catalogRef.current;
+          const next = relocateTag(current, source, identity);
+          if (next !== current) persist(next);
+        } catch {
+          // The move already succeeded. Preserve an unavailable reference
+          // rather than guessing if the destination couldn't be checked.
+        }
+      }
+    };
+    moveQueue.current = moveQueue.current.then(apply, apply);
+    return moveQueue.current;
+  }, [persist]);
+  const noteMove = useCallback((source: string, destination: string) => noteMoves([{ source, destination }]), [noteMoves]);
 
   return {
-    tags: catalog.tags, tagId, setTagId: (id: string) => { setTagId(id); setCheckRevision(value => value + 1); }, results,
+    noteMove, noteMoves, tags: catalog.tags, tagId, setTagId: (id: string) => { setTagId(id); setCheckRevision(value => value + 1); }, results,
     target: target && { sessionKey: target.sessionKey, displayName: target.name, assignedTagIds:
       catalog.assignments.find(item => sameTagIdentity(item.identity, target.identity))?.tagIds ?? [] },
     add: async (input: string) => { persist(createTag(catalogRef.current, input)); },

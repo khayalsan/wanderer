@@ -34,6 +34,7 @@ export type BatchRequest = {
 
 export type OperationResult = {
   sourcePath: string;
+  destinationPath?: string | null;
   status: "moved" | "skipped" | "failed";
   message?: string | null;
 };

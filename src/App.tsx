@@ -315,6 +315,7 @@ function App() {
   const selected = selection.length === 1 ? selection[0] : null;
   const selectedEntry = selected ? entryByPath.get(selected) || null : null;
   const tagLibrary = useTags(windowsNative && tagsOpen && sidebarOpen, selectedEntry, tabWorkspace.active);
+  const noteTaggedMove = tagLibrary.noteMove;
   const selectedEntries = useMemo(() => selection.map(path => entryByPath.get(path)).filter((item): item is Entry => Boolean(item)), [selection, entryByPath]);
   const batchEligible = selectedEntries.length > 1 && selectedEntries.length === selection.length && selectedEntries.every(item => item.kind === "file");
   const canCreateZip = zipCreateAvailable && Boolean(folder) && selection.length > 0 && selection.length <= 32 && selectedEntries.length === selection.length && selectedEntries.every(item => item.kind === "file");
@@ -499,6 +500,8 @@ function App() {
     try {
       const outcome = await invoke<BatchResult>("planId" in args ? "execute_file_batch" : "undo_file_batch", args);
       setBatchUndoId(outcome.undoId);
+      if (windowsNative) void tagLibrary.noteMoves(outcome.items.flatMap(item =>
+        item.status === "moved" && item.destinationPath ? [{ source: item.sourcePath, destination: item.destinationPath }] : []));
       return outcome;
     } finally {
       const path = folderRef.current?.path;
@@ -1147,7 +1150,10 @@ function App() {
       const results: ActionResult[] = [];
       for (const source of items) {
         try {
-          if (kind === "move") await invoke<string>(source.kind === "folder" ? "move_folder" : "move_file", { path: source.path, targetFolder: destination?.path });
+          if (kind === "move") {
+            const output = await invoke<string>(source.kind === "folder" ? "move_folder" : "move_file", { path: source.path, targetFolder: destination?.path });
+            if (windowsNative) void noteTaggedMove(source.path, output);
+          }
           else await invoke<void>("trash_file", { path: source.path });
           results.push({ name: source.name, ok: true, message: kind === "move" ? "Moved" : "In system Trash" });
         } catch (cause) { results.push({ name: source.name, ok: false, message: String(cause) }); }
@@ -1178,6 +1184,7 @@ function App() {
       setActionDialog(current => current ? { ...current, pending: false, error: String(cause) } : null);
       return;
     }
+    if (windowsNative && resultingPath && (kind === "rename" || kind === "move")) void noteTaggedMove(item.path, resultingPath);
     closeAction();
     const currentFolder = folderRef.current;
     if (!currentFolder) return;
@@ -1217,7 +1224,7 @@ function App() {
         tabUiRef.current.set(originTabId, { selection: [], focusPath: null, anchor: null, query: saved?.query || "", scroll: saved?.scroll || 0, sort: saved?.sort || defaultSort });
       }
     }
-  }, [actionDialog, choose, closeAction, selectPaths, commitTabs, folderMoveAvailable]);
+  }, [actionDialog, choose, closeAction, selectPaths, commitTabs, folderMoveAvailable, noteTaggedMove]);
 
   useEffect(() => {
     if (newFolderDialog) requestAnimationFrame(() => newFolderDialogRef.current?.querySelector<HTMLInputElement>(".action-input")?.focus());
