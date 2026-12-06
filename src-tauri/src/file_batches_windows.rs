@@ -3,7 +3,7 @@
 use crate::{
     external_drop_windows::create_batch_child,
     operation_journal::{Event, Identity, Journal, MoveIntent, Revision},
-    operation_windows_io::{checked_name, file_name, folder_id, inspect, open_file, rename, requires_vacant},
+    operation_windows_io::{checked_name, file_name, folder_id, inspect, inspect_item, open_item, rename, requires_vacant, MAX_SUBTREE_ENTRIES},
     workspace_paths_windows::{LocalFolder, local_scope, local_scope_for_publication},
 };
 use serde::{Deserialize, Serialize};
@@ -19,6 +19,7 @@ use tauri::{Manager, State, Window};
 const MAX_MOVES: usize = 256;
 const MAX_DESTINATIONS: usize = 32;
 const MAX_PATH_BYTES: usize = 2048;
+const MAX_REVIEWED_DESCENDANTS: usize = 4096;
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy, Deserialize)]
@@ -34,7 +35,7 @@ enum Output {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct MoveRequest { source_path: String, destination_id: String }
+struct MoveRequest { source_path: String, destination_id: String, #[serde(default)] directory: bool }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -138,7 +139,7 @@ fn in_same_volume(first: &LocalFolder, second: &LocalFolder) -> Result<(), Strin
 fn prepare(request: BatchRequest) -> Result<Plan, String> {
     if !(1..=MAX_MOVES).contains(&request.moves.len()) || request.selected_paths.len() > MAX_MOVES
         || !(1..=MAX_DESTINATIONS).contains(&request.destinations.len()) {
-        return Err("Review up to 256 files and 32 destinations at a time".into());
+        return Err("Review up to 256 items and 32 destinations at a time".into());
     }
     let scope = local_scope(checked_path(&request.scope_path)?)?;
     let scope_path = scope.identity();
@@ -181,6 +182,7 @@ fn prepare(request: BatchRequest) -> Result<Plan, String> {
     let mut sources = HashSet::new();
     let mut targets = HashSet::new();
     let mut items = Vec::with_capacity(request.moves.len());
+    let mut descendants = MAX_REVIEWED_DESCENDANTS;
     for movement in request.moves {
         let source = checked_path(&movement.source_path)?;
         let parent_path = source.parent().ok_or("Source folder is unavailable")?;
@@ -189,19 +191,20 @@ fn prepare(request: BatchRequest) -> Result<Plan, String> {
             Mode::Merge => (parent_path == scope_path && selected.contains(source))
                 || (parent_path.parent() == Some(scope_path) && selected.contains(parent_path)),
         };
-        if !source_in_scope || !sources.insert(source.to_owned()) {
+        if !source_in_scope || !sources.insert(source.to_owned())
+            || (movement.directory && (!matches!(request.mode, Mode::Merge) || parent_path == scope_path)) {
             return Err("A source is outside the reviewed selection or appears twice".into());
         }
         let parent = local_scope(parent_path)?;
         if parent.identity() != parent_path { return Err("A source folder changed. Review again.".into()); }
         in_same_volume(&scope, &parent)?;
         let output = outputs.get(&movement.destination_id).ok_or("A move has no reviewed destination")?;
-        if output.path == parent_path {
+        if output.path == parent_path || (movement.directory && output.path.starts_with(source)) {
             return Err("Choose a destination different from the source folder".into());
         }
         let name = file_name(source)?;
         if !targets.insert(output.path.join(name).to_string_lossy().to_lowercase()) {
-            return Err("Two files would have the same destination name".into());
+            return Err("Two items would have the same destination name".into());
         }
         if output.new_name.is_none() {
             let destination = local_scope(&output.path)?;
@@ -210,7 +213,7 @@ fn prepare(request: BatchRequest) -> Result<Plan, String> {
             }
             requires_vacant(&destination.io_path(), name)?;
         }
-        let (_, _, revision) = open_file(&parent, name, false)?;
+        let (_, _, revision) = open_item(&parent, name, false, movement.directory, &mut descendants)?;
         items.push(Item {
             source: source.to_owned(), source_parent: folder_id(&parent)?, revision,
             destination_id: movement.destination_id,
@@ -268,13 +271,15 @@ fn run_item(
 ) -> Result<Result<(), String>, String> {
     // All normal failures before the durable intent are safe to report and
     // leave the source unchanged. After intent, log completion or halt.
+    let directory = item.revision.fingerprint.is_some();
     let prepare = || -> Result<_, String> {
         let name = file_name(&item.source)?;
         let source_path = item.source.parent().ok_or("Source parent is missing")?;
         let source = local_scope_for_publication(source_path, &output.path)?;
         destination_identity(&source, &item.source_parent)?;
-        let (file, _, revision) = open_file(&source, name, true)?;
-        if revision != item.revision { return Err("The file changed since review".into()); }
+        let mut left = MAX_SUBTREE_ENTRIES;
+        let (file, _, revision) = open_item(&source, name, true, directory, &mut left)?;
+        if revision != item.revision { return Err("The item changed since review".into()); }
         Ok((source, file, revision, name))
     };
     let (source, file, revision, name) = match prepare() {
@@ -321,7 +326,7 @@ fn run_item(
     log.append(Event::Intent {
         index,
         item: MoveIntent {
-            source: revision, source_parent: item.source_parent.clone(), destination_parent,
+            source: revision.clone(), source_parent: item.source_parent.clone(), destination_parent,
             source_display: item.source.to_string_lossy().into_owned(),
             destination_display: output_path.to_string_lossy().into_owned(),
         },
@@ -330,8 +335,12 @@ fn run_item(
         log.append(Event::Failed { index, reason: reason.clone() })?;
         return Ok(Err(reason));
     }
-    let after = inspect(&file, &destination.io_path().join(name), source.volume_root(), false)
-        .map_err(|_| "A moved file could not be verified. Check both folders before trying again.")?;
+    let mut left = MAX_SUBTREE_ENTRIES;
+    let after = inspect_item(&file, &destination.io_path().join(name), source.volume_root(), directory, &mut left)
+        .map_err(|_| "A moved item could not be verified. Check both folders before trying again.")?;
+    if after.fingerprint != revision.fingerprint {
+        return Err("A folder changed while it was being moved. Check both locations before trying again.".into());
+    }
     log.append(Event::Moved { index, destination: after })?;
     Ok(Ok(()))
 }
@@ -413,6 +422,7 @@ pub(crate) async fn execute_file_batch(window: Window, plan_id: String) -> Resul
 fn undo_item(log: &mut Journal, receipt: &crate::operation_journal::Receipt) -> Result<Result<(), String>, String> {
     let from = Path::new(&receipt.planned.destination_display);
     let to = Path::new(&receipt.planned.source_display);
+    let directory = receipt.at_destination.fingerprint.is_some();
     let check = || -> Result<_, String> {
         let from_parent = from.parent().ok_or("Moved file folder is unavailable")?;
         let to_parent = to.parent().ok_or("Original folder is unavailable")?;
@@ -421,8 +431,9 @@ fn undo_item(log: &mut Journal, receipt: &crate::operation_journal::Receipt) -> 
         destination_identity(&source, &receipt.planned.destination_parent)?;
         destination_identity(&target, &receipt.planned.source_parent)?;
         in_same_volume(&source, &target)?;
-        let (file, _, revision) = open_file(&source, file_name(from)?, true)?;
-        if revision != receipt.at_destination { return Err("The moved file changed; it was left in place".into()); }
+        let mut left = MAX_SUBTREE_ENTRIES;
+        let (file, _, revision) = open_item(&source, file_name(from)?, true, directory, &mut left)?;
+        if revision != receipt.at_destination { return Err("The moved item changed; it was left in place".into()); }
         let name = file_name(to)?;
         requires_vacant(&target.io_path(), name)?;
         Ok((source, target, file, name))
@@ -440,8 +451,12 @@ fn undo_item(log: &mut Journal, receipt: &crate::operation_journal::Receipt) -> 
         log.append(Event::UndoFailed { index, reason: reason.clone() })?;
         return Ok(Err(reason));
     }
-    let original = inspect(&file, &target.io_path().join(name), target.volume_root(), false)
-        .map_err(|_| "A restored file could not be verified. Check both folders.")?;
+    let mut left = MAX_SUBTREE_ENTRIES;
+    let original = inspect_item(&file, &target.io_path().join(name), target.volume_root(), directory, &mut left)
+        .map_err(|_| "A restored item could not be verified. Check both folders.")?;
+    if original.fingerprint != receipt.at_destination.fingerprint {
+        return Err("A folder changed while it was being restored. Check both locations.".into());
+    }
     log.append(Event::Undone { index, source: original })?;
     Ok(Ok(()))
 }

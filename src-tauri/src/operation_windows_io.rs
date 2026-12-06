@@ -1,9 +1,11 @@
 //! Handle-bound, no-replace primitives for reviewed Windows file batches.
 use crate::{
     editor_save_as_windows::same_bound_volume_path,
+    external_drop_windows::checked_children,
     operation_journal::{Identity, Revision},
     workspace_paths_windows::{LocalFolder, check_component},
 };
+use sha2::{Digest, Sha256};
 use std::{
     fs::{File, OpenOptions}, io, mem::{MaybeUninit, offset_of, size_of},
     os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
@@ -11,7 +13,8 @@ use std::{
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
-    FILE_BASIC_INFO, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_READ_ATTRIBUTES,
+    FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO,
+    FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
     FILE_RENAME_INFO, FILE_RENAME_INFO_0, FILE_SHARE_READ, FileBasicInfo, FileIdInfo,
     FileRenameInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
     GetFinalPathNameByHandleW, SetFileInformationByHandle, VOLUME_NAME_GUID,
@@ -75,13 +78,70 @@ pub(super) fn folder_id(folder: &LocalFolder) -> Result<Identity, String> {
     Ok(inspect(folder.directory(), &folder.io_path(), folder.volume_root(), true)?.identity)
 }
 
-pub(super) fn open_file(parent: &LocalFolder, name: &str, moving: bool) -> Result<(File, PathBuf, Revision), String> {
+pub(super) const MAX_SUBTREE_ENTRIES: usize = 512;
+const MAX_SUBTREE_DEPTH: usize = 24;
+
+fn open_exact(path: &Path, moving: bool, directory: bool) -> Result<File, String> {
+    OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES | (if moving { DELETE } else { 0 }) | (if directory { FILE_LIST_DIRECTORY } else { 0 }))
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | if directory { FILE_FLAG_BACKUP_SEMANTICS } else { 0 })
+        .open(path).map_err(|error| format!("The item is unavailable or in use ({error})"))
+}
+
+/// Subtree metadata is inspected only through held slots (none is a reparse
+/// point). This protects ordinary user changes without reading/copying bytes.
+fn hash_tree(folder: &File, path: &Path, volume: &Path, depth: usize, left: &mut usize, hash: &mut Sha256) -> Result<(), String> {
+    if depth > MAX_SUBTREE_DEPTH { return Err("This folder is too deeply nested to move with Undo".into()); }
+    let initial = inspect(folder, path, volume, true)?;
+    let mut entries = checked_children(folder, *left, true)?;
+    entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    hash.update((entries.len() as u64).to_le_bytes());
+    for (name, directory) in entries {
+        *left = (*left).checked_sub(1).ok_or("This folder is too large to move with Undo")?;
+        checked_name(&name)?;
+        let child_path = path.join(&name);
+        // Ancestors, including folder, remain held until this child is inspected.
+        let child = open_exact(&child_path, false, directory)?;
+        let info = inspect(&child, &child_path, volume, directory)?;
+        hash.update([u8::from(directory)]);
+        hash.update((name.len() as u64).to_le_bytes());
+        hash.update(name.as_bytes());
+        hash.update(info.identity.serial.to_le_bytes());
+        hash.update(info.identity.file_id);
+        hash.update(info.identity.created.to_le_bytes());
+        hash.update(info.last_write.to_le_bytes());
+        hash.update(info.change_time.to_le_bytes());
+        hash.update(info.size.to_le_bytes());
+        if directory { hash_tree(&child, &child_path, volume, depth + 1, left, hash)?; }
+    }
+    if inspect(folder, path, volume, true)? != initial {
+        return Err("A nested folder changed while it was being checked".into());
+    }
+    Ok(())
+}
+
+pub(super) fn inspect_item(file: &File, path: &Path, volume: &Path, directory: bool, left: &mut usize) -> Result<Revision, String> {
+    let mut revision = inspect(file, path, volume, directory)?;
+    if directory {
+        let mut hash = Sha256::new();
+        let mut allowed = (*left).min(MAX_SUBTREE_ENTRIES);
+        let before = allowed;
+        hash_tree(file, path, volume, 0, &mut allowed, &mut hash)?;
+        *left -= before - allowed;
+        if inspect(file, path, volume, true)? != revision {
+            return Err("The folder changed while it was being checked".into());
+        }
+        revision.fingerprint = Some(hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect());
+    }
+    Ok(revision)
+}
+
+pub(super) fn open_item(parent: &LocalFolder, name: &str, moving: bool, directory: bool, left: &mut usize) -> Result<(File, PathBuf, Revision), String> {
     checked_name(name)?;
     let path = parent.io_path().join(name);
-    let file = OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES | if moving { DELETE } else { 0 })
-        .share_mode(FILE_SHARE_READ).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(&path).map_err(|error| format!("The file is unavailable or in use ({error})"))?;
-    let revision = inspect(&file, &path, parent.volume_root(), false)?;
+    let file = open_exact(&path, moving, directory)?;
+    let revision = inspect_item(&file, &path, parent.volume_root(), directory, left)?;
     Ok((file, path, revision))
 }
 
@@ -111,7 +171,7 @@ pub(super) fn rename(file: &File, output: &File, name: &str) -> Result<(), Strin
         SetFileInformationByHandle(file.as_raw_handle(), FileRenameInfo, info.cast(), size as u32)
     };
     if status == 0 {
-        return Err(format!("File could not be moved without replacing another item ({})", io::Error::last_os_error()));
+        return Err(format!("Item could not be moved without replacing another item ({})", io::Error::last_os_error()));
     }
     Ok(())
 }
