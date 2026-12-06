@@ -179,7 +179,7 @@ export function OrganizeDialog({ mode, scopePath, selected, platform, onClose, l
         const listed = new Map(scope.entries.map(entry => [entry.path, entry]));
         const eligible = selected.flatMap(entry => {
           const fresh = listed.get(entry.path);
-          return fresh?.kind === entry.kind ? [{ ...fresh, parentPath: scope.path }] : [];
+          return fresh && fresh.kind === entry.kind ? [{ ...fresh, parentPath: scope.path }] : [];
         });
         const unavailable = selected.filter(entry => listed.get(entry.path)?.kind !== entry.kind);
         const { input } = await loadMergeSources(eligible, readForReview);
@@ -232,7 +232,7 @@ export function OrganizeDialog({ mode, scopePath, selected, platform, onClose, l
     }
   }
 
-  const destinationsById = new Map(review?.destinations.map(destination => [destination.id, destination]));
+  const destinationsById = new Map<string, PlanDestination>(review?.destinations.map(destination => [destination.id, destination]));
   const counts = new Map<string, number>();
   for (const move of moves) counts.set(move.destinationId, (counts.get(move.destinationId) ?? 0) + 1);
   const action = <button className="action-submit" type="button" disabled={Boolean(busy || hardIssue || !moves.length || error)}

@@ -247,9 +247,14 @@ export function previewMerge(input: MergeInput, destination: PlanDestination, op
 /** Suggest a selected existing folder; never choose it on the user's behalf. */
 export function suggestMergeDestination(input: MergeInput, eligibleDestinationPaths: readonly string[]): PlanEntry | null {
   const eligible = new Set(eligibleDestinationPaths);
-  const folders = input.selected.filter(entry => entry.kind === "folder" &&
-    input.folderChildren[entry.path] && eligible.has(entry.path));
-  folders.sort((a, b) => (input.folderChildren[b.path].length - input.folderChildren[a.path].length) ||
-    a.path.localeCompare(b.path, "en-US"));
-  return folders[0] ?? null;
+  const folders = input.selected.flatMap(entry => {
+    if (entry.kind !== "folder" || !eligible.has(entry.path)) return [];
+    const children = input.folderChildren[entry.path];
+    if (!children) return [];
+    const avoidableMoves = children.reduce((count, child) => count + Number(child.kind !== "link"), 0);
+    return [{ entry, avoidableMoves }];
+  });
+  folders.sort((a, b) => b.avoidableMoves - a.avoidableMoves ||
+    (a.entry.path < b.entry.path ? -1 : a.entry.path === b.entry.path ? 0 : 1));
+  return folders[0]?.entry ?? null;
 }
