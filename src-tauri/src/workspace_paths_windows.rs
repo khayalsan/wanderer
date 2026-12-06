@@ -237,7 +237,10 @@ fn scoped_folder(path: &Path, publication: Option<(char, Vec<&str>)>) -> Result<
 }
 
 pub(crate) fn list_folder(path: &Path) -> Result<Folder, String> {
-    let folder = local_scope(path)?;
+    list_checked_folder(&local_scope(path)?)
+}
+
+pub(crate) fn list_checked_folder(folder: &LocalFolder) -> Result<Folder, String> {
     // Never turn the display drive letter back into an I/O target in this
     // request. All previously inspected components remain held while reading.
     let location = Path::new(&folder.volume_path).join(&folder.relative);

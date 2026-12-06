@@ -5,7 +5,7 @@
 
 use crate::{
     editor_save_as_windows::same_bound_volume_path,
-    workspace_paths_windows::BoundWrite,
+    workspace_paths_windows::{BoundWrite, list_checked_folder, local_scope},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -119,7 +119,11 @@ pub(crate) fn reveal(identity: &TagIdentity) -> Result<(crate::filesystem::Folde
         } else {
             (path.parent().ok_or("The tagged folder is unavailable")?, Some(identity.path.clone()))
         };
-        let folder = crate::workspace_paths_windows::list_folder(folder_path)?;
+        let checked = local_scope(folder_path)?;
+        if !checked.volume_root().to_str().is_some_and(|guid| guid.eq_ignore_ascii_case(&identity.volume_guid)) {
+            return Err("The tagged drive changed while opening this folder".into());
+        }
+        let folder = list_checked_folder(&checked)?;
         if selected.as_ref().is_some_and(|path| !folder.entries.iter().any(|entry| &entry.path == path)) {
             return Err("The tagged file is unavailable".into());
         }
