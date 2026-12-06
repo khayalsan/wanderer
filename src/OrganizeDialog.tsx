@@ -310,7 +310,7 @@ export function OrganizeDialog({ mode, scopePath, selected, extensionChoices = [
         <button type="button" className="action-submit" disabled={Boolean(busy)} onClick={onClose}>Done</button>
       </footer>
     </> : mode === "undo" ? <>
-      <div className="organize-content"><p className="organize-status">Only unchanged files with an available original name can be restored. Folders stay in place.</p></div>
+      <div className="organize-content"><p className="organize-status">Only unchanged items with an available original name can be restored.</p></div>
       <footer className="organize-footer">
         <button type="button" className="action-cancel" disabled={Boolean(busy)} onClick={onClose}>Cancel</button>
         <button type="button" className="action-submit" disabled={Boolean(busy)} onClick={() => void restore()}>{busy === "undoing" ? "Undoing…" : "Undo"}</button>
