@@ -4,6 +4,8 @@ Before 1.0, GitHub releases are marked as prereleases.
 
 ## [Unreleased]
 
+- Check for stable updates from Settings and open the official GitHub release to install manually.
+
 - Keep folder tabs steady during refresh, simplify the drive-root header, and remove the redundant folder-picker shortcut.
 - Show distinct video and audio file icons in the list, grid, Details, and drag preview.
 

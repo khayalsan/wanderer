@@ -13,6 +13,7 @@ import { ZipCreateDialog } from "./ZipCreateDialog";
 import { TextEditor, type KeptEditorDraft } from "./TextEditor";
 import { TerminalDock } from "./TerminalPanel";
 import { ExternalDropDialog } from "./ExternalDropDialog";
+import { UpdateSettings } from "./UpdateSettings";
 import "./App.css";
 
 type IconName = "sidebar" | "back" | "forward" | "down" | "up" | "pin" | "search" | "list" | "grid" | "tree" | "info" | "settings" | "terminal" | "folder" | "file" | "image" | "video" | "audio" | "pdf" | "code" | "archive" | "home" | "documents" | "downloads" | "close" | "eye" | "eyeOff" | "link";
@@ -597,7 +598,7 @@ function App() {
         if (!path) return null;
         try {
           const target = await resolveLocation(home, path);
-          if (target.path !== path) return null; // Saved identities must already be canonical and Home-scoped.
+          if (target.path !== path) return null; // Saved paths must still match the current platform’s canonical path.
           if (!native) demoFolder(target.path); // Reject removed sample folders, too.
           return { index, path: target.path, label: target.ancestors[target.ancestors.length - 1]?.label || "Home" };
         } catch { return null; }
@@ -1502,7 +1503,7 @@ function App() {
       onCopied={path => { if (folderRef.current?.path === path) void navigateTab(tabWorkspaceRef.current.active, { mode: "refresh", path }); }}/>}
     {settingsOpen && <div className="settings-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) closeSettings(); }}>
       <section className="settings-dialog" ref={settingsDialogRef} role="dialog" aria-modal="true" aria-labelledby="settings-title" onKeyDown={onSettingsKeyDown}>
-        <div className="settings-header"><h2 id="settings-title">{windowsNative && terminalAvailable ? "Settings" : "Appearance"}</h2><IconButton icon="close" label="Close settings" onClick={closeSettings}/></div>
+        <div className="settings-header"><h2 id="settings-title">{native ? "Settings" : "Appearance"}</h2><IconButton icon="close" label="Close settings" onClick={closeSettings}/></div>
         <fieldset className="theme-fieldset"><legend>Theme</legend><div className="theme-options">
           {themeChoices.map(choice => <label className={`theme-option ${appearance.theme === choice.id ? "chosen" : ""}`} key={choice.id}>
             <input type="radio" name="appearance-theme" value={choice.id} checked={appearance.theme === choice.id} onChange={() => setAppearance(current => ({ ...current, theme: choice.id }))}/>
@@ -1525,6 +1526,10 @@ function App() {
             <p className="terminal-setting-note">WSL Bash runs outside Wanderer.</p>
             {terminalSetupError && <p className="terminal-setting-note" role="alert">{terminalSetupError}</p>}
           </section>
+        </>}
+        {native && <>
+          <div className="settings-rule"/>
+          <UpdateSettings/>
         </>}
       </section>
     </div>}

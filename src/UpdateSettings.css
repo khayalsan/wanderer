@@ -1,0 +1,8 @@
+.update-settings-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.update-settings h3 { font-size: 13px; font-weight: 690; margin: 0; }
+.update-settings button { border: 0; border-radius: 7px; padding: 7px 10px; color: var(--ink); background: var(--control-hover); cursor: pointer; }
+.update-settings button:hover:not(:disabled), .update-settings button:focus-visible { background: var(--accent-soft); }
+.update-settings button:disabled { opacity: .6; cursor: default; }
+.update-settings p { color: var(--muted); font-size: 12px; line-height: 1.4; margin: 8px 0 0; }
+.update-settings p[role="alert"] { color: var(--danger, #cf6767); }
+.update-settings-result { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--muted); font-size: 12px; margin-top: 10px; }

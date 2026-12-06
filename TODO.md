@@ -1,5 +1,7 @@
 # To be tested
 
+- Desktop update check: equal/newer release, malformed or unavailable response, rate limit, close Settings while checking, and official release link; no automatic install.
+
 - Check tab labels during foreground refresh and actual navigation; verify compact drive-root layout, typed navigation without the sidebar picker, and media glyphs across list, grid, Details, and drag.
 
 - Enlarged transparent icon at tiny Windows taskbar and macOS Dock sizes.
