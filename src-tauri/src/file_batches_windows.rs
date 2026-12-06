@@ -154,7 +154,7 @@ fn prepare(request: BatchRequest) -> Result<Plan, String> {
     }
 
     let mut outputs = HashMap::new();
-    let mut output_paths = HashSet::new();
+    let mut new_output_paths = HashSet::new();
     for output in request.destinations {
         let (id, anchor, new_name) = match output {
             Output::Existing { id, path } => (id, local_scope(checked_path(&path)?)?, None),
@@ -169,7 +169,8 @@ fn prepare(request: BatchRequest) -> Result<Plan, String> {
         in_same_volume(&scope, &anchor)?;
         let path = new_name.as_ref().map_or_else(|| anchor.identity().to_owned(), |name| anchor.identity().join(name));
         if path.as_os_str().len() > MAX_PATH_BYTES || id.is_empty() || id.len() > 64
-            || outputs.contains_key(&id) || !output_paths.insert(path.to_string_lossy().to_lowercase()) {
+            || outputs.contains_key(&id)
+            || (new_name.is_some() && !new_output_paths.insert(path.to_string_lossy().to_lowercase())) {
             return Err("Choose distinct, valid output folders".into());
         }
         outputs.insert(id, Destination {

@@ -161,6 +161,7 @@ const FILE_CREATE: u32 = 2;
 const FILE_OPENED: usize = 1;
 const FILE_CREATED: usize = 2;
 const FILE_DIRECTORY_FILE: u32 = 1;
+const FILE_WRITE_THROUGH: u32 = 2;
 const FILE_NON_DIRECTORY_FILE: u32 = 0x40;
 const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x20;
 const FILE_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
@@ -234,7 +235,7 @@ pub(crate) fn create_batch_child(parent: &File, name: &str, directory: bool) -> 
         FILE_SHARE_READ | windows_sys::Win32::Storage::FileSystem::FILE_SHARE_WRITE
     } else { 0 };
     let options = FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT
-        | if directory { FILE_DIRECTORY_FILE } else { FILE_NON_DIRECTORY_FILE | 2 /* FILE_WRITE_THROUGH */ };
+        | if directory { FILE_DIRECTORY_FILE } else { FILE_NON_DIRECTORY_FILE | FILE_WRITE_THROUGH };
     open_child_with(parent, name, Some(directory), true, options, access, share, FILE_CREATE,
         if directory { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_NORMAL }, FILE_CREATED)
 }
