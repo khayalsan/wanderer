@@ -225,7 +225,7 @@ pub(crate) async fn prepare_file_batch(window: Window, state: State<'_, BatchSta
     let plan = tauri::async_runtime::spawn_blocking(move || prepare(request)).await
         .map_err(|_| "Could not prepare the file batch")??;
     let plan_id = plan.id.clone();
-    state.0.lock().map_err(|_| "The file batch is unavailable")?.pending = Some(plan);
+    state.0.try_lock().map_err(|_| "Another file batch is running")?.pending = Some(plan);
     Ok(Prepared { plan_id })
 }
 
@@ -314,8 +314,9 @@ fn run_item(
         Err(error) => return Ok(Err(error)),
     };
     let output_path = output.path.join(name);
-    source.verify_drive_mapping().map_err(|_| "The source drive changed before moving")?;
-    destination.verify_drive_mapping().map_err(|_| "The destination drive changed before moving")?;
+    if let Err(reason) = source.verify_drive_mapping().and_then(|_| destination.verify_drive_mapping()) {
+        return Ok(Err(reason));
+    }
     log.append(Event::Intent {
         index,
         item: MoveIntent {
@@ -395,6 +396,7 @@ pub(crate) async fn execute_file_batch(window: Window, plan_id: String) -> Resul
         if result.warning.is_none() {
             if let Err(reason) = log.append(Event::Finish) {
                 result.warning = Some(reason);
+                batches.last = None;
             } else if log.receipts().is_ok_and(|receipts| !receipts.is_empty()) {
                 result.undo_id = Some(plan.id.clone());
                 batches.last = Some(Undo { id: plan.id, log });
@@ -428,8 +430,9 @@ fn undo_item(log: &mut Journal, receipt: &crate::operation_journal::Receipt) -> 
         Ok(value) => value,
         Err(reason) => return Ok(Err(reason)),
     };
-    source.verify_drive_mapping()?;
-    target.verify_drive_mapping()?;
+    if let Err(reason) = source.verify_drive_mapping().and_then(|_| target.verify_drive_mapping()) {
+        return Ok(Err(reason));
+    }
     let index = receipt.index;
     log.append(Event::UndoIntent { index })?;
     if let Err(reason) = rename(&file, target.directory(), name) {

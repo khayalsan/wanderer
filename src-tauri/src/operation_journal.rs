@@ -177,8 +177,12 @@ impl Journal {
         if self.poisoned { return Err("This operation needs review before continuing".into()); }
         let mut updated = self.state.clone();
         updated.apply(&operation)?;
+        // Never start a physical move with too little room to record its
+        // outcome and finish the receipt. If I/O itself fails, leave the
+        // intent unpaired and never present it as safe to undo.
+        let reserve = if matches!(&operation, Event::Intent { .. } | Event::UndoIntent { .. }) { MAX_LINE } else { 0 };
         let mut line = serde_json::to_vec(&Frame { seq: self.next, operation }).map_err(|_| "Could not encode operation journal")?;
-        if line.len() >= MAX_LINE || self.len.saturating_add(line.len() + 1) > MAX_LOG {
+        if line.len() >= MAX_LINE || self.len.saturating_add(line.len() + 1 + reserve) > MAX_LOG {
             return Err("Operation journal limit reached".into());
         }
         line.push(b'\n');

@@ -5,7 +5,7 @@ use crate::{
     workspace_paths_windows::{LocalFolder, check_component},
 };
 use std::{
-    fs::{File, OpenOptions}, io, mem::{offset_of, size_of},
+    fs::{File, OpenOptions}, io, mem::{MaybeUninit, offset_of, size_of},
     os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
     path::{Path, PathBuf},
 };
@@ -33,8 +33,8 @@ pub(super) fn file_name(path: &Path) -> Result<&str, String> {
 
 pub(super) fn inspect(file: &File, path: &Path, volume: &Path, directory: bool) -> Result<Revision, String> {
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    let mut id = FILE_ID_INFO::default();
-    let mut stamps = FILE_BASIC_INFO::default();
+    let mut id = MaybeUninit::<FILE_ID_INFO>::zeroed();
+    let mut stamps = MaybeUninit::<FILE_BASIC_INFO>::zeroed();
     let handle = file.as_raw_handle();
     let mut observed = vec![0u16; 32_768];
     let len = unsafe {
@@ -51,12 +51,15 @@ pub(super) fn inspect(file: &File, path: &Path, volume: &Path, directory: bool) 
         return Err("Only ordinary local items without links are supported".into());
     }
     if unsafe {
-        GetFileInformationByHandleEx(handle, FileIdInfo, (&mut id as *mut FILE_ID_INFO).cast(), size_of::<FILE_ID_INFO>() as u32)
+        GetFileInformationByHandleEx(handle, FileIdInfo, id.as_mut_ptr().cast(), size_of::<FILE_ID_INFO>() as u32)
     } == 0 || unsafe {
-        GetFileInformationByHandleEx(handle, FileBasicInfo, (&mut stamps as *mut FILE_BASIC_INFO).cast(), size_of::<FILE_BASIC_INFO>() as u32)
-    } == 0 || id.FileId.Identifier == [0; 16] {
+        GetFileInformationByHandleEx(handle, FileBasicInfo, stamps.as_mut_ptr().cast(), size_of::<FILE_BASIC_INFO>() as u32)
+    } == 0 {
         return Err("Stable item identity is unavailable on this volume".into());
     }
+    // Both Win32 calls above succeeded and initialized their output structs.
+    let (id, stamps) = unsafe { (id.assume_init(), stamps.assume_init()) };
+    if id.FileId.Identifier == [0; 16] { return Err("Stable item identity is unavailable on this volume".into()); }
     Ok(Revision {
         identity: Identity {
             volume: volume.to_str().ok_or("Volume identity is unavailable")?.to_owned(),
