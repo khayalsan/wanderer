@@ -91,6 +91,7 @@ pub(crate) struct BatchState(Mutex<Batches>);
 struct ItemResult {
     source_path: String,
     destination_path: Option<String>,
+    folder: bool,
     status: &'static str,
     message: Option<String>,
 }
@@ -104,7 +105,7 @@ pub(crate) struct BatchResult {
 }
 impl BatchResult {
     fn new() -> Self { Self { items: Vec::new(), undo_id: None, warning: None } }
-    fn add(&mut self, path: &Path, destination: Option<PathBuf>, disposition: Result<(), String>) {
+    fn add(&mut self, path: &Path, destination: Option<PathBuf>, folder: bool, disposition: Result<(), String>) {
         let (status, message) = match disposition {
             Ok(()) => ("moved", None),
             Err(message) => ("failed", Some(message)),
@@ -112,7 +113,7 @@ impl BatchResult {
         self.items.push(ItemResult {
             source_path: path.to_string_lossy().into_owned(),
             destination_path: if status == "moved" { destination.map(|path| path.to_string_lossy().into_owned()) } else { None },
-            status, message,
+            folder, status, message,
         });
     }
 }
@@ -395,11 +396,11 @@ pub(crate) async fn execute_file_batch(window: Window, plan_id: String) -> Resul
             let output = &plan.outputs[&item.destination_id];
             let before = log.frame_count();
             match run_item(&mut log, index, item, output, &mut created) {
-                Ok(disposition) => result.add(&item.source, item.source.file_name().map(|name| output.path.join(name)), disposition),
+                Ok(disposition) => result.add(&item.source, item.source.file_name().map(|name| output.path.join(name)), item.revision.fingerprint.is_some(), disposition),
                 Err(reason) => {
                     result.warning = Some(reason);
                     result.items.push(ItemResult {
-                        source_path: item.source.to_string_lossy().into_owned(), destination_path: None,
+                        source_path: item.source.to_string_lossy().into_owned(), destination_path: None, folder: item.revision.fingerprint.is_some(),
                         status: "failed", message: Some("Check the source and destination before retrying".into()),
                     });
                     break;
@@ -410,7 +411,7 @@ pub(crate) async fn execute_file_batch(window: Window, plan_id: String) -> Resul
         if result.items.len() < plan.items.len() {
             for item in &plan.items[result.items.len()..] {
                 result.items.push(ItemResult {
-                    source_path: item.source.to_string_lossy().into_owned(), destination_path: None, status: "skipped", message: None,
+                    source_path: item.source.to_string_lossy().into_owned(), destination_path: None, folder: item.revision.fingerprint.is_some(), status: "skipped", message: None,
                 });
             }
         }
@@ -487,7 +488,7 @@ pub(crate) async fn undo_file_batch(window: Window, undo_id: String) -> Result<B
         for receipt in receipts.iter().rev().filter(|receipt| !receipt.undone) {
             let path = Path::new(&receipt.planned.destination_display);
             match undo_item(&mut undo.log, receipt) {
-                Ok(disposition) => result.add(path, Some(PathBuf::from(receipt.planned.source_display.as_str())), disposition),
+                Ok(disposition) => result.add(path, Some(PathBuf::from(receipt.planned.source_display.as_str())), receipt.at_destination.fingerprint.is_some(), disposition),
                 Err(reason) => {
                     result.warning = Some(reason);
                     break;

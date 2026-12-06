@@ -35,6 +35,7 @@ export type BatchRequest = {
 export type OperationResult = {
   sourcePath: string;
   destinationPath?: string | null;
+  folder?: boolean;
   status: "moved" | "skipped" | "failed";
   message?: string | null;
 };

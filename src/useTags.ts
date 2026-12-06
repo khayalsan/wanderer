@@ -5,7 +5,7 @@ import { assignTag, createTag, deleteTag, newTagId, readTags, relocateTag, remov
 import type { TagResult, TagResults } from "./TagsPane";
 
 type Selected = { sessionKey: string; name: string; identity: TagIdentity };
-type KnownMove = { source: string; destination: string };
+type KnownMove = { source: string; destination: string; folder?: boolean };
 export type TagReveal = { folder: Folder; selected: string | null };
 export function useTags(enabled: boolean, selected: Entry | null, tabId: number) {
   const [catalog, setCatalog] = useState(readTags);
@@ -68,23 +68,38 @@ export function useTags(enabled: boolean, selected: Entry | null, tabId: number)
   }, []);
   const noteMoves = useCallback((moves: KnownMove[]) => {
     const apply = async () => {
-      for (const { source, destination } of moves) {
-        if (!catalogRef.current.assignments.some(ref => ref.identity.path === source)) continue;
-        try {
-          const identity = await invoke<TagIdentity>("capture_tag_item", { path: destination });
-          const current = catalogRef.current;
-          const next = relocateTag(current, source, identity);
-          if (next !== current) persist(next);
-        } catch {
-          // The move already succeeded. Preserve an unavailable reference
-          // rather than guessing if the destination couldn't be checked.
+      for (const { source, destination, folder } of moves) {
+        const childPrefix = source.endsWith("\\") ? source : source + "\\";
+        const destinationPrefix = destination.endsWith("\\") ? destination : destination + "\\";
+        // Only check paths already tagged. Do not list or traverse the moved tree.
+        const mapped = new Map<string, string>();
+        for (const { identity } of catalogRef.current.assignments) {
+          if (identity.path === source) mapped.set(source, destination);
+          else if (folder && identity.path.startsWith(childPrefix)) {
+            mapped.set(identity.path, destinationPrefix + identity.path.slice(childPrefix.length));
+          }
+        }
+        const verified: { original: string; identity: TagIdentity }[] = [];
+        for (const [original, path] of mapped) {
+          try {
+            const identity = await invoke<TagIdentity>("capture_tag_item", { path });
+            // Never follow an alias to a path other than the one just derived.
+            if (identity.path === path) verified.push({ original, identity });
+          } catch {
+            // Leave unresolved references unchanged.
+          }
+        }
+        const current = catalogRef.current;
+        const next = verified.reduce((catalog, { original, identity }) => relocateTag(catalog, original, identity), current);
+        if (next !== current) {
+          try { persist(next); } catch { /* Tag storage failure must not change the move outcome. */ }
         }
       }
     };
     moveQueue.current = moveQueue.current.then(apply, apply);
     return moveQueue.current;
   }, [persist]);
-  const noteMove = useCallback((source: string, destination: string) => noteMoves([{ source, destination }]), [noteMoves]);
+  const noteMove = useCallback((source: string, destination: string, folder: boolean) => noteMoves([{ source, destination, folder }]), [noteMoves]);
 
   return {
     noteMove, noteMoves, tags: catalog.tags, tagId, setTagId: (id: string) => { setTagId(id); setCheckRevision(value => value + 1); }, results,
