@@ -32,10 +32,30 @@ function validIdentity(value: unknown): value is TagIdentity {
     Array.isArray(id.fileId) && id.fileId.length === 16 && id.fileId.some(byte => byte !== 0) &&
     id.fileId.every(byte => Number.isInteger(byte) && byte >= 0 && byte <= 255);
 }
-export function sameTagIdentity(a: TagIdentity, b: TagIdentity) {
-  return a.path === b.path && a.volumeGuid === b.volumeGuid && a.volumeSerial === b.volumeSerial &&
+function sameTagObject(a: TagIdentity, b: TagIdentity) {
+  return a.volumeGuid.toLowerCase() === b.volumeGuid.toLowerCase() && a.volumeSerial === b.volumeSerial &&
     a.creationTime === b.creationTime && a.isDirectory === b.isDirectory && a.fileId.every((byte, index) => byte === b.fileId[index]);
 }
+export function sameTagIdentity(a: TagIdentity, b: TagIdentity) {
+  return a.path === b.path && sameTagObject(a, b);
+}
+
+/** Only call after an in-app move has succeeded and the native identity at
+ * its returned path has been captured. Never follow an unverified path. */
+export function relocateTag(catalog: Catalog, source: string, destination: TagIdentity): Catalog {
+  if (!validIdentity(destination) || source === destination.path) return catalog;
+  const existing = catalog.assignments.find(ref => ref.identity.path === source && sameTagObject(ref.identity, destination));
+  if (!existing) return catalog;
+  const name = destination.path.split("\\").pop();
+  if (!validText(name, 255)) return catalog;
+  const atDestination = catalog.assignments.find(ref => sameTagIdentity(ref.identity, destination));
+  const tagIds = [...new Set([...existing.tagIds, ...(atDestination?.tagIds ?? [])])];
+  if (tagIds.length > maxTagsPerItem) return catalog;
+  return { ...catalog, assignments: catalog.assignments
+    .filter(ref => ref !== atDestination)
+    .map(ref => ref === existing ? { ...ref, name, identity: destination, tagIds } : ref) };
+}
+
 export function readTags(): Catalog {
   try {
     const raw = localStorage.getItem(storageKey);

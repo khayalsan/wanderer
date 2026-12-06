@@ -8,7 +8,7 @@ Before 1.0, GitHub releases are marked as prereleases.
 
 - On Windows, organize files by extension or merge files and nested folders from selected folders. Review conflicts before moving, and undo eligible moves from the latest batch during the same session.
 
-- On Windows, tag files and folders and browse their original locations from Tags without creating copies.
+- On Windows, tag files and folders and browse their locations from Tags without creating copies. Tags follow directly tagged items moved or renamed in Wanderer when their identity still matches.
 
 - With Islands on, move Places, Tree, Details, or Terminal to the left, right, or bottom. Reset the layout in Settings.
 

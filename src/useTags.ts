@@ -1,7 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { Entry, Folder } from "./demo";
-import { assignTag, createTag, deleteTag, newTagId, readTags, removeReference, sameTagIdentity, saveTags, type Catalog, type TagIdentity } from "./tagModel";
+import { assignTag, createTag, deleteTag, newTagId, readTags, relocateTag, removeReference, sameTagIdentity, saveTags, type Catalog, type TagIdentity } from "./tagModel";
 import type { TagResult, TagResults } from "./TagsPane";
 
 type Selected = { sessionKey: string; name: string; identity: TagIdentity };
@@ -59,14 +59,26 @@ export function useTags(enabled: boolean, selected: Entry | null, tabId: number)
     return () => { current = false; };
   }, [enabled, tagId, catalog, tabId, checkRevision]);
 
-  const persist = (next: Catalog) => {
+  const persist = useCallback((next: Catalog) => {
     saveTags(next);
     catalogRef.current = next;
     setCatalog(next);
-  };
+  }, []);
+  const noteMove = useCallback(async (source: string, destination: string) => {
+    if (!catalogRef.current.assignments.some(ref => ref.identity.path === source)) return;
+    try {
+      const identity = await invoke<TagIdentity>("capture_tag_item", { path: destination });
+      const current = catalogRef.current;
+      const next = relocateTag(current, source, identity);
+      if (next !== current) persist(next);
+    } catch {
+      // The move has already succeeded. If the new identity is no longer
+      // checkable, preserve the old unavailable reference rather than guessing.
+    }
+  }, [persist]);
 
   return {
-    tags: catalog.tags, tagId, setTagId: (id: string) => { setTagId(id); setCheckRevision(value => value + 1); }, results,
+    noteMove, tags: catalog.tags, tagId, setTagId: (id: string) => { setTagId(id); setCheckRevision(value => value + 1); }, results,
     target: target && { sessionKey: target.sessionKey, displayName: target.name, assignedTagIds:
       catalog.assignments.find(item => sameTagIdentity(item.identity, target.identity))?.tagIds ?? [] },
     add: async (input: string) => { persist(createTag(catalogRef.current, input)); },
