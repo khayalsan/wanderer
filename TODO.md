@@ -4,7 +4,7 @@
 
 - Windows Organize/Merge: context menu and focus return, rule and optional Others destinations, Include folders and folders containing an output, same-drive existing/new paths, largest-folder suggestion, intact nested folders, links, size/depth bounds and subtree edits before Undo, conflicts, stale reviews, and partial results. Verify Undo only restores unchanged files with vacant original names; keep folders intact.
 
-- Windows virtual tags: assign/unassign files and folders, relaunch, delete tags without file changes, reveal files in place, move and rename in Wanderer and externally, check Organize/Merge Undo, replace a path with a different item, reassign a test drive letter, and check stale replies and keyboard access.
+- Windows virtual tags: assign/unassign files and folders, relaunch, delete tags without file changes, reveal files in place, move and rename in Wanderer and externally, verify tagged descendants, sibling names with a common prefix, and Organize/Merge Undo, replace a path with a different item, reassign a test drive letter, and check stale replies and keyboard access.
 
 - Dock layout: drag and keyboard placement, both sides and bottom, crowded zones, Settings reset, relaunch, compact fallback, and a running terminal that retains its session and refits when moved.
 

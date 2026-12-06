@@ -501,7 +501,7 @@ function App() {
       const outcome = await invoke<BatchResult>("planId" in args ? "execute_file_batch" : "undo_file_batch", args);
       setBatchUndoId(outcome.undoId);
       if (windowsNative) void tagLibrary.noteMoves(outcome.items.flatMap(item =>
-        item.status === "moved" && item.destinationPath ? [{ source: item.sourcePath, destination: item.destinationPath }] : []));
+        item.status === "moved" && item.destinationPath ? [{ source: item.sourcePath, destination: item.destinationPath, folder: item.folder }] : []));
       return outcome;
     } finally {
       const path = folderRef.current?.path;
@@ -1152,7 +1152,7 @@ function App() {
         try {
           if (kind === "move") {
             const output = await invoke<string>(source.kind === "folder" ? "move_folder" : "move_file", { path: source.path, targetFolder: destination?.path });
-            if (windowsNative) void noteTaggedMove(source.path, output);
+            if (windowsNative) void noteTaggedMove(source.path, output, source.kind === "folder");
           }
           else await invoke<void>("trash_file", { path: source.path });
           results.push({ name: source.name, ok: true, message: kind === "move" ? "Moved" : "In system Trash" });
@@ -1184,7 +1184,7 @@ function App() {
       setActionDialog(current => current ? { ...current, pending: false, error: String(cause) } : null);
       return;
     }
-    if (windowsNative && resultingPath && (kind === "rename" || kind === "move")) void noteTaggedMove(item.path, resultingPath);
+    if (windowsNative && resultingPath && (kind === "rename" || kind === "move")) void noteTaggedMove(item.path, resultingPath, item.kind === "folder");
     closeAction();
     const currentFolder = folderRef.current;
     if (!currentFolder) return;
