@@ -1580,7 +1580,7 @@ function App() {
           <div className="sidebar-tab-panel">
           {windowsNative && tagsOpen ? <TagsPane tags={tagLibrary.tags} activeTagId={tagLibrary.tagId}
             results={tagLibrary.results} onSelectTag={id => { ++tagNavEpoch.current; tagLibrary.setTagId(id); }}
-            onCreateTag={tagLibrary.add} onOpenReference={revealTaggedItem}
+            onCreateTag={tagLibrary.add} onOpenReference={revealTaggedItem} onFindMoved={tagLibrary.findMoved}
             onRemoveReference={tagLibrary.removeReference} onDeleteTag={tagLibrary.delete}/> : <>
           <nav>{places.map(place => <button key={place.path} className={`place ${folder?.path === place.path ? "active" : ""} ${dragFeedback?.targetPath === place.path ? "drop-target" : ""}`} data-drop-folder={native ? place.path : undefined} data-drop-kind="place" onClick={() => void navigate(place.path)} title={place.path} aria-label={place.name} tabIndex={sidebarOpen ? 0 : -1}><Icon name={place.name === "Home" ? "home" : place.name === "Documents" ? "documents" : place.name === "Downloads" ? "downloads" : "folder"} size={18}/><span>{place.name}</span></button>)}</nav>
           <div className="sidebar-heading pins-heading"><span>Pinned</span><span className="sidebar-rule"/><button type="button" className="pin-add" onClick={pinCurrent} disabled={!location || location.path !== folder?.path || pins.some(pin => pin.path === location?.path) || pins.length >= maxPins} title="Pin current folder" aria-label="Pin current folder" tabIndex={sidebarOpen ? 0 : -1}>+</button></div>

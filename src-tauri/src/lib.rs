@@ -41,6 +41,8 @@ mod workspace_paths_windows;
 #[cfg(target_os = "windows")]
 mod tag_identity_windows;
 #[cfg(target_os = "windows")]
+mod tag_relink_windows;
+#[cfg(target_os = "windows")]
 mod image_preview_windows;
 #[cfg(target_os = "windows")]
 mod external_drop_windows;
@@ -142,6 +144,13 @@ fn list_folder(path: String) -> Result<Folder, String> {
 async fn capture_tag_item(path: String) -> Result<tag_identity_windows::TagIdentity, String> {
     tauri::async_runtime::spawn_blocking(move || tag_identity_windows::capture(Path::new(&path)))
         .await.map_err(|_| "Could not check this item".to_string())?
+}
+
+#[cfg(target_os = "windows")]
+#[tauri::command]
+async fn relink_tag_item(identity: tag_identity_windows::TagIdentity) -> Result<Option<tag_identity_windows::TagIdentity>, String> {
+    tauri::async_runtime::spawn_blocking(move || tag_relink_windows::relink(&identity))
+        .await.map_err(|_| "Could not look up the tagged item".into())
 }
 
 #[cfg(target_os = "windows")]
@@ -599,7 +608,7 @@ pub fn run() {
         list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, move_folder_available, move_folder,
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member, zip_extract_all_available, extract_zip_all,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
-        capture_tag_item, check_tag_items, reveal_tag_item,
+        capture_tag_item, check_tag_items, reveal_tag_item, relink_tag_item,
         file_batches_windows::prepare_file_batch, file_batches_windows::execute_file_batch, file_batches_windows::undo_file_batch,
         external_drop_windows::prepare_external_drop, external_drop_windows::copy_external_drop, external_drop_windows::discard_external_drop,
         selected_roots::choose_read_root, selected_roots::list_selected_folder,
@@ -611,7 +620,7 @@ pub fn run() {
         list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, move_folder_available, move_folder,
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member, zip_extract_all_available, extract_zip_all,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
-        capture_tag_item, check_tag_items, reveal_tag_item,
+        capture_tag_item, check_tag_items, reveal_tag_item, relink_tag_item,
         file_batches_windows::prepare_file_batch, file_batches_windows::execute_file_batch, file_batches_windows::undo_file_batch,
         external_drop_windows::prepare_external_drop, external_drop_windows::copy_external_drop, external_drop_windows::discard_external_drop,
         selected_roots::choose_read_root, selected_roots::list_selected_folder, selected_roots::release_read_root, open_update_release,
