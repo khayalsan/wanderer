@@ -2,6 +2,11 @@
 
 Before 1.0, GitHub releases are marked as prereleases.
 
+## [Unreleased]
+
+- Keep folder tabs steady during refresh, simplify the drive-root header, and remove the redundant folder-picker shortcut.
+- Show distinct video and audio file icons in the list, grid, Details, and drag preview.
+
 ## [1.0.0] - 2026-12-04
 
 [Windows x64 installer](https://github.com/khayalsan/wanderer/releases/tag/v1.0.0) · [Verification checklist](TODO.md)

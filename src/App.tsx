@@ -8,7 +8,6 @@ import { maxSessionTabs, nearestSurvivingIndex, readSession, saveSession } from 
 import { defaultSort, nextSort, sortEntries, type SortKey, type SortOrder } from "./sortEntries";
 import { TreeView } from "./TreeView";
 import { maxPins, readPinPaths, resolveDemoInput, savePinPaths, unavailablePinLabel, type FolderLocation, type Pin } from "./pathPlaces";
-import type { SelectedRoot } from "./SelectedRootBrowser";
 import { ZipBrowser } from "./ZipBrowser";
 import { ZipCreateDialog } from "./ZipCreateDialog";
 import { TextEditor, type KeptEditorDraft } from "./TextEditor";
@@ -16,7 +15,7 @@ import { TerminalDock } from "./TerminalPanel";
 import { ExternalDropDialog } from "./ExternalDropDialog";
 import "./App.css";
 
-type IconName = "sidebar" | "back" | "forward" | "down" | "up" | "pin" | "search" | "list" | "grid" | "tree" | "info" | "settings" | "terminal" | "folder" | "file" | "image" | "pdf" | "code" | "archive" | "home" | "documents" | "downloads" | "close" | "eye" | "eyeOff" | "link";
+type IconName = "sidebar" | "back" | "forward" | "down" | "up" | "pin" | "search" | "list" | "grid" | "tree" | "info" | "settings" | "terminal" | "folder" | "file" | "image" | "video" | "audio" | "pdf" | "code" | "archive" | "home" | "documents" | "downloads" | "close" | "eye" | "eyeOff" | "link";
 type ActionKind = "rename" | "move" | "trash" | "copy" | "duplicate";
 type FileActionCapabilities = { renameMove: boolean; trash: boolean; newFolder: boolean; copy: boolean };
 type ActionResult = { name: string; ok: boolean; message: string };
@@ -55,6 +54,8 @@ const paths: Record<IconName, React.ReactNode> = {
   folder: <path d="M2.5 7.5A2.5 2.5 0 0 1 5 5h4.1l2.1 2H19a2.5 2.5 0 0 1 2.5 2.5v9A2.5 2.5 0 0 1 19 21H5a2.5 2.5 0 0 1-2.5-2.5z"/>,
   file: <><path d="M6 2.5h7l5 5V21H6a2 2 0 0 1-2-2V4.5a2 2 0 0 1 2-2Z"/><path d="M13 2.5V8h5"/></>,
   image: <><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m4 17 5-5 3 3 3-4 6 7"/></>,
+  video: <><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="m10 8.5 5.5 3.5-5.5 3.5z"/></>,
+  audio: <><path d="M9 17V5.5L20 3v11.5"/><ellipse cx="6" cy="17.5" rx="3" ry="2.5"/><ellipse cx="17" cy="15" rx="3" ry="2.5"/></>,
   pdf: <><path d="M6 2.5h7l5 5V21H6a2 2 0 0 1-2-2V4.5a2 2 0 0 1 2-2Z"/><path d="M13 2.5V8h5M7 16h8"/></>,
   code: <><path d="m8 7-5 5 5 5m8-10 5 5-5 5M14 4l-4 16"/></>,
   archive: <><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M4 9h16M11 3v6m2 3h-2v4h2z"/></>,
@@ -72,6 +73,8 @@ function fileIcon(entry: Entry): IconName {
   if (entry.kind === "link") return "link";
   const ext = entry.name.split(".").pop()?.toLowerCase();
   if (["png", "jpg", "jpeg", "gif", "webp", "svg"].includes(ext || "")) return "image";
+  if (["mp4", "mov", "mkv", "webm", "avi", "m4v", "mpeg", "mpg", "wmv"].includes(ext || "")) return "video";
+  if (["mp3", "wav", "aac", "m4a", "flac", "ogg", "opus", "wma", "aiff"].includes(ext || "")) return "audio";
   if (ext === "pdf") return "pdf";
   if (["md", "txt", "csv", "json", "ts", "tsx", "rs", "html", "css"].includes(ext || "")) return "code";
   if (["zip", "tar", "gz"].includes(ext || "")) return "archive";
@@ -111,9 +114,6 @@ function App() {
   const [terminalSetupError, setTerminalSetupError] = useState<string | null>(null);
   const [terminalState, setTerminalState] = useState<"closed" | "hidden" | "open">("closed");
   const terminalOpen = terminalState === "open";
-  const rootPickerRevisionRef = useRef(0);
-  const [rootPickerPending, setRootPickerPending] = useState(false);
-  const [rootPickerError, setRootPickerError] = useState<string | null>(null);
   const [places, setPlaces] = useState<Place[]>(native ? [] : demoPlaces);
   const [location, setLocation] = useState<FolderLocation | null>(null);
   const [pins, setPins] = useState<Pin[]>([]);
@@ -174,7 +174,6 @@ function App() {
   const pinRequestId = useRef(0);
   const settingsButtonRef = useRef<HTMLButtonElement>(null);
   const terminalButtonRef = useRef<HTMLButtonElement>(null);
-  const rootPickerButtonRef = useRef<HTMLButtonElement>(null);
   const sidebarToggleRef = useRef<HTMLButtonElement>(null);
   const inspectorToggleRef = useRef<HTMLButtonElement>(null);
   const sidebarRef = useRef<HTMLElement>(null);
@@ -216,7 +215,7 @@ function App() {
   const [dragFeedback, setDragFeedback] = useState<{ x: number; y: number; count: number; name: string; icon: IconName; targetPath: string | null; targetName: string | null } | null>(null);
   const interactionEpochRef = useRef(0);
   const interactionBusyRef = useRef(false);
-  interactionBusyRef.current = Boolean(externalDropOpen || fileMenu || settingsOpen || quickPreview || zipItem || zipCreate || editorItem || actionDialog || newFolderDialog || rootPickerPending || pathEditing || pathPending || dragRef.current);
+  interactionBusyRef.current = Boolean(externalDropOpen || fileMenu || settingsOpen || quickPreview || zipItem || zipCreate || editorItem || actionDialog || newFolderDialog || pathEditing || pathPending || dragRef.current);
   const visible = useMemo(() => sortEntries((folder?.entries || []).filter(item => (showHidden || !item.hidden) && item.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())), sort), [folder, showHidden, query, sort]);
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
@@ -434,7 +433,7 @@ function App() {
   }, [commitTabs]);
   useEffect(() => {
     // Foreground checks are hints. The existing scoped list_folder command remains the authority.
-    if (!native || !folder?.path || externalDropOpen || rootPickerPending || settingsOpen || quickPreview || zipItem || zipCreate || editorItem || actionDialog || fileMenu || pathEditing || pathPending || dragFeedback) return;
+    if (!native || !folder?.path || externalDropOpen || settingsOpen || quickPreview || zipItem || zipCreate || editorItem || actionDialog || fileMenu || pathEditing || pathPending || dragFeedback) return;
     const tabId = tabWorkspace.active;
     const path = folder.path;
     let stopped = false;
@@ -463,7 +462,7 @@ function App() {
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onFocus);
     return () => { stopped = true; window.clearTimeout(timer); window.removeEventListener("focus", onFocus); document.removeEventListener("visibilitychange", onFocus); };
-  }, [folder?.path, tabWorkspace.active, externalDropOpen, rootPickerPending, settingsOpen, quickPreview, zipItem, editorItem, actionDialog, fileMenu, pathEditing, pathPending, dragFeedback, navigateTab]);
+  }, [folder?.path, tabWorkspace.active, externalDropOpen, settingsOpen, quickPreview, zipItem, editorItem, actionDialog, fileMenu, pathEditing, pathPending, dragFeedback, navigateTab]);
   const navigate = useCallback((path: string, mode: "push" | "back" | "forward" = "push") => {
     ++sessionRevisionRef.current;
     const id = tabWorkspaceRef.current.active;
@@ -1362,50 +1361,17 @@ function App() {
   const moveConflicts = moveReview ? moveReview.items.filter(item => destinationHasName(moveReview.destination, item.name)).length : 0;
   const moveNameEditor = moveReview !== null && moveReview.items.length === 1 && (moveConflicts > 0 || moveReview.name !== moveReview.item.name || reportedMoveCollision(moveReview.error));
   const moveNameTaken = Boolean(moveNameEditor && moveReview && destinationHasName(moveReview.destination, moveReview.name));
-  const rootPickerAvailable = native && navigator.userAgent.includes("Windows");
+  const windowsNative = native && navigator.userAgent.includes("Windows");
   // Native Windows listings commit an extended DOS path. Breadcrumbs resolve
   // later, so they must not decide when the Tree is remounted.
-  const committedTreeDrive = rootPickerAvailable ? folder?.path.match(/^\\\\\?\\[A-Z]:\\/i)?.[0] : undefined;
+  const committedTreeDrive = windowsNative ? folder?.path.match(/^\\\\\?\\[A-Z]:\\/i)?.[0] : undefined;
   useLayoutEffect(() => {
     if (committedTreeDrive) lastTreeDriveRoot.current = committedTreeDrive;
   }, [committedTreeDrive]);
   const treeDriveRoot = committedTreeDrive ?? lastTreeDriveRoot.current;
   const treeRoot = treeDriveRoot ?? places[0]?.path ?? demoStart;
-  const chooseSelectedRoot = async () => {
-    if (!rootPickerAvailable || rootPickerPending) return;
-    const revision = ++rootPickerRevisionRef.current;
-    const originTab = tabWorkspaceRef.current.active;
-    const originPath = folderRef.current?.path;
-    setRootPickerPending(true);
-    setRootPickerError(null);
-    let opened = false;
-    try {
-      const chosen = await invoke<SelectedRoot | null>("choose_read_root");
-      if (!chosen) return;
-      let picked: Folder;
-      try {
-        picked = await invoke<Folder>("list_selected_folder", { rootId: chosen.id, relativePath: "" });
-      } finally {
-        await invoke<void>("release_read_root", { rootId: chosen.id });
-      }
-      if (rootPickerRevisionRef.current !== revision || tabWorkspaceRef.current.active !== originTab || folderRef.current?.path !== originPath) return;
-      closePath(false);
-      await navigate(picked.path);
-      opened = true;
-    } catch (reason) {
-      if (rootPickerRevisionRef.current === revision) setRootPickerError(String(reason));
-    } finally {
-      if (rootPickerRevisionRef.current === revision) {
-        setRootPickerPending(false);
-        requestAnimationFrame(() => {
-          if (rootPickerRevisionRef.current === revision && tabWorkspaceRef.current.active === originTab) {
-            (opened ? canvasRef.current : rootPickerButtonRef.current)?.focus({ preventScroll: true });
-          }
-        });
-      }
-    }
-  };
   const crumbs = location && location.path === folder?.path ? location.ancestors : homePath ? [{ label: native ? "Home" : "Sample", path: homePath }] : [];
+  const showFolderHeading = !windowsNative || !folder || folder.path !== committedTreeDrive;
   const loading = Boolean(activeTab.pending && activeTab.pending.mode !== "refresh");
   const status = loading ? "Loading folder…" : error ? error : query ? `${visible.length} of ${folder?.entries.filter(item => showHidden || !item.hidden).length || 0} items` : `${visible.length} ${visible.length === 1 ? "item" : "items"}`;
   const folderAnnouncement = loading ? "Opening folder" : error ? `Unable to open folder: ${error}` : query ? `${visible.length} matching ${visible.length === 1 ? "item" : "items"} in ${folder?.name || "Files"}` : `${folder?.name || "Files"}: ${status}`;
@@ -1460,7 +1426,7 @@ function App() {
       requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(`[data-tab-id="${id}"]`)?.focus());
     }}>
       {tabWorkspace.tabs.map(tab => <div className={`tab-shell ${tab.id === tabWorkspace.active ? "active" : ""}`} key={tab.id}>
-        <button type="button" role="tab" id={`folder-tab-${tab.id}`} aria-controls={`folder-panel-${tab.id}`} data-tab-id={tab.id} aria-selected={tab.id === tabWorkspace.active} tabIndex={tab.id === tabWorkspace.active ? 0 : -1} title={tab.folder?.path || tab.restore?.path || "Opening Home"} onClick={() => switchTab(tab.id)}>{tab.pending && <span className="tab-loading" aria-hidden="true"/>}<Icon name="folder" size={15}/><span className="tab-label">{tab.folder?.name || tab.restore?.label || "Home"}</span></button>
+        <button type="button" role="tab" id={`folder-tab-${tab.id}`} aria-controls={`folder-panel-${tab.id}`} data-tab-id={tab.id} aria-selected={tab.id === tabWorkspace.active} tabIndex={tab.id === tabWorkspace.active ? 0 : -1} title={tab.folder?.path || tab.restore?.path || "Opening Home"} onClick={() => switchTab(tab.id)}>{tab.pending && tab.pending.mode !== "refresh" ? <span className="tab-loading-slot" aria-hidden="true"><span className="tab-loading"/></span> : <Icon name="folder" size={15}/>}<span className="tab-label">{tab.folder?.name || tab.restore?.label || "Home"}</span></button>
         {tabWorkspace.tabs.length > 1 && <button type="button" className="tab-close" aria-label={`Close ${tab.folder?.name || tab.restore?.label || "Home"} tab`} onClick={() => removeTab(tab.id)}><Icon name="close" size={12}/></button>}
       </div>)}
       <button type="button" className="tab-new" aria-label="New tab (Ctrl+T or Command+T)" title="New tab" onClick={newTab}>+</button>
@@ -1478,7 +1444,6 @@ function App() {
             <button type="button" className="pin-remove" aria-label={`Remove ${pin.label} pin`} title="Remove pin" onClick={() => removePin(pin.path)} tabIndex={sidebarOpen ? 0 : -1}><Icon name="close" size={12}/></button>
           </div>) : <p className="pins-empty">Pin a folder to keep it here.</p>}</nav>
           {pinError && <p className="pin-error" role="alert">{pinError}</p>}
-          {rootPickerAvailable && <><button type="button" className="place" ref={rootPickerButtonRef} onClick={() => void chooseSelectedRoot()} disabled={rootPickerPending} tabIndex={sidebarOpen ? 0 : -1}><Icon name="folder" size={18}/><span>{rootPickerPending ? "Choosing folder…" : "Browse another folder…"}</span></button>{rootPickerError && <p className="pin-error" role="alert">{rootPickerError}</p>}</>}
           </div>
         </div>
       </aside>
@@ -1493,7 +1458,7 @@ function App() {
         </aside>
       </div>
       <main className="main-pane">
-        <div className="content-header" inert={inlineRenaming}><div>{!native && <div className="content-kicker">SAMPLE FILES</div>}<h1>{folder?.name || "Your files"}</h1></div><div className="content-actions">{fileActions.newFolder && <button type="button" className="new-folder-button" onClick={beginNewFolder} title="New folder (Ctrl or Command+Shift+N)"><Icon name="folder" size={15}/>New folder</button>}<div className="sort-controls"><label className="sort-select"><span>Sort</span><select aria-label="Sort files by" value={sort.key} onChange={event => { const key = event.target.value as SortKey; if (key !== sortRef.current.key) chooseSort(key); }}><option value="name">Name</option><option value="modified">Modified</option><option value="size">Size</option><option value="kind">Kind</option></select></label><IconButton icon={sort.direction === "ascending" ? "up" : "down"} label={`Sort ${sort.direction === "ascending" ? "descending" : "ascending"}`} onClick={() => chooseSort(sort.key)}/></div><IconButton icon={showHidden ? "eye" : "eyeOff"} label={showHidden ? "Hide hidden files" : "Show hidden files"} pressed={showHidden} onClick={() => setShowHidden(value => !value)}/></div></div>
+        <div className={`content-header ${showFolderHeading ? "" : "content-header-compact"}`} inert={inlineRenaming}>{showFolderHeading && <div>{!native && <div className="content-kicker">SAMPLE FILES</div>}<h1>{folder?.name || "Your files"}</h1></div>}<div className="content-actions">{fileActions.newFolder && <button type="button" className="new-folder-button" onClick={beginNewFolder} title="New folder (Ctrl or Command+Shift+N)"><Icon name="folder" size={15}/>New folder</button>}<div className="sort-controls"><label className="sort-select"><span>Sort</span><select aria-label="Sort files by" value={sort.key} onChange={event => { const key = event.target.value as SortKey; if (key !== sortRef.current.key) chooseSort(key); }}><option value="name">Name</option><option value="modified">Modified</option><option value="size">Size</option><option value="kind">Kind</option></select></label><IconButton icon={sort.direction === "ascending" ? "up" : "down"} label={`Sort ${sort.direction === "ascending" ? "descending" : "ascending"}`} onClick={() => chooseSort(sort.key)}/></div><IconButton icon={showHidden ? "eye" : "eyeOff"} label={showHidden ? "Hide hidden files" : "Show hidden files"} pressed={showHidden} onClick={() => setShowHidden(value => !value)}/></div></div>
         <div className="file-canvas" ref={canvasRef} id={`folder-panel-${tabWorkspace.active}`} role="tabpanel" aria-labelledby={`folder-tab-${tabWorkspace.active}`} tabIndex={inlineRenaming ? -1 : 0} onKeyDown={onCanvasKey} onContextMenu={event => { if (event.target instanceof Element && event.target.closest("button, input, .inline-rename-layer")) return; event.preventDefault(); openCanvasMenu(event.clientX, event.clientY, event.currentTarget); }} onScroll={event => { onCanvasScroll(event); if (fileMenu) closeFileMenu(); }} onPointerMove={moveInternalDrag} onPointerUp={endInternalDrag} onPointerCancel={cancelInternalDrag} aria-busy={loading}>
           {view === "list" && !loading && !error && visible.length > 0 && <div className="file-columns">{([['name','Name'],['modified','Date modified'],['size','Size']] as const).map(([key,label]) => <button type="button" key={key} className={`sort-column ${sort.key === key ? "active" : ""}`} aria-label={`Sort by ${label}`} aria-pressed={sort.key === key} title={`Sort by ${label}${sort.key === key ? `, ${sort.direction}` : ""}`} onClick={() => chooseSort(key)}>{label}{sort.key === key && <span className="sort-indicator" aria-hidden="true">{sort.direction === "ascending" ? "↑" : "↓"}</span>}</button>)}</div>}
           {loading ? <div className="state-view"><div className="loading-mark"/><h2>Opening folder</h2></div> : error ? <div className="state-view"><div className="state-icon"><Icon name="folder" size={30}/></div><h2>Unable to open folder</h2><p>{error}</p><button className="state-action" onClick={goUp} disabled={!folder?.parent}>Go to parent folder</button></div> : !visible.length ? <div className="state-view"><div className="state-icon"><Icon name={query ? "search" : "folder"} size={30}/></div><h2>{query ? "No matching files" : "This folder is empty"}</h2><p>{query ? `Nothing in this folder matches “${query}”.` : "Files added here will appear in this space."}</p>{query && <button className="state-action" onClick={() => { setQuery(""); canvasRef.current?.focus(); }}>Clear search</button>}</div> : <div className={`file-items ${view} ${virtualized ? "virtualized" : ""}`} role="listbox" aria-multiselectable="true" aria-label="Files and folders" style={virtualized ? { height: virtualWindow.height } : undefined}>{virtualized ? <div className={`virtual-window ${view}`} style={{ top: virtualWindow.top }}>{fileRows}</div> : fileRows}</div>}
@@ -1531,13 +1496,13 @@ function App() {
       {fileMenu.scope === "item" && fileMenu.items.every(item => item.kind === "file") && fileActions.trash && <button type="button" role="menuitem" className="file-context-danger" onClick={() => activateFileMenu("trash")}>Move to Trash…</button>}
       {(fileMenu.items.some(item => item.kind === "link") || fileMenu.items.length > 1 && fileMenu.items.some(item => item.kind !== "file")) && <><div className="file-context-empty">No actions for this selection</div><button type="button" role="menuitem" onClick={() => closeFileMenu()}>Close menu</button></>}
     </div>}
-    {rootPickerAvailable && <ExternalDropDialog folder={folder}
-      blocked={Boolean(settingsOpen || quickPreview || zipItem || zipCreate || editorItem || actionDialog || newFolderDialog || rootPickerPending || pathEditing || pathPending || fileMenu || dragRef.current)}
+    {windowsNative && <ExternalDropDialog folder={folder}
+      blocked={Boolean(settingsOpen || quickPreview || zipItem || zipCreate || editorItem || actionDialog || newFolderDialog || pathEditing || pathPending || fileMenu || dragRef.current)}
       onOpenChange={setExternalDropOpen}
       onCopied={path => { if (folderRef.current?.path === path) void navigateTab(tabWorkspaceRef.current.active, { mode: "refresh", path }); }}/>}
     {settingsOpen && <div className="settings-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) closeSettings(); }}>
       <section className="settings-dialog" ref={settingsDialogRef} role="dialog" aria-modal="true" aria-labelledby="settings-title" onKeyDown={onSettingsKeyDown}>
-        <div className="settings-header"><h2 id="settings-title">{rootPickerAvailable && terminalAvailable ? "Settings" : "Appearance"}</h2><IconButton icon="close" label="Close settings" onClick={closeSettings}/></div>
+        <div className="settings-header"><h2 id="settings-title">{windowsNative && terminalAvailable ? "Settings" : "Appearance"}</h2><IconButton icon="close" label="Close settings" onClick={closeSettings}/></div>
         <fieldset className="theme-fieldset"><legend>Theme</legend><div className="theme-options">
           {themeChoices.map(choice => <label className={`theme-option ${appearance.theme === choice.id ? "chosen" : ""}`} key={choice.id}>
             <input type="radio" name="appearance-theme" value={choice.id} checked={appearance.theme === choice.id} onChange={() => setAppearance(current => ({ ...current, theme: choice.id }))}/>
@@ -1547,7 +1512,7 @@ function App() {
         </div></fieldset>
         <div className="settings-rule"/>
         <label className="islands-setting"><span className="islands-copy"><strong>Islands</strong><span>Separated panels</span></span><input type="checkbox" role="switch" checked={appearance.islands} onChange={event => setAppearance(current => ({ ...current, islands: event.target.checked }))}/><span className="switch-track" aria-hidden="true"><span/></span></label>
-        {rootPickerAvailable && terminalAvailable && <>
+        {windowsNative && terminalAvailable && <>
           <div className="settings-rule"/>
           <section aria-labelledby="terminal-settings-title">
             <div className="terminal-setting">
