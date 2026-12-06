@@ -39,6 +39,8 @@ mod selected_roots;
 #[cfg(target_os = "windows")]
 mod workspace_paths_windows;
 #[cfg(target_os = "windows")]
+mod tag_identity_windows;
+#[cfg(target_os = "windows")]
 mod external_drop_windows;
 use serde::Serialize;
 use std::path::Path;
@@ -125,6 +127,34 @@ fn list_folder(path: String) -> Result<Folder, String> {
     { workspace_paths_windows::list_folder(Path::new(&path)).map(Into::into) }
     #[cfg(not(target_os = "windows"))]
     { filesystem::browse(&filesystem::home()?, Path::new(&path)).map(Into::into) }
+}
+
+#[cfg(target_os = "windows")]
+#[tauri::command]
+async fn capture_tag_item(path: String) -> Result<tag_identity_windows::TagIdentity, String> {
+    tauri::async_runtime::spawn_blocking(move || tag_identity_windows::capture(Path::new(&path)))
+        .await.map_err(|_| "Could not check this item".to_string())?
+}
+
+#[cfg(target_os = "windows")]
+#[tauri::command]
+async fn check_tag_items(items: Vec<tag_identity_windows::TagIdentity>) -> Result<Vec<bool>, String> {
+    if items.len() > 32 { return Err("Too many items to check at once".into()); }
+    tauri::async_runtime::spawn_blocking(move || items.iter()
+        .map(|item| tag_identity_windows::check(item) == tag_identity_windows::IdentityCheck::Present)
+        .collect()).await.map_err(|_| "Could not check the tagged items".into())
+}
+
+#[cfg(target_os = "windows")]
+#[derive(Serialize)]
+struct TagReveal { folder: Folder, selected: Option<String> }
+
+#[cfg(target_os = "windows")]
+#[tauri::command]
+async fn reveal_tag_item(identity: tag_identity_windows::TagIdentity) -> Result<TagReveal, String> {
+    tauri::async_runtime::spawn_blocking(move || tag_identity_windows::reveal(&identity)
+        .map(|(folder, selected)| TagReveal { folder: folder.into(), selected }))
+        .await.map_err(|_| "Could not reveal the tagged item".to_string())?
 }
 
 #[derive(Serialize)]
@@ -548,6 +578,7 @@ pub fn run() {
         list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, move_folder_available, move_folder,
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member, zip_extract_all_available, extract_zip_all,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
+        capture_tag_item, check_tag_items, reveal_tag_item,
         external_drop_windows::prepare_external_drop, external_drop_windows::copy_external_drop, external_drop_windows::discard_external_drop,
         selected_roots::choose_read_root, selected_roots::list_selected_folder,
         open_wsl_setup_guide, open_update_release, terminal_windows::terminal_start, terminal_windows::terminal_input, terminal_windows::terminal_resize,
@@ -558,6 +589,7 @@ pub fn run() {
         list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, move_folder_available, move_folder,
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member, zip_extract_all_available, extract_zip_all,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
+        capture_tag_item, check_tag_items, reveal_tag_item,
         external_drop_windows::prepare_external_drop, external_drop_windows::copy_external_drop, external_drop_windows::discard_external_drop,
         selected_roots::choose_read_root, selected_roots::list_selected_folder, selected_roots::release_read_root, open_update_release,
     ]);

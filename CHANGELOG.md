@@ -4,6 +4,8 @@ Before 1.0, GitHub releases are marked as prereleases.
 
 ## [Unreleased]
 
+- On Windows, tag files and folders and browse their original locations from Tags without creating copies.
+
 - With Islands on, move Places, Tree, Details, or Terminal to the left, right, or bottom. Reset the layout in Settings.
 
 - Drag from empty space in the file list or grid to select items; the selection follows the active Types filter.

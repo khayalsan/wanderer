@@ -1,0 +1,195 @@
+import { useId, useRef, useState, type FormEvent } from "react";
+import { maxTags, validTagName, type Tag } from "./tagModel";
+import "./TagsPane.css";
+
+/** IDs are issued by the tag repository; a display path is never an argument to open. */
+export type TagResult = {
+  referenceId: string;
+  name: string;
+  location?: string;
+  kind: "file" | "folder";
+  available: boolean;
+};
+
+export type TagResults =
+  | { tagId: string; status: "loading" | "error" }
+  | { tagId: string; status: "ready"; items: readonly TagResult[] };
+
+type TagsPaneProps = {
+  tags: readonly Tag[];
+  activeTagId: string | null;
+  results: TagResults | null;
+  onSelectTag: (tagId: string) => void;
+  onCreateTag: (name: string) => Promise<void>;
+  onOpenReference: (tagId: string, referenceId: string) => Promise<void>;
+  onRemoveReference: (tagId: string, referenceId: string) => Promise<void>;
+  onDeleteTag: (tagId: string) => Promise<void>;
+};
+
+export function TagsPane({ tags, activeTagId, results, onSelectTag, onCreateTag, onOpenReference, onRemoveReference, onDeleteTag }: TagsPaneProps) {
+  const [creating, setCreating] = useState(false);
+  const [name, setName] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const heading = useId();
+  const entry = useRef<HTMLInputElement>(null);
+  const active = tags.find(tag => tag.id === activeTagId);
+  const matchingResults = active && results?.tagId === active.id ? results : null;
+
+  async function create(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (saving || tags.length >= maxTags) return;
+    const clean = validTagName(name);
+    if (!clean) { setError("Enter a tag name."); return; }
+    if (tags.some(tag => tag.name.toLocaleLowerCase() === clean.toLocaleLowerCase())) {
+      setError("A tag with that name already exists."); return;
+    }
+    setSaving(true);
+    setError("");
+    try {
+      await onCreateTag(clean);
+      setName("");
+      entry.current?.focus();
+    } catch {
+      setError("Could not create the tag.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return <section className="tags-pane" aria-labelledby={heading}>
+    <div className="tags-header">
+      <h2 id={heading}>Tags</h2>
+      <button type="button" className="tag-tool" aria-label={creating ? "Cancel new tag" : "New tag"}
+        aria-expanded={creating} disabled={saving || (!creating && tags.length >= maxTags)}
+        onClick={() => { setCreating(!creating); setError(""); }}>
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.25" aria-hidden="true">
+          <path d={creating ? "m4 4 8 8m0-8-8 8" : "M8 3v10M3 8h10"} strokeLinecap="round"/>
+        </svg>
+      </button>
+    </div>
+    {creating && <form className="tag-form" onSubmit={event => void create(event)}>
+      <input ref={entry} aria-label="Tag name" placeholder="Tag name" maxLength={32} autoFocus readOnly={saving}
+        value={name} onChange={event => { setName(event.currentTarget.value); setError(""); }}/>
+      <button type="submit" className="tag-tool" disabled={saving || tags.length >= maxTags || !name.trim()}>Add</button>
+      {tags.length >= maxTags && <p className="tag-status" role="status">Tag limit reached</p>}
+      {error && <p className="tag-status" role="alert">{error}</p>}
+    </form>}
+    {tags.length ? <nav aria-label="Tag folders">
+      <ul className="tag-list">{tags.map(tag => <li key={tag.id}>
+        <button type="button" className="tag-row" aria-current={tag.id === active?.id ? "true" : undefined}
+          onClick={() => onSelectTag(tag.id)}>
+          <TagGlyph kind="tag"/><span className="tag-name">{tag.name}</span>
+        </button>
+      </li>)}</ul>
+    </nav> : !creating && <p className="tag-status">No tags yet</p>}
+    {active && <TagContents key={active.id} tag={active} results={matchingResults} onOpenReference={onOpenReference} onRemoveReference={onRemoveReference} onDeleteTag={onDeleteTag}/>}
+  </section>;
+}
+
+function TagContents({ tag, results, onOpenReference, onRemoveReference, onDeleteTag }: {
+  tag: Tag;
+  results: TagResults | null;
+  onOpenReference: TagsPaneProps["onOpenReference"];
+  onRemoveReference: TagsPaneProps["onRemoveReference"];
+  onDeleteTag: TagsPaneProps["onDeleteTag"];
+}) {
+  const heading = useId();
+  const [limit, setLimit] = useState(100);
+  const [deletePending, setDeletePending] = useState(false);
+  const [opening, setOpening] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const items = results?.status === "ready" ? results.items : [];
+  const summary = !results || results.status === "loading" ? "Checking items…" :
+    results.status === "error" ? "Could not load tagged items" :
+    items.length ? `${items.length} ${items.length === 1 ? "item" : "items"}` : "No tagged items";
+  async function open(item: TagResult) {
+    if (opening || !item.available) return;
+    setOpening(item.referenceId);
+    setError("");
+    try {
+      await onOpenReference(tag.id, item.referenceId);
+    } catch {
+      setError("Could not open the tagged item. It may have moved or become unavailable.");
+    } finally {
+      setOpening(null);
+    }
+  }
+
+  return <section className="tag-results" aria-labelledby={heading}>
+    <div className="tags-header"><h3 id={heading}>{tag.name}</h3><button type="button" className="tag-tool" onClick={() => setDeletePending(value => !value)}>Delete tag</button></div>
+    {deletePending && <div className="tag-actions">
+      <button type="button" className="tag-tool" onClick={() => setDeletePending(false)}>Cancel</button>
+      <button type="button" className="tag-tool" onClick={() => void onDeleteTag(tag.id).catch(() => setError("Could not delete the tag."))}>Delete</button>
+    </div>}
+    <p className="tag-status" role="status">{summary}</p>
+    {error && <p className="tag-status" role="alert">{error}</p>}
+    {items.length > 0 && <ul className="tag-list">{items.slice(0, limit).map(item => <li key={item.referenceId} className="tag-result-row">
+      {item.available ? <button type="button" className="tag-row" aria-disabled={opening !== null}
+        aria-busy={opening === item.referenceId} title={item.kind === "folder" ? "Open folder" : "Show file in its folder"} onClick={() => void open(item)}>
+        <TagGlyph kind={item.kind}/><TagItemLabel item={item}/>
+      </button> : <div className="tag-row tag-unavailable">
+        <TagGlyph kind={item.kind}/><TagItemLabel item={item}/>
+      </div>}
+      <button type="button" className="tag-tool" title="Remove tag from this item" aria-label={"Remove " + tag.name + " from " + item.name}
+        onClick={() => void onRemoveReference(tag.id, item.referenceId).catch(() => setError("Could not remove the tag from this item."))}>×</button>
+    </li>)}</ul>}
+    {items.length > limit && <button type="button" className="tag-tool" onClick={() => setLimit(limit + 100)}>Show more</button>}
+  </section>;
+}
+
+function TagItemLabel({ item }: { item: TagResult }) {
+  return <span className="tag-item-label">
+    <span className="tag-name">{item.name}</span>
+    {item.location && <span className="tag-location" title={item.location}>{item.location}</span>}
+    {!item.available && <span className="tag-location">Unavailable</span>}
+  </span>;
+}
+
+type TagAssignmentProps = {
+  tags: readonly Tag[];
+  /** Change sessionKey whenever the checked selection changes, even at the same path. */
+  target: { sessionKey: string; displayName: string; assignedTagIds: readonly string[] };
+  /** Revalidate the initiating selection and fail closed on stale sessions before persisting. */
+  onSetTag: (sessionKey: string, tagId: string, assigned: boolean) => Promise<void>;
+};
+
+export function TagAssignmentEditor(props: TagAssignmentProps) {
+  return <TagAssignmentFieldset key={props.target.sessionKey} {...props}/>;
+}
+
+function TagAssignmentFieldset({ target, tags, onSetTag }: TagAssignmentProps) {
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  async function assign(tagId: string, assigned: boolean) {
+    if (pending) return;
+    setError("");
+    setPending(true);
+    try {
+      await onSetTag(target.sessionKey, tagId, assigned);
+    } catch {
+      setError("Could not update the tag.");
+    } finally {
+      setPending(false);
+    }
+  }
+  return <fieldset className="tag-assignment" aria-busy={pending}>
+    <legend>Tags<span className="sr-only"> for {target.displayName}</span></legend>
+    {tags.length ? <ul className="tag-list">{tags.map(tag => <li key={tag.id}>
+      <button type="button" className="tag-row" aria-pressed={target.assignedTagIds.includes(tag.id)} aria-disabled={pending}
+        onClick={() => void assign(tag.id, !target.assignedTagIds.includes(tag.id))}>
+        <TagGlyph kind={target.assignedTagIds.includes(tag.id) ? "check" : "tag"}/><span className="tag-name">{tag.name}</span>
+      </button>
+    </li>)}</ul> : <p className="tag-status">Create a tag in Tags first.</p>}
+    {error && <p className="tag-status" role="alert">{error}</p>}
+  </fieldset>;
+}
+
+function TagGlyph({ kind }: { kind: "file" | "folder" | "tag" | "check" }) {
+  return <svg className="tag-glyph" viewBox="0 0 18 18" width="16" height="16" fill="none" stroke="currentColor"
+    strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d={kind === "folder" ? "M2.5 5a1.5 1.5 0 0 1 1.5-1.5h3l1.5 1.7H14a1.5 1.5 0 0 1 1.5 1.5v6.8A1.5 1.5 0 0 1 14 15H4a1.5 1.5 0 0 1-1.5-1.5z" :
+      kind === "file" ? "M5 2.5h5l3 3v10H5z M10 2.5v3h3" :
+      kind === "check" ? "m4 9 3 3 7-7" : "M3 3h6l6.3 6.3a1 1 0 0 1 0 1.4l-4.6 4.6a1 1 0 0 1-1.4 0L3 9z M6.2 6.2h.2"}/>
+  </svg>;
+}

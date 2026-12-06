@@ -1,5 +1,7 @@
 # To be tested
 
+- Windows virtual tags: assign/unassign files and folders, relaunch, delete tags without file changes, reveal files in place, replace a path with a different item, reassign a test drive letter, and check stale replies and keyboard access.
+
 - Dock layout: drag and keyboard placement, both sides and bottom, crowded zones, Settings reset, relaunch, compact fallback, and a running terminal that retains its session and refits when moved.
 
 - Marquee selection: blank start, list/grid, offscreen virtual rows, scroll at both edges, Types filter, additive selection, Escape, tab/view change, resize, touch scrolling and existing file drag-to-Move.
