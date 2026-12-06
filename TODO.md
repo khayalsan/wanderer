@@ -2,7 +2,7 @@
 
 - Windows image Quick Preview: PNG/JPEG on local drives, size and dimension limits, animated or malformed images, links, stale selection, and text preview/editor parity.
 
-- Windows Organize/Merge: context menu and focus return, rule and optional Others destinations, same-drive existing/new paths, largest-folder suggestion, intact nested folders, links, size/depth bounds and subtree edits before Undo, conflicts, stale reviews, and partial results. Verify Undo only restores unchanged files with vacant original names; keep folders intact.
+- Windows Organize/Merge: context menu and focus return, rule and optional Others destinations, Include folders and folders containing an output, same-drive existing/new paths, largest-folder suggestion, intact nested folders, links, size/depth bounds and subtree edits before Undo, conflicts, stale reviews, and partial results. Verify Undo only restores unchanged files with vacant original names; keep folders intact.
 
 - Windows virtual tags: assign/unassign files and folders, relaunch, delete tags without file changes, reveal files in place, replace a path with a different item, reassign a test drive letter, and check stale replies and keyboard access.
 

@@ -135,6 +135,7 @@ export function OrganizeDialog({ mode, scopePath, selected, extensionChoices = [
   const ruleId = useRef(1);
   const [rules, setRules] = useState([firstRule]);
   const [others, setOthers] = useState<Output | null>(null);
+  const [includeOtherFolders, setIncludeOtherFolders] = useState(false);
   const [mergeOutput, setMergeOutput] = useState<Output>(defaultOutput);
   const [suggestion, setSuggestion] = useState<PlanEntry | null>(null);
   const [review, setReview] = useState<Review | null>(null);
@@ -221,7 +222,7 @@ export function OrganizeDialog({ mode, scopePath, selected, extensionChoices = [
           plannedRules.push({ id: rule.id, destinationId: rule.id, extensions });
         }
         if (others) destinations.push(await resolveOutput("others", others, scope, platform, readForReview));
-        preview = previewOrganize(scope.entries.map(entry => ({ ...entry, parentPath: scope.path })), plannedRules, destinations, options, others ? "others" : undefined);
+        preview = previewOrganize(scope.entries.map(entry => ({ ...entry, parentPath: scope.path })), plannedRules, destinations, options, others ? "others" : undefined, includeOtherFolders);
       }
       if (!active.current) return;
       if (listedItems > maxListedItems) throw new Error("Too many items to review. Choose fewer folders.");
@@ -389,8 +390,15 @@ export function OrganizeDialog({ mode, scopePath, selected, extensionChoices = [
               setRules(current => [...current, { ...firstRule, id }]);
             }}>+ Add rule</button>
             <label className="organize-toggle"><input type="checkbox" checked={Boolean(others)}
-              onChange={event => setOthers(event.target.checked ? defaultOutput : null)} /> Move other files</label>
-            {others && <OutputFields label="Other files" output={others} onChange={setOthers} />}
+              onChange={event => {
+                setOthers(event.target.checked ? defaultOutput : null);
+                if (!event.target.checked) setIncludeOtherFolders(false);
+              }} /> Move other items</label>
+            {others && <>
+              <OutputFields label="Other items" output={others} onChange={setOthers} />
+              <label className="organize-toggle"><input type="checkbox" checked={includeOtherFolders}
+                onChange={event => setIncludeOtherFolders(event.target.checked)} /> Include folders</label>
+            </>}
           </> : <>
             <OutputFields label="Merge" output={mergeOutput} onChange={setMergeOutput} />
             {suggestion && (mergeOutput.kind !== "existing" || mergeOutput.value !== suggestion.path) &&
