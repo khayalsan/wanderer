@@ -11,6 +11,8 @@
 
 - Windows virtual tags: assign/unassign files and folders, relaunch, delete tags without file changes, reveal files in place, move and rename in Wanderer and externally, verify tagged descendants, sibling names with a common prefix, and Organize/Merge Undo, replace a path with a different item, reassign a test drive letter, and check stale replies and keyboard access.
 
+- Open Terminal from closed and after hiding it in each dock position. It should appear in its slot without flying in from the corner, and hiding should preserve the running shell.
+
 - Split docks (Islands): resize all pane dividers by pointer and keyboard. Dock Terminal beside Details, then above it; drag other panes to each workspace edge, including the top. Confirm the compact preview follows the cursor, expands at a valid target, and cancels on Escape or an invalid drop. Check reduced motion, constrained and compact layouts, migration, relaunch, Settings reset, and Terminal refit without losing the running session.
 
 - Marquee selection: blank start, list/grid, offscreen virtual rows, scroll at both edges, Types filter, additive selection, Escape, tab/view change, resize, touch scrolling and existing file drag-to-Move.

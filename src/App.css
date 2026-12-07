@@ -688,14 +688,14 @@ button:disabled { cursor: default; }
     width .23s cubic-bezier(.22, 1, .36, 1), height .23s cubic-bezier(.22, 1, .36, 1), opacity .16s;
 }
 .app-shell[data-split-docks="true"] .split-dock-frame .inspector { z-index: auto; }
-.app-shell[data-split-docks="true"] .split-dock-frame[data-resizing="true"] [data-dock],
-.app-shell[data-split-docks="true"] .split-dock-frame [data-dock-shown="false"] { transition: none; }
-.app-shell[data-split-docks="true"] .split-dock-frame [data-dock-shown="false"] {
-  visibility: hidden;
-  pointer-events: none;
-  opacity: 0;
-  overflow: hidden;
+.app-shell[data-split-docks="true"] .split-dock-frame[data-resizing="true"] [data-dock] { transition: none; }
+/* Hidden panes stay mounted, but have no rendered box to transition from.
+   On reveal, use the final split rectangle and animate opacity only. */
+.app-shell[data-split-docks="true"] .split-dock-frame [data-dock-shown="false"] { display: none; }
+.app-shell[data-split-docks="true"] .split-dock-frame [data-dock-shown="true"]:not([data-dock="files"]) {
+  animation: split-dock-reveal .16s ease-out;
 }
+@keyframes split-dock-reveal { from { opacity: 0; } to { opacity: 1; } }
 .app-shell[data-split-docks="true"] .tree-island { width: 100%; }
 .app-shell[data-split-docks="true"] :is(.sidebar-inner, .inspector-inner) { min-width: 0; padding: 12px; overflow: auto; }
 .app-shell[data-split-docks="true"] .sidebar-heading { padding-inline: 4px; gap: 4px; }
