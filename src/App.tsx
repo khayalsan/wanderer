@@ -21,6 +21,7 @@ import { useTags } from "./useTags";
 import { OrganizeDialog, type BatchRequest, type BatchResult, type CheckedOperationFolder } from "./OrganizeDialog";
 import { SelectionTypes } from "./SelectionTypes";
 import { useMarquee } from "./useMarquee";
+import { thumbnailPaths, useFileThumbnails } from "./useFileThumbnails";
 import { DockHandle, DockTargets, type DockTarget } from "./DockHandle";
 import { defaultDockLayout, dockGeometry, dockIds, isDefaultDockLayout, readDockLayout, resizeDock, saveDockLayout, type DockId, type DockLeaf, type DockPlacement, type DockRect } from "./dockLayout";
 import { DockDivider } from "./DockDivider";
@@ -108,13 +109,17 @@ function sameFolder(left: Folder, right: Folder) {
 function IconButton({ icon, label, onClick, disabled, pressed, className = "", buttonRef }: { icon: IconName; label: string; onClick: () => void; disabled?: boolean; pressed?: boolean; className?: string; buttonRef?: React.Ref<HTMLButtonElement> }) {
   return <button type="button" ref={buttonRef} className={`icon-button ${className}`} aria-label={label} title={label} aria-pressed={pressed} onClick={onClick} disabled={disabled}><Icon name={icon}/></button>;
 }
-const FileItem = memo(function FileItem({ item, index, total, view, selected, focused, dropTarget, locked, renaming, onFocus, onSelect, onOpen, onDragStart, onSuppressClick, onMenu }: {
-  item: Entry; index: number; total: number; view: "list" | "grid"; selected: boolean; focused: boolean; dropTarget: boolean; locked: boolean; renaming: boolean;
+const FileItem = memo(function FileItem({ item, index, total, view, selected, focused, dropTarget, locked, renaming, thumbnail, onFocus, onSelect, onOpen, onDragStart, onSuppressClick, onMenu }: {
+  item: Entry; index: number; total: number; view: "list" | "grid"; selected: boolean; focused: boolean; dropTarget: boolean; locked: boolean; renaming: boolean; thumbnail?: string;
   onDragStart: (event: React.PointerEvent<HTMLButtonElement>, item: Entry) => void; onSuppressClick: (event: React.MouseEvent<HTMLButtonElement>) => void;
   onFocus: (path: string) => void; onSelect: (path: string, extend: boolean, toggle: boolean) => void; onOpen: (item: Entry) => void;
   onMenu: (event: React.MouseEvent<HTMLButtonElement>, item: Entry) => void;
 }) {
-  return <button type="button" role="option" tabIndex={locked ? -1 : focused ? 0 : -1} data-file-index={index} data-path={item.path} className={`file-item ${selected ? "selected" : ""} ${dropTarget ? "drop-target" : ""} ${renaming ? "renaming" : ""}`} onPointerDown={event => { if (!locked) onDragStart(event, item); }} onContextMenu={event => { if (!locked) onMenu(event, item); }} onClickCapture={onSuppressClick} onFocus={() => onFocus(item.path)} onClick={event => { if (!locked) onSelect(item.path, event.shiftKey, event.metaKey || event.ctrlKey); }} onDoubleClick={() => { if (!locked) onOpen(item); }} aria-label={`${item.name}, ${typeLabel(item)}`} aria-disabled={locked} aria-selected={selected} aria-posinset={index + 1} aria-setsize={total}><span className={`file-symbol ${fileIcon(item)}`}><Icon name={fileIcon(item)} size={view === "grid" ? 32 : 21}/></span><span className="file-name" title={item.name}>{item.name}</span><span className="file-date">{dateLabel(item.modified)}</span><span className="file-size">{sizeLabel(item.size)}</span>{item.kind === "folder" && <span className="file-disclosure"><Icon name="forward" size={14}/></span>}</button>;
+  const [failedThumbnail, setFailedThumbnail] = useState<string | null>(null);
+  const readyThumbnail = thumbnail && thumbnail !== failedThumbnail ? thumbnail : null;
+  return <button type="button" role="option" tabIndex={locked ? -1 : focused ? 0 : -1} data-file-index={index} data-path={item.path} className={`file-item ${selected ? "selected" : ""} ${dropTarget ? "drop-target" : ""} ${renaming ? "renaming" : ""}`} onPointerDown={event => { if (!locked) onDragStart(event, item); }} onContextMenu={event => { if (!locked) onMenu(event, item); }} onClickCapture={onSuppressClick} onFocus={() => onFocus(item.path)} onClick={event => { if (!locked) onSelect(item.path, event.shiftKey, event.metaKey || event.ctrlKey); }} onDoubleClick={() => { if (!locked) onOpen(item); }} aria-label={`${item.name}, ${typeLabel(item)}`} aria-disabled={locked} aria-selected={selected} aria-posinset={index + 1} aria-setsize={total}><span className={`file-symbol ${fileIcon(item)}`}>{readyThumbnail
+    ? <img className="file-thumbnail" src={readyThumbnail} alt="" draggable={false} onError={() => setFailedThumbnail(readyThumbnail)}/>
+    : <Icon name={fileIcon(item)} size={view === "grid" ? 32 : 21}/>}</span><span className="file-name" title={item.name}>{item.name}</span><span className="file-date">{dateLabel(item.modified)}</span><span className="file-size">{sizeLabel(item.size)}</span>{item.kind === "folder" && <span className="file-disclosure"><Icon name="forward" size={14}/></span>}</button>;
 });
 const native = isTauri();
 const windowsNative = native && /\bWindows\b/i.test(navigator.userAgent);
@@ -315,6 +320,15 @@ function App() {
     const lastRow = Math.min(rows, firstRow + Math.ceil(canvasMetrics.height / rowHeight) + 12);
     return { first: firstRow * columns, last: Math.min(visible.length, lastRow * columns), top: firstRow * rowHeight, height: Math.max(0, rows * rowHeight - (view === "grid" ? 12 : 2) + (view === "grid" ? 10 : 0)) };
   }, [visible.length, columns, canvasMetrics.scroll, canvasMetrics.height, rowHeight, view]);
+  const showThumbnails = windowsNative && appearance.thumbnails;
+  const thumbnailScope = useMemo(() => showThumbnails && folder ? { tabId: activeTab.id, folder } : null,
+    [showThumbnails, activeTab.id, folder]);
+  const firstVisibleRow = Math.floor(Math.max(0, canvasMetrics.scroll - (view === "list" ? 36 : 0)) / rowHeight);
+  const lastVisibleRow = firstVisibleRow + Math.ceil(canvasMetrics.height / rowHeight) + 1;
+  const thumbnailQueue = useMemo(() => thumbnailScope && canvasMetrics.height > 0
+    ? thumbnailPaths(visible, virtualWindow.first, virtualWindow.last, firstVisibleRow * columns, lastVisibleRow * columns) : [],
+    [thumbnailScope, canvasMetrics.height, visible, virtualWindow.first, virtualWindow.last, firstVisibleRow, lastVisibleRow, columns]);
+  const thumbnails = useFileThumbnails(thumbnailScope, thumbnailQueue);
   const selectedSet = useMemo(() => new Set(selection), [selection]);
   const entryByPath = useMemo(() => new Map((folder?.entries || []).map(item => [item.path, item])), [folder]);
   useLayoutEffect(() => {
@@ -1551,7 +1565,7 @@ function App() {
   const shown = virtualized ? visible.slice(virtualWindow.first, virtualWindow.last) : visible;
   const fileRows = shown.map((item, offset) => {
     const index = virtualized ? virtualWindow.first + offset : offset;
-    return <FileItem key={item.path} item={item} index={index} total={visible.length} view={view} selected={(marquee.frame?.paths ?? selectedSet).has(item.path)} dropTarget={dragFeedback?.targetPath === item.path} locked={Boolean(inlineRenaming)} renaming={Boolean(inlineRenaming && actionDialog?.item.path === item.path)} onDragStart={beginInternalDrag} onSuppressClick={event => { if (suppressDragClickRef.current) { event.preventDefault(); event.stopPropagation(); suppressDragClickRef.current = false; } }} onMenu={onFileContextMenu} focused={focusPath === item.path || (!focusPath && index === 0)} onFocus={focusItem} onSelect={selectAt} onOpen={open}/>;
+    return <FileItem key={item.path} item={item} thumbnail={thumbnails.get(item.path)} index={index} total={visible.length} view={view} selected={(marquee.frame?.paths ?? selectedSet).has(item.path)} dropTarget={dragFeedback?.targetPath === item.path} locked={Boolean(inlineRenaming)} renaming={Boolean(inlineRenaming && actionDialog?.item.path === item.path)} onDragStart={beginInternalDrag} onSuppressClick={event => { if (suppressDragClickRef.current) { event.preventDefault(); event.stopPropagation(); suppressDragClickRef.current = false; } }} onMenu={onFileContextMenu} focused={focusPath === item.path || (!focusPath && index === 0)} onFocus={focusItem} onSelect={selectAt} onOpen={open}/>;
   });
   const revealTaggedItem = async (tagId: string, referenceId: string) => {
     const from = tabWorkspaceRef.current.active;
@@ -1626,7 +1640,7 @@ function App() {
       const planned = dockPlans[id]?.candidates.find(candidate => sameDockPlacement(candidate.placement, placement));
       if (planned) setDockLayout(current => current === dockLayout ? planned.layout : current);
     }}/>;
-  return <div className={`app-shell ${appearance.islands ? "islands" : ""} ${sidebarOpen ? "" : "sidebar-collapsed"} ${treeOpen ? "sidebar-tree-active" : ""} ${inspectorOpen ? "" : "inspector-collapsed"}`} data-palette={palette} data-theme={appearance.theme} style={palette === "custom" ? custom.styles : undefined} data-islands={appearance.islands} data-tags-open={windowsNative && tagsOpen && sidebarOpen} data-split-docks={splitDocks} onPointerDownCapture={() => { ++interactionEpochRef.current; }} onKeyDownCapture={() => { ++interactionEpochRef.current; }}>
+  return <div className={`app-shell ${appearance.islands ? "islands" : ""} ${sidebarOpen ? "" : "sidebar-collapsed"} ${treeOpen ? "sidebar-tree-active" : ""} ${inspectorOpen ? "" : "inspector-collapsed"}`} data-palette={palette} data-theme={appearance.theme} style={palette === "custom" ? custom.styles : undefined} data-islands={appearance.islands} data-thumbnails={showThumbnails} data-tags-open={windowsNative && tagsOpen && sidebarOpen} data-split-docks={splitDocks} onPointerDownCapture={() => { ++interactionEpochRef.current; }} onKeyDownCapture={() => { ++interactionEpochRef.current; }}>
     <header className="toolbar" inert={settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(zipCreate) || Boolean(editorItem) || Boolean(actionDialog) || Boolean(newFolderDialog)}>
       <div className="toolbar-leading">
         <IconButton icon="sidebar" buttonRef={sidebarToggleRef} label={`${sidebarOpen ? "Hide" : "Show"} sidebar (${keyModifier}B)`} pressed={sidebarOpen} onClick={toggleSidebar}/>
@@ -1798,6 +1812,7 @@ function App() {
         <div className="settings-rule"/>
         <label className="islands-setting"><span className="islands-copy"><strong>Islands</strong><span>Separated panels</span></span><input type="checkbox" role="switch" checked={appearance.islands} onChange={event => setAppearance(current => ({ ...current, islands: event.target.checked }))}/><span className="switch-track" aria-hidden="true"><span/></span></label>
         <div className="settings-rule"/>
+        {windowsNative && <label className="islands-setting"><span className="islands-copy"><strong>Thumbnails</strong><span>PNG and JPEG previews</span></span><input type="checkbox" role="switch" checked={appearance.thumbnails} onChange={event => setAppearance(current => ({ ...current, thumbnails: event.target.checked }))}/><span className="switch-track" aria-hidden="true"><span/></span></label>}
         <div className="terminal-setting"><h3>Dock layout</h3><button type="button" disabled={isDefaultDockLayout(dockLayout)}
           onClick={() => { updateDockTarget(null); setDockLayout(defaultDockLayout()); }}>Reset layout</button></div>
         {windowsNative && terminalAvailable && <>

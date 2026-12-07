@@ -1,0 +1,119 @@
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import type { Entry } from "./demo";
+
+const maxCandidates = 48;
+const maxCached = 80;
+const maxConcurrent = 2;
+const freshFor = 30_000;
+const maxDataLength = 87_500; // 64 KiB of image bytes encoded as Base64.
+const empty: ReadonlyMap<string, string> = new Map();
+
+export function thumbnailPaths(entries: readonly Entry[], first: number, last: number,
+  firstVisible: number, lastVisible: number): string[] {
+  const paths: string[] = [];
+  const scan = (from: number, to: number) => {
+    for (let index = from; index < to && paths.length < maxCandidates; index++) {
+      const item = entries[index];
+      if (item?.kind === "file" && item.size !== null && item.size <= 4 * 1024 * 1024 && /\.(?:png|jpe?g)$/i.test(item.name)) {
+        paths.push(item.path);
+      }
+    }
+  };
+  const start = Math.min(last, Math.max(first, firstVisible));
+  const end = Math.min(last, Math.max(start, lastVisible));
+  scan(start, end);
+  scan(end, last);
+  scan(first, start);
+  return paths;
+}
+
+type Scope = object;
+type Result = { image: string | null; until: number };
+type Request = { scope: Scope; path: string };
+type Work = {
+  scope: Scope | null;
+  wanted: readonly string[];
+  cache: Map<string, Result>;
+  running: Set<Request>;
+};
+
+function imageUrl(value: unknown): string | null {
+  return typeof value === "string" && value.length <= maxDataLength && /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(value)
+    ? value : null;
+}
+
+/** Only the active viewport queues work, even if every row is mounted. */
+export function useFileThumbnails(scope: Scope | null, wanted: readonly string[]) {
+  const work = useRef<Work>({ scope: null, wanted: [], cache: new Map(), running: new Set() });
+  const [ready, setReady] = useState<{ scope: Scope; images: ReadonlyMap<string, string> } | null>(null);
+  const pump = useCallback(function drain() {
+    const state = work.current;
+    const scope = state.scope;
+    if (!scope || document.hidden) return;
+    while (state.running.size < maxConcurrent) {
+      const now = Date.now();
+      const path = state.wanted.find(path => (state.cache.get(path)?.until ?? 0) <= now &&
+        ![...state.running].some(request => request.scope === scope && request.path === path));
+      if (!path) return;
+      const request = { scope, path };
+      state.running.add(request);
+      const receive = (value: unknown) => {
+        if (state.scope !== scope || !state.wanted.includes(path)) return;
+        const image = imageUrl(value);
+        const oldImage = state.cache.get(path)?.image ?? null;
+        state.cache.delete(path);
+        state.cache.set(path, { image, until: Date.now() + freshFor });
+        let changed = oldImage !== image;
+        // Keep visible results and evict older offscreen images first. Cache
+        // misses as well so unsupported inputs don't repeat on every scroll.
+        for (const saved of state.cache.keys()) {
+          if (state.cache.size <= maxCached) break;
+          if (!state.wanted.includes(saved)) {
+            changed ||= state.cache.get(saved)?.image != null;
+            state.cache.delete(saved);
+          }
+        }
+        if (changed) {
+          const images = new Map<string, string>();
+          for (const [key, result] of state.cache) if (result.image) images.set(key, result.image);
+          setReady({ scope, images });
+        }
+      };
+      void invoke<unknown>("thumbnail_file", { path }).then(receive, () => receive(null)).finally(() => {
+        state.running.delete(request);
+        drain();
+      });
+    }
+  }, []);
+
+  useLayoutEffect(() => () => {
+    const state = work.current;
+    state.scope = null;
+    state.wanted = [];
+    state.cache.clear();
+  }, []);
+
+  useLayoutEffect(() => {
+    const state = work.current;
+    if (state.scope !== scope) {
+      state.scope = scope;
+      state.cache.clear();
+      setReady(null);
+    }
+    state.wanted = scope ? wanted : [];
+    if (!scope || !wanted.length) return;
+    // Give a fast scroll time to settle and recheck an unchanged listing
+    // periodically in case an external edit preserved its size and timestamp.
+    const first = window.setTimeout(pump, 35);
+    const refresh = window.setInterval(pump, 5_000);
+    document.addEventListener("visibilitychange", pump);
+    return () => {
+      window.clearTimeout(first);
+      window.clearInterval(refresh);
+      document.removeEventListener("visibilitychange", pump);
+    };
+  }, [scope, wanted, pump]);
+
+  return scope && ready?.scope === scope ? ready.images : empty;
+}
