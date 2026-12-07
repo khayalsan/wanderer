@@ -4,6 +4,8 @@ Before 1.0, GitHub releases are marked as prereleases.
 
 ## [Unreleased]
 
+- On Linux, browse outside Home from the path bar, Tree, or File System entry in Places. Places also lists detected mounted drives when the app starts.
+
 - On Linux, extract an entire ZIP into a new folder, beside the archive or in another folder inside Home. Existing files and folders are not replaced.
 
 - On Linux, drag folders or mixed file and folder selections to move them within the same filesystem.

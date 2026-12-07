@@ -265,7 +265,7 @@ function App() {
   const homePath = places[0]?.path;
   const committedPath = activeTab.folder?.path;
   const location = useMemo(() => homePath && committedPath
-    ? listedFolderLocation(committedPath, homePath, windowsNative ? "windows" : native ? "posix" : "sample")
+    ? listedFolderLocation(committedPath, homePath, windowsNative ? "windows" : linuxNative ? "linux" : native ? "posix" : "sample")
     : null, [homePath, committedPath]);
   const history = activeTab.history.paths;
   const historyIndex = activeTab.history.index;
@@ -1745,7 +1745,7 @@ function App() {
     if (committedTreeDrive) lastTreeDriveRoot.current = committedTreeDrive;
   }, [committedTreeDrive]);
   const treeDriveRoot = committedTreeDrive ?? lastTreeDriveRoot.current;
-  const treeRoot = treeDriveRoot ?? places[0]?.path ?? demoStart;
+  const treeRoot = treeDriveRoot ?? (linuxNative ? "/" : places[0]?.path ?? demoStart);
   const crumbs = location?.ancestors ?? [];
   const loading = Boolean(activeTab.pending && activeTab.pending.mode !== "refresh");
   const status = loading ? "Loading folder…" : error ? error : query ? `${visible.length} of ${folder?.entries.filter(item => showHidden || !item.hidden).length || 0} items` : `${visible.length} ${visible.length === 1 ? "item" : "items"}`;
@@ -1936,7 +1936,7 @@ function App() {
         }}>
           <div className="tree-island-header"><h2>Tree</h2><div className="dock-heading-actions">{dockHandle("tree")}<IconButton icon="close" label="Close folder tree" onClick={closeTree}/></div></div>
           <div className="tree-island-body">
-            <TreeView key={treeRoot} root={treeRoot} rootLabel={treeDriveRoot?.slice(4) ?? "Home"} enabled={treeOpen} dropTarget={dragFeedback?.targetPath} native={native} showHidden={showHidden} activeFolder={folder} onOpen={open}/>
+            <TreeView key={treeRoot} root={treeRoot} rootLabel={treeDriveRoot?.slice(4) ?? (linuxNative ? "File System" : "Home")} enabled={treeOpen} dropTarget={dragFeedback?.targetPath} native={native} showHidden={showHidden} activeFolder={folder} onOpen={open}/>
           </div>
         </aside>
       </div>

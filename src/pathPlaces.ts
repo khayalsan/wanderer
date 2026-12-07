@@ -4,7 +4,7 @@ export type FolderLocation = { path: string; displayPath: string; ancestors: { l
 export type Pin = { path: string; label: string; available: boolean };
 
 /** Presentation of a committed folder listing, not a filesystem resolver. */
-export function listedFolderLocation(path: string, home: string, platform: "windows" | "posix" | "sample"): FolderLocation | null {
+export function listedFolderLocation(path: string, home: string, platform: "windows" | "linux" | "posix" | "sample"): FolderLocation | null {
   if (platform === "windows") {
     // list_folder commits canonical extended DOS paths. Keep that identity
     // on the navigation targets, but leave the extended prefix out of labels.
@@ -20,10 +20,13 @@ export function listedFolderLocation(path: string, home: string, platform: "wind
   }
 
   const prefix = home === "/" ? "/" : `${home}/`;
-  if (!home.startsWith("/") || (path !== home && !path.startsWith(prefix))) return null;
-  const ancestors = [{ label: platform === "sample" ? "Sample" : "Home", path: home }];
-  let parent = home;
-  for (const name of path.slice(prefix.length).split("/").filter(Boolean)) {
+  if (!home.startsWith("/") || !path.startsWith("/")) return null;
+  const inHome = path === home || path.startsWith(prefix);
+  if (!inHome && platform !== "linux") return null;
+  const start = inHome ? home : "/";
+  const ancestors = [{ label: platform === "sample" ? "Sample" : inHome ? "Home" : "/", path: start }];
+  let parent = start;
+  for (const name of path.slice(start.length).split("/").filter(Boolean)) {
     parent += (parent === "/" ? "" : "/") + name;
     ancestors.push({ label: name, path: parent });
   }
