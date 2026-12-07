@@ -35,6 +35,8 @@ impl Job {
     pub(crate) fn run(self, path: &Path) -> Option<String> {
         let image = checked_image(path).ok()??;
         let (width, height, pixels) = decode_pixels(&image).ok()?;
+        let orientation = if image.mime == "image/jpeg" { jpeg_orientation(&image.bytes) } else { None };
+        let (width, height, pixels) = orient_pixels(width, height, pixels, orientation.unwrap_or(1));
         let mut png = Vec::new();
         let mut encoder = png::Encoder::new(&mut png, width, height);
         encoder.set_color(png::ColorType::Rgba);
@@ -64,6 +66,85 @@ impl ComApartment {
 
 impl Drop for ComApartment {
     fn drop(&mut self) { unsafe { CoUninitialize(); } }
+}
+
+// Only look at the inline Orientation short in IFD0 of the first Exif
+// APP1 segment. Don't traverse subdirectories, follow value pointers, or
+// propagate metadata to the new PNG.
+fn tiff_orientation(bytes: &[u8]) -> Option<u16> {
+    let little_endian = match bytes.get(..2)? {
+        b"II" => true,
+        b"MM" => false,
+        _ => return None,
+    };
+    let u16_at = |offset: usize| -> Option<u16> {
+        let raw = bytes.get(offset..offset.checked_add(2)?)?.try_into().ok()?;
+        Some(if little_endian { u16::from_le_bytes(raw) } else { u16::from_be_bytes(raw) })
+    };
+    let u32_at = |offset: usize| -> Option<u32> {
+        let raw = bytes.get(offset..offset.checked_add(4)?)?.try_into().ok()?;
+        Some(if little_endian { u32::from_le_bytes(raw) } else { u32::from_be_bytes(raw) })
+    };
+    if u16_at(2)? != 42 { return None; }
+    let ifd = usize::try_from(u32_at(4)?).ok()?;
+    if ifd < 8 { return None; }
+    let count = usize::from(u16_at(ifd)?);
+    let start = ifd.checked_add(2)?;
+    let end = start.checked_add(count * 12)?;
+    bytes.get(start..end)?;
+    for offset in (start..end).step_by(12) {
+        if u16_at(offset)? == 274 && u16_at(offset + 2)? == 3 && u32_at(offset + 4)? == 1 {
+            let orientation = u16_at(offset + 8)?;
+            return (1..=8).contains(&orientation).then_some(orientation);
+        }
+    }
+    None
+}
+
+fn jpeg_orientation(bytes: &[u8]) -> Option<u16> {
+    let mut at = bytes.strip_prefix(&[0xff, 0xd8])?;
+    while !at.is_empty() {
+        at = at.strip_prefix(&[0xff])?;
+        while let Some(rest) = at.strip_prefix(&[0xff]) { at = rest; }
+        let (&marker, rest) = at.split_first()?;
+        if matches!(marker, 0x00 | 0xd9 | 0xda) { return None; }
+        if matches!(marker, 0x01 | 0xd0..=0xd7) { at = rest; continue; }
+        let length = usize::from(u16::from_be_bytes(rest.get(..2)?.try_into().ok()?));
+        if marker == 0xe1 {
+            if let Some(tiff) = rest.get(2..length)?.strip_prefix(b"Exif\0\0") {
+                return tiff_orientation(tiff);
+            }
+        }
+        if length < 2 { return None; }
+        at = rest.get(length..)?;
+    }
+    None
+}
+
+// Only the bounded thumbnail is transformed; all coordinates below refer
+// to a raster of at most THUMBNAIL_EDGE squared pixels.
+fn orient_pixels(width: u32, height: u32, pixels: Vec<u8>, orientation: u16) -> (u32, u32, Vec<u8>) {
+    if !(2..=8).contains(&orientation) { return (width, height, pixels); }
+    let (out_width, out_height) = if orientation >= 5 { (height, width) } else { (width, height) };
+    let mut output = vec![0; pixels.len()];
+    for y in 0..height {
+        for x in 0..width {
+            let (dx, dy) = match orientation {
+                2 => (width - 1 - x, y),
+                3 => (width - 1 - x, height - 1 - y),
+                4 => (x, height - 1 - y),
+                5 => (y, x),
+                6 => (height - 1 - y, x),
+                7 => (height - 1 - y, width - 1 - x),
+                8 => (y, width - 1 - x),
+                _ => (x, y),
+            };
+            let from = ((y * width + x) * 4) as usize;
+            let to = ((dy * out_width + dx) * 4) as usize;
+            output[to..to + 4].copy_from_slice(&pixels[from..from + 4]);
+        }
+    }
+    (out_width, out_height, output)
 }
 
 fn scaled_dimensions(width: u32, height: u32) -> (u32, u32) {
