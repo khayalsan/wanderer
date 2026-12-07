@@ -52,6 +52,8 @@ mod recycle_windows;
 mod tag_relink_windows;
 #[cfg(target_os = "windows")]
 mod cross_drive_move_windows;
+#[cfg(target_os = "linux")]
+mod cross_drive_move_linux;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod image_preview;
 #[cfg(target_os = "linux")]
@@ -671,6 +673,29 @@ async fn move_file_across_drives(window: tauri::Window, path: String, target_fol
     ).await.map_err(|_| "Move was interrupted. Check the destination and recovery folder.".to_owned())?
 }
 
+#[cfg(target_os = "linux")]
+#[tauri::command]
+async fn linux_move_mounts_differ(path: String, target_folder: String) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let from = parent_folder(Path::new(&path))?;
+        let to = Path::new(&target_folder);
+        let from_dir = workspace_paths_linux::directory(from)?;
+        let to_dir = workspace_paths_linux::directory(to)?;
+        workspace_paths_linux::checked_path(&from_dir, from)?;
+        workspace_paths_linux::checked_path(&to_dir, to)?;
+        Ok(operation_linux_io::mount_id(&from_dir)? != operation_linux_io::mount_id(&to_dir)?)
+    }).await.map_err(|_| "Could not check the move destination")?
+}
+
+#[cfg(target_os = "linux")]
+#[tauri::command]
+async fn move_file_across_drives(window: tauri::Window, path: String, target_folder: String, name: String) -> Result<cross_drive_move_linux::CrossDriveOutcome, String> {
+    if window.label() != "main" { return Err("Use the main window to move a file".into()); }
+    tauri::async_runtime::spawn_blocking(move ||
+        cross_drive_move_linux::move_candidate(Path::new(&path), Path::new(&target_folder), &name)
+    ).await.map_err(|_| "Move was interrupted. Check the destination and recovery folder.".to_owned())?
+}
+
 #[tauri::command]
 fn move_file(path: String, target_folder: String, new_name: Option<String>) -> Result<String, String> {
     let source = Path::new(&path);
@@ -824,7 +849,7 @@ pub fn run() {
     #[cfg(target_os = "linux")]
     let builder = builder.invoke_handler(tauri::generate_handler![
         thumbnail_file,
-        operation_linux_io::linux_batch_destination,
+        operation_linux_io::linux_batch_destination, linux_move_mounts_differ, move_file_across_drives,
         file_batches::prepare_file_batch, file_batches::execute_file_batch, file_batches::undo_file_batch,
         list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, move_folder_available, move_folder,
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member, zip_extract_all_available, extract_zip_all,
