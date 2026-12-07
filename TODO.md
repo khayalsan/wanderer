@@ -1,5 +1,7 @@
 # To be tested
 
+- Linux drag-to-Move: nonempty folder, mixed items, list/grid and Places/Tree destinations, cancel, collisions, symlink/descendant refusal, and a different mount. Verify no item is overwritten.
+
 - Linux Open in Terminal: folder row and blank space, correct working directory with spaces and Unicode, desktop default via xdg-terminal-exec, installed fallback, and no launcher present.
 
 - Linux pane resize: sweep dividers over rows and headings, resize the compact terminal, release or cancel, and confirm text colors stay steady and terminal size settles without losing input or scrollback.

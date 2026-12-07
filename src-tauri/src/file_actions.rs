@@ -581,6 +581,25 @@ pub fn trash_file(_home: &Path, _source: &Path) -> Result<(), String> {
     Err("Recoverable system Trash is not available on this platform yet".into())
 }
 
+/// Move an ordinary directory entry within one filesystem. Its contents
+/// stay intact; no recursive copy or replacement is attempted.
+#[cfg(target_os = "linux")]
+pub(crate) fn move_folder_no_replace(home: &Path, source: &Path, directory: &Path, new_name: Option<&str>) -> Result<PathBuf, String> {
+    let home = action_canonicalize(home).map_err(|_| "Home folder is unavailable")?;
+    if home.starts_with(source) { return Err("The startup Home folder cannot be moved".into()); }
+    reject_links_in_path(&home, source)?;
+    let reviewed = fs::symlink_metadata(source).map_err(|_| "Source folder is unavailable")?;
+    if !reviewed.is_dir() { return Err("Choose a regular folder, not a link".into()); }
+    let source = action_canonicalize(source).map_err(|_| "Source folder is unavailable")?;
+    let old_name = source.file_name().and_then(|name| name.to_str()).ok_or("Folder name is unavailable")?;
+    let target = destination(&home, directory, new_name.unwrap_or(old_name))?;
+    if target == source || target.starts_with(&source) {
+        return Err("A folder cannot be moved into itself".into());
+    }
+    atomic_move_no_replace(&home, &source, &target, Some(&reviewed))?;
+    Ok(target)
+}
+
 #[cfg(target_os = "linux")]
 fn atomic_move_no_replace(home: &Path, source: &Path, target: &Path, reviewed: Option<&fs::Metadata>) -> Result<(), String> {
     use std::{ffi::CString, os::{fd::AsRawFd, unix::ffi::OsStrExt}};

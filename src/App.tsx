@@ -59,6 +59,7 @@ function reportedMoveCollision(error: string | null): boolean {
     || error.startsWith("That destination name is already taken")));
 }
 function blockedFolderMove(source: string, destination: string) {
+  if (source.startsWith("/")) return destination === source || destination.startsWith(source.endsWith("/") ? source : source + "/");
   const from = source.toLowerCase(), to = destination.toLowerCase();
   return to === from || to.startsWith(`${from}\\`);
 }
