@@ -698,6 +698,12 @@ button:disabled { cursor: default; }
   animation: split-dock-reveal .16s ease-out;
 }
 @keyframes split-dock-reveal { from { opacity: 0; } to { opacity: 1; } }
+.app-shell[data-split-docks="true"] .split-dock-frame [data-dock-lifted] {
+  animation: none;
+  transition: none;
+  pointer-events: none;
+}
+.app-shell[data-split-docks="true"] .split-dock-frame [data-dock-lifted="floating"] { opacity: 0; }
 .app-shell[data-split-docks="true"] .tree-island { width: 100%; }
 .app-shell[data-split-docks="true"] :is(.sidebar-inner, .inspector-inner) { min-width: 0; padding: 12px; overflow: auto; }
 .app-shell[data-split-docks="true"] .sidebar-heading { padding-inline: 4px; gap: 4px; }

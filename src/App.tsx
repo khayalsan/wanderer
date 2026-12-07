@@ -20,9 +20,9 @@ import { OrganizeDialog, type BatchRequest, type BatchResult, type CheckedOperat
 import { SelectionTypes } from "./SelectionTypes";
 import { useMarquee } from "./useMarquee";
 import { DockHandle, DockTargets, type DockTarget } from "./DockHandle";
-import { defaultDockLayout, dockGeometry, dockIds, isDefaultDockLayout, moveDock, readDockLayout, resizeDock, saveDockLayout, type DockId, type DockLeaf, type DockRect } from "./dockLayout";
+import { defaultDockLayout, dockGeometry, dockIds, isDefaultDockLayout, readDockLayout, resizeDock, saveDockLayout, type DockId, type DockLeaf, type DockPlacement, type DockRect } from "./dockLayout";
 import { DockDivider } from "./DockDivider";
-import { createDockTargetStore, dockCandidates, dockTargetAt } from "./dockTargets";
+import { containsDockPoint, createDockTargetStore, dockTargetAt, planDockDrag, sameDockPlacement } from "./dockTargets";
 import { matchesSelectionTypes, selectionExtension } from "./selectionScope";
 import "./App.css";
 
@@ -131,6 +131,7 @@ function App() {
   const [appearance, setAppearance] = useState(readAppearance);
   const [dockLayout, setDockLayout] = useState(readDockLayout);
   const [dockTargetStore] = useState(createDockTargetStore);
+  const [dockPreview, setDockPreview] = useState<{ panel: DockId; placement: DockPlacement | null } | null>(null);
   const dockBusyRef = useRef(false);
   const dockResizeRef = useRef(false);
   const dockFrame = useRef<HTMLDivElement>(null);
@@ -142,6 +143,9 @@ function App() {
   const updateDockTarget = useCallback((target: DockTarget | null) => {
     dockBusyRef.current = dockResizeRef.current || Boolean(target);
     dockTargetStore.update(target);
+    const placement = target?.snap?.placement ?? null;
+    setDockPreview(previous => previous?.panel === target?.panel && sameDockPlacement(previous?.placement, placement)
+      ? previous : target && { panel: target.panel, placement });
   }, [dockTargetStore]);
   const setDividerBusy = useCallback((busy: boolean) => {
     dockResizeRef.current = busy;
@@ -1571,24 +1575,57 @@ function App() {
     places: sidebarOpen, tree: treeOpen, details: inspectorOpen, terminal: terminalAvailable && terminalOpen,
   }), [sidebarOpen, treeOpen, inspectorOpen, terminalAvailable, terminalOpen]);
   const dockShape = useMemo(() => dockGeometry(dockLayout, dockShown, dockSize.width, dockSize.height, dockGap), [dockLayout, dockShown, dockSize, dockGap]);
-  const dockOptions = useMemo(() => Object.fromEntries(dockIds.map(id =>
-    [id, dockShown[id] && splitDocks ? dockCandidates(dockLayout, id, dockShown, dockSize.width, dockSize.height, dockGap) : []],
-  )) as Record<DockId, ReturnType<typeof dockCandidates>>, [dockLayout, dockShown, dockSize, dockGap, splitDocks]);
+  const dockPlans = useMemo(() => Object.fromEntries(dockIds.map(id => {
+    const source = dockShape.panels[id];
+    return [id, splitDocks && source ? planDockDrag(dockLayout, id, dockShown, dockSize.width, dockSize.height, dockGap, source) : null];
+  })) as Record<DockId, ReturnType<typeof planDockDrag> | null>, [dockLayout, dockShape, dockShown, dockSize, dockGap, splitDocks]);
+  const activeDockPlan = dockPreview ? dockPlans[dockPreview.panel] : null;
+  const previewPlacement = dockPreview?.placement;
+  const previewSnap = previewPlacement ? activeDockPlan?.candidates.find(candidate =>
+    sameDockPlacement(candidate.placement, previewPlacement)) : undefined;
+  const visibleDockShape = previewSnap?.geometry ?? activeDockPlan?.vacant ?? dockShape;
   const rectStyle = (rect?: DockRect): React.CSSProperties | undefined => splitDocks && rect
     ? { "--dock-x": `${rect.x}px`, "--dock-y": `${rect.y}px`, "--dock-w": `${rect.width}px`, "--dock-h": `${rect.height}px` } as React.CSSProperties : undefined;
   const dockProps = (id: DockLeaf) => {
-    const position = dockShape.panels[id];
-    return { "data-dock": id, "data-dock-shown": Boolean(position), style: rectStyle(position) };
+    const lifted = activeDockPlan && dockPreview?.panel === id;
+    // Keep the pointer-capturing pane mounted (and Terminal's size intact
+    // until there's a snap). It is invisible only while floating.
+    const position = lifted && !previewSnap ? dockShape.panels[id] : visibleDockShape.panels[id];
+    return { "data-dock": id, "data-dock-shown": Boolean(position),
+      "data-dock-lifted": lifted ? previewSnap ? "snapped" : "floating" : undefined,
+      style: rectStyle(position) };
   };
   const dockHandle = (id: DockId) => splitDocks && dockShown[id] && <DockHandle id={id}
-    placements={dockOptions[id]} onTarget={updateDockTarget}
+    placements={dockPlans[id]?.candidates ?? []} onTarget={updateDockTarget}
+    getOrigin={() => {
+      const bounds = dockFrame.current?.getBoundingClientRect();
+      const slot = dockShape.panels[id];
+      return bounds && slot ? { ...slot, x: bounds.left + slot.x, y: bounds.top + slot.y } : undefined;
+    }}
     resolve={(x, y) => {
       const bounds = dockFrame.current?.getBoundingClientRect();
-      if (!bounds) return null;
-      const snap = dockTargetAt(dockOptions[id], dockShape.panels, bounds.width, bounds.height, id, x - bounds.left, y - bounds.top);
-      return snap && { placement: snap.placement, rect: { ...snap.rect, x: bounds.left + snap.rect.x, y: bounds.top + snap.rect.y } };
+      const plan = dockPlans[id];
+      if (!bounds || !plan) return null;
+      const px = x - bounds.left, py = y - bounds.top;
+      const previous = dockTargetStore.snapshot();
+      const priorSnap = previous?.panel === id && previous.snap
+        ? plan.candidates.find(candidate => sameDockPlacement(candidate.placement, previous.snap?.placement)) : undefined;
+      if (!previous && containsDockPoint(dockShape.panels[id], px, py)) return null;
+      // The snap itself is a drop target until the pointer leaves it.
+      // This prevents its own reflow from immediately cancelling it.
+      const previousAnchor = previous?.panel === id ? previous.snap?.anchor : undefined;
+      const keepSnap = priorSnap && (containsDockPoint(priorSnap.rect, px, py, 3) ||
+        (previousAnchor && Math.hypot(previousAnchor.x - x, previousAnchor.y - y) <= 12));
+      const snap = keepSnap ? priorSnap
+        : dockTargetAt(plan.candidates, priorSnap?.geometry.panels ?? plan.vacant.panels, bounds.width, bounds.height, id, px, py);
+      if (!snap) return null;
+      return { placement: snap.placement, anchor: keepSnap && previousAnchor ? previousAnchor : { x, y },
+        rect: { ...snap.rect, x: bounds.left + snap.rect.x, y: bounds.top + snap.rect.y } };
     }}
-    onMove={placement => setDockLayout(current => moveDock(current, id, placement))}/>;
+    onMove={placement => {
+      const planned = dockPlans[id]?.candidates.find(candidate => sameDockPlacement(candidate.placement, placement));
+      if (planned) setDockLayout(current => current === dockLayout ? planned.layout : current);
+    }}/>;
   return <div className={`app-shell ${appearance.islands ? "islands" : ""} ${sidebarOpen ? "" : "sidebar-collapsed"} ${treeOpen ? "sidebar-tree-active" : ""} ${inspectorOpen ? "" : "inspector-collapsed"}`} data-palette={palette} data-theme={appearance.theme} data-islands={appearance.islands} data-tags-open={windowsNative && tagsOpen && sidebarOpen} data-split-docks={splitDocks} onPointerDownCapture={() => { ++interactionEpochRef.current; }} onKeyDownCapture={() => { ++interactionEpochRef.current; }}>
     <header className="toolbar" inert={settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(zipCreate) || Boolean(editorItem) || Boolean(actionDialog) || Boolean(newFolderDialog)}>
       <div className="toolbar-leading">
@@ -1698,7 +1735,10 @@ function App() {
     </div>
     {terminalAvailable && <TerminalDock placement={dockProps("terminal")} handle={dockHandle("terminal")} visible={terminalOpen} sessionOpen={terminalState !== "closed"} onHide={hideTerminal} onEnd={endTerminal} palette={palette} inactive={externalDropOpen || settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(zipCreate) || Boolean(editorItem) || Boolean(actionDialog) || Boolean(newFolderDialog)}/>}
     {splitDocks && !settingsOpen && !quickPreview && !zipItem && !zipCreate && !editorItem && !actionDialog && !newFolderDialog && !batchDialog && !externalDropOpen &&
-      dockShape.splitters.map(split => <DockDivider key={split.id} split={split} onResize={onDockResize} onBusy={setDividerBusy}/>)}
+      visibleDockShape.splitters.map(split => activeDockPlan
+        ? <div key={split.id} className="dock-divider" aria-hidden="true" data-fixed="true" data-axis={split.axis}
+            style={{ left: split.rect.x, top: split.rect.y, width: split.rect.width, height: split.rect.height }}/>
+        : <DockDivider key={split.id} split={split} onResize={onDockResize} onBusy={setDividerBusy}/>)}
     </div>
     {splitDocks && <DockOverlay store={dockTargetStore}/>}
     {dragFeedback && <div className={`internal-drag-feedback ${dragFeedback.targetPath ? "valid" : ""}`} style={{ left: dragFeedback.x, top: dragFeedback.y }} aria-hidden="true"><span className={`file-symbol ${dragFeedback.icon}`}><Icon name={dragFeedback.icon} size={27}/></span><span className="drag-name">{dragFeedback.count > 1 ? `${dragFeedback.count} ${dragFeedback.icon === "folder" ? "folders" : "files"}` : dragFeedback.name}</span>{dragFeedback.targetName && <span className="drag-target">→ {dragFeedback.targetName}</span>}</div>}
