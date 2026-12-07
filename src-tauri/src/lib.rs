@@ -258,9 +258,9 @@ async fn preview_file(path: String, include_image: Option<bool>) -> Result<Previ
 
 #[cfg(target_os = "windows")]
 #[tauri::command]
-async fn thumbnail_file(path: String, detail: Option<bool>) -> Option<String> {
+async fn thumbnail_file(path: String, detail: Option<bool>, tag: Option<tag_identity_windows::TagIdentity>) -> Option<String> {
     let job = thumbnail_windows::Job::try_start()?;
-    tauri::async_runtime::spawn_blocking(move || job.run(Path::new(&path), detail.unwrap_or(false)))
+    tauri::async_runtime::spawn_blocking(move || job.run(Path::new(&path), detail.unwrap_or(false), tag.as_ref()))
         .await.ok().flatten()
 }
 

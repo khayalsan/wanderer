@@ -16,7 +16,7 @@ Before 1.0, GitHub releases are marked as prereleases.
 
 - On Windows, organize files by extension or merge files and nested folders from selected folders. Review conflicts before moving, and undo eligible moves from the latest batch during the same session.
 
-- On Windows, apply tags to files, folders, or mixed selections from the context menu or Details. Details shows applied tags as badges. Pick a tag in the sidebar to browse its items in the main pane without creating copies. Tags follow items and tagged descendants of folders moved or renamed in Wanderer when their identities still match.
+- On Windows, apply tags to files, folders, or mixed selections from the context menu or Details. Details shows applied tags as badges. Pick a tag to browse its items with thumbnails and Details, then use Show in folder to jump to an item’s location. Tags follow items and tagged descendants of folders moved or renamed in Wanderer when their identities still match.
 
 - Resize and rearrange Places, Tree, Details, and Terminal in either appearance mode. Islands adds space between the panes without changing their layout. Drag a pane out to preview its real split and size before dropping.
 

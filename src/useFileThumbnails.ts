@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { Entry } from "./demo";
+import type { TagIdentity } from "./tagModel";
 
 const maxCandidates = 48;
 const maxCached = 80;
@@ -11,7 +12,7 @@ const maxDetailDataLength = 2_796_226; // 2 MiB encoded as Base64, plus the PNG 
 const detailPrefix = "\0"; // Internal cache namespace; a Windows path cannot contain NUL.
 const empty: ReadonlyMap<string, string> = new Map();
 
-function isThumbnailCandidate(item: Entry | null | undefined): item is Entry {
+export function isThumbnailCandidate(item: Entry | null | undefined): item is Entry {
   return item?.kind === "file" && item.size !== null && item.size <= 4 * 1024 * 1024 && /\.(?:png|jpe?g)$/i.test(item.name);
 }
 
@@ -41,6 +42,7 @@ type Work = {
   wanted: readonly string[];
   cache: Map<string, Result>;
   running: Set<Request>;
+  tags?: ReadonlyMap<string, TagIdentity>;
 };
 
 function imageUrl(value: unknown, detail: boolean): string | null {
@@ -49,8 +51,9 @@ function imageUrl(value: unknown, detail: boolean): string | null {
 }
 
 /** Queue only the active viewport plus the selected photo in Details. */
-export function useFileThumbnails(scope: Scope | null, wanted: readonly string[], selectedImage: Entry | null) {
-  const detailKey = isThumbnailCandidate(selectedImage) ? detailPrefix + selectedImage.path : null;
+export function useFileThumbnails(scope: Scope | null, wanted: readonly string[], detailPath: string | null,
+  tags?: ReadonlyMap<string, TagIdentity>) {
+  const detailKey = detailPath ? detailPrefix + detailPath : null;
   const queue = useMemo(() => detailKey ? [detailKey, ...wanted] : wanted, [detailKey, wanted]);
   const work = useRef<Work>({ scope: null, wanted: [], cache: new Map(), running: new Set() });
   const [ready, setReady] = useState<{ scope: Scope; images: ReadonlyMap<string, string> } | null>(null);
@@ -88,7 +91,12 @@ export function useFileThumbnails(scope: Scope | null, wanted: readonly string[]
           setReady({ scope, images });
         }
       };
-      void invoke<unknown>("thumbnail_file", { path: detail ? path.slice(detailPrefix.length) : path, detail }).then(receive, () => receive(null)).finally(() => {
+      const nativePath = detail ? path.slice(detailPrefix.length) : path;
+      const tag = state.tags?.get(nativePath);
+      // A tag result must never degrade to an unchecked path lookup.
+      const requestImage = state.tags && !tag ? Promise.resolve(null) :
+        invoke<unknown>("thumbnail_file", { path: nativePath, detail, tag });
+      void requestImage.then(receive, () => receive(null)).finally(() => {
         state.running.delete(request);
         drain();
       });
@@ -110,6 +118,7 @@ export function useFileThumbnails(scope: Scope | null, wanted: readonly string[]
       setReady(null);
     }
     state.wanted = scope ? queue : [];
+    state.tags = tags;
     // Keep at most one enlarged image; grid cache remains lightweight.
     for (const key of state.cache.keys()) {
       if (key.startsWith(detailPrefix) && key !== detailKey) state.cache.delete(key);
@@ -133,7 +142,7 @@ export function useFileThumbnails(scope: Scope | null, wanted: readonly string[]
       window.clearInterval(refresh);
       document.removeEventListener("visibilitychange", pump);
     };
-  }, [scope, queue, detailKey, pump]);
+  }, [scope, queue, detailKey, pump, tags]);
 
   const images = scope && ready?.scope === scope ? ready.images : empty;
   return { thumbnails: images, detailImage: detailKey ? images.get(detailKey) : undefined };

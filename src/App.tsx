@@ -16,12 +16,12 @@ import { TextEditor, type KeptEditorDraft } from "./TextEditor";
 import { TerminalDock } from "./TerminalPanel";
 import { ExternalDropDialog } from "./ExternalDropDialog";
 import { UpdateSettings } from "./UpdateSettings";
-import { TagBadges, TagEditor, TagFolder, TagsPane } from "./TagsPane";
+import { TagBadges, TagEditor, TagFolder, TagsPane, tagPhoto, type TagResult } from "./TagsPane";
 import { canTagSelection, useTags } from "./useTags";
 import { OrganizeDialog, type BatchRequest, type BatchResult, type CheckedOperationFolder } from "./OrganizeDialog";
 import { SelectionTypes } from "./SelectionTypes";
 import { useMarquee } from "./useMarquee";
-import { thumbnailPaths, useFileThumbnails } from "./useFileThumbnails";
+import { isThumbnailCandidate, thumbnailPaths, useFileThumbnails } from "./useFileThumbnails";
 import { DockHandle, DockTargets, type DockTarget } from "./DockHandle";
 import { defaultDockLayout, dockGeometry, dockIds, isDefaultDockLayout, readDockLayout, resizeDock, saveDockLayout, type DockId, type DockLeaf, type DockPlacement, type DockRect } from "./dockLayout";
 import { DockDivider } from "./DockDivider";
@@ -88,7 +88,7 @@ const paths: Record<IconName, React.ReactNode> = {
   link: <><path d="M10 13a5 5 0 0 0 7.1 0l2-2A5 5 0 0 0 12 4l-1.3 1.3M14 11a5 5 0 0 0-7.1 0l-2 2A5 5 0 0 0 12 20l1.3-1.3"/></>,
 };
 function Icon({ name, size = 18 }: { name: IconName; size?: number }) { return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>; }
-function fileIcon(entry: Entry): IconName {
+function fileIcon(entry: Pick<Entry, "name" | "kind">): IconName {
   if (entry.kind === "folder") return "folder";
   if (entry.kind === "link") return "link";
   const ext = entry.name.split(".").pop()?.toLowerCase();
@@ -100,7 +100,7 @@ function fileIcon(entry: Entry): IconName {
   if (["zip", "tar", "gz"].includes(ext || "")) return "archive";
   return "file";
 }
-function typeLabel(entry: Entry) { if (entry.kind === "folder") return "Folder"; if (entry.kind === "link") return "Symbolic link"; return (entry.name.split(".").pop() || "File").toUpperCase() + " file"; }
+function typeLabel(entry: Pick<Entry, "name" | "kind">) { if (entry.kind === "folder") return "Folder"; if (entry.kind === "link") return "Symbolic link"; return (entry.name.split(".").pop() || "File").toUpperCase() + " file"; }
 function sizeLabel(size: number | null) { if (size === null) return "—"; if (size < 1000) return `${size} B`; const units = ["KB", "MB", "GB", "TB"]; let value = size / 1000; let unit = 0; while (value >= 1000 && unit < units.length - 1) { value /= 1000; unit++; } return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`; }
 function dateLabel(stamp: number | null) { return stamp ? new Date(stamp * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }) : "—"; }
 function sameFolder(left: Folder, right: Folder) {
@@ -122,12 +122,28 @@ const FileItem = memo(function FileItem({ item, index, total, view, selected, fo
     ? <img className="file-thumbnail" src={readyThumbnail} alt="" draggable={false} onError={() => setFailedThumbnail(readyThumbnail)}/>
     : <Icon name={fileIcon(item)} size={view === "grid" ? 32 : 21}/>}</span><span className="file-name" title={item.name}>{item.name}</span><span className="file-date">{dateLabel(item.modified)}</span><span className="file-size">{sizeLabel(item.size)}</span>{item.kind === "folder" && <span className="file-disclosure"><Icon name="forward" size={14}/></span>}</button>;
 });
-function InspectorVisual({ item, thumbnail }: { item: Entry; thumbnail?: string }) {
+function InspectorVisual({ item, thumbnail }: { item: Pick<Entry, "name" | "kind">; thumbnail?: string }) {
   const [failedThumbnail, setFailedThumbnail] = useState<string | null>(null);
   const image = thumbnail && thumbnail !== failedThumbnail ? thumbnail : null;
   return <div className={`preview-symbol ${fileIcon(item)} ${image ? "has-image" : ""}`}>{image
     ? <img className="inspector-thumbnail" src={image} alt="" draggable={false} onError={() => setFailedThumbnail(image)}/>
     : <Icon name={fileIcon(item)} size={48}/>}</div>;
+}
+function InspectorTagSelection({ item, tag, thumbnail, pending, error, onReveal }: {
+  item: TagResult | undefined; tag: string; thumbnail?: string; pending: boolean; error?: string; onReveal: () => void;
+}) {
+  if (!item) return <div className="inspector-empty"><div className="empty-symbol"><Icon name="info" size={28}/></div><h2>Nothing selected</h2></div>;
+  return <>
+    <InspectorVisual key={item.referenceId} item={item} thumbnail={thumbnail}/>
+    <h2 title={item.name}>{item.name}</h2>
+    <div className="inspector-subtitle">{typeLabel(item)}</div>
+    <div className="tag-badges"><span className="tag-badge">{tag}</span></div>
+    <div className="file-actions">
+      <button type="button" className="file-action primary" disabled={pending} onClick={onReveal}>Show in folder</button>
+      {error && <p className="file-action-error" role="alert">{error}</p>}
+    </div>
+    {item.location && <div className="metadata"><div><span>Location</span><strong title={item.location}>{item.location}</strong></div></div>}
+  </>;
 }
 const native = isTauri();
 const windowsNative = native && /\bWindows\b/i.test(navigator.userAgent);
@@ -238,6 +254,19 @@ function App() {
   const [tagsOpen, setTagsOpen] = useState(false);
   const [tagView, setTagView] = useState<{ tabId: TabId; fromPath: string | undefined } | null>(null);
   const tagNavEpoch = useRef(0);
+  const [tagPicked, setTagPicked] = useState<string | null>(null);
+  const [tagVisible, setTagVisible] = useState<{ id: string; rows: string[] } | null>(null);
+  const [tagDetailsError, setTagDetailsError] = useState<{ id: string; message: string } | null>(null);
+  const [tagDetailsOpening, setTagDetailsOpening] = useState(false);
+  const onTagVisible = useCallback((id: string, rows: string[]) => {
+    setTagVisible(current => current?.id === id && current.rows.length === rows.length &&
+      current.rows.every((row, index) => row === rows[index]) ? current : { id, rows });
+  }, []);
+  const pickTaggedItem = (id: string) => {
+    ++tagNavEpoch.current;
+    setTagPicked(id);
+    setTagDetailsError(null);
+  };
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [view, setView] = useState<"list" | "grid">("list");
   const [treeOpen, setTreeOpen] = useState(false);
@@ -344,7 +373,6 @@ function App() {
     ? thumbnailPaths(visible, virtualWindow.first, canvasMetrics.height > 0 ? virtualWindow.last : virtualWindow.first,
       firstVisibleRow * columns, lastVisibleRow * columns, inspectorThumbnailEntry) : [],
     [thumbnailScope, canvasMetrics.height, visible, virtualWindow.first, virtualWindow.last, firstVisibleRow, lastVisibleRow, columns, inspectorThumbnailEntry]);
-  const { thumbnails, detailImage } = useFileThumbnails(thumbnailScope, thumbnailQueue, inspectorThumbnailEntry);
   const selectedSet = useMemo(() => new Set(selection), [selection]);
   useLayoutEffect(() => {
     const canvas = canvasRef.current;
@@ -398,9 +426,34 @@ function App() {
   const tagViewCurrent = Boolean(tagView && tagView.tabId === tabWorkspace.active && tagView.fromPath === folder?.path);
   const tagLibrary = useTags(windowsNative && tagViewCurrent, taggable && !tagViewCurrent && (inspectorOpen || tagDialogCurrent), selectedEntries, tabWorkspace.active);
   const activeTag = tagViewCurrent ? tagLibrary.tags.find(tag => tag.id === tagLibrary.tagId) : undefined;
+  const tagResults = activeTag && tagLibrary.results?.tagId === activeTag.id ? tagLibrary.results : null;
+  const selectedTagItem = tagResults?.status === "ready"
+    ? tagResults.items.find(item => item.referenceId === tagPicked && item.available) : undefined;
+  const tagPhotos = useMemo(() => {
+    if (!showThumbnails || tagResults?.status !== "ready") return null;
+    const rows = new Map(tagResults.items.filter(tagPhoto).map(item => [item.referenceId, item.identity]));
+    return { rows, identities: new Map([...rows.values()].map(identity => [identity.path, identity])) };
+  }, [showThumbnails, tagResults]);
+  const tagThumbnailQueue = useMemo(() => {
+    if (!tagPhotos || !tagVisible || tagVisible.id !== activeTag?.id) return [];
+    const paths = tagVisible.rows.flatMap(id => {
+      const identity = tagPhotos.rows.get(id);
+      return identity ? [identity.path] : [];
+    });
+    return [...new Set(paths)];
+  }, [activeTag?.id, tagPhotos, tagVisible]);
+  const tagDetailPath = inspectorOpen && tagPhoto(selectedTagItem) ? selectedTagItem?.identity.path ?? null : null;
+  const { thumbnails, detailImage } = useFileThumbnails(
+    activeTag ? tagPhotos : thumbnailScope, activeTag ? tagThumbnailQueue : thumbnailQueue,
+    activeTag ? tagDetailPath : isThumbnailCandidate(inspectorThumbnailEntry) ? inspectorThumbnailEntry.path : null,
+    activeTag ? tagPhotos?.identities : undefined,
+  );
   const closeTagView = useCallback((restoreFocus = true) => {
     ++tagNavEpoch.current;
     setTagView(null);
+    setTagPicked(null);
+    setTagVisible(null);
+    setTagDetailsError(null);
     if (restoreFocus) requestAnimationFrame(() => canvasRef.current?.focus({ preventScroll: true }));
   }, []);
   useLayoutEffect(() => {
@@ -1642,6 +1695,15 @@ function App() {
       }
     });
   };
+  const showTaggedFromDetails = async () => {
+    if (!activeTag || !selectedTagItem || tagDetailsOpening) return;
+    const id = selectedTagItem.referenceId;
+    setTagDetailsOpening(true);
+    setTagDetailsError(null);
+    try { await revealTaggedItem(activeTag.id, id); }
+    catch { setTagDetailsError({ id, message: "Could not show this item. It may have moved or become unavailable." }); }
+    finally { setTagDetailsOpening(false); }
+  };
   const dockShown = useMemo(() => ({
     places: sidebarOpen, tree: treeOpen, details: inspectorOpen, terminal: terminalAvailable && terminalOpen,
   }), [sidebarOpen, treeOpen, inspectorOpen, terminalAvailable, terminalOpen]);
@@ -1767,6 +1829,11 @@ function App() {
               ++tagNavEpoch.current;
               closePath(false);
               closeFileMenu(false);
+              if (activeTag?.id !== id) {
+                setTagPicked(null);
+                setTagVisible(null);
+                setTagDetailsError(null);
+              }
               setTagView({ tabId: tabWorkspace.active, fromPath: folder?.path });
               tagLibrary.setTagId(id);
             }} onCreateTag={tagLibrary.add}/> : <>
@@ -1794,7 +1861,7 @@ function App() {
       <main className="main-pane" {...dockProps("files")}>
         {activeTag && <TagFolder key={activeTag.id} tag={activeTag}
           panelId={`folder-panel-${tabWorkspace.active}`} tabLabel={`folder-tab-${tabWorkspace.active}`}
-          results={tagLibrary.results?.tagId === activeTag.id ? tagLibrary.results : null}
+          results={tagResults} selectedId={tagPicked} photos={thumbnails} onSelect={pickTaggedItem} onVisible={onTagVisible}
           onOpenReference={revealTaggedItem} onFindMoved={tagLibrary.findMoved}
           onRemoveReference={tagLibrary.removeReference} onDeleteTag={tagLibrary.delete}/>}
         <div className="normal-file-view" data-covered={Boolean(activeTag)} inert={Boolean(activeTag)} aria-hidden={activeTag ? true : undefined}>
@@ -1815,7 +1882,10 @@ function App() {
         <div className="sr-only" role="status" aria-atomic="true">{folderAnnouncement}</div><div className="sr-only" role="status" aria-atomic="true">{dragFeedback?.targetPath ? `Release to review moving ${dragFeedback.count} ${dragFeedback.icon === "folder" ? dragFeedback.count === 1 ? "folder" : "folders" : dragFeedback.count === 1 ? "file" : "files"} to ${dragFeedback.targetName}` : ""}</div>
         </div>
       </main>
-      <aside className="inspector" {...dockProps("details")} ref={inspectorRef} aria-label="Details" aria-hidden={!inspectorOpen} inert={!inspectorOpen || inlineRenaming}><div className="inspector-inner"><div className="inspector-top"><span>Details</span><div className="dock-heading-actions">{dockHandle("details")}<IconButton icon="close" label="Close details" onClick={toggleInspector}/></div></div>{activeTag ? <div className="inspector-empty"><div className="empty-symbol"><Icon name="info" size={28}/></div><h2>Nothing selected</h2></div> : selection.length > 1 ? <div className="multi-details"><div className="multi-symbol"><Icon name="file" size={36}/></div><h2>{selection.length} items selected</h2>{detailsTags}<p>{batchEligible ? "Choose a destination or review each item before moving it to system Trash." : "Batch actions require regular files only."}</p>{batchEligible && fileActions.renameMove && <button type="button" className="file-action primary" onClick={() => beginBatchAction("move")}>Move {selection.length} files…</button>}{batchEligible && fileActions.trash && <button type="button" className="file-action trash-action" onClick={() => beginBatchAction("trash")}>Move {selection.length} files to Trash…</button>}<p className="inspector-foot">Shift selects a range. Ctrl or Command toggles an item.</p></div> : selectedEntry ? <><InspectorVisual key={selectedEntry.path} item={selectedEntry} thumbnail={showThumbnails ? detailImage ?? thumbnails.get(selectedEntry.path) : undefined}/><h2 title={selectedEntry.name}>{selectedEntry.name}</h2><div className="inspector-subtitle">{typeLabel(selectedEntry)}</div>{detailsTags}{selectedEntry.kind === "file" && <div className="file-actions"><button type="button" className="file-action primary" onClick={() => showPreview(selectedEntry)}>Quick Preview <span>Space</span></button><button type="button" className="file-action" onClick={() => { editorOpenerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : canvasRef.current; setEditorItem(selectedEntry); }}>Edit text…</button>{native && <button type="button" className="file-action" onClick={() => openFile(selectedEntry)}>{zipBrowseAvailable && selectedEntry.name.toLowerCase().endsWith(".zip") ? "Browse ZIP" : "Open with default app"}</button>}{fileActions.renameMove && <div className="file-action-pair"><button type="button" className="file-action" onClick={() => beginAction("rename", selectedEntry)}>Rename</button><button type="button" className="file-action" onClick={() => beginAction("move", selectedEntry)}>Move…</button></div>}{fileActions.copy && <div className="file-action-pair"><button type="button" className="file-action" onClick={() => beginAction("copy", selectedEntry)}>Copy…</button><button type="button" className="file-action" onClick={() => beginAction("duplicate", selectedEntry)}>Duplicate</button></div>}{fileActions.trash && <button type="button" className="file-action trash-action" onClick={() => beginAction("trash", selectedEntry)}>Move to Trash…</button>}{openError && <p className="file-action-error" role="alert">{openError}</p>}</div>}<div className="metadata"><div><span>Kind</span><strong>{typeLabel(selectedEntry)}</strong></div><div><span>Size</span><strong>{sizeLabel(selectedEntry.size)}</strong></div><div><span>Modified</span><strong>{dateLabel(selectedEntry.modified)}</strong></div><div><span>Location</span><strong title={folder?.path}>{folder?.name}</strong></div></div></> : <div className="inspector-empty"><div className="empty-symbol"><Icon name="info" size={28}/></div><h2>Nothing selected</h2><p>Choose a file or folder to see its details here.</p></div>}</div></aside>
+      <aside className="inspector" {...dockProps("details")} ref={inspectorRef} aria-label="Details" aria-hidden={!inspectorOpen} inert={!inspectorOpen || inlineRenaming}><div className="inspector-inner"><div className="inspector-top"><span>Details</span><div className="dock-heading-actions">{dockHandle("details")}<IconButton icon="close" label="Close details" onClick={toggleInspector}/></div></div>{activeTag ? <><InspectorTagSelection item={selectedTagItem} tag={activeTag.name}
+          thumbnail={selectedTagItem ? detailImage ?? thumbnails.get(selectedTagItem.identity.path) : undefined}
+          pending={tagDetailsOpening} error={tagDetailsError?.id === selectedTagItem?.referenceId ? tagDetailsError?.message : undefined}
+          onReveal={() => void showTaggedFromDetails()}/></> : selection.length > 1 ? <div className="multi-details"><div className="multi-symbol"><Icon name="file" size={36}/></div><h2>{selection.length} items selected</h2>{detailsTags}<p>{batchEligible ? "Choose a destination or review each item before moving it to system Trash." : "Batch actions require regular files only."}</p>{batchEligible && fileActions.renameMove && <button type="button" className="file-action primary" onClick={() => beginBatchAction("move")}>Move {selection.length} files…</button>}{batchEligible && fileActions.trash && <button type="button" className="file-action trash-action" onClick={() => beginBatchAction("trash")}>Move {selection.length} files to Trash…</button>}<p className="inspector-foot">Shift selects a range. Ctrl or Command toggles an item.</p></div> : selectedEntry ? <><InspectorVisual key={selectedEntry.path} item={selectedEntry} thumbnail={showThumbnails ? detailImage ?? thumbnails.get(selectedEntry.path) : undefined}/><h2 title={selectedEntry.name}>{selectedEntry.name}</h2><div className="inspector-subtitle">{typeLabel(selectedEntry)}</div>{detailsTags}{selectedEntry.kind === "file" && <div className="file-actions"><button type="button" className="file-action primary" onClick={() => showPreview(selectedEntry)}>Quick Preview <span>Space</span></button><button type="button" className="file-action" onClick={() => { editorOpenerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : canvasRef.current; setEditorItem(selectedEntry); }}>Edit text…</button>{native && <button type="button" className="file-action" onClick={() => openFile(selectedEntry)}>{zipBrowseAvailable && selectedEntry.name.toLowerCase().endsWith(".zip") ? "Browse ZIP" : "Open with default app"}</button>}{fileActions.renameMove && <div className="file-action-pair"><button type="button" className="file-action" onClick={() => beginAction("rename", selectedEntry)}>Rename</button><button type="button" className="file-action" onClick={() => beginAction("move", selectedEntry)}>Move…</button></div>}{fileActions.copy && <div className="file-action-pair"><button type="button" className="file-action" onClick={() => beginAction("copy", selectedEntry)}>Copy…</button><button type="button" className="file-action" onClick={() => beginAction("duplicate", selectedEntry)}>Duplicate</button></div>}{fileActions.trash && <button type="button" className="file-action trash-action" onClick={() => beginAction("trash", selectedEntry)}>Move to Trash…</button>}{openError && <p className="file-action-error" role="alert">{openError}</p>}</div>}<div className="metadata"><div><span>Kind</span><strong>{typeLabel(selectedEntry)}</strong></div><div><span>Size</span><strong>{sizeLabel(selectedEntry.size)}</strong></div><div><span>Modified</span><strong>{dateLabel(selectedEntry.modified)}</strong></div><div><span>Location</span><strong title={folder?.path}>{folder?.name}</strong></div></div></> : <div className="inspector-empty"><div className="empty-symbol"><Icon name="info" size={28}/></div><h2>Nothing selected</h2><p>Choose a file or folder to see its details here.</p></div>}</div></aside>
     </div>
     {terminalAvailable && <TerminalDock placement={dockProps("terminal")} handle={dockHandle("terminal")} visible={terminalOpen} sessionOpen={terminalState !== "closed"} onHide={hideTerminal} onEnd={endTerminal} palette={terminalPalette} inactive={externalDropOpen || settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(zipCreate) || Boolean(editorItem) || Boolean(actionDialog) || Boolean(newFolderDialog)}/>}
     {splitDocks && !settingsOpen && !quickPreview && !zipItem && !zipCreate && !editorItem && !actionDialog && !newFolderDialog && !batchDialog && !externalDropOpen &&

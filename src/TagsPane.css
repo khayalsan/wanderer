@@ -168,3 +168,7 @@ button.tag-badge:hover:not([aria-disabled="true"]), button.tag-badge:focus-visib
   .tag-folder-columns span:last-child { display: none; }
   .tag-folder .tag-item-label { grid-template-columns: minmax(0, 1fr); }
 }
+
+.tag-folder .tag-row { gap: 10px; }
+.tag-row-visual { display: grid; place-items: center; flex: none; width: 24px; height: 24px; }
+.tag-reveal { white-space: nowrap; background: var(--control); border: 1px solid var(--control-border); }

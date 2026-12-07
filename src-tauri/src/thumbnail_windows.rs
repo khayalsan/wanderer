@@ -34,10 +34,10 @@ impl Job {
         }).ok().map(|_| Self(()))
     }
 
-    pub(crate) fn run(self, path: &Path, detail: bool) -> Option<String> {
+    pub(crate) fn run(self, path: &Path, detail: bool, tag: Option<&crate::tag_identity_windows::TagIdentity>) -> Option<String> {
         let (edge, max_bytes) = if detail { (DETAIL_EDGE, MAX_DETAIL_BYTES) }
             else { (THUMBNAIL_EDGE, MAX_THUMBNAIL_BYTES) };
-        let image = checked_image(path).ok()??;
+        let image = checked_image(path, tag).ok()??;
         let (width, height, pixels) = decode_pixels(&image, edge).ok()?;
         let orientation = if image.mime == "image/jpeg" { jpeg_orientation(&image.bytes) } else { None };
         let (width, height, pixels) = orient_pixels(width, height, pixels, orientation.unwrap_or(1));

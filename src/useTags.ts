@@ -62,7 +62,7 @@ export function useTags(browsing: boolean, editing: boolean, selected: readonly 
           const batch = refs.slice(start, start + 32);
           const checks = await invoke<boolean[]>("check_tag_items", { items: batch.map(ref => ref.identity) });
           items.push(...batch.map((ref, index): TagResult => ({
-            referenceId: ref.id, name: ref.name, kind: ref.identity.isDirectory ? "folder" : "file",
+            referenceId: ref.id, name: ref.name, identity: ref.identity, kind: ref.identity.isDirectory ? "folder" : "file",
             location: ref.identity.path.replace(/^\\\\\?\\/, ""), available: checks[index] === true,
           })));
         }
