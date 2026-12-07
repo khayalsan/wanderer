@@ -7,7 +7,7 @@ import { createWorkspace, restoreWorkspace, addTab, activateTab, closeTab, begin
 import { maxSessionTabs, nearestSurvivingIndex, readSession, saveSession } from "./sessionRestore";
 import { defaultSort, nextSort, sortEntries, type SortKey, type SortOrder } from "./sortEntries";
 import { TreeView } from "./TreeView";
-import { maxPins, readPinPaths, resolveDemoInput, savePinPaths, unavailablePinLabel, type FolderLocation, type Pin } from "./pathPlaces";
+import { listedFolderLocation, maxPins, readPinPaths, resolveDemoInput, savePinPaths, unavailablePinLabel, type FolderLocation, type Pin } from "./pathPlaces";
 import { ZipBrowser } from "./ZipBrowser";
 import { ZipCreateDialog } from "./ZipCreateDialog";
 import { TextEditor, type KeptEditorDraft } from "./TextEditor";
@@ -186,7 +186,6 @@ function App() {
   const [terminalState, setTerminalState] = useState<"closed" | "hidden" | "open">("closed");
   const terminalOpen = terminalState === "open";
   const [places, setPlaces] = useState<Place[]>(native ? [] : demoPlaces);
-  const [location, setLocation] = useState<FolderLocation | null>(null);
   const [pins, setPins] = useState<Pin[]>([]);
   const [pinError, setPinError] = useState<string | null>(null);
   const [externalTerminalError, setExternalTerminalError] = useState<string | null>(null);
@@ -207,6 +206,11 @@ function App() {
   const interruptedRestoreRef = useRef(false);
   const [sessionReady, setSessionReady] = useState(false);
   const activeTab = tabWorkspace.tabs.find(tab => tab.id === tabWorkspace.active)!;
+  const homePath = places[0]?.path;
+  const committedPath = activeTab.folder?.path;
+  const location = useMemo(() => homePath && committedPath
+    ? listedFolderLocation(committedPath, homePath, windowsNative ? "windows" : native ? "posix" : "sample")
+    : null, [homePath, committedPath]);
   const history = activeTab.history.paths;
   const historyIndex = activeTab.history.index;
   const [selection, setSelection] = useState<string[]>([]);
@@ -763,14 +767,6 @@ function App() {
     return () => { active = false; };
   }, [resolveLocation, navigateTab, commitTabs]);
 
-  useEffect(() => {
-    const home = places[0]?.path;
-    if (!folder || !home) { setLocation(null); return; }
-    let current = true;
-    setLocation(null);
-    void resolveLocation(home, folder.path).then(value => { if (current) setLocation(value); }).catch(() => { if (current) setLocation(null); });
-    return () => { current = false; };
-  }, [folder?.path, places, resolveLocation]);
   useEffect(() => {
     const home = places[0]?.path;
     if (!home) return;
@@ -1513,7 +1509,6 @@ function App() {
     } else if (event.key === "Backspace" && !(event.target instanceof HTMLInputElement)) { event.preventDefault(); goUp(); }
   };
 
-  const homePath = places[0]?.path;
   const closeZip = () => { setZipItem(null); requestAnimationFrame(() => (zipOpenerRef.current?.isConnected ? zipOpenerRef.current : canvasRef.current)?.focus()); };
   const closeZipCreate = (createdPath: string | null) => {
     const context = zipCreate;
@@ -1534,15 +1529,15 @@ function App() {
   const moveConflicts = moveReview ? moveReview.items.filter(item => destinationHasName(moveReview.destination, item.name)).length : 0;
   const moveNameEditor = moveReview !== null && moveReview.items.length === 1 && (moveConflicts > 0 || moveReview.name !== moveReview.item.name || reportedMoveCollision(moveReview.error));
   const moveNameTaken = Boolean(moveNameEditor && moveReview && destinationHasName(moveReview.destination, moveReview.name));
-  // Native Windows listings commit an extended DOS path. Breadcrumbs resolve
-  // later, so they must not decide when the Tree is remounted.
+  // Native Windows listings commit an extended DOS path. Keep the last drive
+  // while a new tab has no committed listing so the Tree does not remount.
   const committedTreeDrive = windowsNative ? folder?.path.match(/^\\\\\?\\[A-Z]:\\/i)?.[0] : undefined;
   useLayoutEffect(() => {
     if (committedTreeDrive) lastTreeDriveRoot.current = committedTreeDrive;
   }, [committedTreeDrive]);
   const treeDriveRoot = committedTreeDrive ?? lastTreeDriveRoot.current;
   const treeRoot = treeDriveRoot ?? places[0]?.path ?? demoStart;
-  const crumbs = location && location.path === folder?.path ? location.ancestors : homePath ? [{ label: native ? "Home" : "Sample", path: homePath }] : [];
+  const crumbs = location?.ancestors ?? [];
   const showFolderHeading = !windowsNative || !folder || folder.path !== committedTreeDrive;
   const loading = Boolean(activeTab.pending && activeTab.pending.mode !== "refresh");
   const status = loading ? "Loading folder…" : error ? error : query ? `${visible.length} of ${folder?.entries.filter(item => showHidden || !item.hidden).length || 0} items` : `${visible.length} ${visible.length === 1 ? "item" : "items"}`;
@@ -1649,7 +1644,7 @@ function App() {
           {pathError && <div className="path-entry-error"><span id="path-entry-error" role="alert">{pathError === homePathBoundaryError ? "The path bar opens folders inside Home on this platform." : pathError}</span></div>}
         </form> : <><nav className="breadcrumbs" aria-label="Current folder">
           {crumbs.map((crumb, index) => <span className="crumb-wrap" key={crumb.path}>{index > 0 && <Icon name="forward" size={12}/>}<button className={index === crumbs.length - 1 ? "crumb current" : "crumb"} onClick={() => { if (index !== crumbs.length - 1) void navigate(crumb.path); }} disabled={index === crumbs.length - 1} title={index === crumbs.length - 1 ? location?.displayPath || crumb.label : crumb.label}>{crumb.label}</button></span>)}
-        </nav><button type="button" className="path-edit-button" aria-label="Edit path (Ctrl+L or Command+L)" title={location?.displayPath || "Edit path"} onClick={editPath}><Icon name="folder" size={15}/><span>Path</span></button></>}
+        </nav><button type="button" className="path-edit-button" aria-label="Edit path (Ctrl+L or Command+L)" title={location?.displayPath || "Edit path"} onClick={editPath} disabled={!folder}><Icon name="folder" size={15}/><span>Path</span></button></>}
       </div>
       <div className="toolbar-trailing">
         <label className="search-box"><Icon name="search" size={16}/><input ref={searchRef} value={query} onChange={event => { setQuery(event.target.value); choose(""); }} placeholder="Find in folder" aria-label="Find in this folder"/>{query && <button className="clear-search" aria-label="Clear search" onClick={() => setQuery("")}><Icon name="close" size={13}/></button>}</label>

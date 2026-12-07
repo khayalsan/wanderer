@@ -23,6 +23,8 @@
 
 - Desktop update check: equal/newer release, malformed or unavailable response, rate limit, close Settings while checking, and official release link; no automatic install.
 
+- Switch quickly across Home, deep Windows folders, and another drive; breadcrumbs must not flash Home or the previous tab’s path. Check lazy-restored tabs, Back/Forward, and foreground refresh.
+
 - Check tab labels during foreground refresh and actual navigation; verify compact drive-root layout, typed navigation without the sidebar picker, and media glyphs across list, grid, Details, and drag.
 
 - Enlarged transparent icon at tiny Windows taskbar and macOS Dock sizes.
