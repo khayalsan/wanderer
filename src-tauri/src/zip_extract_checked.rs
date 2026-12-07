@@ -9,7 +9,7 @@ const MAX_COMPRESSED: u64 = 20 * 1024 * 1024;
 fn u16_at(bytes: &[u8], at: usize) -> u16 { u16::from_le_bytes([bytes[at], bytes[at + 1]]) }
 fn u32_at(bytes: &[u8], at: usize) -> u32 { u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]) }
 
-pub(crate) fn validate_headers(archive: &mut File, parsed: &ParsedZip) -> Result<Vec<u64>, String> {
+pub(crate) fn validate_headers(archive: &mut (impl Read + Seek), parsed: &ParsedZip) -> Result<Vec<u64>, String> {
     let mut ranges = Vec::with_capacity(parsed.records.len());
     let mut data_starts = Vec::with_capacity(parsed.records.len());
     for record in &parsed.records {
@@ -66,6 +66,11 @@ pub(crate) fn validate_headers(archive: &mut File, parsed: &ParsedZip) -> Result
 }
 
 pub(crate) fn write_checked(archive: &mut File, stage: &mut File, record: &MemberRecord, data: u64) -> Result<(), String> {
+    decode_checked(archive, stage, record, data)?;
+    stage.sync_all().map_err(|_| "Extracted file staging failed".to_owned())
+}
+
+pub(crate) fn decode_checked(archive: &mut (impl Read + Seek), stage: &mut impl Write, record: &MemberRecord, data: u64) -> Result<(), String> {
     if record.size > MAX_OUTPUT || record.compressed > MAX_COMPRESSED { return Err("Member exceeds the 16 MB extraction limit".into()); }
     archive.seek(SeekFrom::Start(data)).map_err(|_| "ZIP member could not be read")?;
     let mut compressed = vec![0u8; record.compressed as usize];
@@ -76,6 +81,7 @@ pub(crate) fn write_checked(archive: &mut File, stage: &mut File, record: &Membe
     if record.method == 0 {
         for piece in compressed.chunks(buffer.len()) {
             written += piece.len() as u64;
+            if written > record.size { return Err("Extracted length exceeds the ZIP directory entry".into()); }
             crc.update(piece);
             stage.write_all(piece).map_err(|_| "Extracted file staging failed")?;
         }
@@ -84,12 +90,12 @@ pub(crate) fn write_checked(archive: &mut File, stage: &mut File, record: &Membe
         loop {
             let count = decoder.read(&mut buffer).map_err(|_| "Deflate stream is malformed")?;
             if count == 0 { break; }
-            written = written.checked_add(count as u64).filter(|value| *value <= MAX_OUTPUT).ok_or("Member exceeds the 16 MB extraction limit")?;
+            written = written.checked_add(count as u64).filter(|value| *value <= record.size).ok_or("Extracted length exceeds the ZIP directory entry")?;
             crc.update(&buffer[..count]);
             stage.write_all(&buffer[..count]).map_err(|_| "Extracted file staging failed")?;
         }
         if !decoder.get_ref().is_empty() { return Err("Deflate stream has trailing bytes".into()); }
     }
     if written != record.size || crc.finalize() != record.crc { return Err("Extracted length or checksum does not match the ZIP directory".into()); }
-    stage.sync_all().map_err(|_| "Extracted file staging failed".to_owned())
+    Ok(())
 }

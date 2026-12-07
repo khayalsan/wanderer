@@ -16,6 +16,8 @@ mod zip_writer;
 mod zip_create;
 #[cfg(all(feature = "dev-zip-writes", target_os = "linux"))]
 mod zip_extract_one;
+#[cfg(all(feature = "dev-zip-writes", target_os = "linux"))]
+mod zip_extract_all_linux;
 #[cfg(all(feature = "dev-zip-writes", target_os = "windows"))]
 mod zip_publish_windows;
 #[cfg(all(feature = "dev-zip-writes", target_os = "windows"))]
@@ -295,6 +297,15 @@ async fn search_system_files(query: String) -> Result<Vec<system_search_windows:
         .await.map_err(|_| "Windows Search was interrupted.")?
 }
 
+#[cfg(all(target_os = "linux", feature = "dev-zip-writes"))]
+#[tauri::command]
+async fn browse_zip(path: String) -> Result<zip_browser::ZipListing, String> {
+    tauri::async_runtime::spawn_blocking(move ||
+        zip_browser::browse(&filesystem::home()?, Path::new(&path))
+    ).await.map_err(|_| "ZIP browsing could not complete".to_owned())?
+}
+
+#[cfg(not(all(target_os = "linux", feature = "dev-zip-writes")))]
 #[tauri::command]
 fn browse_zip(path: String) -> Result<zip_browser::ZipListing, String> {
     let path = Path::new(&path);
@@ -402,7 +413,7 @@ fn editor_save_as_available() -> bool {
 
 #[tauri::command]
 fn zip_extract_all_available() -> bool {
-    cfg!(all(feature = "dev-zip-writes", target_os = "windows"))
+    cfg!(all(feature = "dev-zip-writes", any(target_os = "linux", target_os = "windows")))
 }
 
 #[tauri::command]
@@ -421,7 +432,16 @@ async fn extract_zip_all(path: String, output_folder_name: String, expected_revi
                 .map(|output| checked.display(&output))
         }).await.map_err(|_| "Extract All could not complete".to_owned())?;
     }
-    #[cfg(not(all(feature = "dev-zip-writes", target_os = "windows")))]
+    #[cfg(all(feature = "dev-zip-writes", target_os = "linux"))]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            let revision = expected_revision.as_deref().ok_or("Close and reopen this ZIP before extracting")?;
+            zip_extract_all_linux::extract_all(&filesystem::home()?, Path::new(&path),
+                destination_folder.as_deref().map(Path::new), &output_folder_name, revision)
+                .map(|output| output.to_string_lossy().into_owned())
+        }).await.map_err(|_| "Extract All could not complete".to_owned())?
+    }
+    #[cfg(not(all(feature = "dev-zip-writes", any(target_os = "linux", target_os = "windows"))))]
     { let _ = (path, output_folder_name, expected_revision, destination_folder); Err("Extract All is unavailable on this platform or build".into()) }
 }
 

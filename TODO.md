@@ -1,5 +1,7 @@
 # To be tested
 
+- Linux Extract All: ZIP context menu and browser, nested folders and empty directories, exact contents, alternate destination, existing output name, stale/replaced ZIP, malformed late member, oversized ZIP, and linked destination. Confirm no output on preflight failures and no overwrite on interruption.
+
 - Linux drag-to-Move: nonempty folder, mixed items, list/grid and Places/Tree destinations, cancel, collisions, symlink/descendant refusal, and a different mount. Verify no item is overwritten.
 
 - Linux Open in Terminal: folder row and blank space, correct working directory with spaces and Unicode, desktop default via xdg-terminal-exec, installed fallback, and no launcher present.
