@@ -4,13 +4,15 @@
 
 use crate::{
     external_drop_windows::{check_default_stream, create_private_batch_child},
+    operation_journal::Identity,
     operation_windows_io::{checked_name, folder_id, inspect, rename, requires_vacant},
+    tag_identity_windows::TagIdentity,
     workspace_paths_windows::{local_scope, local_scope_for_publication},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    ffi::OsStr, fs::{File, OpenOptions}, io::{self, Read, Seek, SeekFrom, Write},
+    ffi::OsStr, fs::{File, OpenOptions}, io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write},
     os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle},
     path::Path, ptr::{null, null_mut}, sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
@@ -247,6 +249,64 @@ pub(crate) fn move_candidate(source: &Path, target_directory: &Path, name: &str,
         outcome.warning = Some(format!("Check the destination and the recovery path before retrying. {reason}"));
     }
     Ok(outcome)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RecoveryIntent {
+    version: u32,
+    phase: String,
+    recovery_native: String,
+    source_id: Identity,
+    recovery_parent_id: Identity,
+}
+
+// A generated directory name is only a way to locate one receipt. It is
+// not evidence that an ordinary file is a recovery original.
+fn recorded_recovery(current: &TagIdentity, profile_directory: &Path) -> Option<()> {
+    if current.is_directory { return None; }
+    let path = Path::new(&current.path);
+    let parent = path.parent()?;
+    let name = parent.file_name()?.to_str()?;
+    let prefix = "Wanderer Recovery ";
+    if !name.get(..prefix.len())?.eq_ignore_ascii_case(prefix) { return None; }
+    let token = name.get(prefix.len()..)?;
+    let parts: Vec<_> = token.split('-').collect();
+    if parts.len() != 3 || parts.iter().zip([32, 8, 16]).any(|(part, max)| {
+        part.is_empty() || part.len() > max || !part.bytes().all(|byte| byte.is_ascii_hexdigit())
+    }) { return None; }
+
+    let profile = local_scope(profile_directory).ok()?;
+    let receipt_path = profile.io_path().join(format!("cross-move-{token}.jsonl"));
+    let receipt = OpenOptions::new().read(true).share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(&receipt_path).ok()?;
+    inspect(&receipt, &receipt_path, profile.volume_root(), false).ok()?;
+    let mut first_line = Vec::new();
+    BufReader::new(receipt.take(64 * 1024)).read_until(b'\n', &mut first_line).ok()?;
+    if first_line.last() != Some(&b'\n') { return None; }
+    let intent: RecoveryIntent = serde_json::from_slice(&first_line).ok()?;
+    if intent.version != 1 || intent.phase != "publish_destination" { return None; }
+    let id = Identity {
+        volume: current.volume_guid.clone(),
+        serial: current.volume_serial.parse().ok()?,
+        file_id: current.file_id,
+        created: current.creation_time.parse().ok()?,
+    };
+    if !intent.source_id.same_object(&id) { return None; }
+
+    let recovery = local_scope(parent).ok()?;
+    let actual_path = recovery.io_path().join(path.file_name()?);
+    if !actual_path.to_str()?.eq_ignore_ascii_case(&intent.recovery_native)
+        || !intent.recovery_parent_id.same_object(&folder_id(&recovery).ok()?) {
+        return None;
+    }
+    // The intent is flushed before the rename. The exact current path and
+    // source identity are sufficient even if the final receipt was interrupted.
+    Some(())
+}
+
+pub(crate) fn is_recorded_recovery(current: &TagIdentity, profile_directory: &Path) -> bool {
+    recorded_recovery(current, profile_directory).is_some()
 }
 
 fn append_record(file: &mut File, record: &serde_json::Value) -> Result<(), String> {
