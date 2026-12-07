@@ -246,7 +246,7 @@ pub fn move_file_no_replace(
         return Err("A file with that name already exists".into());
     }
 
-    atomic_move_no_replace(&home, &source, &target)?;
+    atomic_move_no_replace(&home, &source, &target, None)?;
     Ok(target)
     }
 }
@@ -265,6 +265,18 @@ mod windows_move {
             DELETE,
         },
     };
+
+    const FILE_RENAME_INFORMATION: u32 = 10;
+    #[repr(C)]
+    struct RenameIoStatus { status_or_pointer: isize, information: usize }
+
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtSetInformationFile(file: windows_sys::Win32::Foundation::HANDLE,
+            io: *mut RenameIoStatus, information: *mut core::ffi::c_void,
+            length: u32, class: u32) -> i32;
+        fn RtlNtStatusToDosError(status: i32) -> u32;
+    }
 
     // Keeping every ancestor open without FILE_SHARE_DELETE prevents a checked
     // directory from being renamed out of Home before the handle-based move.
@@ -365,9 +377,13 @@ mod windows_move {
         let source_dirs = guarded_path(home, source_parent, true)?;
         let target_dirs = guarded_path(home, target_parent, true)?;
         let source_file = open_component(source, false)?;
-        // Bind the native target to its held directory on the GUID path.
-        // The legacy DOS path remains for the standalone Windows fixture.
-        let (root_directory, target_wide) = if is_bound_volume(target) {
+        let same_parent = source_parent == target_parent;
+        // Native same-directory rename needs only a leaf and a null root:
+        // the held source handle already identifies the parent. Keep the
+        // directory-handle form for moves to a different checked directory.
+        let (root_directory, target_wide) = if same_parent {
+            (std::ptr::null_mut(), target_leaf)
+        } else if is_bound_volume(target) {
             (target_dirs.last().ok_or("Destination folder is unavailable")?.as_raw_handle(), target_leaf)
         } else {
             let absolute = target.to_str().ok_or("Destination path is unavailable")?;
@@ -382,7 +398,7 @@ mod windows_move {
         // A pre-existing target is rejected even when it is a hard link to the
         // source. This check is only a helpful early rejection: the Windows
         // rename call below is the authority for racing target creation.
-        let case_only = source_parent == target_parent
+        let case_only = same_parent
             && source_name != target_name
             && source_name.to_string_lossy().eq_ignore_ascii_case(&target_name.to_string_lossy());
         if !case_only && fs::symlink_metadata(target).is_ok() {
@@ -403,17 +419,36 @@ mod windows_move {
             });
             std::ptr::copy_nonoverlapping(target_wide.as_ptr(),
                 std::ptr::addr_of_mut!((*info).FileName).cast::<u16>(), target_wide.len());
-            let success = SetFileInformationByHandle(source_file.as_raw_handle(), FileRenameInfo,
-                info.cast(), bytes as u32);
-            if success == 0 {
-                let error = std::io::Error::last_os_error();
+            let (error, native_status) = if same_parent {
+                // Use the native class because the Win32 wrapper may resolve
+                // a bare name relative to the process, not to the source.
+                // open_component used a synchronous handle (no OVERLAPPED).
+                let mut io = RenameIoStatus { status_or_pointer: 0, information: 0 };
+                let status = NtSetInformationFile(source_file.as_raw_handle(), &mut io, info.cast(),
+                    bytes as u32, FILE_RENAME_INFORMATION);
+                if status < 0 {
+                    (Some(std::io::Error::from_raw_os_error(RtlNtStatusToDosError(status) as i32)), Some(status as u32))
+                } else {
+                    (None, None)
+                }
+            } else if SetFileInformationByHandle(source_file.as_raw_handle(), FileRenameInfo,
+                info.cast(), bytes as u32) == 0 {
+                (Some(std::io::Error::last_os_error()), None)
+            } else {
+                (None, None)
+            };
+            if let Some(error) = error {
                 #[cfg(test)] eprintln!("Windows no-replace rename failed: {error}");
                 return match error.raw_os_error().map(|v| v as u32) {
                     Some(ERROR_ALREADY_EXISTS | ERROR_FILE_EXISTS) => Err("A file with that name already exists".into()),
                     Some(ERROR_NOT_SAME_DEVICE) => Err("Moving between volumes is not supported".into()),
                     Some(ERROR_ACCESS_DENIED) => Err(format!("Windows denied the rename or move. The original remains in place. ({error})")),
                     Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION) => Err(format!("A file or folder handle blocked the rename or move. The original remains in place. ({error})")),
-                    _ => Err(format!("The file could not be renamed or moved. The original remains in place. ({error})")),
+                    _ => {
+                        let detail = native_status.map_or_else(|| error.to_string(),
+                            |status| format!("{error}; NTSTATUS 0x{status:08X}"));
+                        Err(format!("The file could not be renamed or moved. The original remains in place. ({detail})"))
+                    },
                 };
             }
         }
@@ -422,7 +457,7 @@ mod windows_move {
     }
 }
 
-/// Move one regular file into the FreeDesktop system Trash. The `.trashinfo`
+/// Move one regular file or folder into the FreeDesktop system Trash. The `.trashinfo`
 /// record is written first, then the source is atomically renamed into
 /// `Trash/files`. If any preparation or rename fails, the source remains.
 #[cfg(target_os = "linux")]
@@ -440,7 +475,11 @@ pub fn trash_file(home: &Path, source: &Path) -> Result<(), String> {
 fn trash_file_in(home: &Path, source: &Path, data_home: &Path) -> Result<(), String> {
     use std::{ffi::CString, os::{fd::{AsRawFd, FromRawFd}, unix::{ffi::OsStrExt, fs::MetadataExt}}};
     let home = action_canonicalize(home).map_err(|_| "Home folder is unavailable")?;
-    let source = regular_file_in_home(&home, source)?;
+    reject_links_in_path(&home, source)?;
+    let expected = fs::symlink_metadata(source).map_err(|_| "Item is unavailable")?;
+    if !expected.is_file() && !expected.is_dir() { return Err("Choose a regular file or folder".into()); }
+    let source = action_canonicalize(source).map_err(|_| "Item is unavailable")?;
+    if source == home || !source.starts_with(&home) { return Err("Choose an item inside Home".into()); }
     if !data_home.starts_with(&home) {
         return Err("System Trash must be on the home volume".into());
     }
@@ -456,7 +495,9 @@ fn trash_file_in(home: &Path, source: &Path, data_home: &Path) -> Result<(), Str
     let trash = data_home.join("Trash");
     let files = trash.join("files");
     let info = trash.join("info");
-    if source.starts_with(&trash) { return Err("A file already in Trash cannot be trashed again".into()); }
+    if source.starts_with(&trash) || trash.starts_with(&source) {
+        return Err("Choose an item outside the Trash directory and its parents".into());
+    }
     // A desktop-created FreeDesktop Trash must already exist. We do not create
     // directories through a path that might be swapped for a link.
     let mut opened = Vec::new();
@@ -515,25 +556,33 @@ fn trash_file_in(home: &Path, source: &Path, data_home: &Path) -> Result<(), Str
             unsafe { libc::unlinkat(info_dir.as_raw_fd(), info_name.as_ptr(), 0) };
             return Err("System Trash changed during access".into());
         }
-        match move_file_no_replace(&home, &source, &files, &name) {
-            Ok(_) => return Ok(()),
+        let result = (|| {
+            let current = fs::symlink_metadata(&source).map_err(|_| "Item is unavailable")?;
+            if current.dev() != expected.dev() || current.ino() != expected.ino() {
+                return Err("The selected item changed".into());
+            }
+            let target = destination(&home, &files, &name)?;
+            atomic_move_no_replace(&home, &source, &target, Some(&expected))
+        })();
+        match result {
+            Ok(()) => return Ok(()),
             Err(error) => {
                 unsafe { libc::unlinkat(info_dir.as_raw_fd(), info_name.as_ptr(), 0) };
                 if error == "A file with that name already exists" { continue; }
-                return Err(format!("Could not move file to system Trash: {error}"));
+                return Err(format!("Could not move item to system Trash: {error}"));
             }
         }
     }
     Err("Could not reserve a unique system Trash name".into())
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
 pub fn trash_file(_home: &Path, _source: &Path) -> Result<(), String> {
     Err("Recoverable system Trash is not available on this platform yet".into())
 }
 
 #[cfg(target_os = "linux")]
-fn atomic_move_no_replace(home: &Path, source: &Path, target: &Path) -> Result<(), String> {
+fn atomic_move_no_replace(home: &Path, source: &Path, target: &Path, reviewed: Option<&fs::Metadata>) -> Result<(), String> {
     use std::{ffi::CString, os::{fd::AsRawFd, unix::ffi::OsStrExt}};
 
     unsafe extern "C" {
@@ -561,7 +610,9 @@ fn atomic_move_no_replace(home: &Path, source: &Path, target: &Path) -> Result<(
         .map_err(|_| "Source changed during move")?;
     let expected = fs::symlink_metadata(source).map_err(|_| "Source changed during move")?;
     use std::os::unix::fs::MetadataExt;
-    if !observed.is_file() || observed.file_type().is_symlink()
+    let directory = reviewed.is_some_and(|metadata| metadata.is_dir());
+    if !(if directory { observed.is_dir() } else { observed.is_file() }) || observed.file_type().is_symlink()
+        || reviewed.is_some_and(|before| before.dev() != observed.dev() || before.ino() != observed.ino())
         || observed.dev() != expected.dev() || observed.ino() != expected.ino() {
         return Err("Source changed during move".into());
     }
@@ -877,7 +928,6 @@ mod tests {
         let source = home.join("From/Case.txt");
         fs::write(&source, b"synthetic payload").unwrap();
         assert!(move_file_no_replace(&home, &source, &home.join("To"), "case.txt").is_err());
-        assert!(trash_file(&home, &source).is_err());
         assert_eq!(fs::read(&source).unwrap(), b"synthetic payload");
         fs::remove_dir_all(home).unwrap();
     }
@@ -903,7 +953,6 @@ mod tests {
         assert_eq!(fs::read(&blocked).unwrap(), b"blocked bytes");
         assert!(!home.join("To/moved.txt").exists());
         drop(hold);
-        assert!(trash_file(&home, &blocked).is_err());
         assert_eq!(fs::read(&blocked).unwrap(), b"blocked bytes");
         fs::remove_dir_all(home).unwrap();
     }

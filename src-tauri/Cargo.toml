@@ -1,6 +1,6 @@
 [package]
 name = "wanderer"
-version = "1.0.0"
+version = "1.1.0"
 description = "A quiet local file browser"
 authors = ["Khayal Alizada"]
 edition = "2024"
@@ -46,10 +46,13 @@ flate2 = { version = "=1.1.11", default-features = false, features = ["rust_back
 crc32fast = "=1.5.6"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_SystemInformation", "Win32_System_Console", "Win32_System_Pipes", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_System_IO", "Win32_Security"] }
+windows = { version = "=0.62.2", features = ["Win32_Graphics_Imaging", "Win32_System_Com", "Win32_UI_Shell"] }
+png = "=0.18.1"
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_SystemInformation", "Win32_System_Console", "Win32_System_Pipes", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_System_IO", "Win32_Security", "Win32_Security_Authorization"] }
 flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
 crc32fast = "=1.5.6"
 sha2 = "=0.11.3"
+serde_json = "=1.0.154"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 trash = "5.4"

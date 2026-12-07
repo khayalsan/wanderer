@@ -5,7 +5,7 @@ use std::{
     fs::File,
     io::{self, Read, Write},
     mem::{offset_of, size_of},
-    os::windows::{ffi::OsStrExt, fs::MetadataExt, io::{AsRawHandle, FromRawHandle}},
+    os::windows::{fs::MetadataExt, io::{AsRawHandle, FromRawHandle}},
     path::{Path, PathBuf},
     ptr::{null, null_mut},
     sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Mutex},
@@ -18,7 +18,7 @@ use windows_sys::Win32::{
     Storage::FileSystem::{
         FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_ENCRYPTED, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
         FILE_GENERIC_WRITE, FILE_ID_BOTH_DIR_INFO, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
-        FILE_READ_DATA, FILE_SHARE_READ, FILE_STREAM_INFO, FILE_TRAVERSE, FileIdBothDirectoryInfo, FileStreamInfo,
+        FILE_READ_DATA, FILE_SHARE_READ, FILE_STREAM_INFO, FILE_TRAVERSE, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, FileStreamInfo,
         GetFileInformationByHandleEx, GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, VOLUME_NAME_GUID,
     },
 };
@@ -161,6 +161,7 @@ const FILE_CREATE: u32 = 2;
 const FILE_OPENED: usize = 1;
 const FILE_CREATED: usize = 2;
 const FILE_DIRECTORY_FILE: u32 = 1;
+const FILE_WRITE_THROUGH: u32 = 2;
 const FILE_NON_DIRECTORY_FILE: u32 = 0x40;
 const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x20;
 const FILE_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
@@ -206,14 +207,6 @@ fn plain_name(name: &OsStr) -> Result<&str, String> {
 }
 
 fn open_child(parent: &File, name: &str, directory: Option<bool>, create: bool) -> Result<File, String> {
-    let mut wide: Vec<u16> = plain_name(OsStr::new(name))?.encode_utf16().collect();
-    let bytes = (wide.len() * size_of::<u16>()) as u16;
-    let mut unicode = UnicodeString { length: bytes, max_length: bytes, buffer: wide.as_mut_ptr() };
-    let mut object = ObjectAttributes {
-        length: size_of::<ObjectAttributes>() as u32, root: parent.as_raw_handle(),
-        name: &mut unicode, attributes: OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE,
-        security: null_mut(), qos: null_mut(),
-    };
     let options = FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT | match directory {
         Some(true) => FILE_DIRECTORY_FILE,
         Some(false) => FILE_NON_DIRECTORY_FILE,
@@ -228,6 +221,56 @@ fn open_child(parent: &File, name: &str, directory: Option<bool>, create: bool) 
     } else {
         let access = if directory == Some(true) { FILE_LIST_DIRECTORY | FILE_TRAVERSE } else { FILE_READ_DATA };
         (access | FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_OPEN, 0, FILE_OPENED)
+    };
+    open_child_with(parent, name, directory, create, options, access, share, disposition, attributes, expected, null_mut())
+}
+
+/// The batch caller holds a checked local directory. FILE_CREATE returns the
+/// exact new object; there is no path reopen or "open existing" fallback.
+pub(crate) fn create_batch_child(parent: &File, name: &str, directory: bool) -> Result<File, String> {
+    let access = FILE_READ_ATTRIBUTES | if directory { FILE_TRAVERSE } else {
+        FILE_GENERIC_WRITE | windows_sys::Win32::Storage::FileSystem::FILE_READ_DATA
+    };
+    let share = if directory {
+        FILE_SHARE_READ | windows_sys::Win32::Storage::FileSystem::FILE_SHARE_WRITE
+    } else { 0 };
+    let options = FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT
+        | if directory { FILE_DIRECTORY_FILE } else { FILE_NON_DIRECTORY_FILE | FILE_WRITE_THROUGH };
+    open_child_with(parent, name, Some(directory), true, options, access, share, FILE_CREATE,
+        if directory { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_NORMAL }, FILE_CREATED, null_mut())
+}
+
+/// Create a fresh owner-private directory or journal. Protect the DACL at
+/// creation time, before the object can contain staged or recovery data.
+pub(crate) fn create_private_batch_child(parent: &File, name: &str, directory: bool) -> Result<File, String> {
+    use windows_sys::Win32::{Foundation::LocalFree, Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW};
+    let sddl = if directory { "D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)" } else { "D:P(A;;FA;;;OW)(A;;FA;;;SY)" };
+    let sddl: Vec<u16> = sddl.encode_utf16().chain([0]).collect();
+    let mut descriptor = null_mut();
+    if unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), 1, &mut descriptor, null_mut()) } == 0 {
+        return Err("Could not prepare a private Move location".into());
+    }
+    let options = FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT
+        | if directory { FILE_DIRECTORY_FILE } else { FILE_NON_DIRECTORY_FILE | FILE_WRITE_THROUGH };
+    let access = FILE_READ_ATTRIBUTES | if directory { FILE_TRAVERSE } else { FILE_GENERIC_WRITE };
+    let share = if directory { FILE_SHARE_READ | windows_sys::Win32::Storage::FileSystem::FILE_SHARE_WRITE } else { 0 };
+    let result = open_child_with(parent, name, Some(directory), true, options, access, share, FILE_CREATE,
+        if directory { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_NORMAL }, FILE_CREATED, descriptor);
+    unsafe { LocalFree(descriptor); }
+    result
+}
+
+fn open_child_with(parent: &File, name: &str, directory: Option<bool>, create: bool,
+    options: u32, access: u32, share: u32, disposition: u32, attributes: u32, expected: usize,
+    security: *mut core::ffi::c_void,
+) -> Result<File, String> {
+    let mut wide: Vec<u16> = plain_name(OsStr::new(name))?.encode_utf16().collect();
+    let bytes = (wide.len() * size_of::<u16>()) as u16;
+    let mut unicode = UnicodeString { length: bytes, max_length: bytes, buffer: wide.as_mut_ptr() };
+    let mut object = ObjectAttributes {
+        length: size_of::<ObjectAttributes>() as u32, root: parent.as_raw_handle(),
+        name: &mut unicode, attributes: OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE,
+        security, qos: null_mut(),
     };
     let mut io_status = IoStatus { status_or_pointer: 0, information: 0 };
     let mut handle = null_mut();
@@ -248,7 +291,7 @@ fn open_child(parent: &File, name: &str, directory: Option<bool>, create: bool) 
     if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
         || directory.is_some_and(|expected| expected != metadata.is_dir())
         || (!metadata.is_file() && !metadata.is_dir()) {
-        return Err(format!("Links and junctions are not copied: {name}"));
+        return Err(format!("Links and junctions are not supported: {name}"));
     }
     Ok(file)
 }
@@ -259,6 +302,12 @@ fn field_u32(bytes: &[u8], at: usize) -> Result<u32, String> {
 }
 
 fn children(folder: &File, entries_left: usize) -> Result<Vec<(String, bool)>, String> {
+    checked_children(folder, entries_left, false)
+}
+
+/// Read one bounded, ordinary directory through its held native handle.
+pub(crate) fn checked_children(folder: &File, entries_left: usize, restart: bool) -> Result<Vec<(String, bool)>, String> {
+    let mut first = restart;
     let mut children = Vec::new();
     // FILE_ID_BOTH_DIR_INFO requires eight-byte alignment; parse its variable
     // length records as bytes instead of borrowing a partially filled struct.
@@ -267,12 +316,13 @@ fn children(folder: &File, entries_left: usize) -> Result<Vec<(String, bool)>, S
         aligned.fill(0);
         let size = aligned.len() * size_of::<u64>();
         let result = unsafe {
-            GetFileInformationByHandleEx(folder.as_raw_handle(), FileIdBothDirectoryInfo, aligned.as_mut_ptr().cast(), size as u32)
+            GetFileInformationByHandleEx(folder.as_raw_handle(), if first { FileIdBothDirectoryRestartInfo } else { FileIdBothDirectoryInfo }, aligned.as_mut_ptr().cast(), size as u32)
         };
+        first = false;
         if result == 0 {
             let error = io::Error::last_os_error();
             if error.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) { return Ok(children); }
-            return Err(format!("Could not list a dropped folder: {error}"));
+            return Err(format!("Could not list the folder: {error}"));
         }
         let bytes = unsafe { std::slice::from_raw_parts(aligned.as_ptr().cast::<u8>(), size) };
         let mut at = 0;
@@ -287,13 +337,13 @@ fn children(folder: &File, entries_left: usize) -> Result<Vec<(String, bool)>, S
             }
             let name = row.get(name_at..name_at + length).ok_or("Unexpected folder name")?;
             let units: Vec<u16> = name.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
-            let name = String::from_utf16(&units).map_err(|_| "A dropped folder contains an unsupported name")?;
+            let name = String::from_utf16(&units).map_err(|_| "A folder contains an unsupported name")?;
             if name != "." && name != ".." {
                 plain_name(OsStr::new(&name))?;
                 if attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-                    return Err(format!("Links and junctions are not copied: {name}"));
+                    return Err(format!("Links and junctions are not supported: {name}"));
                 }
-                if children.len() == entries_left { return Err("Dropped items exceed the copy entry limit".into()); }
+                if children.len() == entries_left { return Err("The folder listing exceeds the entry limit".into()); }
                 children.push((name, attrs & FILE_ATTRIBUTE_DIRECTORY != 0));
             }
             if next == 0 { break; }
@@ -343,7 +393,7 @@ fn supports_named_streams(folder: &File) -> Result<bool, String> {
     Ok(flags & FILE_NAMED_STREAMS != 0)
 }
 
-fn check_default_stream(source: &File, name: &str, directory: bool) -> Result<(), String> {
+pub(crate) fn check_default_stream(source: &File, name: &str, directory: bool) -> Result<(), String> {
     // Don't strip alternate streams such as a download's Zone.Identifier.
     // A directory is permitted to have no streams at all.
     let mut aligned = [0u64; 512];

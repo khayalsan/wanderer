@@ -1,20 +1,73 @@
 # To be tested
 
+- Details: PNG, JPEG and other known binary files should not show Edit text. TXT, SVG and extensionless text still can be edited; preview and file actions still work. Check action labels have no trailing ellipses for single or mixed selections.
+
+- Tagged items: right-click a row or press Shift+F10. Check arrow-key navigation, Escape, Show in folder, Find moved item, and Remove tag without deleting the file. Normal file menus should no longer show trailing ellipses.
+
+- Merge cleanup: merge disposable sibling folders into an existing and a new destination. Fully emptied sources should disappear; sources with conflicts and the destination stay. Undo should recreate each removed source, restore untouched items, and refuse to reuse an occupied source name.
+
+- Delete: use disposable files, a folder with children, and a mixed selection. Cancel first, then confirm and restore from the Windows Recycle Bin or Linux Trash. Check per-item errors with a locked or replaced item, and verify a volume without recycling leaves originals intact.
+
+- Windows file-action sheets: check the redesigned Organize/Merge review, skipped items and Undo, Move/Copy destination picker, external drops, and ZIP create/extract. Confirm native drive prefixes are hidden in labels, checked paths still work, and narrow windows keep action buttons and keyboard focus available.
+
+- Windows Search this PC: find an indexed file outside the current folder, a folder, and names with apostrophes, percent signs, underscores, brackets or non-ASCII letters; verify Show in folder selects the original and refuses stale results. Check empty/unindexed queries, unavailable index, keyboard focus, and that Find in folder beside New folder still filters only the current folder.
+
+- Windows file Rename: retest the original error 87 case, a fresh file with a different name, a case-only rename, and a taken name. Verify bytes and tags stay with the renamed file. Confirm Move into another folder is unchanged.
+
+- Windows cross-drive Move: use a disposable file on two local NTFS drives, verify the destination bytes and recoverable original, and check conflicts and invalid destinations. See the [Windows checklist](docs/cross-drive-move.md).
+
+- Windows external tag relink: Explorer rename and same-volume move, unavailable/unsupported volume, recycle bin, duplicate or replaced old path, network/reparse paths, insufficient access, drive remapping, stale replies, and no cross-drive guess. After cross-drive Move, Find must not reattach to the verified recovery original; after restoration outside Recovery, Find should reattach. A similarly named ordinary folder must not block Find.
+
+- Windows thumbnails: toggle on/off and relaunch. Check bounded PNG/JPEG previews in list and grid at 399, 400, 401, and 1,521 entries, fast scroll and tab switches, and replacement at the same path. Check oversized, malformed, linked, or unsupported files fall back to icons, and file/thumbnail selection and dragging still work. Compare portrait and mirrored EXIF JPEG thumbnails with Quick Preview, including a normal-orientation control.
+
+- Windows photo layout: portrait and landscape thumbnails stay above their filenames in grid at normal and narrow widths. In Details, switch between two photos, scroll a selected photo offscreen, resize the dock and verify the photo scales without stretching or cropping, then select a non-photo or turn Thumbnails off; no stale photo should remain. Check a detailed JPEG looks sharp after widening the pane and that fast selection changes never show a previous photo. Quick Preview still opens separately.
+
+- Windows image Quick Preview: PNG/JPEG on local drives, size and dimension limits, animated or malformed images, links, stale selection, and text preview/editor parity.
+
+- Windows Organize/Merge: context menu and focus return, rule and optional Others destinations, Include folders and folders containing an output, same-drive existing/new paths, largest-folder suggestion, intact nested folders, links, size/depth bounds and subtree edits before Undo, conflicts, stale reviews, and partial results. Verify Undo only restores unchanged files with vacant original names; keep folders intact.
+- Windows Merge error 87: merge disposable sibling folders into an existing selected folder, including a loose file from the parent and a same-name conflict. Verify Move non-conflicting moves the loose file without changing either conflicting file, then Undo. Repeat with a new output folder and confirm a denied move is not labeled a name conflict.
+
+- Windows batch results: approve Organize and Merge and confirm the app stays visible and lists each result, including partial failures. Use Undo from the results dialog and confirm restored and failed items are shown without losing the workspace.
+
+- Windows tag badges: with Places and Details closed, open Tags… from a file’s context menu and create/apply a new tag. Select a folder and file with mixed tags, apply to both, then clear from both. Check Details badges, keyboard focus return, stale selections, and no partial changes if one target cannot be checked.
+
+- Windows tag folders: clicking a tag shows its files and folders in the main pane, not the sidebar. Close the sidebar, open/reveal a tagged item, return with Back or Escape, and check the previous folder selection and scroll. Switch tags or tabs during a lookup; stale results must not take over the current view.
+
+- Windows tag selection: single-click and keyboard selection stay in the tag folder, update Details, and never jump until Show in folder is chosen. Try a tagged folder and PNG/JPEG; verify list thumbnails and sharper Details previews, the Thumbnails toggle, and that a replacement at an old tagged path never supplies its pixels. Verify Show in folder also works from the row with Details closed.
+
+- Windows virtual tags: assign/unassign files and folders, relaunch, delete tags without file changes, reveal files in place, move and rename in Wanderer and externally, verify tagged descendants, sibling names with a common prefix, and Organize/Merge Undo, replace a path with a different item, reassign a test drive letter, and check stale replies and keyboard access.
+
+- Open Terminal from closed and after hiding it in each dock position. It should appear in its slot without flying in from the corner, and hiding should preserve the running shell.
+
+- Split docks: resize dividers and move panes in both appearance modes. Toggle Islands with a running terminal and a custom layout; verify that only the gaps and styling change, including after relaunch. Check pointer and keyboard resizing. Dock Terminal beside Details, then above it; drag other panes to each workspace edge, including the top. Resize a pane then drag it. Its original slot should clear, the compact card should follow the cursor, and the real pane and surrounding layout should preview the proposed split at the new size. Check that releasing matches the preview and Escape or an invalid drop restores the original layout. Check reduced motion, constrained and compact layouts, migration, relaunch, Settings reset, and Terminal refit without losing the running session.
+
+- Marquee selection: blank start, list/grid, offscreen virtual rows, scroll at both edges, Types filter, additive selection, Escape, tab/view change, resize, touch scrolling and existing file drag-to-Move.
+
+- Selection types: multiple extensions, Ctrl/Command+A, Shift+A, Shift-click and Shift-arrow, active scope across tabs, clearing, keyboard/focus and large folders.
+
+- Desktop update check: equal/newer release, malformed or unavailable response, rate limit, close Settings while checking, and official release link; no automatic install.
+
+- Switch quickly across Home, deep Windows folders, and another drive; breadcrumbs must not flash Home or the previous tab’s path. Check lazy-restored tabs, Back/Forward, and foreground refresh.
+
+- Check tab labels during foreground refresh and actual navigation; verify compact drive-root layout, typed navigation without the sidebar picker, and media glyphs across list, grid, Details, and drag.
+
 - Enlarged transparent icon at tiny Windows taskbar and macOS Dock sizes.
 - Pane motion: Tree and terminal open/close on narrow and wide windows, both Islands settings, rapid toggles, terminal dragging, and reduced motion.
 - Independent Tree island: open/close while Places and files stay visible, compact layouts, both Islands settings, and keyboard focus return.
-- Lazy folder tree: keyboard expansion/opening, explicit Retry/Refresh, matching active-folder updates, hidden items, stale reads, list-selection restoration, and large folders on native Windows and Linux.
+- Lazy folder tree: keyboard expansion/opening, re-expansion refresh without a row button, Retry on a failed read, matching active-folder updates, hidden items, stale reads, list-selection restoration, and large folders on native Windows and Linux.
 - Windows installer install, launch, and upgrade; verify supported features without flags and exercise writes inside and outside Home.
 - Home-folder browsing, tabs, typed paths, pins after restart, sorting, and keyboard navigation.
 - Typed-path suggestions: Windows separators and drive-relative input, Linux literal backslashes, Up/Down/Enter/Escape, stale results, and screen readers.
 - Session restore: duplicate tabs, missing folders, lazy loading, and relaunch.
 - Foreground folder refresh: external add/remove, stable selection and scroll, and deferred updates while menus, drags, dialogs, or typed paths are open.
 - Large folders: scrolling, bulk selection, and focus after switching tabs, views, or window sizes.
+- Custom theme: edit workspace, panel, text, and accent colors with the picker and keyboard hex input. Check invalid input, low contrast, live changes, preset roundtrip, relaunch and reset. Switch Islands and confirm a running terminal recolors without losing its session or scrollback.
+
 - Themes, Islands, narrow layouts, reduced motion, tonal focus in forced colors, and screen-reader navigation.
 - Concise copy in sample, Home tree, preview, Settings, and narrow layouts; retain clear action scope and accessible labels.
 - Open with default app and Quick Preview, including large text excerpts and focus return.
 - ZIP browse and extraction: supported/unsupported encodings and records, malformed and oversized archives, Windows local-volume/reparse checks, and keyboard focus.
-- In-session text draft: supported/unsupported and oversized files, Unicode limit, keep/discard, Escape, tab/focus return, and no disk write in release builds.
+- In-session text draft: supported/unsupported and oversized files, Unicode limit, keep/discard, Escape, tab/focus return, and typing, Keep Draft, and Discard leave the original unchanged until explicit Save.
 - Text Save As: exact bytes, source and parent link/junction races, existing-name no overwrite, partial-write disclosure, 64 KB limit, and draft-cache behavior.
 - Context menu: right-click, Shift+F10, multi-select, Escape, and focus return.
 - Folder and empty-space menus: Pin/Unpin, Refresh, no stale activation, actionless selections, hidden Tree, and narrow menu placement.

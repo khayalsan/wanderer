@@ -1,0 +1,44 @@
+.dock-handle-wrap { position: relative; flex: none; }
+.dock-handle {
+  width: 26px; height: 26px; display: grid; place-items: center; padding: 0;
+  border: 0; border-radius: 6px; color: var(--subtle); background: transparent;
+  cursor: grab; touch-action: none;
+}
+.dock-handle:is(:hover, :focus-visible) { color: var(--ink); background: var(--control-hover); }
+.dock-handle:active { cursor: grabbing; }
+.dock-placement-menu {
+  position: fixed; z-index: 16; width: 204px; padding: 5px; overflow-y: auto;
+  overscroll-behavior: contain; display: grid; gap: 2px; border: 1px solid var(--line);
+  border-radius: 9px; background: var(--control); box-shadow: 0 8px 24px #17263830;
+}
+.dock-placement-menu button {
+  padding: 7px 9px; border: 0; border-radius: 6px; background: transparent;
+  color: var(--ink); text-align: left; font-size: 12px;
+}
+.dock-placement-menu button:is(:hover, :focus-visible) { background: var(--control-hover); }
+.dock-drag-layer { position: fixed; inset: 0; z-index: 18; pointer-events: none; }
+.dock-drag-ghost {
+  position: absolute; display: grid; place-items: center; padding: 8px; overflow: hidden;
+  border: 1px solid var(--accent); border-radius: 11px; background: color-mix(in srgb, var(--control) 90%, transparent);
+  color: var(--ink); box-shadow: 0 9px 24px #101d2534; font-size: 12px; font-weight: 650; white-space: nowrap;
+  transform-origin: top left;
+  transition: width .2s cubic-bezier(.22, 1, .36, 1), height .2s cubic-bezier(.22, 1, .36, 1),
+    border-radius .2s ease, background .2s ease;
+}
+.dock-drag-ghost[data-origin="true"] { animation: dock-lift .14s cubic-bezier(.22, 1, .36, 1); }
+@keyframes dock-lift {
+  from { transform: translate(var(--dock-lift-x), var(--dock-lift-y)) scale(var(--dock-lift-width), var(--dock-lift-height)); opacity: .36; }
+  to { transform: none; opacity: 1; }
+}
+.dock-drag-ghost[data-snapped="true"] {
+  animation: none;
+  border-radius: inherit; background: transparent; border-width: 2px;
+  box-shadow: 0 6px 22px #101d2520;
+  transition: left .18s cubic-bezier(.22, 1, .36, 1), top .18s cubic-bezier(.22, 1, .36, 1),
+    width .2s cubic-bezier(.22, 1, .36, 1), height .2s cubic-bezier(.22, 1, .36, 1),
+    border-radius .2s ease, background .2s ease;
+}
+.dock-drag-ghost span { max-width: 100%; text-overflow: ellipsis; overflow: hidden; }
+.islands .dock-drag-ghost[data-snapped="true"] { border-radius: 13px; }
+.dock-drag-ghost[data-snapped="true"] span { visibility: hidden; }
+@media (prefers-reduced-motion: reduce) { .dock-drag-ghost { transition: none; } }

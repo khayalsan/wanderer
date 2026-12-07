@@ -3,6 +3,33 @@ import type { Folder } from "./demo";
 export type FolderLocation = { path: string; displayPath: string; ancestors: { label: string; path: string }[] };
 export type Pin = { path: string; label: string; available: boolean };
 
+/** Presentation of a committed folder listing, not a filesystem resolver. */
+export function listedFolderLocation(path: string, home: string, platform: "windows" | "posix" | "sample"): FolderLocation | null {
+  if (platform === "windows") {
+    // list_folder commits canonical extended DOS paths. Keep that identity
+    // on the navigation targets, but leave the extended prefix out of labels.
+    const prefix = path.match(/^\\\\\\?\\[A-Z]:\\/i)?.[0];
+    if (!prefix) return null;
+    const ancestors = [{ label: prefix.slice(4), path: prefix }];
+    let parent = prefix;
+    for (const name of path.slice(prefix.length).split("\\").filter(Boolean)) {
+      parent += (parent === prefix ? "" : "\\") + name;
+      ancestors.push({ label: parent === home ? "Home" : name, path: parent });
+    }
+    return { path, displayPath: path.slice(4), ancestors };
+  }
+
+  const prefix = home === "/" ? "/" : `${home}/`;
+  if (!home.startsWith("/") || (path !== home && !path.startsWith(prefix))) return null;
+  const ancestors = [{ label: platform === "sample" ? "Sample" : "Home", path: home }];
+  let parent = home;
+  for (const name of path.slice(prefix.length).split("/").filter(Boolean)) {
+    parent += (parent === "/" ? "" : "/") + name;
+    ancestors.push({ label: name, path: parent });
+  }
+  return { path, displayPath: path, ancestors };
+}
+
 const storageKey = (native: boolean) => `wanderer.pins.${native ? "native" : "sample"}.v1`;
 export const maxPins = 16;
 

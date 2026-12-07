@@ -2,6 +2,43 @@
 
 Before 1.0, GitHub releases are marked as prereleases.
 
+## [Unreleased]
+
+## [1.1.0] - 2026-12-07
+
+- Merge removes checked source folders emptied by successful moves. Undo recreates them at their original paths without replacing a folder that has appeared there.
+
+- Delete files, folders, or a mixed selection from the context menu, Details, or the Delete key. Items move to the Windows Recycle Bin or Linux Trash, with no permanent-delete fallback.
+
+- File-action dialogs use shorter path labels, clearer destinations, and grouped batch review and results. Details hides Edit text for known binary formats.
+
+- Use Find in folder next to the file toolbar controls. On Windows, Search this PC searches indexed file and folder names across local locations.
+
+- On Windows, PNG and JPEG thumbnails appear in the list and grid, and Details loads a sharper preview of the selected photo. Turn them off in Settings to show file-type icons instead.
+
+- Create a Custom theme with editable workspace, panel, text, and accent colors. Preview changes live and keep them when switching back to a built-in theme.
+
+- On Windows, move one regular file at a time between supported local drives. Wanderer verifies the copy and keeps the original in a recovery folder on the source drive.
+
+- On Windows, Find can reconnect an unavailable tag after an Explorer move or rename on the same volume, when the filesystem supports opening the saved file ID.
+
+- On Windows, open small PNG and JPEG images in Quick Preview without launching another app.
+
+- On Windows, organize files by extension or merge files and nested folders from selected folders. Review conflicts before moving, and undo eligible moves from the latest batch during the same session.
+
+- On Windows, apply tags to files, folders, or mixed selections from the context menu or Details. Details shows applied tags as badges. Pick a tag to browse its items with thumbnails and Details, then use the right arrow or the item’s context menu to jump to its location. Tags follow items and tagged descendants of folders moved or renamed in Wanderer when their identities still match.
+
+- Resize and rearrange Places, Tree, Details, and Terminal in either appearance mode. Islands adds space between the panes without changing their layout. Drag a pane out to preview its real split and size before dropping.
+
+- Drag from empty space in the file list or grid to select items; the selection follows the active Types filter.
+
+- Choose file types for Select All and Shift-range selection without hiding files.
+
+- Check for stable updates from Settings and open the official GitHub release to install manually.
+
+- Keep folder tabs steady during refresh, simplify the drive-root header, and remove the redundant folder-picker shortcut.
+- Show distinct video and audio file icons in the list, grid, Details, and drag preview.
+
 ## [1.0.0] - 2026-12-04
 
 [Windows x64 installer](https://github.com/khayalsan/wanderer/releases/tag/v1.0.0) · [Verification checklist](TODO.md)

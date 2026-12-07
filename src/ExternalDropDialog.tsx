@@ -1,3 +1,4 @@
+import { displayPath } from "./displayPath";
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -122,8 +123,10 @@ export function ExternalDropDialog(props: Props) {
         }
       }}>
       <div className="action-heading"><h2 id="external-drop-title">Copy dropped items</h2></div>
-      <p className="action-description" id="external-drop-destination">Destination: <strong>{review.destination.name}</strong></p>
-      <div className="destination-path" title={review.destination.path}>{review.destination.path}</div>
+      <div className="action-destination-summary" id="external-drop-destination">
+        <strong>{review.destination.name}</strong>
+        <span title={displayPath(review.destination.path)}>{displayPath(review.destination.path)}</span>
+      </div>
       {review.over_limit && <p className="action-error" role="alert">Drop up to 32 files or folders at a time.</p>}
       {destinationChanged && !finished && <p className="action-error" role="alert">The destination changed. Open the folder and drop the items again.</p>}
       {!review.over_limit && !finished && <ul className="action-results external-drop-list" aria-label="Items to copy">
