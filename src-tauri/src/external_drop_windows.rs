@@ -5,7 +5,7 @@ use std::{
     fs::File,
     io::{self, Read, Write},
     mem::{offset_of, size_of},
-    os::windows::{ffi::OsStrExt, fs::MetadataExt, io::{AsRawHandle, FromRawHandle}},
+    os::windows::{fs::MetadataExt, io::{AsRawHandle, FromRawHandle}},
     path::{Path, PathBuf},
     ptr::{null, null_mut},
     sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Mutex},
