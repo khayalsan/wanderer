@@ -25,6 +25,8 @@
 
 - Details: PNG, JPEG and other known binary files should not show Edit text. TXT, SVG and extensionless text still can be edited; preview and file actions still work. Check action labels have no trailing ellipses for single or mixed selections.
 
+- Linux tags: use disposable ext4/XFS and Btrfs files and folders; verify mixed tagging, restart/remount persistence, folder moves with tagged descendants, similar path prefixes, Organize/Merge/Undo, and Details images. External moves, cross-filesystem moves, replacements, symlinks, hard links, Btrfs snapshots and unsupported mounts must not inherit the original tag or supply its thumbnail.
+
 - Tagged items: right-click a row or press Shift+F10. Check arrow-key navigation, Escape, Show in folder, Find moved item, and Remove tag without deleting the file. Normal file menus should no longer show trailing ellipses.
 
 - Merge cleanup: merge disposable sibling folders into an existing and a new destination. Fully emptied sources should disappear; sources with conflicts and the destination stay. Undo should recreate each removed source, restore untouched items, and refuse to reuse an occupied source name.

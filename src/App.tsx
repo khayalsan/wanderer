@@ -171,6 +171,7 @@ const windowsNative = native && /\bWindows\b/i.test(navigator.userAgent);
 const linuxNative = native && /\bLinux\b/i.test(navigator.userAgent) && !/\bAndroid\b/i.test(navigator.userAgent);
 const nativeThumbnails = windowsNative || linuxNative;
 const nativeFileBatches = windowsNative || linuxNative;
+const nativeTags = windowsNative || linuxNative;
 const trashName = windowsNative ? "Recycle Bin" : "Trash";
 const themeChoices: { id: Theme; label: string; description?: string }[] = [
   { id: "system", label: "System", description: "Follow device" },
@@ -448,11 +449,11 @@ function App() {
     setCanvasMetrics(current => current.scroll === canvas.scrollTop ? current : { ...current, scroll: canvas.scrollTop });
   }, [tabWorkspace.active, tabRestoreTick, canvasMetrics.scroll, virtualWindow, folder?.path, focusPath, visible, columns, rowHeight, view, settingsOpen, quickPreview, zipItem, editorItem, actionDialog, batchDialog]);
   const selectedEntries = useMemo(() => selection.map(path => entryByPath.get(path)).filter((item): item is Entry => Boolean(item)), [selection, entryByPath]);
-  const taggable = windowsNative && selectedEntries.length === selection.length && canTagSelection(selectedEntries);
+  const taggable = nativeTags && selectedEntries.length === selection.length && canTagSelection(selectedEntries);
   const tagDialogCurrent = Boolean(tagDialog && tagDialog.tabId === tabWorkspace.active && tagDialog.folder === folder &&
     tagDialog.paths.length === selection.length && tagDialog.paths.every((path, index) => path === selection[index]));
   const tagViewCurrent = Boolean(tagView && tagView.tabId === tabWorkspace.active && tagView.fromPath === folder?.path);
-  const tagLibrary = useTags(windowsNative && tagViewCurrent, taggable && !tagViewCurrent && (inspectorOpen || tagDialogCurrent), selectedEntries, tabWorkspace.active);
+  const tagLibrary = useTags(nativeTags && tagViewCurrent, taggable && !tagViewCurrent && (inspectorOpen || tagDialogCurrent), selectedEntries, tabWorkspace.active, linuxNative ? "linux" : "windows");
   const activeTag = tagViewCurrent ? tagLibrary.tags.find(tag => tag.id === tagLibrary.tagId) : undefined;
   const tagResults = activeTag && tagLibrary.results?.tagId === activeTag.id ? tagLibrary.results : null;
   const selectedTagItem = tagResults?.status === "ready"
@@ -698,8 +699,11 @@ function App() {
     try {
       const outcome = await invoke<BatchResult>("planId" in args ? "execute_file_batch" : "undo_file_batch", args);
       setBatchUndoId(outcome.undoId);
-      if (windowsNative) void tagLibrary.noteMoves(outcome.items.flatMap(item =>
-        item.status === "moved" && item.destinationPath ? [{ source: item.sourcePath, destination: item.destinationPath, folder: item.folder }] : []));
+      if (nativeTags) {
+        const tracking = tagLibrary.noteMoves(outcome.items.flatMap(item =>
+          item.status === "moved" && item.destinationPath ? [{ source: item.sourcePath, destination: item.destinationPath, folder: item.folder }] : []));
+        if (linuxNative) await tracking;
+      }
       return outcome;
     } finally {
       const path = folderRef.current?.path;
@@ -1407,7 +1411,10 @@ function App() {
         try {
           if (kind === "move") {
             const output = await invoke<string>(source.kind === "folder" ? "move_folder" : "move_file", { path: source.path, targetFolder: destination?.path });
-            if (windowsNative) void noteTaggedMove(source.path, output, source.kind === "folder");
+            if (nativeTags) {
+              const tracking = noteTaggedMove(source.path, output, source.kind === "folder");
+              if (linuxNative) await tracking;
+            }
           }
           else await putInTrash(source, index);
           results.push({ name: source.name, ok: true, message: kind === "move" ? "Moved" : `In ${trashName}` });
@@ -1439,7 +1446,10 @@ function App() {
       setActionDialog(current => current ? { ...current, pending: false, error: String(cause) } : null);
       return;
     }
-    if (windowsNative && resultingPath && (kind === "rename" || kind === "move")) void noteTaggedMove(item.path, resultingPath, item.kind === "folder");
+    if (nativeTags && resultingPath && (kind === "rename" || kind === "move")) {
+      const tracking = noteTaggedMove(item.path, resultingPath, item.kind === "folder");
+      if (linuxNative) await tracking;
+    }
     closeAction();
     const currentFolder = folderRef.current;
     if (!currentFolder) return;
@@ -1865,7 +1875,7 @@ function App() {
       const planned = dockPlans[id]?.candidates.find(candidate => sameDockPlacement(candidate.placement, placement));
       if (planned) setDockLayout(current => current === dockLayout ? planned.layout : current);
     }}/>;
-  return <div className={`app-shell ${appearance.islands ? "islands" : ""} ${sidebarOpen ? "" : "sidebar-collapsed"} ${treeOpen ? "sidebar-tree-active" : ""} ${inspectorOpen ? "" : "inspector-collapsed"}`} data-palette={palette} data-theme={appearance.theme} style={palette === "custom" ? custom.styles : undefined} data-islands={appearance.islands} data-thumbnails={showThumbnails} data-tags-open={windowsNative && tagsOpen && sidebarOpen} data-split-docks={splitDocks} onPointerDownCapture={() => { ++interactionEpochRef.current; }} onKeyDownCapture={() => { ++interactionEpochRef.current; }}>
+  return <div className={`app-shell ${appearance.islands ? "islands" : ""} ${sidebarOpen ? "" : "sidebar-collapsed"} ${treeOpen ? "sidebar-tree-active" : ""} ${inspectorOpen ? "" : "inspector-collapsed"}`} data-palette={palette} data-theme={appearance.theme} style={palette === "custom" ? custom.styles : undefined} data-islands={appearance.islands} data-thumbnails={showThumbnails} data-tags-open={nativeTags && tagsOpen && sidebarOpen} data-split-docks={splitDocks} onPointerDownCapture={() => { ++interactionEpochRef.current; }} onKeyDownCapture={() => { ++interactionEpochRef.current; }}>
     <header className="toolbar" inert={settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(zipCreate) || Boolean(editorItem) || Boolean(actionDialog) || Boolean(newFolderDialog)}>
       <div className="toolbar-leading">
         <IconButton icon="sidebar" buttonRef={sidebarToggleRef} label={`${sidebarOpen ? "Hide" : "Show"} sidebar (${keyModifier}B)`} pressed={sidebarOpen} onClick={toggleSidebar}/>
@@ -1926,13 +1936,13 @@ function App() {
       <aside className="sidebar" {...dockProps("places")} ref={sidebarRef} aria-label="Folder navigation" aria-hidden={!sidebarOpen} inert={!sidebarOpen || inlineRenaming}>
         <div className="sidebar-inner">
           <div className="sidebar-heading"><span>{tagsOpen ? "Navigation" : "Places"}</span><span className="sidebar-rule"/>{dockHandle("places")}</div>
-          {windowsNative && <button type="button" className="place tag-pane-toggle"
+          {nativeTags && <button type="button" className="place tag-pane-toggle"
             aria-pressed={tagsOpen} aria-label={tagsOpen ? "Show Places" : "Show Tags"}
             onClick={() => setTagsOpen(value => !value)}>
             <Icon name={tagsOpen ? "folder" : "tag"} size={18}/><span>{tagsOpen ? "Places" : "Tags"}</span>
           </button>}
           <div className="sidebar-tab-panel">
-          {windowsNative && tagsOpen ? <TagsPane tags={tagLibrary.tags} activeTagId={activeTag?.id ?? null}
+          {nativeTags && tagsOpen ? <TagsPane tags={tagLibrary.tags} activeTagId={activeTag?.id ?? null}
             onSelectTag={id => {
               ++tagNavEpoch.current;
               closePath(false);
@@ -2038,13 +2048,13 @@ function App() {
         <button type="button" role="menuitem" onClick={() => activateFileMenu("organize")}>Organize</button>
         {batchUndoId && <button type="button" role="menuitem" onClick={() => activateFileMenu("undo-batch")}>Undo last batch</button>}
       </>}
-      {windowsNative && fileMenu.scope === "item" && canTagSelection(fileMenu.items) &&
+      {nativeTags && fileMenu.scope === "item" && canTagSelection(fileMenu.items) &&
         <button type="button" role="menuitem" onClick={() => activateFileMenu("tags")}>Tags</button>}
       {nativeFileBatches && fileActions.renameMove && fileMenu.scope === "item" && canMerge(fileMenu.items) &&
         <button type="button" role="menuitem" onClick={() => activateFileMenu("merge")}>Merge</button>}
       {fileMenu.scope === "item" && fileMenu.items.length === 1 && fileMenu.items[0].kind === "file" && fileActions.copy && <><div className="file-context-rule" role="separator"/><button type="button" role="menuitem" onClick={() => activateFileMenu("copy")}>Copy</button><button type="button" role="menuitem" onClick={() => activateFileMenu("duplicate")}>Duplicate</button></>}
       {fileMenu.scope === "item" && canTrash(fileMenu.items) && fileActions.trash && <button type="button" role="menuitem" className="file-context-danger" onClick={() => activateFileMenu("trash")}>Delete</button>}
-      {(fileMenu.items.some(item => item.kind === "link") || fileMenu.items.length > 1 && fileMenu.items.some(item => item.kind !== "file") && !(windowsNative && canTagSelection(fileMenu.items) || nativeFileBatches && fileActions.renameMove && canMerge(fileMenu.items))) && <><div className="file-context-empty">No actions for this selection</div><button type="button" role="menuitem" onClick={() => closeFileMenu()}>Close menu</button></>}
+      {(fileMenu.items.some(item => item.kind === "link") || fileMenu.items.length > 1 && fileMenu.items.some(item => item.kind !== "file") && !(nativeTags && canTagSelection(fileMenu.items) || nativeFileBatches && fileActions.renameMove && canMerge(fileMenu.items))) && <><div className="file-context-empty">No actions for this selection</div><button type="button" role="menuitem" onClick={() => closeFileMenu()}>Close menu</button></>}
     </div>}
     {windowsNative && <ExternalDropDialog folder={folder}
       blocked={Boolean(systemSearchOpen || activeTag || settingsOpen || quickPreview || zipItem || zipCreate || editorItem || actionDialog || newFolderDialog || batchDialog || tagDialog || pathEditing || pathPending || fileMenu || dragRef.current || marqueeBusyRef.current || dockBusyRef.current)}
