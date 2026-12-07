@@ -32,6 +32,8 @@
 
 ## Install
 
+The 1.1.0 source is available on `main`. The published installer below is still 1.0.0.
+
 Download [`Wanderer_1.0.0_x64-setup.exe`](https://github.com/khayalsan/wanderer/releases/download/v1.0.0/Wanderer_1.0.0_x64-setup.exe) from the [1.0.0 release](https://github.com/khayalsan/wanderer/releases/tag/v1.0.0). The Windows installer is unsigned. Linux development builds can be run from source; there is no Linux or macOS installer for 1.0.0.
 
 ## Scope and limits

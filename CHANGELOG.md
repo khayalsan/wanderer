@@ -4,11 +4,13 @@ Before 1.0, GitHub releases are marked as prereleases.
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-07
+
 - Merge removes checked source folders emptied by successful moves. Undo recreates them at their original paths without replacing a folder that has appeared there.
 
 - Delete files, folders, or a mixed selection from the context menu, Details, or the Delete key. Items move to the Windows Recycle Bin or Linux Trash, with no permanent-delete fallback.
 
-- File-action dialogs use shorter path labels, clearer destinations, and grouped batch review and results.
+- File-action dialogs use shorter path labels, clearer destinations, and grouped batch review and results. Details hides Edit text for known binary formats.
 
 - Use Find in folder next to the file toolbar controls. On Windows, Search this PC searches indexed file and folder names across local locations.
 
@@ -24,7 +26,7 @@ Before 1.0, GitHub releases are marked as prereleases.
 
 - On Windows, organize files by extension or merge files and nested folders from selected folders. Review conflicts before moving, and undo eligible moves from the latest batch during the same session.
 
-- On Windows, apply tags to files, folders, or mixed selections from the context menu or Details. Details shows applied tags as badges. Pick a tag to browse its items with thumbnails and Details, then use Show in folder to jump to an item’s location. Tags follow items and tagged descendants of folders moved or renamed in Wanderer when their identities still match.
+- On Windows, apply tags to files, folders, or mixed selections from the context menu or Details. Details shows applied tags as badges. Pick a tag to browse its items with thumbnails and Details, then use the right arrow or the item’s context menu to jump to its location. Tags follow items and tagged descendants of folders moved or renamed in Wanderer when their identities still match.
 
 - Resize and rearrange Places, Tree, Details, and Terminal in either appearance mode. Islands adds space between the panes without changing their layout. Drag a pane out to preview its real split and size before dropping.
 
