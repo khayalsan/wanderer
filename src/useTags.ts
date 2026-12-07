@@ -4,10 +4,15 @@ import type { Entry, Folder } from "./demo";
 import { assignTag, createTag, deleteTag, newTagId, readTags, relocateTag, removeReference, sameTagIdentity, saveTags, type Catalog, type TagIdentity } from "./tagModel";
 import type { TagResult, TagResults } from "./TagsPane";
 
-type Selected = { sessionKey: string; name: string; identity: TagIdentity };
+export const maxTagSelection = 32;
+export const canTagSelection = (entries: readonly Entry[]) => entries.length > 0 &&
+  entries.length <= maxTagSelection && entries.every(item => item.kind === "file" || item.kind === "folder");
+
+type TagItem = { name: string; identity: TagIdentity };
+type Selected = { sessionKey: string; items: TagItem[] };
 type KnownMove = { source: string; destination: string; folder?: boolean };
 export type TagReveal = { folder: Folder; selected: string | null };
-export function useTags(enabled: boolean, selected: Entry | null, tabId: number) {
+export function useTags(browsing: boolean, editing: boolean, selected: readonly Entry[], tabId: number) {
   const [catalog, setCatalog] = useState(readTags);
   const catalogRef = useRef(catalog);
   const moveQueue = useRef(Promise.resolve());
@@ -16,30 +21,37 @@ export function useTags(enabled: boolean, selected: Entry | null, tabId: number)
   const [results, setResults] = useState<TagResults | null>(null);
   const [target, setTarget] = useState<Selected | null>(null);
   const targetRef = useRef<Selected | null>(null);
-  const path = selected?.kind === "link" ? undefined : selected?.path;
-  const name = selected?.name;
-  const expectedKind = selected?.kind;
-  const modified = selected?.modified;
-  const size = selected?.size;
-
+  const [selectionError, setSelectionError] = useState("");
   useLayoutEffect(() => {
     let current = true;
     targetRef.current = null;
     setTarget(null);
-    if (!enabled || !path || !name) return;
-    const timer = window.setTimeout(() => {
-      void invoke<TagIdentity>("capture_tag_item", { path }).then(identity => {
-        if (!current || identity.path !== path || identity.isDirectory !== (expectedKind === "folder")) return;
-        const checked = { sessionKey: newTagId(), name, identity };
+    setSelectionError("");
+    if (!editing || !canTagSelection(selected)) return;
+    const timer = window.setTimeout(async () => {
+      try {
+        const items: TagItem[] = [];
+        for (const item of selected) {
+          if (!current) return;
+          const identity = await invoke<TagIdentity>("capture_tag_item", { path: item.path });
+          if (identity.path !== item.path || identity.isDirectory !== (item.kind === "folder")) {
+            throw new Error("The selection changed.");
+          }
+          items.push({ name: item.name, identity });
+        }
+        if (!current) return;
+        const checked = { sessionKey: newTagId(), items };
         targetRef.current = checked;
         setTarget(checked);
-      }).catch(() => {});
+      } catch {
+        if (current) setSelectionError("Some selected items can’t be tagged. Check that they’re still available.");
+      }
     }, 120);
     return () => { current = false; window.clearTimeout(timer); targetRef.current = null; };
-  }, [enabled, path, name, expectedKind, modified, size, tabId]);
+  }, [editing, selected, tabId]);
 
   useEffect(() => {
-    if (!enabled || !tagId) return;
+    if (!browsing || !tagId) return;
     let current = true;
     setResults({ tagId, status: "loading" });
     const check = async () => {
@@ -59,7 +71,7 @@ export function useTags(enabled: boolean, selected: Entry | null, tabId: number)
     };
     void check();
     return () => { current = false; };
-  }, [enabled, tagId, catalog, tabId, checkRevision]);
+  }, [browsing, tagId, catalog, tabId, checkRevision]);
 
   const persist = useCallback((next: Catalog) => {
     saveTags(next);
@@ -101,10 +113,24 @@ export function useTags(enabled: boolean, selected: Entry | null, tabId: number)
   }, [persist]);
   const noteMove = useCallback((source: string, destination: string, folder: boolean) => noteMoves([{ source, destination, folder }]), [noteMoves]);
 
+  const counts = new Map<string, number>();
+  for (const selectedItem of target?.items ?? []) {
+    const ref = catalog.assignments.find(item => sameTagIdentity(item.identity, selectedItem.identity));
+    for (const id of ref?.tagIds ?? []) counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
+  async function checkedSelection(sessionKey: string) {
+    const checked = targetRef.current;
+    if (!editing || checked?.sessionKey !== sessionKey) throw new Error("Select the items again.");
+    const available = await invoke<boolean[]>("check_tag_items", { items: checked.items.map(item => item.identity) });
+    if (targetRef.current !== checked || available.length !== checked.items.length || !available.every(Boolean)) {
+      throw new Error("An item moved or changed. No tags were updated.");
+    }
+    return checked;
+  }
+
   return {
     noteMove, noteMoves, tags: catalog.tags, tagId, setTagId: (id: string) => { setTagId(id); setCheckRevision(value => value + 1); }, results,
-    target: target && { sessionKey: target.sessionKey, displayName: target.name, assignedTagIds:
-      catalog.assignments.find(item => sameTagIdentity(item.identity, target.identity))?.tagIds ?? [] },
+    target: target && { sessionKey: target.sessionKey, total: target.items.length, counts }, selectionError,
     add: async (input: string) => { persist(createTag(catalogRef.current, input)); },
     delete: async (id: string) => {
       persist(deleteTag(catalogRef.current, id));
@@ -116,7 +142,7 @@ export function useTags(enabled: boolean, selected: Entry | null, tabId: number)
     findMoved: async (selectedTagId: string, referenceId: string) => {
       const reference = catalogRef.current.assignments.find(ref =>
         ref.id === referenceId && ref.tagIds.includes(selectedTagId));
-      if (!enabled || !reference) throw new Error("This tag reference is unavailable.");
+      if (!browsing || !reference) throw new Error("This tag reference is unavailable.");
       const [present] = await invoke<boolean[]>("check_tag_items", { items: [reference.identity] });
       if (present) { setCheckRevision(value => value + 1); return; }
       const resolved = await invoke<TagIdentity | null>("relink_tag_item", { identity: reference.identity });
@@ -130,15 +156,20 @@ export function useTags(enabled: boolean, selected: Entry | null, tabId: number)
       persist(updated);
     },
     assign: async (sessionKey: string, id: string, assigned: boolean) => {
-      const checked = targetRef.current;
-      if (!enabled || checked?.sessionKey !== sessionKey) throw new Error("Select the item again.");
-      const [available] = await invoke<boolean[]>("check_tag_items", { items: [checked.identity] });
-      if (!available || targetRef.current !== checked) throw new Error("The item moved or changed.");
-      persist(assignTag(catalogRef.current, checked, id, assigned));
+      const checked = await checkedSelection(sessionKey);
+      if (targetRef.current !== checked) throw new Error("Select the items again.");
+      persist(checked.items.reduce((next, item) => assignTag(next, item, id, assigned), catalogRef.current));
+    },
+    createForSelection: async (sessionKey: string, name: string) => {
+      const checked = await checkedSelection(sessionKey);
+      if (targetRef.current !== checked) throw new Error("Select the items again.");
+      const created = createTag(catalogRef.current, name);
+      const id = created.tags[created.tags.length - 1].id;
+      persist(checked.items.reduce((next, item) => assignTag(next, item, id, true), created));
     },
     reveal: async (selectedTagId: string, referenceId: string): Promise<TagReveal> => {
       const item = catalogRef.current.assignments.find(ref => ref.id === referenceId && ref.tagIds.includes(selectedTagId));
-      if (!enabled || !item) throw new Error("This tag reference is unavailable.");
+      if (!browsing || !item) throw new Error("This tag reference is unavailable.");
       const revealed = await invoke<TagReveal>("reveal_tag_item", { identity: item.identity }).catch(error => {
         setCheckRevision(value => value + 1);
         throw error;
