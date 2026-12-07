@@ -324,7 +324,7 @@ fn open_folder_in_terminal(path: String) -> Result<(), String> {
 
 #[tauri::command]
 fn move_folder_available() -> bool {
-    cfg!(all(feature = "dev-file-writes", target_os = "windows"))
+    cfg!(all(feature = "dev-file-writes", any(target_os = "linux", target_os = "windows")))
 }
 
 #[tauri::command]
@@ -340,7 +340,12 @@ fn move_folder(path: String, target_folder: String, new_name: Option<String>) ->
         return folder_move_windows::move_folder_no_replace(checked.root(), &source, &checked.folder(1), new_name.as_deref())
             .map(|output| checked.display(&output));
     }
-    #[cfg(not(all(feature = "dev-file-writes", target_os = "windows")))]
+    #[cfg(all(feature = "dev-file-writes", target_os = "linux"))]
+    {
+        file_actions::move_folder_no_replace(&filesystem::home()?, Path::new(&path), Path::new(&target_folder), new_name.as_deref())
+            .map(|output| output.to_string_lossy().into_owned())
+    }
+    #[cfg(not(all(feature = "dev-file-writes", any(target_os = "linux", target_os = "windows"))))]
     { let _ = (path, target_folder, new_name); Err("Folder moves are unavailable on this platform or build".into()) }
 }
 
