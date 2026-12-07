@@ -4,6 +4,8 @@ Before 1.0, GitHub releases are marked as prereleases.
 
 ## [Unreleased]
 
+- On Windows, move one regular file at a time between supported local drives. Wanderer verifies the copy and keeps the original in a recovery folder on the source drive.
+
 - On Windows, Find can reconnect an unavailable tag after an Explorer move or rename on the same volume, when the filesystem supports opening the saved file ID.
 
 - On Windows, open small PNG and JPEG images in Quick Preview without launching another app.

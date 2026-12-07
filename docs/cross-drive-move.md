@@ -1,9 +1,9 @@
-# Cross-drive Move (Windows draft)
+# Cross-drive Move (Windows dev)
 
-This branch adds a single-file cross-drive Move candidate to the normal Move
-dialog. Enter a full destination path, choose Go, review the cross-drive
-notice, and choose Move here. This branch is not integrated into dev. Do not
-promote it until native Windows acceptance proves the recovery behavior.
+The dev build supports cross-drive Move for one regular file at a time. In
+the Move dialog, enter a full destination path, choose Go, review the notice,
+and choose Move here. Test with disposable files only. Keep this out of a
+release until native Windows verification confirms the recovery behavior.
 
 1. Bind both paths to checked local volume GUIDs and keep their parents held.
 2. Stage the copy in an exclusively created, owner-private destination folder.
