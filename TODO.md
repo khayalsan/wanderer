@@ -1,5 +1,7 @@
 # To be tested
 
+- Linux Quick Preview: open small PNG/JPEG files (including uppercase extensions); reject oversized, malformed, animated PNG, symlink, and out-of-Home fixtures. Check regular text previews and Windows image previews remain unchanged.
+
 - Details: PNG, JPEG and other known binary files should not show Edit text. TXT, SVG and extensionless text still can be edited; preview and file actions still work. Check action labels have no trailing ellipses for single or mixed selections.
 
 - Tagged items: right-click a row or press Shift+F10. Check arrow-key navigation, Escape, Show in folder, Find moved item, and Remove tag without deleting the file. Normal file menus should no longer show trailing ellipses.

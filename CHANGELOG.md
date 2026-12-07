@@ -4,6 +4,8 @@ Before 1.0, GitHub releases are marked as prereleases.
 
 ## [Unreleased]
 
+- On Linux, open small PNG and JPEG images in Quick Preview without launching another app.
+
 - Merge removes checked source folders emptied by successful moves. Undo recreates them at their original paths without replacing a folder that has appeared there.
 
 - Delete files, folders, or a mixed selection from the context menu, Details, or the Delete key. Items move to the Windows Recycle Bin or Linux Trash, with no permanent-delete fallback.

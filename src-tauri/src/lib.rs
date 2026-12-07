@@ -46,6 +46,10 @@ mod recycle_windows;
 mod tag_relink_windows;
 #[cfg(target_os = "windows")]
 mod cross_drive_move_windows;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+mod image_preview;
+#[cfg(target_os = "linux")]
+mod image_preview_linux;
 #[cfg(target_os = "windows")]
 mod image_preview_windows;
 #[cfg(target_os = "windows")]
@@ -245,8 +249,14 @@ fn with_operation_root<T>(directories: &[&Path], operation: impl FnOnce(&Path) -
 async fn preview_file(path: String, include_image: Option<bool>) -> Result<Preview, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let path = Path::new(&path);
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         let _ = include_image;
+        #[cfg(target_os = "linux")]
+        if include_image.unwrap_or(false) {
+            if let Some(data_url) = image_preview_linux::preview(path)? {
+                return Ok(Preview { status: "image", text: None, data_url: Some(data_url) });
+            }
+        }
         #[cfg(target_os = "windows")]
         if include_image.unwrap_or(false) {
             if let Some(data_url) = image_preview_windows::preview(path)? {
