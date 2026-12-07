@@ -4,13 +4,13 @@ import { dockGeometry, dockIds, dockLabels, moveDock, type DockEdge, type DockId
 const edges: DockEdge[] = ["left", "right", "top", "bottom"];
 type Candidate = { placement: DockPlacement; rect: DockRect; label: string };
 
-export function dockCandidates(layout: DockLayout, id: DockId, shown: Record<DockId, boolean>, width: number, height: number): Candidate[] {
+export function dockCandidates(layout: DockLayout, id: DockId, shown: Record<DockId, boolean>, width: number, height: number, gap: number): Candidate[] {
   const targets: DockPlacement["target"][] = ["workspace", "files", ...dockIds.filter(key => shown[key] && key !== id)];
   return targets.flatMap(target => edges.flatMap(edge => {
     const placement = { target, edge };
     const next = moveDock(layout, id, placement);
     if (next === layout) return [];
-    const rect = dockGeometry(next, shown, width, height).panels[id];
+    const rect = dockGeometry(next, shown, width, height, gap).panels[id];
     if (!rect || rect.width < 80 || rect.height < 64) return [];
     const name = target === "workspace" ? "workspace" : target === "files" ? "Files" : dockLabels[target];
     const direction = target === "workspace" ? edge[0].toUpperCase() + edge.slice(1) + " edge of" :
