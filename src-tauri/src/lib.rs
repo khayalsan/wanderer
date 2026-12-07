@@ -363,6 +363,11 @@ fn open_folder_in_terminal(path: String) -> Result<(), String> {
     { let _ = path; Err("Open in Terminal is unavailable on this platform or build".into()) }
 }
 
+#[cfg(target_os = "linux")]
+fn linux_write_root(directories: &[&Path]) -> Result<std::path::PathBuf, String> {
+    workspace_paths_linux::write_root(&filesystem::home()?, directories)
+}
+
 #[tauri::command]
 fn move_folder_available() -> bool {
     cfg!(all(feature = "dev-file-writes", any(target_os = "linux", target_os = "windows")))
@@ -383,7 +388,12 @@ fn move_folder(path: String, target_folder: String, new_name: Option<String>) ->
     }
     #[cfg(all(feature = "dev-file-writes", target_os = "linux"))]
     {
-        file_actions::move_folder_no_replace(&filesystem::home()?, Path::new(&path), Path::new(&target_folder), new_name.as_deref())
+        let source = Path::new(&path);
+        let destination = Path::new(&target_folder);
+        let home = filesystem::home()?;
+        if home.starts_with(source) { return Err("The startup Home folder cannot be moved".into()); }
+        let root = workspace_paths_linux::write_root(&home, &[parent_folder(source)?, destination])?;
+        file_actions::move_folder_no_replace(&root, source, destination, new_name.as_deref())
             .map(|output| output.to_string_lossy().into_owned())
     }
     #[cfg(not(all(feature = "dev-file-writes", any(target_os = "linux", target_os = "windows"))))]
@@ -598,7 +608,9 @@ fn rename_file(path: String, new_name: String) -> Result<String, String> {
         return file_actions::move_file_no_replace(checked.root(), &source, &checked.folder(0), &new_name)
             .map(|output| checked.display(&output));
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    { file_actions::move_file_no_replace(&linux_write_root(&[parent])?, source, parent, &new_name).map(|output| output.to_string_lossy().into_owned()) }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     { file_actions::move_file_no_replace(&filesystem::home()?, source, parent, &new_name).map(|output| output.to_string_lossy().into_owned()) }
 }
 
@@ -624,7 +636,9 @@ fn move_file(path: String, target_folder: String, new_name: Option<String>) -> R
         return file_actions::move_file_no_replace(checked.root(), &source, &checked.folder(1), name)
             .map(|output| checked.display(&output));
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    { file_actions::move_file_no_replace(&linux_write_root(&[parent_folder(source)?, destination])?, source, destination, name).map(|output| output.to_string_lossy().into_owned()) }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     { file_actions::move_file_no_replace(&filesystem::home()?, source, destination, name).map(|output| output.to_string_lossy().into_owned()) }
 }
 
@@ -654,7 +668,9 @@ fn create_folder(parent_path: String, name: String) -> Result<String, String> {
         return file_actions::create_folder_no_replace(checked.root(), &checked.folder(0), &name)
             .map(|output| checked.display(&output));
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    { file_actions::create_folder_no_replace(&linux_write_root(&[path])?, path, &name).map(|output| output.to_string_lossy().into_owned()) }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     { file_actions::create_folder_no_replace(&filesystem::home()?, path, &name).map(|output| output.to_string_lossy().into_owned()) }
 }
 
@@ -670,7 +686,9 @@ fn copy_file(path: String, target_folder: String, new_name: String) -> Result<St
         return file_actions::copy_file_no_replace(checked.root(), &source, &checked.folder(1), &new_name)
             .map(|output| checked.display(&output));
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    { file_actions::copy_file_no_replace(&linux_write_root(&[parent_folder(source)?, destination])?, source, destination, &new_name).map(|output| output.to_string_lossy().into_owned()) }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     { file_actions::copy_file_no_replace(&filesystem::home()?, source, destination, &new_name).map(|output| output.to_string_lossy().into_owned()) }
 }
 
@@ -685,10 +703,12 @@ fn duplicate_file(path: String) -> Result<String, String> {
     let checked = BoundWrite::new(&[parent], None)?;
     #[cfg(target_os = "windows")]
     let (root, bound_source, bound_parent) = (checked.root(), checked.child(0, source)?, checked.folder(0));
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    let write_root = filesystem::home()?;
+    #[cfg(target_os = "linux")]
+    let write_root = linux_write_root(&[parent])?;
     #[cfg(not(target_os = "windows"))]
-    let home = filesystem::home()?;
-    #[cfg(not(target_os = "windows"))]
-    let (root, bound_source, bound_parent) = (home.as_path(), source.to_path_buf(), parent.to_path_buf());
+    let (root, bound_source, bound_parent) = (write_root.as_path(), source.to_path_buf(), parent.to_path_buf());
     for number in 1..=100 {
         let name = if number == 1 { format!("{stem} copy{suffix}") } else { format!("{stem} copy {number}{suffix}") };
         match file_actions::copy_file_no_replace(root, &bound_source, &bound_parent, &name) {

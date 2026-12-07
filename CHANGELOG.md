@@ -4,6 +4,8 @@ Before 1.0, GitHub releases are marked as prereleases.
 
 ## [Unreleased]
 
+- On Linux, create folders, rename, move on the same filesystem, copy, and duplicate outside Home on supported local filesystems. Existing items are never replaced.
+
 - On Linux, browse outside Home from the path bar, Tree, or File System entry in Places. Places also lists detected mounted drives when the app starts.
 
 - On Linux, extract an entire ZIP into a new folder, beside the archive or in another folder inside Home. Existing files and folders are not replaced.
