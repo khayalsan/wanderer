@@ -27,7 +27,7 @@ function DockButton({ action, onClick }: { action: keyof typeof dockActions; onC
   </button>;
 }
 
-type DockProps = { visible: boolean; onHide: () => void; onEnd: () => void; palette: string; inactive: boolean; handle?: React.ReactNode };
+type DockProps = { linux: boolean; dividerResizing: boolean; visible: boolean; onHide: () => void; onEnd: () => void; palette: string; inactive: boolean; handle?: React.ReactNode };
 
 export function TerminalDock({ sessionOpen, placement, ...props }: DockProps & { sessionOpen: boolean; placement: React.HTMLAttributes<HTMLDivElement> }) {
   const [height, setHeight] = useState(300);
@@ -40,11 +40,13 @@ export function TerminalDock({ sessionOpen, placement, ...props }: DockProps & {
   </div>;
 }
 
-function TerminalPanel({ visible, height, onHeightChange, onHide, onEnd, palette, inactive, handle }: DockProps & { height: number; onHeightChange: (height: number) => void }) {
+function TerminalPanel({ linux, dividerResizing, visible, height, onHeightChange, onHide, onEnd, palette, inactive, handle }: DockProps & { height: number; onHeightChange: (height: number) => void }) {
   const mount = useRef<HTMLDivElement>(null);
   const instance = useRef<Terminal | null>(null);
   const fitVisible = useRef<(() => void) | null>(null);
   const drag = useRef<{ pointer: number; y: number; height: number } | null>(null);
+  const [compactResizing, setCompactResizing] = useState(false);
+  const deferResize = linux && (dividerResizing || compactResizing);
   const [message, setMessage] = useState("Opening terminal…");
   const [shellName, setShellName] = useState("Terminal");
 
@@ -90,8 +92,9 @@ function TerminalPanel({ visible, height, onHeightChange, onHide, onEnd, palette
     const initial = fittedSize();
     let sent = windowsDock ? initial : { cols: 0, rows: 0 };
     const dockIsHidden = () => Boolean(host.closest('.terminal-slot[data-open="false"]'));
+    const waitingForDivider = () => Boolean(host.closest('.terminal-dock[data-defer-resize="true"]'));
     const resizeSession = () => {
-      if (!session || closed || ended || processExited || dockIsHidden() || !host.clientWidth || !host.clientHeight || (windowsDock && !hasOutput)) return;
+      if (!session || closed || ended || processExited || dockIsHidden() || waitingForDivider() || !host.clientWidth || !host.clientHeight || (windowsDock && !hasOutput)) return;
       const next = fittedSize();
       if (sent.cols === next.cols && sent.rows === next.rows) return;
       sent = next;
@@ -110,7 +113,7 @@ function TerminalPanel({ visible, height, onHeightChange, onHide, onEnd, palette
       });
     });
     const fitAndResize = () => {
-      if (closed || dockIsHidden() || !host.clientWidth || !host.clientHeight) return;
+      if (closed || dockIsHidden() || waitingForDivider() || !host.clientWidth || !host.clientHeight) return;
       fit.fit();
       resizeSession();
     };
@@ -214,10 +217,22 @@ function TerminalPanel({ visible, height, onHeightChange, onHide, onEnd, palette
   }, [palette]);
 
   useLayoutEffect(() => {
-    if (!visible) { drag.current = null; return; }
+    if (!visible) { drag.current = null; setCompactResizing(false); return; }
     fitVisible.current?.();
     if (!mount.current?.closest("[inert]")) instance.current?.focus();
   }, [visible]);
+
+  useLayoutEffect(() => {
+    if (!linux || deferResize || !visible) return;
+    const frame = window.requestAnimationFrame(() => fitVisible.current?.());
+    return () => window.cancelAnimationFrame(frame);
+  }, [linux, deferResize, visible]);
+
+  const finishResize = (pointer: number) => {
+    if (drag.current?.pointer !== pointer) return;
+    drag.current = null;
+    if (linux) setCompactResizing(false);
+  };
 
   const clearDisplay = () => {
     const terminal = instance.current;
@@ -226,12 +241,13 @@ function TerminalPanel({ visible, height, onHeightChange, onHide, onEnd, palette
     terminal.focus();
   };
 
-  return <section id="terminal-dock" className="terminal-dock" role="region" aria-hidden={!visible} inert={inactive || !visible} aria-labelledby="terminal-title" onKeyDown={event => { if (event.key === "Escape" && event.target instanceof HTMLButtonElement) { event.stopPropagation(); onHide(); } }}>
+  return <section id="terminal-dock" className="terminal-dock" data-defer-resize={deferResize} role="region" aria-hidden={!visible} inert={inactive || !visible} aria-labelledby="terminal-title" onKeyDown={event => { if (event.key === "Escape" && event.target instanceof HTMLButtonElement) { event.stopPropagation(); onHide(); } }}>
       <div className="terminal-resize" role="separator" aria-label="Resize terminal" aria-orientation="horizontal" aria-valuemin={180} aria-valuemax={Math.max(180, window.innerHeight - 190)} aria-valuenow={Math.min(height, Math.max(180, window.innerHeight - 190))} tabIndex={0}
-        onPointerDown={event => { drag.current = { pointer: event.pointerId, y: event.clientY, height }; event.currentTarget.setPointerCapture(event.pointerId); }}
+        onPointerDown={event => { drag.current = { pointer: event.pointerId, y: event.clientY, height }; event.currentTarget.setPointerCapture(event.pointerId); if (linux) setCompactResizing(true); }}
         onPointerMove={event => { const from = drag.current; if (from?.pointer === event.pointerId) onHeightChange(Math.max(180, Math.min(window.innerHeight - 190, from.height + from.y - event.clientY))); }}
-        onPointerUp={event => { if (drag.current?.pointer === event.pointerId) drag.current = null; if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId); }}
-        onPointerCancel={() => { drag.current = null; }}
+        onPointerUp={event => { finishResize(event.pointerId); if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId); }}
+        onPointerCancel={event => finishResize(event.pointerId)}
+        onLostPointerCapture={event => finishResize(event.pointerId)}
         onKeyDown={event => { if (event.key === "ArrowUp" || event.key === "ArrowDown") { event.preventDefault(); onHeightChange(Math.max(180, Math.min(window.innerHeight - 190, height + (event.key === "ArrowUp" ? 24 : -24)))); } }}/>
       <div className="terminal-heading">
         <h2 id="terminal-title">{shellName}</h2>

@@ -688,6 +688,10 @@ button:disabled { cursor: default; }
 .app-shell:not(.islands)[data-split-docks="true"] .split-dock-frame .inspector { box-shadow: none; }
 .app-shell:not(.islands)[data-split-docks="true"] :is(.sidebar, .inspector, .tree-island, .terminal-dock) { border: 0; }
 .app-shell[data-split-docks="true"] .split-dock-frame[data-resizing="true"] [data-dock] { transition: none; }
+/* Keep moving panes from picking up transient hover styles under the divider. */
+.split-dock-frame[data-linux-resizing="true"] [data-dock],
+.split-dock-frame[data-linux-resizing="true"] [data-dock] * { pointer-events: none; }
+
 /* Hidden panes stay mounted, but have no rendered box to transition from.
    On reveal, use the final split rectangle and animate opacity only. */
 .app-shell[data-split-docks="true"] .split-dock-frame [data-dock-shown="false"] { display: none; }

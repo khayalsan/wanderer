@@ -1,5 +1,7 @@
 # To be tested
 
+- Linux pane resize: sweep dividers over rows and headings, resize the compact terminal, release or cancel, and confirm text colors stay steady and terminal size settles without losing input or scrollback.
+
 - Linux thumbnails: portrait and EXIF-rotated photos in list and grid, crisp Details, Settings switch, sparse and large folders, and rapid tab switches.
 
 - Linux Quick Preview: open small PNG/JPEG files (including uppercase extensions); reject oversized, malformed, animated PNG, symlink, and out-of-Home fixtures. Check regular text previews and Windows image previews remain unchanged.
