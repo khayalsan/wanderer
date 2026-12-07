@@ -142,8 +142,9 @@ fn read_local(path: &Path) -> Result<Vec<u8>, String> {
 pub(crate) fn checked_image(path: &Path) -> Result<Option<CheckedImage>, String> {
     let kind = path.extension().and_then(|part| part.to_str())
         .unwrap_or_default().to_ascii_lowercase();
-    let (mime, dimensions) = match kind.as_str() {
-        "png" => ("image/png", png_dimensions as fn(&[u8]) -> Option<(u32, u32)>),
+    type ReadDimensions = fn(&[u8]) -> Option<(u32, u32)>;
+    let (mime, dimensions): (&str, ReadDimensions) = match kind.as_str() {
+        "png" => ("image/png", png_dimensions),
         "jpg" | "jpeg" => ("image/jpeg", jpeg_dimensions),
         _ => return Ok(None),
     };
