@@ -35,6 +35,8 @@
 - Session restore: duplicate tabs, missing folders, lazy loading, and relaunch.
 - Foreground folder refresh: external add/remove, stable selection and scroll, and deferred updates while menus, drags, dialogs, or typed paths are open.
 - Large folders: scrolling, bulk selection, and focus after switching tabs, views, or window sizes.
+- Custom theme: edit workspace, panel, text, and accent colors with the picker and keyboard hex input. Check invalid input, low contrast, live changes, preset roundtrip, relaunch and reset. Switch Islands and confirm a running terminal recolors without losing its session or scrollback.
+
 - Themes, Islands, narrow layouts, reduced motion, tonal focus in forced colors, and screen-reader navigation.
 - Concise copy in sample, Home tree, preview, Settings, and narrow layouts; retain clear action scope and accessible labels.
 - Open with default app and Quick Preview, including large text excerpts and focus return.

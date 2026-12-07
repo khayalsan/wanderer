@@ -1,9 +1,30 @@
-export const themes = ["system", "light", "dark", "linen", "lagoon"] as const;
+export const themes = ["system", "light", "dark", "linen", "lagoon", "custom"] as const;
 export type Theme = (typeof themes)[number];
-export type Appearance = { theme: Theme; islands: boolean };
+export type CustomColors = { workspace: string; panels: string; text: string; accent: string };
+export type Appearance = { theme: Theme; islands: boolean; custom: CustomColors };
+
+export const defaultCustomColors: CustomColors = {
+  workspace: "#f8fafc", panels: "#e9eff5", text: "#202733", accent: "#34678b",
+};
 
 const storageKey = "wanderer.appearance.v1";
-const defaults: Appearance = { theme: "system", islands: false };
+const defaults: Appearance = { theme: "system", islands: false, custom: defaultCustomColors };
+
+export function parseHexColor(value: unknown): string | null {
+  return typeof value === "string" && value.length === (value.startsWith("#") ? 7 : 6) && /^#?[\da-f]{6}$/i.test(value)
+    ? `#${value.replace(/^#/, "").toLowerCase()}` : null;
+}
+
+function readCustomColors(value: unknown): CustomColors {
+  if (!value || typeof value !== "object") return defaultCustomColors;
+  const saved = value as Record<string, unknown>;
+  return {
+    workspace: parseHexColor(saved.workspace) ?? defaultCustomColors.workspace,
+    panels: parseHexColor(saved.panels) ?? defaultCustomColors.panels,
+    text: parseHexColor(saved.text) ?? defaultCustomColors.text,
+    accent: parseHexColor(saved.accent) ?? defaultCustomColors.accent,
+  };
+}
 
 export function readAppearance(): Appearance {
   try {
@@ -13,6 +34,7 @@ export function readAppearance(): Appearance {
     return {
       theme: themes.includes(record.theme as Theme) ? record.theme as Theme : defaults.theme,
       islands: typeof record.islands === "boolean" ? record.islands : defaults.islands,
+      custom: readCustomColors(record.custom),
     };
   } catch {
     return defaults;
