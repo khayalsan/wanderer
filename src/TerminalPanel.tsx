@@ -236,6 +236,7 @@ function TerminalPanel({ visible, height, onHeightChange, onHide, onEnd, palette
       <div className="terminal-heading">
         <h2 id="terminal-title">{shellName}</h2>
         <div role="group" aria-label="Terminal controls" className="terminal-controls">
+          {handle}
           <DockButton action="clear" onClick={clearDisplay}/>
           <DockButton action="hide" onClick={onHide}/>
           <DockButton action="end" onClick={onEnd}/>
