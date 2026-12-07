@@ -36,6 +36,9 @@ directories and recovery journals remain for now; no cleanup by path is done.
   interruption before publication, before retirement, and after retirement.
 - Confirm a refused copy, failed retirement, and uncertain final receipt are
   distinct and actionable, without source data loss or automatic overwrites.
+- Choose a valid destination, then type a nonexistent path. Move must stay
+  disabled before and after Go fails, including if the field is cleared.
+  Confirm another valid path or choose Use previous folder to re-enable Move.
 - Retest same-drive Move, and show the path chooser only on Windows. In this
   draft folders, multiple selections, links, streams beyond the default, and
   files over 1 GiB are not supported cross-drive. Organize/Merge and session
