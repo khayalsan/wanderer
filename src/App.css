@@ -717,3 +717,8 @@ button:disabled { cursor: default; }
   .app-shell[data-custom-docks="true"] .content-header { flex-wrap: wrap; gap: 8px; }
   .app-shell[data-custom-docks="true"] .content-actions { flex: 0 1 auto; flex-wrap: wrap; padding-top: 0; }
 }
+
+.cross-move-path { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px; margin-block: 8px; }
+.cross-move-path label { grid-column: 1 / -1; font-size: 12px; color: var(--muted); }
+.cross-move-path input { min-width: 0; margin: 0; }
+.cross-move-note { color: var(--muted); font-size: 12px; margin-block: 7px; }
