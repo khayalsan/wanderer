@@ -303,7 +303,7 @@ export function OrganizeDialog({ mode, scopePath, selected, extensionChoices = [
     {error && <p className="action-error organize-error" role="alert">{error}</p>}
     {result ? <>
       <div className="organize-content">
-        <ul className="organize-list">{result.map((entry, index) => <li key={index}>
+        <ul className="organize-list">{result.items.map((entry, index) => <li key={index}>
           <span>{entry.sourcePath}</span><strong>{entry.status === "moved" ? showingUndo ? "Restored" : "Moved" : entry.message ?? (entry.status === "skipped" ? "Skipped" : "Failed")}</strong>
         </li>)}</ul>
         {result.warning && <p className="organize-status" role="status">{result.warning}</p>}
