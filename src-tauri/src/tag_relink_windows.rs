@@ -2,7 +2,11 @@
 //! No search or file-content read. Every reported path is recaptured through
 //! the normal checked-path tag code before the renderer may persist it.
 
-use crate::{tag_identity_windows::{self, TagIdentity}, workspace_paths_windows::local_scope};
+use crate::{
+    cross_drive_move_windows::is_recorded_recovery,
+    tag_identity_windows::{self, TagIdentity},
+    workspace_paths_windows::local_scope,
+};
 use std::{fs::File, mem::size_of, os::windows::io::{AsRawHandle, FromRawHandle}, path::{Path, PathBuf}};
 use windows_sys::Win32::Storage::FileSystem::{
     ExtendedFileIdType, FileIdType, FILE_ID_128, FILE_ID_DESCRIPTOR, FILE_ID_DESCRIPTOR_0,
@@ -58,7 +62,7 @@ fn open_by_id(volume: &File, saved: &TagIdentity) -> Option<File> {
 
 /// Returns None if the item was deleted, moved to another volume, isn't
 /// accessible, or its filesystem cannot open a saved ID. Call only on demand.
-pub(crate) fn relink(saved: &TagIdentity) -> Option<TagIdentity> {
+pub(crate) fn relink(saved: &TagIdentity, profile_directory: Option<&Path>) -> Option<TagIdentity> {
     let root = drive_root(&saved.path)?;
     let checked = local_scope(&root).ok()?;
     let volume = checked.volume_root().to_str()?;
@@ -85,5 +89,7 @@ pub(crate) fn relink(saved: &TagIdentity) -> Option<TagIdentity> {
         && current.volume_serial == saved.volume_serial
         && current.file_id == saved.file_id
         && current.creation_time == saved.creation_time
-        && current.is_directory == saved.is_directory).then_some(current)
+        && current.is_directory == saved.is_directory
+        && !profile_directory.is_some_and(|profile| is_recorded_recovery(&current, profile)))
+        .then_some(current)
 }

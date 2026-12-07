@@ -2,7 +2,7 @@
 
 - Windows cross-drive Move: use a disposable file on two local NTFS drives, verify the destination bytes and recoverable original, and check conflicts and invalid destinations. See the [Windows checklist](docs/cross-drive-move.md).
 
-- Windows external tag relink: Explorer rename and same-volume move, unavailable/unsupported volume, recycle bin, duplicate or replaced old path, network/reparse paths, insufficient access, drive remapping, stale replies, and no cross-drive guess.
+- Windows external tag relink: Explorer rename and same-volume move, unavailable/unsupported volume, recycle bin, duplicate or replaced old path, network/reparse paths, insufficient access, drive remapping, stale replies, and no cross-drive guess. After cross-drive Move, Find must not reattach to the verified recovery original; after restoration outside Recovery, Find should reattach. A similarly named ordinary folder must not block Find.
 
 - Windows image Quick Preview: PNG/JPEG on local drives, size and dimension limits, animated or malformed images, links, stale selection, and text preview/editor parity.
 

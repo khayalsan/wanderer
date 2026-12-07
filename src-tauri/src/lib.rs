@@ -150,8 +150,9 @@ async fn capture_tag_item(path: String) -> Result<tag_identity_windows::TagIdent
 
 #[cfg(target_os = "windows")]
 #[tauri::command]
-async fn relink_tag_item(identity: tag_identity_windows::TagIdentity) -> Result<Option<tag_identity_windows::TagIdentity>, String> {
-    tauri::async_runtime::spawn_blocking(move || tag_relink_windows::relink(&identity))
+async fn relink_tag_item(window: tauri::Window, identity: tag_identity_windows::TagIdentity) -> Result<Option<tag_identity_windows::TagIdentity>, String> {
+    let profile_directory = window.path().app_local_data_dir().ok();
+    tauri::async_runtime::spawn_blocking(move || tag_relink_windows::relink(&identity, profile_directory.as_deref()))
         .await.map_err(|_| "Could not look up the tagged item".into())
 }
 
