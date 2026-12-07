@@ -5,6 +5,8 @@ which mounts, file identities, Trash locations and desktop integrations are avai
 
 ## On dev
 
+- Create folders, rename or move files and folders, copy files, and duplicate files on supported local filesystems outside Home. Move remains same-filesystem only.
+
 - Browse outside Home from the path bar, Tree, File System, and mounted-drive shortcuts. Links are not followed.
 
 - PNG/JPEG Quick Preview, thumbnails in list and grid, and larger previews in Details.
@@ -17,7 +19,7 @@ Native checks for these changes are in [TODO.md](../TODO.md).
 
 ## Remaining
 
-1. **Writes outside Home:** Enable checked writes without changing existing read permissions or following links. Keep Trash recoverable on other filesystems or report that it is unavailable.
+1. **Outside-Home actions:** Extend checked previews, opening files, terminal handoff, Save As, and ZIP operations. Keep Trash recoverable on other filesystems or report that it is unavailable.
 2. **Editor:** Save text back to the original with stale-content detection and a recovery path.
 3. **Bulk moves:** Add Organize, Merge and session Undo using file and directory identities.
 4. **Cross-filesystem moves:** Verify the destination before touching the source and keep a recovery path if interrupted.

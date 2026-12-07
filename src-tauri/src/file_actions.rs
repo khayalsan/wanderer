@@ -55,8 +55,8 @@ fn regular_file_in_home(home: &Path, requested: &Path) -> Result<PathBuf, String
         return Err("Choose a regular file, not a link".into());
     }
     let resolved = action_canonicalize(requested).map_err(|_| "Source file is unavailable")?;
-    if !resolved.starts_with(home) {
-        return Err("Source must be inside your home folder".into());
+    if !resolved.starts_with(home) || (home == Path::new("/") && resolved != requested) {
+        return Err("The source path changed or is outside the allowed folder".into());
     }
     Ok(resolved)
 }
@@ -75,6 +75,10 @@ fn destination(home: &Path, directory: &Path, name: &str) -> Result<PathBuf, Str
     let folder = action_canonicalize(directory).map_err(|_| "Destination folder is unavailable")?;
     if !folder.starts_with(home) || !folder.is_dir() {
         return Err("Destination must be a folder inside your home folder".into());
+    }
+    #[cfg(target_os = "linux")]
+    if home == Path::new("/") && folder != directory {
+        return Err("The destination path changed".into());
     }
     Ok(folder.join(name))
 }
@@ -103,6 +107,11 @@ pub fn create_folder_no_replace(home: &Path, directory: &Path, name: &str) -> Re
             let fd = unsafe { libc::openat(parent.as_raw_fd(), name.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW) };
             if fd < 0 { return Err("Destination folder is unavailable or is a link".into()); }
             parent = unsafe { fs::File::from_raw_fd(fd) };
+        }
+        if home == Path::new("/") {
+            let expected = target.parent().ok_or("Destination folder is unavailable")?;
+            crate::workspace_paths_linux::checked_path(&parent, expected)?;
+            crate::workspace_paths_linux::verify_write_directory(&parent, expected)?;
         }
         let name = CString::new(name.as_bytes()).map_err(|_| "Invalid folder name")?;
         let result = unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o777) };
@@ -149,6 +158,12 @@ fn reject_links_in_path(home: &Path, requested: &Path) -> Result<(), String> {
 pub fn copy_file_no_replace(home: &Path, source: &Path, directory: &Path, name: &str) -> Result<PathBuf, String> {
     use std::{ffi::CString, os::{fd::{AsRawFd, FromRawFd}, unix::ffi::OsStrExt}};
     fn dir_fd(home: &Path, requested: &Path) -> Result<fs::File, String> {
+        if home == Path::new("/") {
+            let handle = crate::workspace_paths_linux::directory(requested)?;
+            crate::workspace_paths_linux::checked_path(&handle, requested)?;
+            crate::workspace_paths_linux::verify_write_directory(&handle, requested)?;
+            return Ok(handle);
+        }
         let relative = requested.strip_prefix(home).map_err(|_| "Folder must be inside Home")?;
         let name = CString::new(home.as_os_str().as_bytes()).map_err(|_| "Invalid Home path")?;
         let fd = unsafe { libc::open(name.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
@@ -168,7 +183,7 @@ pub fn copy_file_no_replace(home: &Path, source: &Path, directory: &Path, name: 
     let target = destination(&home, directory, name)?;
     let source_parent = dir_fd(&home, source.parent().ok_or("Source folder is unavailable")?)?;
     let source_name = CString::new(source.file_name().ok_or("Source name is unavailable")?.as_bytes()).map_err(|_| "Invalid source name")?;
-    let source_fd = unsafe { libc::openat(source_parent.as_raw_fd(), source_name.as_ptr(), libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
+    let source_fd = unsafe { libc::openat(source_parent.as_raw_fd(), source_name.as_ptr(), libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK) };
     if source_fd < 0 { return Err("Source file is unavailable or is a link".into()); }
     let mut input = unsafe { fs::File::from_raw_fd(source_fd) };
     let before = input.metadata().map_err(|_| "Source file is unavailable")?;
@@ -246,7 +261,9 @@ pub fn move_file_no_replace(
         return Err("A file with that name already exists".into());
     }
 
-    atomic_move_no_replace(&home, &source, &target, None)?;
+    let reviewed = fs::symlink_metadata(&source).map_err(|_| "Source file is unavailable")?;
+    if !reviewed.is_file() { return Err("Choose a regular file, not a link".into()); }
+    atomic_move_no_replace(&home, &source, &target, Some(&reviewed))?;
     Ok(target)
     }
 }
@@ -590,7 +607,9 @@ pub(crate) fn move_folder_no_replace(home: &Path, source: &Path, directory: &Pat
     reject_links_in_path(&home, source)?;
     let reviewed = fs::symlink_metadata(source).map_err(|_| "Source folder is unavailable")?;
     if !reviewed.is_dir() { return Err("Choose a regular folder, not a link".into()); }
-    let source = action_canonicalize(source).map_err(|_| "Source folder is unavailable")?;
+    let resolved = action_canonicalize(source).map_err(|_| "Source folder is unavailable")?;
+    if home == Path::new("/") && resolved != source { return Err("The source folder path changed".into()); }
+    let source = resolved;
     let old_name = source.file_name().and_then(|name| name.to_str()).ok_or("Folder name is unavailable")?;
     let target = destination(&home, directory, new_name.unwrap_or(old_name))?;
     if target == source || target.starts_with(&source) {
@@ -605,15 +624,23 @@ fn atomic_move_no_replace(home: &Path, source: &Path, target: &Path, reviewed: O
     use std::{ffi::CString, os::{fd::AsRawFd, unix::ffi::OsStrExt}};
 
     unsafe extern "C" {
-        fn renameat2(old_dir_fd: i32, old_path: *const i8, new_dir_fd: i32,
-                     new_path: *const i8, flags: u32) -> i32;
+        fn renameat2(old_dir_fd: i32, old_path: *const libc::c_char, new_dir_fd: i32,
+                     new_path: *const libc::c_char, flags: u32) -> i32;
     }
     const RENAME_NOREPLACE: u32 = 1;
 
-    let from_dir = fs::File::open(source.parent().unwrap())
-        .map_err(|_| "Source folder is unavailable")?;
-    let to_dir = fs::File::open(target.parent().unwrap())
-        .map_err(|_| "Destination folder is unavailable")?;
+    let open_parent = |parent: &Path| {
+        if home == Path::new("/") {
+            let handle = crate::workspace_paths_linux::directory(parent)?;
+            crate::workspace_paths_linux::checked_path(&handle, parent)?;
+            crate::workspace_paths_linux::verify_write_directory(&handle, parent)?;
+            Ok(handle)
+        } else {
+            fs::File::open(parent).map_err(|_| "Folder is unavailable".to_owned())
+        }
+    };
+    let from_dir = open_parent(source.parent().ok_or("Source folder is unavailable")?)?;
+    let to_dir = open_parent(target.parent().ok_or("Destination folder is unavailable")?)?;
     // Resolve the opened directory handles. A path changed to a link or a
     // different directory between validation and open is rejected.
     for (dir, expected) in [(&from_dir, source.parent().unwrap()), (&to_dir, target.parent().unwrap())] {

@@ -1,6 +1,7 @@
 # To be tested
 
 - Linux outside-Home browsing: File System, removable mounts, path bar, parent navigation, Tree, Pins, and tab restore. Check a denied folder and a symlink separately.
+- Linux outside-Home writes: New Folder, Rename, same-filesystem file and mixed-folder Move, Copy, and Duplicate. Check conflicts, denied folders, symlink ancestry, and an unsupported filesystem.
 
 - Linux Extract All: ZIP context menu and browser, nested folders and empty directories, exact contents, alternate destination, existing output name, stale/replaced ZIP, malformed late member, oversized ZIP, and linked destination. Confirm no output on preflight failures and no overwrite on interruption.
 

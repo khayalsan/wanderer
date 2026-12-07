@@ -7,11 +7,14 @@ use std::{fs::{self, File}, os::fd::AsRawFd, path::{Component, Path, PathBuf},
 
 pub(crate) const ROOT: &str = "/";
 
-fn directory(requested: &Path) -> Result<File, String> {
+pub(crate) fn directory(requested: &Path) -> Result<File, String> {
     let relative = requested.strip_prefix(ROOT).map_err(|_| "Use an absolute folder path")?;
     let root = open_home(Path::new(ROOT))?;
     let relative = if relative.as_os_str().is_empty() { Path::new(".") } else { relative };
     open_beneath(&root, relative, libc::O_RDONLY | libc::O_DIRECTORY, 0)
+        .map_err(|error| if error == "Links and paths outside Home are unavailable" {
+            "Symbolic links cannot be used to open folders".into()
+        } else { error })
 }
 
 fn descriptor_path(folder: &File) -> PathBuf {
@@ -31,7 +34,7 @@ fn visible_path(requested: &Path) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-fn checked_path(folder: &File, requested: &Path) -> Result<PathBuf, String> {
+pub(crate) fn checked_path(folder: &File, requested: &Path) -> Result<PathBuf, String> {
     let path = visible_path(requested)?;
     if fs::read_link(descriptor_path(folder)).ok().as_deref() != Some(path.as_path()) {
         return Err("The folder changed while opening it".into());
@@ -140,4 +143,41 @@ fn decode_mount_field(value: &str) -> Option<String> {
         output.push(decoded);
     }
     String::from_utf8(output).ok().filter(|path| !path.chars().any(char::is_control))
+}
+
+/// A read listing never grants a write. On paths outside Home use the
+/// filesystem root with no-follow resolution and admit ordinary data volumes
+/// only; Trash has its own recoverability requirements.
+pub(crate) fn write_root(home: &Path, folders: &[&Path]) -> Result<PathBuf, String> {
+    if folders.iter().all(|path| path.starts_with(home)) { return Ok(home.to_path_buf()); }
+    for &path in folders {
+        let handle = directory(path)?;
+        if checked_path(&handle, path)? != path { return Err("Use the full folder path".into()); }
+        verify_write_directory(&handle, path)?;
+    }
+    Ok(PathBuf::from(ROOT))
+}
+
+pub(crate) fn verify_write_directory(handle: &File, path: &Path) -> Result<(), String> {
+    if ["/proc", "/sys", "/dev"].iter().any(|&root| path.starts_with(root)) {
+        return Err("This is a system-managed location".into());
+    }
+    let mut info = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    if unsafe { libc::fstatfs(handle.as_raw_fd(), info.as_mut_ptr()) } != 0 {
+        return Err("The destination filesystem could not be checked".into());
+    }
+    let info = unsafe { info.assume_init() };
+    if !matches!(info.f_type as u32,
+        0xEF53        // ext2/3/4
+        | 0x9123683E  // Btrfs
+        | 0x58465342  // XFS
+        | 0xF2F52010  // F2FS
+        | 0x794C7630  // overlayfs
+        | 0x01021994  // tmpfs
+        | 0x2011BAB0  // exFAT
+        | 0x4D44      // FAT
+    ) {
+        return Err("Writes outside Home are unavailable on this filesystem".into());
+    }
+    Ok(())
 }
