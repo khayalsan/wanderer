@@ -1,4 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { createPortal } from "react-dom";
 import { maxTags, validTagName, type Tag, type TagIdentity } from "./tagModel";
 import "./TagsPane.css";
 
@@ -118,8 +119,56 @@ export function TagFolder({ tag, results, panelId, tabLabel, selectedId, photos,
   const [error, setError] = useState("");
   const section = useRef<HTMLElement>(null);
   const canvas = useRef<HTMLDivElement>(null);
-  const pendingFocus = useRef<{ id: string; opener: HTMLButtonElement } | null>(null);
+  const pendingFocus = useRef<{ id: string; opener: HTMLElement } | null>(null);
+  const [context, setContext] = useState<{ item: TagResult; x: number; y: number; opener: HTMLElement } | null>(null);
+  const menu = useRef<HTMLDivElement>(null);
   const items = results?.status === "ready" ? results.items : emptyResults;
+  const contextItem = context && items.find(item => item === context.item);
+  const menuHost = contextItem && section.current?.closest(".app-shell");
+
+  function openContext(item: TagResult, x: number, y: number, opener: HTMLElement) {
+    if (opening) return;
+    if (item.available) onSelect(item.referenceId);
+    setContext({ item, x, y, opener });
+  }
+
+  function closeContext(restoreFocus = true) {
+    setContext(null);
+    if (restoreFocus) (context?.opener.isConnected ? context.opener : section.current)?.focus({ preventScroll: true });
+  }
+
+  useLayoutEffect(() => {
+    const node = menu.current;
+    if (!context || !contextItem || !node) return;
+    const position = () => {
+      node.style.left = `${Math.max(8, Math.min(context.x, window.innerWidth - node.offsetWidth - 8))}px`;
+      node.style.top = `${Math.max(8, Math.min(context.y, window.innerHeight - node.offsetHeight - 8))}px`;
+    };
+    position();
+    node.querySelector<HTMLElement>('[role="menuitem"]')?.focus({ preventScroll: true });
+    const outside = (event: PointerEvent) => {
+      if (!(event.target instanceof Node && node.contains(event.target))) setContext(null);
+    };
+    const scrolled = (event: Event) => {
+      if (!(event.target instanceof Node && node.contains(event.target))) {
+        setContext(null);
+        if (node.contains(document.activeElement)) (context.opener.isConnected ? context.opener : section.current)?.focus({ preventScroll: true });
+      }
+    };
+    document.addEventListener("pointerdown", outside);
+    window.addEventListener("scroll", scrolled, true);
+    window.addEventListener("resize", position);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      window.removeEventListener("scroll", scrolled, true);
+      window.removeEventListener("resize", position);
+    };
+  }, [context, contextItem]);
+  useLayoutEffect(() => {
+    if (!context || contextItem) return;
+    setContext(null);
+    if (document.activeElement === document.body) (context.opener.isConnected ? context.opener : section.current)?.focus({ preventScroll: true });
+  }, [context, contextItem]);
   useEffect(() => {
     const root = canvas.current;
     if (!root) return;
@@ -161,7 +210,7 @@ export function TagFolder({ tag, results, panelId, tabLabel, selectedId, photos,
     }
   }
 
-  async function findMoved(item: TagResult, opener: HTMLButtonElement) {
+  async function findMoved(item: TagResult, opener: HTMLElement) {
     if (opening || item.available) return;
     setOpening(item.referenceId);
     setError("");
@@ -172,7 +221,19 @@ export function TagFolder({ tag, results, panelId, tabLabel, selectedId, photos,
   }
 
   return <section ref={section} className="tag-folder" id={panelId} role="tabpanel" aria-labelledby={tabLabel}
-    tabIndex={-1} aria-busy={!results || results.status === "loading"} onKeyDown={event => {
+    tabIndex={-1} aria-busy={!results || results.status === "loading"} onContextMenu={event => event.preventDefault()} onKeyDown={event => {
+      if ((event.shiftKey && event.key === "F10") || event.key === "ContextMenu") {
+        const opener = event.target instanceof HTMLElement ? event.target : null;
+        const row = opener?.closest<HTMLElement>("[data-tag-row]");
+        const item = items.find(item => item.referenceId === row?.dataset.tagRow);
+        if (item && opener) {
+          event.preventDefault();
+          event.stopPropagation();
+          const rect = opener.getBoundingClientRect();
+          openContext(item, rect.left + 8, rect.bottom, opener);
+        }
+        return;
+      }
       if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || !["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
       if (event.target !== event.currentTarget && !(event.target instanceof HTMLButtonElement && event.target.hasAttribute("data-tag-reference"))) return;
       const rows = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button[data-tag-reference]"));
@@ -200,7 +261,13 @@ export function TagFolder({ tag, results, panelId, tabLabel, selectedId, photos,
     </div>}
     {items.length > 0 && <div className="tag-folder-columns" aria-hidden="true"><span>Name</span><span>Location</span></div>}
     {items.length > 0 && <ul className="tag-list">{items.slice(0, limit).map(item => <li key={item.referenceId} className="tag-result-row"
-      data-tag-photo={tagPhoto(item) ? item.referenceId : undefined}>
+      data-tag-row={item.referenceId} data-tag-photo={tagPhoto(item) ? item.referenceId : undefined}
+      onContextMenu={event => {
+        event.preventDefault();
+        const row = event.currentTarget;
+        const opener = row.querySelector<HTMLElement>("button[data-tag-reference]") ?? row.querySelector("button") ?? section.current;
+        if (opener) openContext(item, event.clientX, event.clientY, opener);
+      }}>
       {item.available ? <button type="button" className="tag-row" data-tag-reference={item.referenceId}
         aria-pressed={selectedId === item.referenceId} onClick={() => onSelect(item.referenceId)}>
         <TagRowVisual item={item} image={photos.get(item.identity.path)}/><TagItemLabel item={item}/>
@@ -217,6 +284,32 @@ export function TagFolder({ tag, results, panelId, tabLabel, selectedId, photos,
     </li>)}</ul>}
     {items.length > limit && <button type="button" className="tag-tool" onClick={() => setLimit(limit + 100)}>Show more</button>}
     </div>
+    {context && contextItem && menuHost && createPortal(
+      <div className="file-context-menu" ref={menu} role="menu" aria-label={`Actions for ${contextItem.name}`} onKeyDown={event => {
+        event.stopPropagation();
+        if (event.key === "Escape" || event.key === "Tab") {
+          event.preventDefault();
+          closeContext();
+          return;
+        }
+        if (!["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
+        event.preventDefault();
+        const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]'));
+        const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+        const next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1 :
+          (index + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length;
+        buttons[next]?.focus();
+      }}>
+        <div className="file-context-label" title={contextItem.name}>{contextItem.name}</div>
+        {contextItem.available ?
+          <button type="button" role="menuitem" tabIndex={-1} onClick={() => { closeContext(); void open(contextItem); }}>Show in folder</button> :
+          <button type="button" role="menuitem" tabIndex={-1} onClick={() => { closeContext(); void findMoved(contextItem, context.opener); }}>Find moved item</button>}
+        <div className="file-context-rule" role="separator"/>
+        <button type="button" role="menuitem" tabIndex={-1} onClick={() => {
+          closeContext();
+          void onRemoveReference(tag.id, contextItem.referenceId).catch(() => setError("Could not remove the tag from this item."));
+        }}>Remove tag from item</button>
+      </div>, menuHost)}
     <div className="statusbar"><span role="status">{items.length || !results || results.status === "loading" ? summary : ""}</span></div>
   </section>;
 }
