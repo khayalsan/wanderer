@@ -2,7 +2,7 @@
 use crate::{editor_save_as::{open_beneath, open_home}, filesystem, image_preview};
 use std::{io::Read, os::unix::fs::MetadataExt, path::{Component, Path}};
 
-pub(crate) fn preview(path: &Path) -> Result<Option<String>, String> {
+fn checked_image(path: &Path) -> Result<Option<image_preview::CheckedImage>, String> {
     let Some(format) = image_preview::format(path) else { return Ok(None); };
     let root = filesystem::home()?;
     let relative = path.strip_prefix(&root).map_err(|_| "Image must be inside Home")?;
@@ -28,5 +28,51 @@ pub(crate) fn preview(path: &Path) -> Result<Option<String>, String> {
         || after.ctime() != before.ctime() || after.ctime_nsec() != before.ctime_nsec() {
         return Err("The image changed while reading it".into());
     }
-    Ok(Some(image_preview::inspect(bytes, format)?.into_data_url()))
+    image_preview::inspect(bytes, format).map(Some)
+}
+
+pub(crate) fn preview(path: &Path) -> Result<Option<String>, String> {
+    Ok(checked_image(path)?.map(image_preview::CheckedImage::into_data_url))
+}
+
+use gdk_pixbuf::{PixbufLoader, prelude::PixbufLoaderExt};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+static JOBS: AtomicUsize = AtomicUsize::new(0);
+
+pub(crate) struct ThumbnailJob;
+
+impl ThumbnailJob {
+    pub(crate) fn try_start() -> Option<Self> {
+        JOBS.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count|
+            (count < 2).then_some(count + 1)).ok()?;
+        Some(Self)
+    }
+
+    pub(crate) fn run(self, path: &Path, detail: bool) -> Option<String> {
+        let checked = checked_image(path).ok()??;
+        let edge = if detail { 640 } else { 96 };
+        let loader = PixbufLoader::with_mime_type(checked.mime).ok()?;
+        let _size_handler = loader.connect_size_prepared(move |loader, width, height| {
+            let longest = width.max(height);
+            if width > 0 && height > 0 && longest > edge {
+                let fit = |side| ((i64::from(side) * i64::from(edge)) / i64::from(longest)).max(1) as i32;
+                loader.set_size(fit(width), fit(height));
+            }
+        });
+        let wrote = loader.write(&checked.bytes);
+        let closed = loader.close();
+        wrote.ok()?;
+        closed.ok()?;
+        let pixbuf = loader.pixbuf()?;
+        let pixbuf = pixbuf.apply_embedded_orientation().unwrap_or(pixbuf);
+        if pixbuf.width().max(pixbuf.height()) > edge { return None; }
+        let png = pixbuf.save_to_bufferv("png", &[]).ok()?;
+        if png.len() > if detail { 2 * 1024 * 1024 } else { 64 * 1024 } { return None; }
+        Some(format!("data:image/png;base64,{}", image_preview::encode_base64(&png)))
+    }
+}
+
+impl Drop for ThumbnailJob {
+    fn drop(&mut self) { JOBS.fetch_sub(1, Ordering::Relaxed); }
 }

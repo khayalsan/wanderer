@@ -278,6 +278,14 @@ async fn thumbnail_file(path: String, detail: Option<bool>, tag: Option<tag_iden
         .await.ok().flatten()
 }
 
+#[cfg(target_os = "linux")]
+#[tauri::command]
+async fn thumbnail_file(path: String, detail: Option<bool>) -> Option<String> {
+    let job = image_preview_linux::ThumbnailJob::try_start()?;
+    tauri::async_runtime::spawn_blocking(move || job.run(Path::new(&path), detail.unwrap_or(false)))
+        .await.ok().flatten()
+}
+
 #[cfg(target_os = "windows")]
 #[tauri::command]
 async fn search_system_files(query: String) -> Result<Vec<system_search_windows::Hit>, String> {
@@ -685,6 +693,7 @@ pub fn run() {
     ]);
     #[cfg(target_os = "linux")]
     let builder = builder.invoke_handler(tauri::generate_handler![
+        thumbnail_file,
         list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, move_folder_available, move_folder,
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member, zip_extract_all_available, extract_zip_all,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,

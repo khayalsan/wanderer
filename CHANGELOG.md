@@ -4,7 +4,7 @@ Before 1.0, GitHub releases are marked as prereleases.
 
 ## [Unreleased]
 
-- On Linux, open small PNG and JPEG images in Quick Preview without launching another app.
+- On Linux, see PNG and JPEG thumbnails in the list and grid, larger previews in Details, and open the photo in Quick Preview.
 
 - Merge removes checked source folders emptied by successful moves. Undo recreates them at their original paths without replacing a folder that has appeared there.
 

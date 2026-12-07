@@ -167,6 +167,7 @@ function InspectorTagSelection({ item, tag, thumbnail, pending, error, onReveal 
 }
 const native = isTauri();
 const windowsNative = native && /\bWindows\b/i.test(navigator.userAgent);
+const nativeThumbnails = native && /\b(?:Windows|Linux)\b/i.test(navigator.userAgent);
 const trashName = windowsNative ? "Recycle Bin" : "Trash";
 const themeChoices: { id: Theme; label: string; description?: string }[] = [
   { id: "system", label: "System", description: "Follow device" },
@@ -387,7 +388,7 @@ function App() {
   const entryByPath = useMemo(() => new Map((folder?.entries || []).map(item => [item.path, item])), [folder]);
   const selected = selection.length === 1 ? selection[0] : null;
   const selectedEntry = selected ? entryByPath.get(selected) || null : null;
-  const showThumbnails = windowsNative && appearance.thumbnails;
+  const showThumbnails = nativeThumbnails && appearance.thumbnails;
   const inspectorThumbnailEntry = inspectorOpen ? selectedEntry : null;
   const thumbnailScope = useMemo(() => showThumbnails && folder && !tagView ? { tabId: activeTab.id, folder } : null,
     [showThumbnails, activeTab.id, folder, tagView]);
@@ -2037,7 +2038,7 @@ function App() {
         <div className="settings-rule"/>
         <label className="islands-setting"><span className="islands-copy"><strong>Islands</strong><span>Separated panels</span></span><input type="checkbox" role="switch" checked={appearance.islands} onChange={event => setAppearance(current => ({ ...current, islands: event.target.checked }))}/><span className="switch-track" aria-hidden="true"><span/></span></label>
         <div className="settings-rule"/>
-        {windowsNative && <label className="islands-setting"><span className="islands-copy"><strong>Thumbnails</strong><span>PNG and JPEG previews</span></span><input type="checkbox" role="switch" checked={appearance.thumbnails} onChange={event => setAppearance(current => ({ ...current, thumbnails: event.target.checked }))}/><span className="switch-track" aria-hidden="true"><span/></span></label>}
+        {nativeThumbnails && <label className="islands-setting"><span className="islands-copy"><strong>Thumbnails</strong><span>PNG and JPEG previews</span></span><input type="checkbox" role="switch" checked={appearance.thumbnails} onChange={event => setAppearance(current => ({ ...current, thumbnails: event.target.checked }))}/><span className="switch-track" aria-hidden="true"><span/></span></label>}
         <div className="terminal-setting"><h3>Dock layout</h3><button type="button" disabled={isDefaultDockLayout(dockLayout)}
           onClick={() => { updateDockTarget(null); setDockLayout(defaultDockLayout()); }}>Reset layout</button></div>
         {windowsNative && terminalAvailable && <>
