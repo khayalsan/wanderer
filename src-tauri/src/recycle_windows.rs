@@ -67,6 +67,6 @@ pub(crate) fn recycle(path: &Path, reviewed: &TagIdentity) -> Result<(), String>
     }
     // RecycleItem is distinct from RemoveItem. A failed recycle is surfaced
     // as an error; never retry with DeleteItem, RemoveItem or a filesystem delete.
-    unsafe { transfer.RecycleItem(&source, &bin, TSF_DELETE_RECYCLE_IF_POSSIBLE) }.map_err(failure)?;
+    unsafe { transfer.RecycleItem(&source, &bin, TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32) }.map_err(failure)?;
     Ok(())
 }
