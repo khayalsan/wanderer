@@ -171,4 +171,6 @@ button.tag-badge:hover:not([aria-disabled="true"]), button.tag-badge:focus-visib
 
 .tag-folder .tag-row { gap: 10px; }
 .tag-row-visual { display: grid; place-items: center; flex: none; width: 24px; height: 24px; }
-.tag-reveal { white-space: nowrap; background: var(--control); border: 1px solid var(--control-border); }
+.tag-reveal { flex: none; padding: 0; background: var(--control); border: 1px solid var(--control-border); }
+.metadata .tag-detail-location { align-items: center; }
+.tag-detail-location strong { min-width: 0; margin-inline-start: auto; }

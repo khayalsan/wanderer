@@ -16,6 +16,16 @@ export type TagResults =
   | { tagId: string; status: "loading" | "error" }
   | { tagId: string; status: "ready"; items: readonly TagResult[] };
 
+export function RevealInFolderButton({ name, disabled, onClick }: { name: string; disabled: boolean; onClick: () => void }) {
+  return <button type="button" className="tag-tool tag-reveal" aria-label={`Show ${name} in folder`} title="Show in folder"
+    disabled={disabled} onClick={onClick}>
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M5 12h14m-6-6 6 6-6 6"/>
+    </svg>
+  </button>;
+}
+
 type TagsPaneProps = {
   tags: readonly Tag[];
   activeTagId: string | null;
@@ -197,8 +207,8 @@ export function TagFolder({ tag, results, panelId, tabLabel, selectedId, photos,
       </button> : <div className="tag-row tag-unavailable">
         <TagRowVisual item={item}/><TagItemLabel item={item}/>
       </div>}
-      {item.available && selectedId === item.referenceId && <button type="button" className="tag-tool tag-reveal"
-        disabled={opening !== null} onClick={() => void open(item)}>Show in folder</button>}
+      {item.available && selectedId === item.referenceId && <RevealInFolderButton name={item.name}
+        disabled={opening !== null} onClick={() => void open(item)}/>}
       {!item.available && <button type="button" className="tag-tool" title="Look up by file ID on the same drive"
         aria-label={`Find moved ${item.name}`} disabled={opening !== null}
         onClick={event => void findMoved(item, event.currentTarget)}>Find</button>}
