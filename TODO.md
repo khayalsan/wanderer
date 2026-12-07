@@ -1,5 +1,13 @@
 # To be tested
 
+- Linux Open in Terminal: folder row and blank space, correct working directory with spaces and Unicode, desktop default via xdg-terminal-exec, installed fallback, and no launcher present.
+
+- Linux pane resize: sweep dividers over rows and headings, resize the compact terminal, release or cancel, and confirm text colors stay steady and terminal size settles without losing input or scrollback.
+
+- Linux thumbnails: portrait and EXIF-rotated photos in list and grid, crisp Details, Settings switch, sparse and large folders, and rapid tab switches.
+
+- Linux Quick Preview: open small PNG/JPEG files (including uppercase extensions); reject oversized, malformed, animated PNG, symlink, and out-of-Home fixtures. Check regular text previews and Windows image previews remain unchanged.
+
 - Details: PNG, JPEG and other known binary files should not show Edit text. TXT, SVG and extensionless text still can be edited; preview and file actions still work. Check action labels have no trailing ellipses for single or mixed selections.
 
 - Tagged items: right-click a row or press Shift+F10. Check arrow-key navigation, Escape, Show in folder, Find moved item, and Remove tag without deleting the file. Normal file menus should no longer show trailing ellipses.
@@ -84,7 +92,7 @@
 - Windows PowerShell dock in the installed build: no shell picker or repeated header path, short prompt unchanged, failures still visible, Git lookup with and without Git installed, Home paths with spaces or non-ASCII, no profile, input/output, resize, close/reopen, and process cleanup.
 - Terminal controls on Windows and Linux: hide and restore with the same shell and scrollback, clear display without restarting, end and reopen a fresh session, and check keyboard focus and resizing after restoring.
 - Windows Terminal settings: keyboard focus, Microsoft’s WSL guide opening in the browser, and no silent installation or change to the dock shell.
-- Windows folder terminal in the installed build: exact synthetic cwd, junction/alias/network rejection, rename and reparse races through process creation, locked-folder failure, focus and launch errors; Linux external terminal remains unavailable.
+- Windows folder terminal in the installed build: exact synthetic cwd, junction/alias/network rejection, rename and reparse races through process creation, locked-folder failure, focus and launch errors.
 - ZIP writes: retest Windows Compress and single-member Extract As after the sharing fix, beside the archive and into another folder, with a taken output name. Verify native compile, exact bytes/CRC, malformed/oversized archives, links/junctions, concurrent collisions, staging cleanup, Linux stale listing, Windows stale revision, Explorer visibility and installed UI. Windows Extract All: nested classic ZIP, new folder/no-overwrite, filename limits, late CRC failure before writes, stale revision and partial output disclosure.
 - Windows editor original Save: Windows dev compile, successful save and Ctrl+S, outside-edit and replaced-file refusal, verified recovery copy, failed-write rollback/readback, locked and linked files, CRLF/BOM preservation. Linux original Save remains unavailable.
 - Reopen a kept text draft: unchanged original allows Save; an outside edit while closed allows Save As only and leaves the newer original intact. Re-keeping a conflicted draft must not restore original Save. If an oversized replacement prevents editing, copy the draft from the read-only view and verify both Save options stay unavailable.

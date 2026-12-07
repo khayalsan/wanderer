@@ -26,6 +26,8 @@ mod zip_extract_one_windows;
 mod zip_extract_all_windows;
 #[cfg(target_os = "linux")]
 mod terminal;
+#[cfg(target_os = "linux")]
+mod open_terminal_linux;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 use tauri::Manager;
 #[cfg(target_os = "linux")]
@@ -46,6 +48,10 @@ mod recycle_windows;
 mod tag_relink_windows;
 #[cfg(target_os = "windows")]
 mod cross_drive_move_windows;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+mod image_preview;
+#[cfg(target_os = "linux")]
+mod image_preview_linux;
 #[cfg(target_os = "windows")]
 mod image_preview_windows;
 #[cfg(target_os = "windows")]
@@ -245,8 +251,14 @@ fn with_operation_root<T>(directories: &[&Path], operation: impl FnOnce(&Path) -
 async fn preview_file(path: String, include_image: Option<bool>) -> Result<Preview, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let path = Path::new(&path);
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         let _ = include_image;
+        #[cfg(target_os = "linux")]
+        if include_image.unwrap_or(false) {
+            if let Some(data_url) = image_preview_linux::preview(path)? {
+                return Ok(Preview { status: "image", text: None, data_url: Some(data_url) });
+            }
+        }
         #[cfg(target_os = "windows")]
         if include_image.unwrap_or(false) {
             if let Some(data_url) = image_preview_windows::preview(path)? {
@@ -268,6 +280,14 @@ async fn thumbnail_file(path: String, detail: Option<bool>, tag: Option<tag_iden
         .await.ok().flatten()
 }
 
+#[cfg(target_os = "linux")]
+#[tauri::command]
+async fn thumbnail_file(path: String, detail: Option<bool>) -> Option<String> {
+    let job = image_preview_linux::ThumbnailJob::try_start()?;
+    tauri::async_runtime::spawn_blocking(move || job.run(Path::new(&path), detail.unwrap_or(false)))
+        .await.ok().flatten()
+}
+
 #[cfg(target_os = "windows")]
 #[tauri::command]
 async fn search_system_files(query: String) -> Result<Vec<system_search_windows::Hit>, String> {
@@ -283,7 +303,10 @@ fn browse_zip(path: String) -> Result<zip_browser::ZipListing, String> {
 
 #[tauri::command]
 fn external_terminal_available() -> bool {
-    cfg!(all(feature = "dev-windows-folder-terminal", target_os = "windows"))
+    #[cfg(target_os = "linux")]
+    { open_terminal_linux::available() }
+    #[cfg(not(target_os = "linux"))]
+    { cfg!(all(feature = "dev-windows-folder-terminal", target_os = "windows")) }
 }
 
 #[tauri::command]
@@ -293,7 +316,9 @@ fn open_folder_in_terminal(path: String) -> Result<(), String> {
         let path = Path::new(&path);
         return with_operation_root(&[path], |root| open_terminal_windows::open(root, path));
     }
-    #[cfg(not(all(feature = "dev-windows-folder-terminal", target_os = "windows")))]
+    #[cfg(target_os = "linux")]
+    { open_terminal_linux::open(&filesystem::home()?, Path::new(&path)) }
+    #[cfg(not(any(target_os = "linux", all(feature = "dev-windows-folder-terminal", target_os = "windows"))))]
     { let _ = path; Err("Open in Terminal is unavailable on this platform or build".into()) }
 }
 
@@ -675,6 +700,7 @@ pub fn run() {
     ]);
     #[cfg(target_os = "linux")]
     let builder = builder.invoke_handler(tauri::generate_handler![
+        thumbnail_file,
         list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, move_folder_available, move_folder,
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member, zip_extract_all_available, extract_zip_all,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
