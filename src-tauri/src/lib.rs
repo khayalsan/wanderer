@@ -68,6 +68,8 @@ mod operation_journal;
 mod operation_windows_io;
 #[cfg(target_os = "windows")]
 mod file_batches_windows;
+#[cfg(target_os = "linux")]
+mod workspace_paths_linux;
 use serde::Serialize;
 use std::path::Path;
 
@@ -124,7 +126,7 @@ struct FileActionCapabilities {
 
 #[derive(Serialize)]
 struct Place {
-    name: &'static str,
+    name: String,
     path: String,
 }
 
@@ -132,27 +134,46 @@ struct Place {
 fn list_places() -> Result<Vec<Place>, String> {
     let root = filesystem::home()?;
     let mut places = vec![Place {
-        name: "Home",
+        name: "Home".into(),
         path: root.to_string_lossy().into_owned(),
     }];
     for name in ["Desktop", "Documents", "Downloads", "Pictures", "Music"] {
         let path = root.join(name);
         if path.is_dir() && filesystem::scoped_path(&root, &path).is_ok() {
             places.push(Place {
-                name,
+                name: name.into(),
                 path: path.to_string_lossy().into_owned(),
             });
         }
     }
+    #[cfg(target_os = "linux")]
+    if root != Path::new(workspace_paths_linux::ROOT) {
+        places.push(Place { name: "File System".into(), path: workspace_paths_linux::ROOT.into() });
+    }
+    #[cfg(target_os = "linux")]
+    for path in workspace_paths_linux::mounted_locations(&root) {
+        if places.iter().any(|place| place.path == path) { continue; }
+        let name = Path::new(&path).file_name().and_then(|name| name.to_str()).unwrap_or(&path).to_owned();
+        places.push(Place { name, path });
+    }
     Ok(places)
 }
 
+#[cfg(not(target_os = "linux"))]
 #[tauri::command]
 fn list_folder(path: String) -> Result<Folder, String> {
     #[cfg(target_os = "windows")]
     { workspace_paths_windows::list_folder(Path::new(&path)).map(Into::into) }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     { filesystem::browse(&filesystem::home()?, Path::new(&path)).map(Into::into) }
+}
+
+#[cfg(target_os = "linux")]
+#[tauri::command]
+async fn list_folder(path: String) -> Result<Folder, String> {
+    tauri::async_runtime::spawn_blocking(move ||
+        workspace_paths_linux::list_folder(&filesystem::home()?, Path::new(&path)).map(Into::into)
+    ).await.map_err(|_| "Could not read this folder".to_owned())?
 }
 
 #[cfg(target_os = "windows")]
@@ -208,13 +229,22 @@ impl From<path_navigation::FolderTarget> for FolderLocation {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 #[tauri::command]
 fn resolve_folder_path(base_path: String, input: String) -> Result<FolderLocation, String> {
     let root = filesystem::home()?;
     #[cfg(target_os = "windows")]
     { workspace_paths_windows::resolve_folder_path(&root, Path::new(&base_path), &input).map(Into::into) }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     { path_navigation::resolve_input(&root, Path::new(&base_path), &input).map(Into::into) }
+}
+
+#[cfg(target_os = "linux")]
+#[tauri::command]
+async fn resolve_folder_path(base_path: String, input: String) -> Result<FolderLocation, String> {
+    tauri::async_runtime::spawn_blocking(move ||
+        workspace_paths_linux::resolve(&filesystem::home()?, Path::new(&base_path), &input).map(Into::into)
+    ).await.map_err(|_| "Could not resolve this folder".to_owned())?
 }
 
 #[derive(Serialize)]
