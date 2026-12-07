@@ -1,0 +1,136 @@
+//! Read the installed plocate index. Never crawl mounted directories or
+//! launch a shell, request elevation, or create/refresh an index.
+use crate::{editor_save_as::{open_beneath, open_home}, filesystem, workspace_paths_linux};
+use serde::{Deserialize, Serialize};
+use std::{collections::HashSet, fs::File, io::{self, Read}, os::unix::fs::MetadataExt,
+    path::{Component, Path}, process::{Command, Stdio},
+    sync::atomic::{AtomicBool, Ordering}, thread, time::{Duration, Instant}};
+
+const LIMIT: usize = 50;
+const MAX_RESPONSE: u64 = 256 * 1024;
+const UNAVAILABLE: &str = "This search result is no longer available.";
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+
+struct SearchSlot;
+impl Drop for SearchSlot {
+    fn drop(&mut self) { ACTIVE.store(false, Ordering::Release); }
+}
+
+fn bounded_reader<R: Read + Send + 'static>(read: R, cap: u64) -> io::Result<thread::JoinHandle<io::Result<Vec<u8>>>> {
+    thread::Builder::new().spawn(move || {
+        let mut bytes = Vec::new();
+        read.take(cap + 1).read_to_end(&mut bytes)?;
+        Ok(bytes)
+    })
+}
+
+fn indexed_paths(term: &str) -> Result<Vec<u8>, String> {
+    let program = ["/usr/bin/plocate", "/bin/plocate"].into_iter()
+        .find(|path| Path::new(path).is_file()).ok_or("Install plocate and enable its file index to search indexed files.")?;
+    // plocate switches to glob matching for '*'. Escape every metacharacter
+    // in the user's literal filename fragment before wrapping it for search.
+    let mut pattern = String::from("*");
+    for character in term.chars() {
+        if matches!(character, '*' | '?' | '[' | ']' | '\\') { pattern.push('\\'); }
+        pattern.push(character);
+    }
+    pattern.push('*');
+    let mut child = Command::new(program)
+        .args(["--basename", "--ignore-case", "--null", "--literal", "--limit", "50", "--"])
+        .arg(pattern).current_dir("/")
+        .env_remove("LOCATE_PATH").env_remove("LD_LIBRARY_PATH")
+        .env_remove("LD_PRELOAD").env_remove("LD_AUDIT")
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn().map_err(|_| "Could not start plocate.")?;
+    let outcome = (|| {
+        let stdout = bounded_reader(child.stdout.take().ok_or("Could not read the file index.")?, MAX_RESPONSE)
+            .map_err(|_| "Could not read the file index.")?;
+        let stderr = bounded_reader(child.stderr.take().ok_or("Could not read the file index.")?, 4096)
+            .map_err(|_| "Could not read the file index.")?;
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let status = loop {
+            if let Some(status) = child.try_wait().map_err(|_| "Indexed search was interrupted.")? { break status; }
+            if Instant::now() >= deadline { return Err("Indexed search timed out. Try a longer file name."); }
+            thread::sleep(Duration::from_millis(20));
+        };
+        let bytes = stdout.join().map_err(|_| "Could not read the file index.")?
+            .map_err(|_| "Could not read the file index.")?;
+        let error = stderr.join().map_err(|_| "Could not read the file index.")?
+            .map_err(|_| "Could not read the file index.")?;
+        if bytes.len() as u64 > MAX_RESPONSE { return Err("The file index returned too much data."); }
+        if status.success() || status.code() == Some(1) && bytes.is_empty() && error.is_empty() {
+            return Ok(bytes);
+        }
+        Err("The plocate index is unavailable. Check that it has been initialized.")
+    })();
+    if outcome.is_err() { let _ = child.kill(); let _ = child.wait(); }
+    outcome.map_err(str::to_owned)
+}
+
+/// This is a short-lived read receipt, not a stable tag or permission grant.
+#[derive(Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Identity { path: String, revision: String, is_directory: bool }
+
+#[derive(Serialize)]
+pub(crate) struct Hit {
+    pub path: String,
+    pub parent: String,
+    pub name: String,
+    pub kind: &'static str,
+    pub identity: Identity,
+}
+
+fn check_path(root: &File, path: &str) -> Result<(File, Identity), String> {
+    let target = Path::new(path);
+    let relative = target.strip_prefix("/").map_err(|_| UNAVAILABLE)?;
+    if path.len() > 4096 || path.chars().any(char::is_control) ||
+        relative.as_os_str().is_empty() || relative.components().any(|part| !matches!(part, Component::Normal(_))) ||
+        ["/proc", "/dev", "/sys"].iter().any(|base| target.starts_with(*base)) {
+        return Err(UNAVAILABLE.into());
+    }
+    let file = open_beneath(root, relative, libc::O_PATH, 0)?;
+    let meta = file.metadata().map_err(|_| UNAVAILABLE)?;
+    if (!meta.is_file() && !meta.is_dir()) || workspace_paths_linux::checked_path(&file, target)? != target {
+        return Err(UNAVAILABLE.into());
+    }
+    let revision = format!("{}:{}:{}:{}", meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec());
+    Ok((file, Identity { path: path.to_owned(), revision, is_directory: meta.is_dir() }))
+}
+
+pub(crate) fn search(query: &str) -> Result<Vec<Hit>, String> {
+    let term = query.trim();
+    if !(2..=128).contains(&term.encode_utf16().count()) || term.chars().any(char::is_control) || term.contains('/') {
+        return Err("Enter 2–128 characters from a file or folder name.".into());
+    }
+    ACTIVE.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .map_err(|_| "An indexed search is still running.")?;
+    let _slot = SearchSlot;
+    let bytes = indexed_paths(term)?;
+    if !bytes.is_empty() && !bytes.ends_with(&[0]) { return Err("The file index returned unreadable results.".into()); }
+    let root = open_home(Path::new("/"))?;
+    let mut seen = HashSet::new();
+    Ok(bytes.split(|&byte| byte == 0).take(LIMIT).filter_map(|entry| {
+        let path = std::str::from_utf8(entry).ok()?;
+        let (_, identity) = check_path(&root, path).ok()?;
+        if !seen.insert(path) { return None; }
+        let os_path = Path::new(path);
+        Some(Hit { path: path.to_owned(), parent: os_path.parent()?.to_str()?.to_owned(),
+            name: os_path.file_name()?.to_str()?.to_owned(),
+            kind: if identity.is_directory { "folder" } else { "file" }, identity })
+    }).collect())
+}
+
+pub(crate) fn reveal(identity: &Identity) -> Result<(filesystem::Folder, Option<String>), String> {
+    let root = open_home(Path::new("/"))?;
+    let (_held, actual) = check_path(&root, &identity.path)?;
+    if actual != *identity { return Err(UNAVAILABLE.into()); }
+    let parent = Path::new(&identity.path).parent().ok_or(UNAVAILABLE)?;
+    let folder = workspace_paths_linux::list_folder(&filesystem::home()?, parent)?;
+    let (_, actual) = check_path(&root, &identity.path)?;
+    if actual != *identity || !folder.entries.iter().any(|entry| entry.path == identity.path &&
+        entry.kind == if identity.is_directory { "folder" } else { "file" }) {
+        return Err(UNAVAILABLE.into());
+    }
+    Ok((folder, Some(identity.path.clone())))
+}

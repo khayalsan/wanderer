@@ -25,6 +25,8 @@
 
 - Details: PNG, JPEG and other known binary files should not show Edit text. TXT, SVG and extensionless text still can be edited; preview and file actions still work. Check action labels have no trailing ellipses for single or mixed selections.
 
+- Linux indexed search: verify absent plocate, missing index, no matches, mixed-case names, literal wildcard syntax, inaccessible and stale index entries, 50-result cap, and Show in folder after a result has been renamed or replaced. Find in folder must still work without plocate.
+
 - Linux tags: use disposable ext4/XFS and Btrfs files and folders; verify mixed tagging, restart/remount persistence, folder moves with tagged descendants, similar path prefixes, Organize/Merge/Undo, and Details images. External moves, cross-filesystem moves, replacements, symlinks, hard links, Btrfs snapshots and unsupported mounts must not inherit the original tag or supply its thumbnail.
 
 - Tagged items: right-click a row or press Shift+F10. Check arrow-key navigation, Escape, Show in folder, Find moved item, and Remove tag without deleting the file. Normal file menus should no longer show trailing ellipses.

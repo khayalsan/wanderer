@@ -8,10 +8,11 @@ export type SystemSearchHit = {
   parent: string;
   name: string;
   kind: "file" | "folder";
-  identity: TagIdentity;
+  identity: TagIdentity | { path: string; revision: string; isDirectory: boolean };
 };
 
-export function SystemSearch({ onClose, onReveal }: {
+export function SystemSearch({ linux, onClose, onReveal }: {
+  linux: boolean;
   onClose: () => void;
   onReveal: (hit: SystemSearchHit) => Promise<void>;
 }) {
@@ -45,7 +46,7 @@ export function SystemSearch({ onClose, onReveal }: {
       const items = await invoke<SystemSearchHit[]>("search_system_files", { query: clean });
       if (live.current) setHits(items);
     } catch (reason) {
-      if (live.current) setError(typeof reason === "string" ? reason : "Windows Search is unavailable.");
+      if (live.current) setError(typeof reason === "string" ? reason : "Indexed search is unavailable.");
     } finally {
       busy.current = false;
       if (live.current) setStatus(null);
@@ -67,7 +68,7 @@ export function SystemSearch({ onClose, onReveal }: {
   return <dialog className="system-search" ref={panel} aria-labelledby={title} aria-describedby={source}
     onCancel={event => { event.preventDefault(); onClose(); }}>
     <header className="system-search-header">
-      <div><h2 id={title}>Search this PC</h2><p id={source}>File and folder names in the Windows Search index</p></div>
+      <div><h2 id={title}>{linux ? "Search indexed files" : "Search this PC"}</h2><p id={source}>{linux ? "File and folder names in the plocate index" : "File and folder names in the Windows Search index"}</p></div>
       <button type="button" className="icon-button" aria-label="Close search" onClick={onClose}>×</button>
     </header>
     <form className="system-search-form" onSubmit={event => { event.preventDefault(); void run(); }}>

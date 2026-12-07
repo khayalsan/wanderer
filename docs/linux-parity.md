@@ -5,6 +5,8 @@ which mounts, file identities, Trash locations and desktop integrations are avai
 
 ## On dev
 
+- Search indexed file and folder names with the top toolbar or Ctrl+Shift+F. Linux uses the installed plocate system index, returns up to 50 checked matches, and never scans drives or builds the index. Install and initialize plocate separately if the index is unavailable. Find in folder is unchanged.
+
 - Persistent tags for ordinary files and folders on supported ext4, XFS and Btrfs volumes. Tags follow checked same-filesystem renames and moves in Wanderer, including tagged descendants and moves from Organize, Merge and Undo. Tags are references, not copies. They require a kernel/filesystem that exposes durable IDs. External moves, cross-filesystem moves, and replacements leave the old reference unavailable rather than guessing a new identity.
 
 - Cross-filesystem Move supports one owned regular file up to 1 GiB on supported, separately mounted local filesystems. The staged copy is checked and published without replacement before the original is relocated into a private recovery folder on its source filesystem. Links and extended metadata are refused; folders, multiple items, and aliases of one filesystem remain unsupported. Keep the recovery copy until the new file is confirmed.
@@ -31,8 +33,7 @@ Native checks for these changes are in [TODO.md](../TODO.md).
 
 ## Remaining
 
-1. **Search:** Expose indexed name search where a local provider is installed. Don't silently replace it with a full-disk scan.
-2. **Desktop drag and drop:** Add incoming drops from Linux file managers using native desktop events, checked sources and copy confirmation. Verify X11 and Wayland where available.
+1. **Desktop drag and drop:** Add incoming drops from Linux file managers using native desktop events, checked sources and copy confirmation. Verify X11 and Wayland where available.
 
 Avoid weakening no-overwrite, conflict review, ZIP limits or recovery behavior to
 enable a feature. Use the platform's mechanisms instead of emulating Windows APIs.
