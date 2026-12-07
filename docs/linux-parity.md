@@ -5,6 +5,8 @@ which mounts, file identities, Trash locations and desktop integrations are avai
 
 ## On dev
 
+- Save back to an eligible UTF-8 text file on supported Linux filesystems. Preserve LF/CRLF, BOM, and ordinary mode bits. A stale revision before publication refuses Save; a concurrent change detected after the atomic exchange leaves the displaced entry at a reported recovery path. Files with links, executable bits, extended metadata, or unsupported formats use Save As instead.
+
 - Recoverable Trash also accepts items outside Home on the same filesystem as the Home Trash. Other mounts report that recoverable Trash is unavailable; deletion never falls back to permanent.
 
 - Preview and open files, hand off to the desktop terminal, Save As, and use ZIP actions outside Home. Existing file-type, size, and no-overwrite limits still apply.
@@ -23,12 +25,11 @@ Native checks for these changes are in [TODO.md](../TODO.md).
 
 ## Remaining
 
-1. **Editor:** Save text back to the original with stale-content detection and a recovery path.
-2. **Bulk moves:** Add Organize, Merge and session Undo using file and directory identities.
-3. **Cross-filesystem moves:** Verify the destination before touching the source and keep a recovery path if interrupted.
-4. **Tags:** Add persistent tags and track same-filesystem moves and renames.
-5. **Search:** Expose indexed name search where a local provider is installed. Don't silently replace it with a full-disk scan.
-6. **Desktop drag and drop:** Add incoming drops from Linux file managers using native desktop events, checked sources and copy confirmation. Verify X11 and Wayland where available.
+1. **Bulk moves:** Add Organize, Merge and session Undo using file and directory identities.
+2. **Cross-filesystem moves:** Verify the destination before touching the source and keep a recovery path if interrupted.
+3. **Tags:** Add persistent tags and track same-filesystem moves and renames.
+4. **Search:** Expose indexed name search where a local provider is installed. Don't silently replace it with a full-disk scan.
+5. **Desktop drag and drop:** Add incoming drops from Linux file managers using native desktop events, checked sources and copy confirmation. Verify X11 and Wayland where available.
 
 Avoid weakening no-overwrite, conflict review, ZIP limits or recovery behavior to
 enable a feature. Use the platform's mechanisms instead of emulating Windows APIs.

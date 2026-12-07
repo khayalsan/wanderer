@@ -4,6 +4,8 @@ Before 1.0, GitHub releases are marked as prereleases.
 
 ## [Unreleased]
 
+- On Linux, save edits back to eligible text files. Stale edits are refused before saving, and an entry displaced by a concurrent change during publication is kept for recovery.
+
 - On Linux, move items outside Home to recoverable Trash when they share the Home Trash filesystem. Otherwise leave the original in place.
 
 - On Linux, preview and open files, open the desktop terminal, save a new text copy, and use ZIP actions outside Home. ZIP writes still require a supported destination.
