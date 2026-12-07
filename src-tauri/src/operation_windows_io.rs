@@ -7,18 +7,33 @@ use crate::{
 };
 use sha2::{Digest, Sha256};
 use std::{
-    fs::{File, OpenOptions}, io, mem::{MaybeUninit, offset_of, size_of},
+    fs::{File, OpenOptions}, io, mem::{MaybeUninit, size_of},
     os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
     path::{Path, PathBuf},
 };
+use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, HANDLE};
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
     FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO,
     FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
     FILE_RENAME_INFO, FILE_RENAME_INFO_0, FILE_SHARE_READ, FileBasicInfo, FileIdInfo,
-    FileRenameInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
-    GetFinalPathNameByHandleW, SetFileInformationByHandle, VOLUME_NAME_GUID,
+    GetFileInformationByHandle, GetFileInformationByHandleEx, GetFinalPathNameByHandleW, VOLUME_NAME_GUID,
 };
+
+const FILE_RENAME_INFORMATION: u32 = 10;
+
+#[repr(C)]
+struct RenameIoStatus {
+    status_or_pointer: isize,
+    information: usize,
+}
+
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    fn NtSetInformationFile(file: HANDLE, io: *mut RenameIoStatus,
+        information: *mut core::ffi::c_void, length: u32, class: u32) -> i32;
+    fn RtlNtStatusToDosError(status: i32) -> u32;
+}
 
 pub(super) fn checked_name(name: &str) -> Result<(), String> {
     check_component(name)?;
@@ -156,22 +171,33 @@ pub(super) fn requires_vacant(parent: &Path, name: &str) -> Result<(), String> {
 pub(super) fn rename(file: &File, output: &File, name: &str) -> Result<(), String> {
     checked_name(name)?;
     let wide: Vec<u16> = name.encode_utf16().collect();
-    let size = (offset_of!(FILE_RENAME_INFO, FileName) + (wide.len() + 1) * size_of::<u16>())
-        .max(size_of::<FILE_RENAME_INFO>());
+    let filename_bytes = wide.len() * size_of::<u16>();
+    // The native FILE_RENAME_INFORMATION layout matches these Win32 fields.
+    // Pass the full structure plus the counted name and keep room for NUL.
+    let size = size_of::<FILE_RENAME_INFO>() + filename_bytes + size_of::<u16>();
     let mut buffer = vec![0u64; size.div_ceil(size_of::<u64>())];
     let info = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
     let status = unsafe {
         std::ptr::write(info, FILE_RENAME_INFO {
             Anonymous: FILE_RENAME_INFO_0 { ReplaceIfExists: false },
             RootDirectory: output.as_raw_handle(),
-            FileNameLength: (wide.len() * size_of::<u16>()) as u32,
+            FileNameLength: filename_bytes as u32,
             FileName: [0],
         });
         std::ptr::copy_nonoverlapping(wide.as_ptr(), std::ptr::addr_of_mut!((*info).FileName).cast::<u16>(), wide.len());
-        SetFileInformationByHandle(file.as_raw_handle(), FileRenameInfo, info.cast(), size as u32)
+        // Keep the destination bound to the checked directory handle. The
+        // native call accepts a simple relative leaf with this root, without
+        // the Win32 wrapper's path handling. open_exact is synchronous.
+        let mut io = RenameIoStatus { status_or_pointer: 0, information: 0 };
+        NtSetInformationFile(file.as_raw_handle(), &mut io, info.cast(), size as u32, FILE_RENAME_INFORMATION)
     };
-    if status == 0 {
-        return Err(format!("Item could not be moved without replacing another item ({})", io::Error::last_os_error()));
+    if status < 0 {
+        let code = unsafe { RtlNtStatusToDosError(status) };
+        if matches!(code, ERROR_ALREADY_EXISTS | ERROR_FILE_EXISTS) {
+            return Err("That name already exists. Nothing was replaced.".into());
+        }
+        let error = io::Error::from_raw_os_error(code as i32);
+        return Err(format!("Windows could not move this item ({error}; NTSTATUS 0x{:08X})", status as u32));
     }
     Ok(())
 }
