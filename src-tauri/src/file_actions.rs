@@ -485,7 +485,14 @@ pub fn trash_file(home: &Path, source: &Path) -> Result<(), String> {
         Some(_) => return Err("System Trash location is unavailable".into()),
         None => home.join(".local/share"),
     };
-    trash_file_in(&home, source, &data_home)
+    if !data_home.starts_with(&home) {
+        return Err("System Trash must be in Home".into());
+    }
+    if source.starts_with(&home) { return trash_file_in(&home, source, &data_home); }
+    if home.starts_with(source) { return Err("The startup Home folder cannot be moved to Trash".into()); }
+    let source_parent = source.parent().ok_or("Choose a regular file or folder")?;
+    let root = crate::workspace_paths_linux::write_root(&home, &[source_parent])?;
+    trash_file_in(&root, source, &data_home)
 }
 
 #[cfg(target_os = "linux")]
@@ -495,8 +502,10 @@ fn trash_file_in(home: &Path, source: &Path, data_home: &Path) -> Result<(), Str
     reject_links_in_path(&home, source)?;
     let expected = fs::symlink_metadata(source).map_err(|_| "Item is unavailable")?;
     if !expected.is_file() && !expected.is_dir() { return Err("Choose a regular file or folder".into()); }
-    let source = action_canonicalize(source).map_err(|_| "Item is unavailable")?;
-    if source == home || !source.starts_with(&home) { return Err("Choose an item inside Home".into()); }
+    let resolved = action_canonicalize(source).map_err(|_| "Item is unavailable")?;
+    if home == Path::new("/") && resolved != source { return Err("The item path changed".into()); }
+    let source = resolved;
+    if source == home || !source.starts_with(&home) { return Err("Choose an item inside the workspace".into()); }
     if !data_home.starts_with(&home) {
         return Err("System Trash must be on the home volume".into());
     }
@@ -522,7 +531,13 @@ fn trash_file_in(home: &Path, source: &Path, data_home: &Path) -> Result<(), Str
         reject_links_in_path(&home, folder).map_err(|error| {
             if error == "Path is unavailable" { "System Trash is unavailable".into() } else { error }
         })?;
-        let dir = fs::File::open(folder).map_err(|_| "System Trash is unavailable")?;
+        let dir = if home == Path::new("/") {
+            let dir = crate::workspace_paths_linux::directory(folder)?;
+            crate::workspace_paths_linux::verify_write_directory(&dir, folder)?;
+            dir
+        } else {
+            fs::File::open(folder).map_err(|_| "System Trash is unavailable")?
+        };
         let observed = fs::canonicalize(format!("/proc/self/fd/{}", dir.as_raw_fd()))
             .map_err(|_| "System Trash changed during access")?;
         let metadata = dir.metadata().map_err(|_| "System Trash is unavailable")?;
@@ -536,6 +551,12 @@ fn trash_file_in(home: &Path, source: &Path, data_home: &Path) -> Result<(), Str
         opened.push(dir);
     }
     let info_dir = opened.pop().unwrap();
+    let files_dir = opened.last().ok_or("System Trash is unavailable")?;
+    let files_device = files_dir.metadata().map_err(|_| "System Trash is unavailable")?.dev();
+    let info_device = info_dir.metadata().map_err(|_| "System Trash is unavailable")?.dev();
+    if expected.dev() != files_device || info_device != files_device {
+        return Err("Recoverable Trash is unavailable on this filesystem".into());
+    }
     // The trash directory must share a filesystem with the source. No copy
     // fallback is attempted if renameat2 returns EXDEV.
     let original = source.as_os_str().as_bytes();
@@ -577,6 +598,14 @@ fn trash_file_in(home: &Path, source: &Path, data_home: &Path) -> Result<(), Str
             let current = fs::symlink_metadata(&source).map_err(|_| "Item is unavailable")?;
             if current.dev() != expected.dev() || current.ino() != expected.ino() {
                 return Err("The selected item changed".into());
+            }
+            if home == Path::new("/") {
+                let target_dir = crate::workspace_paths_linux::directory(&files)?;
+                let observed = target_dir.metadata().map_err(|_| "System Trash is unavailable")?;
+                let original = files_dir.metadata().map_err(|_| "System Trash is unavailable")?;
+                if observed.dev() != original.dev() || observed.ino() != original.ino() {
+                    return Err("System Trash changed during access".into());
+                }
             }
             let target = destination(&home, &files, &name)?;
             atomic_move_no_replace(&home, &source, &target, Some(&expected))
