@@ -172,6 +172,7 @@ const linuxNative = native && /\bLinux\b/i.test(navigator.userAgent) && !/\bAndr
 const nativeThumbnails = windowsNative || linuxNative;
 const nativeFileBatches = windowsNative || linuxNative;
 const nativeTags = windowsNative || linuxNative;
+const indexedSearch = windowsNative || linuxNative;
 const trashName = windowsNative ? "Recycle Bin" : "Trash";
 const themeChoices: { id: Theme; label: string; description?: string }[] = [
   { id: "system", label: "System", description: "Follow device" },
@@ -1569,7 +1570,7 @@ function App() {
     const tab = tabWorkspaceRef.current.active;
     const epoch = ++systemSearchEpoch.current;
     const generation = ++sessionRevisionRef.current;
-    const resolved = await invoke<{ folder: Folder; selected: string | null }>("reveal_tag_item", { identity: hit.identity })
+    const resolved = await invoke<{ folder: Folder; selected: string | null }>(linuxNative ? "reveal_system_search_item" : "reveal_tag_item", { identity: hit.identity })
       .catch(() => { throw new Error("This search result is no longer available."); });
     if (systemSearchEpoch.current !== epoch || tabWorkspaceRef.current.active !== tab || sessionRevisionRef.current !== generation) return;
     const match = resolved.folder.entries.find(entry => entry.path === resolved.selected && entry.kind === hit.kind);
@@ -1602,7 +1603,7 @@ function App() {
       if (quickPreview) { if (event.key === "Escape") { event.preventDefault(); closePreview(); } return; }
       if (command && event.code === "Comma") { event.preventDefault(); if (settingsOpen) closeSettings(); else setSettingsOpen(true); return; }
       if (settingsOpen) { if (event.key === "Escape") { event.preventDefault(); closeSettings(); } return; }
-      if (windowsNative && command && event.shiftKey && event.key.toLowerCase() === "f") {
+      if (indexedSearch && command && event.shiftKey && event.key.toLowerCase() === "f") {
         event.preventDefault(); closePath(false); setSystemSearchOpen(true); return;
       }
       if (activeTag && (event.key === "Escape" || command && (event.key === "[" || event.key === "ArrowUp") ||
@@ -1904,9 +1905,9 @@ function App() {
         </nav><button type="button" className="path-edit-button" aria-label="Edit path (Ctrl+L or Command+L)" title={location?.displayPath || "Edit path"} onClick={editPath} disabled={!folder}><Icon name="folder" size={15}/><span>Path</span></button></>}
       </div>
       <div className="toolbar-trailing">
-        {windowsNative && <button type="button" className="system-search-toggle" ref={systemSearchButton}
-          aria-haspopup="dialog" aria-label="Search this PC (Ctrl+Shift+F)" title="Search indexed files (Ctrl+Shift+F)"
-          onClick={() => { closePath(false); setSystemSearchOpen(true); }}><Icon name="search" size={16}/><span>Search this PC</span></button>}
+        {indexedSearch && <button type="button" className="system-search-toggle" ref={systemSearchButton}
+          aria-haspopup="dialog" aria-label={linuxNative ? "Search indexed files (Ctrl+Shift+F)" : "Search this PC (Ctrl+Shift+F)"} title="Search indexed files (Ctrl+Shift+F)"
+          onClick={() => { closePath(false); setSystemSearchOpen(true); }}><Icon name="search" size={16}/><span>{linuxNative ? "Search indexed files" : "Search this PC"}</span></button>}
         <span className="toolbar-divider optional"/>
         {!activeTag && <div className="view-switch" aria-label="View mode"><IconButton icon="list" label={`List view (${keyModifier}1)`} pressed={view === "list"} onClick={() => setView("list")}/><IconButton icon="grid" label={`Grid view (${keyModifier}2)`} pressed={view === "grid"} onClick={() => setView("grid")}/></div>}
         <IconButton icon="info" buttonRef={inspectorToggleRef} label={`${inspectorOpen ? "Hide" : "Show"} details (${keyModifier}I)`} pressed={inspectorOpen} onClick={toggleInspector}/>
@@ -2016,7 +2017,7 @@ function App() {
     {dragFeedback && <div className={`internal-drag-feedback ${dragFeedback.targetPath ? "valid" : ""}`} style={{ left: dragFeedback.x, top: dragFeedback.y }} aria-hidden="true"><span className={`file-symbol ${dragFeedback.icon}`}><Icon name={dragFeedback.icon} size={27}/></span><span className="drag-name">{dragFeedback.count > 1 ? `${dragFeedback.count} ${dragFeedback.icon === "folder" ? "folders" : "files"}` : dragFeedback.name}</span>{dragFeedback.targetName && <span className="drag-target">→ {dragFeedback.targetName}</span>}</div>}
     {zipItem && <ZipBrowser item={zipItem.entry} startWithExtractAll={zipItem.extractAll} onClose={closeZip}/>}
     {zipCreate && <ZipCreateDialog items={zipCreate.items} onClose={closeZipCreate}/>}
-    {systemSearchOpen && <SystemSearch onClose={() => closeSystemSearch()} onReveal={revealSearchResult}/>}
+    {systemSearchOpen && <SystemSearch linux={linuxNative} onClose={() => closeSystemSearch()} onReveal={revealSearchResult}/>}
     {tagDialog && tagDialogCurrent && <TagEditor tags={tagLibrary.tags} target={tagLibrary.target}
       selectionLabel={tagDialog.label} selectionError={tagLibrary.selectionError}
       onSetTag={tagLibrary.assign} onCreateTag={tagLibrary.createForSelection} onClose={closeTags}/>}

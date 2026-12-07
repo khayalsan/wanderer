@@ -66,6 +66,8 @@ mod image_preview_windows;
 mod thumbnail_windows;
 #[cfg(target_os = "windows")]
 mod system_search_windows;
+#[cfg(target_os = "linux")]
+mod system_search_linux;
 #[cfg(target_os = "windows")]
 mod external_drop_windows;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -363,6 +365,21 @@ async fn thumbnail_file(path: String, detail: Option<bool>, tag: Option<tag_iden
 async fn search_system_files(query: String) -> Result<Vec<system_search_windows::Hit>, String> {
     tauri::async_runtime::spawn_blocking(move || system_search_windows::search(&query))
         .await.map_err(|_| "Windows Search was interrupted.")?
+}
+
+#[cfg(target_os = "linux")]
+#[tauri::command]
+async fn search_system_files(query: String) -> Result<Vec<system_search_linux::Hit>, String> {
+    tauri::async_runtime::spawn_blocking(move || system_search_linux::search(&query))
+        .await.map_err(|_| "Indexed search was interrupted.".to_owned())?
+}
+
+#[cfg(target_os = "linux")]
+#[tauri::command]
+async fn reveal_system_search_item(identity: system_search_linux::Identity) -> Result<TagReveal, String> {
+    tauri::async_runtime::spawn_blocking(move || system_search_linux::reveal(&identity)
+        .map(|(folder, selected)| TagReveal { folder: folder.into(), selected }))
+        .await.map_err(|_| "Could not reveal the search result.".to_owned())?
 }
 
 #[cfg(all(target_os = "linux", feature = "dev-zip-writes"))]
@@ -875,7 +892,7 @@ pub fn run() {
     #[cfg(target_os = "linux")]
     let builder = builder.invoke_handler(tauri::generate_handler![
         thumbnail_file,
-        capture_tag_item, check_tag_items, reveal_tag_item,
+        capture_tag_item, check_tag_items, reveal_tag_item, search_system_files, reveal_system_search_item,
         operation_linux_io::linux_batch_destination, linux_move_mounts_differ, move_file_across_drives,
         file_batches::prepare_file_batch, file_batches::execute_file_batch, file_batches::undo_file_batch,
         list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, move_folder_available, move_folder,
