@@ -4,6 +4,8 @@ Before 1.0, GitHub releases are marked as prereleases.
 
 ## [Unreleased]
 
+- Create a Custom theme with editable workspace, panel, text, and accent colors. Preview changes live and keep them when switching back to a built-in theme.
+
 - On Windows, move one regular file at a time between supported local drives. Wanderer verifies the copy and keeps the original in a recovery folder on the source drive.
 
 - On Windows, Find can reconnect an unavailable tag after an Explorer move or rename on the same volume, when the filesystem supports opening the saved file ID.

@@ -1,7 +1,9 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { demoFolder, demoPlaces, demoStart, type Entry, type Folder, type Place } from "./demo";
-import { readAppearance, saveAppearance, type Theme } from "./appearance";
+import { defaultCustomColors, readAppearance, saveAppearance, type Theme } from "./appearance";
+import { customPalette } from "./customPalette";
+import { CustomThemeSettings } from "./CustomThemeSettings";
 import { demoPreview, type PreviewResult } from "./preview";
 import { createWorkspace, restoreWorkspace, addTab, activateTab, closeTab, beginRead, finishRead, type Workspace, type TabId } from "./tabNavigation";
 import { maxSessionTabs, nearestSurvivingIndex, readSession, saveSession } from "./sessionRestore";
@@ -116,12 +118,13 @@ const FileItem = memo(function FileItem({ item, index, total, view, selected, fo
 });
 const native = isTauri();
 const windowsNative = native && /\bWindows\b/i.test(navigator.userAgent);
-const themeChoices: { id: Theme; label: string; description: string }[] = [
+const themeChoices: { id: Theme; label: string; description?: string }[] = [
   { id: "system", label: "System", description: "Follow device" },
   { id: "light", label: "Light", description: "Cool and clear" },
   { id: "dark", label: "Dark", description: "Quiet charcoal" },
   { id: "linen", label: "Linen", description: "Warm paper" },
   { id: "lagoon", label: "Lagoon", description: "Deep sea" },
+  { id: "custom", label: "Custom" },
 ];
 function DockOverlay({ store }: { store: ReturnType<typeof createDockTargetStore> }) {
   const target = useSyncExternalStore(store.subscribe, store.snapshot);
@@ -367,6 +370,8 @@ function App() {
   const batchEligible = selectedEntries.length > 1 && selectedEntries.length === selection.length && selectedEntries.every(item => item.kind === "file");
   const canCreateZip = zipCreateAvailable && Boolean(folder) && selection.length > 0 && selection.length <= 32 && selectedEntries.length === selection.length && selectedEntries.every(item => item.kind === "file");
   const palette = appearance.theme === "system" ? (systemDark ? "dark" : "light") : appearance.theme;
+  const custom = useMemo(() => customPalette(appearance.custom), [appearance.custom]);
+  const terminalPalette = palette === "custom" ? JSON.stringify(appearance.custom) : palette;
   const shortcut = navigator.platform.toLowerCase().includes("mac") ? "⌘," : "Ctrl+,";
 
   useEffect(() => {
@@ -1621,7 +1626,7 @@ function App() {
       const planned = dockPlans[id]?.candidates.find(candidate => sameDockPlacement(candidate.placement, placement));
       if (planned) setDockLayout(current => current === dockLayout ? planned.layout : current);
     }}/>;
-  return <div className={`app-shell ${appearance.islands ? "islands" : ""} ${sidebarOpen ? "" : "sidebar-collapsed"} ${treeOpen ? "sidebar-tree-active" : ""} ${inspectorOpen ? "" : "inspector-collapsed"}`} data-palette={palette} data-theme={appearance.theme} data-islands={appearance.islands} data-tags-open={windowsNative && tagsOpen && sidebarOpen} data-split-docks={splitDocks} onPointerDownCapture={() => { ++interactionEpochRef.current; }} onKeyDownCapture={() => { ++interactionEpochRef.current; }}>
+  return <div className={`app-shell ${appearance.islands ? "islands" : ""} ${sidebarOpen ? "" : "sidebar-collapsed"} ${treeOpen ? "sidebar-tree-active" : ""} ${inspectorOpen ? "" : "inspector-collapsed"}`} data-palette={palette} data-theme={appearance.theme} style={palette === "custom" ? custom.styles : undefined} data-islands={appearance.islands} data-tags-open={windowsNative && tagsOpen && sidebarOpen} data-split-docks={splitDocks} onPointerDownCapture={() => { ++interactionEpochRef.current; }} onKeyDownCapture={() => { ++interactionEpochRef.current; }}>
     <header className="toolbar" inert={settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(zipCreate) || Boolean(editorItem) || Boolean(actionDialog) || Boolean(newFolderDialog)}>
       <div className="toolbar-leading">
         <IconButton icon="sidebar" buttonRef={sidebarToggleRef} label={`${sidebarOpen ? "Hide" : "Show"} sidebar (${keyModifier}B)`} pressed={sidebarOpen} onClick={toggleSidebar}/>
@@ -1728,7 +1733,7 @@ function App() {
       <aside className="inspector" {...dockProps("details")} ref={inspectorRef} aria-label="Details" aria-hidden={!inspectorOpen} inert={!inspectorOpen || inlineRenaming}><div className="inspector-inner"><div className="inspector-top"><span>Details</span><div className="dock-heading-actions">{dockHandle("details")}<IconButton icon="close" label="Close details" onClick={toggleInspector}/></div></div>{selection.length > 1 ? <div className="multi-details"><div className="multi-symbol"><Icon name="file" size={36}/></div><h2>{selection.length} items selected</h2><p>{batchEligible ? "Choose a destination or review each item before moving it to system Trash." : "Batch actions require regular files only."}</p>{batchEligible && fileActions.renameMove && <button type="button" className="file-action primary" onClick={() => beginBatchAction("move")}>Move {selection.length} files…</button>}{batchEligible && fileActions.trash && <button type="button" className="file-action trash-action" onClick={() => beginBatchAction("trash")}>Move {selection.length} files to Trash…</button>}<p className="inspector-foot">Shift selects a range. Ctrl or Command toggles an item.</p></div> : selectedEntry ? <><div className={`preview-symbol ${fileIcon(selectedEntry)}`}><Icon name={fileIcon(selectedEntry)} size={48}/></div><h2 title={selectedEntry.name}>{selectedEntry.name}</h2><div className="inspector-subtitle">{typeLabel(selectedEntry)}</div>{selectedEntry.kind === "file" && <div className="file-actions"><button type="button" className="file-action primary" onClick={() => showPreview(selectedEntry)}>Quick Preview <span>Space</span></button><button type="button" className="file-action" onClick={() => { editorOpenerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : canvasRef.current; setEditorItem(selectedEntry); }}>Edit text…</button>{native && <button type="button" className="file-action" onClick={() => openFile(selectedEntry)}>{zipBrowseAvailable && selectedEntry.name.toLowerCase().endsWith(".zip") ? "Browse ZIP" : "Open with default app"}</button>}{fileActions.renameMove && <div className="file-action-pair"><button type="button" className="file-action" onClick={() => beginAction("rename", selectedEntry)}>Rename</button><button type="button" className="file-action" onClick={() => beginAction("move", selectedEntry)}>Move…</button></div>}{fileActions.copy && <div className="file-action-pair"><button type="button" className="file-action" onClick={() => beginAction("copy", selectedEntry)}>Copy…</button><button type="button" className="file-action" onClick={() => beginAction("duplicate", selectedEntry)}>Duplicate</button></div>}{fileActions.trash && <button type="button" className="file-action trash-action" onClick={() => beginAction("trash", selectedEntry)}>Move to Trash…</button>}{openError && <p className="file-action-error" role="alert">{openError}</p>}</div>}{tagsOpen && sidebarOpen && tagLibrary.target && <TagAssignmentEditor tags={tagLibrary.tags} target={tagLibrary.target}
             onSetTag={tagLibrary.assign}/>}<div className="metadata"><div><span>Kind</span><strong>{typeLabel(selectedEntry)}</strong></div><div><span>Size</span><strong>{sizeLabel(selectedEntry.size)}</strong></div><div><span>Modified</span><strong>{dateLabel(selectedEntry.modified)}</strong></div><div><span>Location</span><strong title={folder?.path}>{folder?.name}</strong></div></div></> : <div className="inspector-empty"><div className="empty-symbol"><Icon name="info" size={28}/></div><h2>Nothing selected</h2><p>Choose a file or folder to see its details here.</p></div>}</div></aside>
     </div>
-    {terminalAvailable && <TerminalDock placement={dockProps("terminal")} handle={dockHandle("terminal")} visible={terminalOpen} sessionOpen={terminalState !== "closed"} onHide={hideTerminal} onEnd={endTerminal} palette={palette} inactive={externalDropOpen || settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(zipCreate) || Boolean(editorItem) || Boolean(actionDialog) || Boolean(newFolderDialog)}/>}
+    {terminalAvailable && <TerminalDock placement={dockProps("terminal")} handle={dockHandle("terminal")} visible={terminalOpen} sessionOpen={terminalState !== "closed"} onHide={hideTerminal} onEnd={endTerminal} palette={terminalPalette} inactive={externalDropOpen || settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(zipCreate) || Boolean(editorItem) || Boolean(actionDialog) || Boolean(newFolderDialog)}/>}
     {splitDocks && !settingsOpen && !quickPreview && !zipItem && !zipCreate && !editorItem && !actionDialog && !newFolderDialog && !batchDialog && !externalDropOpen &&
       visibleDockShape.splitters.map(split => activeDockPlan
         ? <div key={split.id} className="dock-divider" aria-hidden="true" data-fixed="true" data-axis={split.axis}
@@ -1783,10 +1788,13 @@ function App() {
         <fieldset className="theme-fieldset"><legend>Theme</legend><div className="theme-options">
           {themeChoices.map(choice => <label className={`theme-option ${appearance.theme === choice.id ? "chosen" : ""}`} key={choice.id}>
             <input type="radio" name="appearance-theme" value={choice.id} checked={appearance.theme === choice.id} onChange={() => setAppearance(current => ({ ...current, theme: choice.id }))}/>
-            <span className={`theme-swatch theme-swatch-${choice.id}`} aria-hidden="true"><span/><span/><span/></span>
-            <span className="theme-label">{choice.label}</span><span className="theme-description">{choice.description}</span>
+            <span className={`theme-swatch theme-swatch-${choice.id}`} style={choice.id === "custom" ? custom.styles : undefined} aria-hidden="true"><span/><span/><span/></span>
+            <span className="theme-label">{choice.label}</span>{choice.description && <span className="theme-description">{choice.description}</span>}
           </label>)}
         </div></fieldset>
+        {appearance.theme === "custom" && <CustomThemeSettings colors={appearance.custom} adjusted={custom.adjusted}
+          onChange={(key, value) => setAppearance(current => current.custom[key] === value ? current : { ...current, custom: { ...current.custom, [key]: value } })}
+          onReset={() => setAppearance(current => ({ ...current, custom: defaultCustomColors }))}/>}
         <div className="settings-rule"/>
         <label className="islands-setting"><span className="islands-copy"><strong>Islands</strong><span>Separated panels</span></span><input type="checkbox" role="switch" checked={appearance.islands} onChange={event => setAppearance(current => ({ ...current, islands: event.target.checked }))}/><span className="switch-track" aria-hidden="true"><span/></span></label>
         <div className="settings-rule"/>
