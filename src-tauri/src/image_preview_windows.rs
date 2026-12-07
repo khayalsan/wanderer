@@ -78,7 +78,7 @@ fn jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     None
 }
 
-fn encode_base64(bytes: &[u8]) -> String {
+pub(crate) fn encode_base64(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut encoded = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
@@ -93,7 +93,14 @@ fn encode_base64(bytes: &[u8]) -> String {
     encoded
 }
 
-fn read_checked(file: &mut File, path: &Path, mime: &str) -> Result<String, String> {
+pub(crate) struct CheckedImage {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) mime: &'static str,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+}
+
+fn read_checked(file: &mut File, path: &Path) -> Result<Vec<u8>, String> {
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
         return Err("Image identity is unavailable".into());
@@ -115,26 +122,10 @@ fn read_checked(file: &mut File, path: &Path, mime: &str) -> Result<String, Stri
     file.take(MAX_BYTES + 1).read_to_end(&mut bytes)
         .map_err(|_| "This image could not be read")?;
     if bytes.len() as u64 > MAX_BYTES { return Err("This image is too large to preview".into()); }
-    let dimensions = match mime {
-        "image/png" => png_dimensions(&bytes),
-        "image/jpeg" => jpeg_dimensions(&bytes),
-        _ => None,
-    };
-    if !dimensions.is_some_and(|(width, height)| bounded_dimensions(width, height)) {
-        return Err("This image cannot be safely previewed".into());
-    }
-    Ok(format!("data:{mime};base64,{}", encode_base64(&bytes)))
+    Ok(bytes)
 }
 
-/// None means this isn't one of the two supported raster formats. Invalid,
-/// oversized or inaccessible supported images return a visible error.
-pub(crate) fn preview(path: &Path) -> Result<Option<String>, String> {
-    let mime = match path.extension().and_then(|part| part.to_str())
-        .unwrap_or_default().to_ascii_lowercase().as_str() {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        _ => return Ok(None),
-    };
+fn read_local(path: &Path) -> Result<Vec<u8>, String> {
     let parent = path.parent().ok_or("Choose an image")?;
     let bound = BoundWrite::new(&[parent], None)?;
     let checked = bound.child(0, path)?;
@@ -143,5 +134,28 @@ pub(crate) fn preview(path: &Path) -> Result<Option<String>, String> {
         .share_mode(FILE_SHARE_READ)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(&checked).map_err(|_| "This image is unavailable")?;
-    read_checked(&mut file, &checked, mime).map(Some)
+    read_checked(&mut file, &checked)
+}
+
+/// Return bytes from the checked handle only for a bounded raster, for use by
+/// Quick Preview and thumbnail decoding. Handles close before header checks.
+pub(crate) fn checked_image(path: &Path) -> Result<Option<CheckedImage>, String> {
+    let kind = path.extension().and_then(|part| part.to_str())
+        .unwrap_or_default().to_ascii_lowercase();
+    let (mime, dimensions) = match kind.as_str() {
+        "png" => ("image/png", png_dimensions as fn(&[u8]) -> Option<(u32, u32)>),
+        "jpg" | "jpeg" => ("image/jpeg", jpeg_dimensions),
+        _ => return Ok(None),
+    };
+    let bytes = read_local(path)?;
+    let (width, height) = dimensions(&bytes)
+        .filter(|&(width, height)| bounded_dimensions(width, height))
+        .ok_or("This image cannot be safely previewed")?;
+    Ok(Some(CheckedImage { bytes, mime, width, height }))
+}
+
+pub(crate) fn preview(path: &Path) -> Result<Option<String>, String> {
+    Ok(checked_image(path)?.map(|image| format!(
+        "data:{};base64,{}", image.mime, encode_base64(&image.bytes),
+    )))
 }
