@@ -4,6 +4,8 @@ Before 1.0, GitHub releases are marked as prereleases.
 
 ## [Unreleased]
 
+- On Linux, review and organize files or merge folders on a supported local mount without overwriting. Undo verified moves during the same session.
+
 - On Linux, save edits back to eligible text files. Stale edits are refused before saving, and an entry displaced by a concurrent change during publication is kept for recovery.
 
 - On Linux, move items outside Home to recoverable Trash when they share the Home Trash filesystem. Otherwise leave the original in place.

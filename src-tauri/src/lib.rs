@@ -64,12 +64,14 @@ mod thumbnail_windows;
 mod system_search_windows;
 #[cfg(target_os = "windows")]
 mod external_drop_windows;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 mod operation_journal;
 #[cfg(target_os = "windows")]
 mod operation_windows_io;
-#[cfg(target_os = "windows")]
-mod file_batches_windows;
+#[cfg(target_os = "linux")]
+mod operation_linux_io;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+mod file_batches;
 #[cfg(target_os = "linux")]
 mod workspace_paths_linux;
 use serde::Serialize;
@@ -775,6 +777,7 @@ pub fn run() {
     let builder = tauri::Builder::default();
     #[cfg(target_os = "linux")]
     let builder = builder.manage(terminal::TerminalState::default())
+        .manage(file_batches::BatchState::default())
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 window.state::<terminal::TerminalState>().close_owner(window.label());
@@ -783,7 +786,7 @@ pub fn run() {
     #[cfg(target_os = "windows")]
     let builder = builder.manage(selected_roots::SelectedRoots::default())
         .manage(external_drop_windows::DropInbox::default())
-        .manage(file_batches_windows::BatchState::default())
+        .manage(file_batches::BatchState::default())
         .on_window_event(external_drop_windows::record_event);
     #[cfg(all(target_os = "windows", feature = "dev-windows-terminal"))]
     let builder = builder.manage(terminal_windows::TerminalState::default())
@@ -800,7 +803,7 @@ pub fn run() {
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
         move_file_across_drives,
         capture_tag_item, check_tag_items, reveal_tag_item, relink_tag_item,
-        file_batches_windows::prepare_file_batch, file_batches_windows::execute_file_batch, file_batches_windows::undo_file_batch,
+        file_batches::prepare_file_batch, file_batches::execute_file_batch, file_batches::undo_file_batch,
         external_drop_windows::prepare_external_drop, external_drop_windows::copy_external_drop, external_drop_windows::discard_external_drop,
         selected_roots::choose_read_root, selected_roots::list_selected_folder,
         open_wsl_setup_guide, open_update_release, terminal_windows::terminal_start, terminal_windows::terminal_input, terminal_windows::terminal_resize,
@@ -814,13 +817,15 @@ pub fn run() {
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
         move_file_across_drives,
         capture_tag_item, check_tag_items, reveal_tag_item, relink_tag_item,
-        file_batches_windows::prepare_file_batch, file_batches_windows::execute_file_batch, file_batches_windows::undo_file_batch,
+        file_batches::prepare_file_batch, file_batches::execute_file_batch, file_batches::undo_file_batch,
         external_drop_windows::prepare_external_drop, external_drop_windows::copy_external_drop, external_drop_windows::discard_external_drop,
         selected_roots::choose_read_root, selected_roots::list_selected_folder, selected_roots::release_read_root, open_update_release,
     ]);
     #[cfg(target_os = "linux")]
     let builder = builder.invoke_handler(tauri::generate_handler![
         thumbnail_file,
+        operation_linux_io::linux_batch_destination,
+        file_batches::prepare_file_batch, file_batches::execute_file_batch, file_batches::undo_file_batch,
         list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, move_folder_available, move_folder,
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member, zip_extract_all_available, extract_zip_all,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,

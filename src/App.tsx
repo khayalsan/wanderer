@@ -170,6 +170,7 @@ const native = isTauri();
 const windowsNative = native && /\bWindows\b/i.test(navigator.userAgent);
 const linuxNative = native && /\bLinux\b/i.test(navigator.userAgent) && !/\bAndroid\b/i.test(navigator.userAgent);
 const nativeThumbnails = windowsNative || linuxNative;
+const nativeFileBatches = windowsNative || linuxNative;
 const trashName = windowsNative ? "Recycle Bin" : "Trash";
 const themeChoices: { id: Theme; label: string; description?: string }[] = [
   { id: "system", label: "System", description: "Follow device" },
@@ -664,9 +665,14 @@ function App() {
   }, [commitTabs]);
   const batchScope = batchDialog?.folderPath;
   const listBatchFolder = useCallback(async (path: string): Promise<CheckedOperationFolder> => {
-    if (!batchScope || driveOf(path) !== driveOf(batchScope)) throw new Error("Choose a folder on the same local drive.");
+    if (!batchScope) throw new Error("The batch folder is unavailable.");
+    if (!linuxNative && driveOf(path) !== driveOf(batchScope)) throw new Error("Choose a folder on the same local drive.");
     const listing = await invoke<Folder>("list_folder", { path });
-    return { ...listing, moveEligible: driveOf(listing.path) === driveOf(batchScope), caseSensitiveNames: false };
+    const moveEligible = linuxNative
+      ? await invoke<boolean>("linux_batch_destination", { scope: batchScope, path: listing.path })
+      : driveOf(listing.path) === driveOf(batchScope);
+    // Conservatively flag case-only conflicts even on case-sensitive volumes.
+    return { ...listing, moveEligible, caseSensitiveNames: false };
   }, [batchScope]);
   const closeBatchDialog = useCallback(() => {
     const opener = batchOpenerRef.current;
@@ -1198,7 +1204,7 @@ function App() {
     if (!current || current.tabId !== tabWorkspaceRef.current.active || current.revision !== sessionRevisionRef.current || current.folderSnapshot !== folderRef.current || current.folderSnapshot !== folder) { closeFileMenu(); return; }
     if (current.scope === "canvas") {
       setFileMenu(null);
-      if (windowsNative && fileActions.renameMove && (action === "organize" || action === "undo-batch" && batchUndoId)) {
+      if (nativeFileBatches && fileActions.renameMove && (action === "organize" || action === "undo-batch" && batchUndoId)) {
         batchOpenerRef.current = fileMenuOpenerRef.current;
         setBatchDialog({ mode: action === "organize" ? "organize" : "undo", tabId: current.tabId, folderPath: current.folderPath, items: [], undoId: batchUndoId ?? undefined });
         return;
@@ -1223,7 +1229,7 @@ function App() {
     setFileMenu(null);
     const first = live[0];
     if (action === "tags") { beginTags(origin); }
-    else if (action === "merge" && windowsNative && fileActions.renameMove && canMerge(live)) {
+    else if (action === "merge" && nativeFileBatches && fileActions.renameMove && canMerge(live)) {
       batchOpenerRef.current = origin;
       setBatchDialog({ mode: "merge", tabId: current.tabId, folderPath: current.folderPath, items: live });
     }
@@ -1986,7 +1992,7 @@ function App() {
       onSetTag={tagLibrary.assign} onCreateTag={tagLibrary.createForSelection} onClose={closeTags}/>}
     {batchDialog && batchDialog.tabId === tabWorkspace.active && batchDialog.folderPath === folder?.path &&
       <OrganizeDialog mode={batchDialog.mode} scopePath={batchDialog.folderPath} selected={batchDialog.items}
-        extensionChoices={extensionChoices} platform="windows" listFolder={listBatchFolder} prepare={prepareBatch} execute={planId => changeBatch({ planId })}
+        extensionChoices={extensionChoices} platform={linuxNative ? "posix" : "windows"} listFolder={listBatchFolder} prepare={prepareBatch} execute={planId => changeBatch({ planId })}
         undo={undoId => changeBatch({ undoId })} initialUndoId={batchDialog.undoId} onClose={closeBatchDialog}/>}
     {editorItem && <TextEditor key={editorItem.path} item={editorItem} native={native} saveAsAvailable={editorSaveAsAvailable} saveOriginalAvailable={editorSaveOriginalAvailable} sessionDraft={editorDraftsRef.current.get(editorItem.path) ?? null} onKeepDraft={value => { const drafts = editorDraftsRef.current; drafts.delete(editorItem.path); drafts.set(editorItem.path, value); if (drafts.size > 12) drafts.delete(drafts.keys().next().value!); }} onDiscard={() => editorDraftsRef.current.delete(editorItem.path)} onSavedDraft={expected => { if (expected !== null && editorDraftsRef.current.get(editorItem.path) === expected) editorDraftsRef.current.delete(editorItem.path); }} onClose={() => { setEditorItem(null); requestAnimationFrame(() => (editorOpenerRef.current?.isConnected ? editorOpenerRef.current : canvasRef.current)?.focus()); }}/>}
     {fileMenu && <div className="file-context-menu" ref={fileMenuRef} role="menu" aria-label={fileMenu.scope === "canvas" ? `Actions for ${folder?.name || "current folder"}` : fileMenu.items.length > 1 ? `${fileMenu.items.length} selected items` : `Actions for ${fileMenu.items[0].name}`} onKeyDown={event => {
@@ -2007,18 +2013,18 @@ function App() {
       {fileMenu.scope === "item" && fileMenu.items.length === 1 && fileMenu.items[0].kind === "folder" && <><div className="file-context-rule" role="separator"/><button type="button" role="menuitem" disabled={!pins.some(pin => pin.path === fileMenu.items[0].path) && pins.length >= maxPins} onClick={() => activateFileMenu(pins.some(pin => pin.path === fileMenu.items[0].path) ? "unpin" : "pin")}>{pins.some(pin => pin.path === fileMenu.items[0].path) ? "Unpin folder" : "Pin folder"}</button></>}
       {fileMenu.scope === "item" && fileMenu.items.every(item => item.kind === "file") && fileActions.renameMove && <><div className="file-context-rule" role="separator"/>{fileMenu.items.length === 1 && <button type="button" role="menuitem" onClick={() => activateFileMenu("rename")}>Rename <span className="file-context-hint" aria-hidden="true">F2</span></button>}<button type="button" role="menuitem" onClick={() => activateFileMenu("move")}>{fileMenu.items.length > 1 ? `Move ${fileMenu.items.length} files` : "Move"}</button></>}
       {fileMenu.scope === "item" && canCreateZip && fileMenu.items.length > 0 && fileMenu.items.every(item => item.kind === "file") && <button type="button" role="menuitem" onClick={() => activateFileMenu("compress")}>Compress</button>}
-      {windowsNative && fileActions.renameMove && fileMenu.scope === "canvas" && <>
+      {nativeFileBatches && fileActions.renameMove && fileMenu.scope === "canvas" && <>
         <div className="file-context-rule" role="separator"/>
         <button type="button" role="menuitem" onClick={() => activateFileMenu("organize")}>Organize</button>
         {batchUndoId && <button type="button" role="menuitem" onClick={() => activateFileMenu("undo-batch")}>Undo last batch</button>}
       </>}
       {windowsNative && fileMenu.scope === "item" && canTagSelection(fileMenu.items) &&
         <button type="button" role="menuitem" onClick={() => activateFileMenu("tags")}>Tags</button>}
-      {windowsNative && fileActions.renameMove && fileMenu.scope === "item" && canMerge(fileMenu.items) &&
+      {nativeFileBatches && fileActions.renameMove && fileMenu.scope === "item" && canMerge(fileMenu.items) &&
         <button type="button" role="menuitem" onClick={() => activateFileMenu("merge")}>Merge</button>}
       {fileMenu.scope === "item" && fileMenu.items.length === 1 && fileMenu.items[0].kind === "file" && fileActions.copy && <><div className="file-context-rule" role="separator"/><button type="button" role="menuitem" onClick={() => activateFileMenu("copy")}>Copy</button><button type="button" role="menuitem" onClick={() => activateFileMenu("duplicate")}>Duplicate</button></>}
       {fileMenu.scope === "item" && canTrash(fileMenu.items) && fileActions.trash && <button type="button" role="menuitem" className="file-context-danger" onClick={() => activateFileMenu("trash")}>Delete</button>}
-      {(fileMenu.items.some(item => item.kind === "link") || fileMenu.items.length > 1 && fileMenu.items.some(item => item.kind !== "file") && !(windowsNative && (canTagSelection(fileMenu.items) || fileActions.renameMove && canMerge(fileMenu.items)))) && <><div className="file-context-empty">No actions for this selection</div><button type="button" role="menuitem" onClick={() => closeFileMenu()}>Close menu</button></>}
+      {(fileMenu.items.some(item => item.kind === "link") || fileMenu.items.length > 1 && fileMenu.items.some(item => item.kind !== "file") && !(windowsNative && canTagSelection(fileMenu.items) || nativeFileBatches && fileActions.renameMove && canMerge(fileMenu.items))) && <><div className="file-context-empty">No actions for this selection</div><button type="button" role="menuitem" onClick={() => closeFileMenu()}>Close menu</button></>}
     </div>}
     {windowsNative && <ExternalDropDialog folder={folder}
       blocked={Boolean(systemSearchOpen || activeTag || settingsOpen || quickPreview || zipItem || zipCreate || editorItem || actionDialog || newFolderDialog || batchDialog || tagDialog || pathEditing || pathPending || fileMenu || dragRef.current || marqueeBusyRef.current || dockBusyRef.current)}

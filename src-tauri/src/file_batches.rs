@@ -1,11 +1,16 @@
-//! Windows-only Organize and Merge. The renderer proposes moves; a bounded,
+//! Reviewed Organize and Merge. The renderer proposes moves; a bounded,
 //! one-use native plan captures and rechecks the exact source and parents.
+#[cfg(target_os = "windows")]
 use crate::{
     external_drop_windows::{check_default_stream, checked_children, create_batch_child},
-    operation_journal::{Event, Identity, Journal, MoveIntent, Revision},
     operation_windows_io::{checked_name, file_name, folder_id, inspect, inspect_item, open_directory_slot, open_item, remove_empty_directory, rename, requires_vacant, MAX_SUBTREE_ENTRIES},
     workspace_paths_windows::{LocalFolder, local_scope, local_scope_for_publication},
 };
+#[cfg(target_os = "linux")]
+use crate::operation_linux_io::{checked_children, checked_name, create_batch_child, file_name,
+    folder_id, inspect, inspect_item, local_scope, local_scope_for_publication, open_directory_slot,
+    open_item, requires_vacant, LocalFolder, MAX_SUBTREE_ENTRIES};
+use crate::operation_journal::{Event, Identity, Journal, MoveIntent, Revision};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -15,6 +20,8 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tauri::{Manager, State, Window};
+
+fn name_key(path: &Path) -> String { path.to_string_lossy().to_lowercase() }
 
 const MAX_MOVES: usize = 256;
 const MAX_DESTINATIONS: usize = 32;
@@ -71,10 +78,17 @@ struct MergeSource {
     original: Identity,
     members: Vec<usize>,
 }
+#[cfg(target_os = "windows")]
+type CleanupInfo = ();
+#[cfg(target_os = "linux")]
+type CleanupInfo = crate::operation_linux_io::FolderPermissions;
+
 struct RemovedSource {
     parent: Identity,
     original: Identity,
     recreated: Option<Identity>,
+    #[cfg(target_os = "linux")]
+    permissions: CleanupInfo,
 }
 
 struct Plan {
@@ -200,7 +214,7 @@ fn prepare(request: BatchRequest) -> Result<Plan, String> {
         let path = new_name.as_ref().map_or_else(|| anchor.identity().to_owned(), |name| anchor.identity().join(name));
         if path.as_os_str().len() > MAX_PATH_BYTES || id.is_empty() || id.len() > 64
             || outputs.contains_key(&id)
-            || (new_name.is_some() && !new_output_paths.insert(path.to_string_lossy().to_lowercase())) {
+            || (new_name.is_some() && !new_output_paths.insert(name_key(&path))) {
             return Err("Choose distinct, valid output folders".into());
         }
         outputs.insert(id, Destination {
@@ -238,7 +252,7 @@ fn prepare(request: BatchRequest) -> Result<Plan, String> {
             return Err("A folder containing a reviewed destination must stay in place".into());
         }
         let name = file_name(source)?;
-        if !targets.insert(output.path.join(name).to_string_lossy().to_lowercase()) {
+        if !targets.insert(name_key(&output.path.join(name))) {
             return Err("Two items would have the same destination name".into());
         }
         if output.new_name.is_none() {
@@ -288,7 +302,7 @@ fn review_merge_sources(
     Ok(candidates)
 }
 
-fn clean_merge_source(source: &MergeSource) -> Result<(), String> {
+fn clean_merge_source(source: &MergeSource) -> Result<CleanupInfo, String> {
     let name = file_name(&source.path)?;
     let parent = local_scope(source.path.parent().ok_or("Source parent is unavailable")?)?;
     destination_identity(&parent, &source.parent)?;
@@ -297,9 +311,14 @@ fn clean_merge_source(source: &MergeSource) -> Result<(), String> {
     if !checked_children(&folder, 1, true).is_ok_and(|children| children.is_empty()) {
         return Err("Source folder is not verifiably empty".into());
     }
-    check_default_stream(&folder, name, true).map_err(|_| "Source folder has data streams or they could not be checked")?;
-    parent.verify_drive_mapping()?;
-    remove_empty_directory(folder)
+    #[cfg(target_os = "windows")]
+    {
+        check_default_stream(&folder, name, true).map_err(|_| "Source folder has data streams or they could not be checked")?;
+        parent.verify_drive_mapping()?;
+        return remove_empty_directory(folder);
+    }
+    #[cfg(target_os = "linux")]
+    crate::operation_linux_io::clean_empty(&parent, name, &folder)
 }
 
 fn undo_destination(path: &Path, expected: &Identity, removed: &mut HashMap<PathBuf, RemovedSource>) -> Result<LocalFolder, String> {
@@ -324,6 +343,8 @@ fn undo_destination(path: &Path, expected: &Identity, removed: &mut HashMap<Path
     requires_vacant(&parent.io_path(), name).map_err(|_| "The original folder name is occupied or unavailable; it was not reused")?;
     let created = create_batch_child(parent.directory(), name, true)?;
     let id = inspect(&created, &parent.io_path().join(name), parent.volume_root(), true)?.identity;
+    #[cfg(target_os = "linux")]
+    crate::operation_linux_io::restore_permissions(&created, entry.permissions)?;
     entry.recreated = Some(id.clone());
     let target = local_scope_for_publication(path, path)?;
     destination_identity(&target, &id)?;
@@ -341,6 +362,7 @@ pub(crate) async fn prepare_file_batch(window: Window, state: State<'_, BatchSta
     Ok(Prepared { plan_id, cleanup_paths })
 }
 
+#[cfg(target_os = "windows")]
 fn create_log(window: &Window, plan: &Plan) -> Result<Journal, String> {
     let data = window.path().app_local_data_dir().map_err(|_| "Wanderer data folder is unavailable")?;
     let parent = data.parent().ok_or("Wanderer data folder is unavailable")?;
@@ -363,6 +385,13 @@ fn create_log(window: &Window, plan: &Plan) -> Result<Journal, String> {
     };
     let name = format!("batch-{}.jsonl", plan.id);
     let file = create_batch_child(directory, &name, false)?;
+    let digest: String = Sha256::digest(plan.id.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect();
+    Journal::begin(file, digest, plan.items.len() as u32)
+}
+
+#[cfg(target_os = "linux")]
+fn create_log(_window: &Window, plan: &Plan) -> Result<Journal, String> {
+    let file = crate::operation_linux_io::create_log_file(&format!("batch-{}.jsonl", plan.id))?;
     let digest: String = Sha256::digest(plan.id.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect();
     Journal::begin(file, digest, plan.items.len() as u32)
 }
@@ -434,20 +463,31 @@ fn run_item(
     log.append(Event::Intent {
         index,
         item: MoveIntent {
-            source: revision.clone(), source_parent: item.source_parent.clone(), destination_parent,
+            source: revision.clone(), source_parent: item.source_parent.clone(), destination_parent: destination_parent.clone(),
             source_display: item.source.to_string_lossy().into_owned(),
             destination_display: output_path.to_string_lossy().into_owned(),
         },
     })?;
-    if let Err(reason) = rename(&file, destination.handle(), name) {
+    #[cfg(target_os = "windows")]
+    let moved = rename(&file, destination.handle(), name);
+    #[cfg(target_os = "linux")]
+    let moved = crate::operation_linux_io::rename_checked(&source, &file, destination.handle(),
+        &destination.io_path(), name, &revision, &destination_parent);
+    if let Err(reason) = moved {
         log.append(Event::Failed { index, reason: reason.clone() })?;
         return Ok(Err(reason));
     }
     let mut left = MAX_SUBTREE_ENTRIES;
+    #[cfg(target_os = "linux")]
+    crate::operation_linux_io::sync_move(&source, destination.handle())?;
     let after = inspect_item(&file, &destination.io_path().join(name), source.volume_root(), directory, &mut left)
         .map_err(|_| "A moved item could not be verified. Check both folders before trying again.")?;
     if after.fingerprint != revision.fingerprint {
         return Err("A folder changed while it was being moved. Check both locations before trying again.".into());
+    }
+    #[cfg(target_os = "linux")]
+    if after.size != revision.size || after.last_write != revision.last_write {
+        return Err("The item changed during the move. Check both locations before trying again.".into());
     }
     log.append(Event::Moved { index, destination: after })?;
     Ok(Ok(()))
@@ -522,9 +562,11 @@ pub(crate) async fn execute_file_batch(window: Window, plan_id: String) -> Resul
                 for source in &plan.merge_sources {
                     if source.members.iter().any(|&i| result.items[i].status != "moved") { continue; }
                     let result_of_cleanup = clean_merge_source(source);
-                    if result_of_cleanup.is_ok() {
+                    if let Ok(_permissions) = &result_of_cleanup {
                         removed_sources.insert(source.path.clone(), RemovedSource {
                             parent: source.parent.clone(), original: source.original.clone(), recreated: None,
+                            #[cfg(target_os = "linux")]
+                            permissions: *_permissions,
                         });
                     }
                     result.folder_cleanup.push(FolderCleanup {
@@ -571,15 +613,27 @@ fn undo_item(log: &mut Journal, receipt: &crate::operation_journal::Receipt,
     }
     let index = receipt.index;
     log.append(Event::UndoIntent { index })?;
-    if let Err(reason) = rename(&file, target.directory(), name) {
+    #[cfg(target_os = "windows")]
+    let moved = rename(&file, target.directory(), name);
+    #[cfg(target_os = "linux")]
+    let moved = folder_id(&target).and_then(|expected|
+        crate::operation_linux_io::rename_checked(&source, &file, target.directory(),
+            target.identity(), name, &receipt.at_destination, &expected));
+    if let Err(reason) = moved {
         log.append(Event::UndoFailed { index, reason: reason.clone() })?;
         return Ok(Err(reason));
     }
     let mut left = MAX_SUBTREE_ENTRIES;
+    #[cfg(target_os = "linux")]
+    crate::operation_linux_io::sync_move(&source, target.directory())?;
     let original = inspect_item(&file, &target.io_path().join(name), target.volume_root(), directory, &mut left)
         .map_err(|_| "A restored item could not be verified. Check both folders.")?;
     if original.fingerprint != receipt.at_destination.fingerprint {
         return Err("A folder changed while it was being restored. Check both locations.".into());
+    }
+    #[cfg(target_os = "linux")]
+    if original.size != receipt.at_destination.size || original.last_write != receipt.at_destination.last_write {
+        return Err("The item changed during Undo. Check both locations.".into());
     }
     log.append(Event::Undone { index, source: original })?;
     Ok(Ok(()))
