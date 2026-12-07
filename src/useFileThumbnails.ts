@@ -9,15 +9,18 @@ const freshFor = 30_000;
 const maxDataLength = 87_500; // 64 KiB of image bytes encoded as Base64.
 const empty: ReadonlyMap<string, string> = new Map();
 
+function isThumbnailCandidate(item: Entry | null | undefined): item is Entry {
+  return item?.kind === "file" && item.size !== null && item.size <= 4 * 1024 * 1024 && /\.(?:png|jpe?g)$/i.test(item.name);
+}
+
 export function thumbnailPaths(entries: readonly Entry[], first: number, last: number,
-  firstVisible: number, lastVisible: number): string[] {
-  const paths: string[] = [];
+  firstVisible: number, lastVisible: number, selectedImage?: Entry | null): string[] {
+  const priority = isThumbnailCandidate(selectedImage) ? selectedImage.path : null;
+  const paths = priority ? [priority] : [];
   const scan = (from: number, to: number) => {
     for (let index = from; index < to && paths.length < maxCandidates; index++) {
       const item = entries[index];
-      if (item?.kind === "file" && item.size !== null && item.size <= 4 * 1024 * 1024 && /\.(?:png|jpe?g)$/i.test(item.name)) {
-        paths.push(item.path);
-      }
+      if (isThumbnailCandidate(item) && item.path !== priority) paths.push(item.path);
     }
   };
   const start = Math.min(last, Math.max(first, firstVisible));
@@ -43,7 +46,7 @@ function imageUrl(value: unknown): string | null {
     ? value : null;
 }
 
-/** Only the active viewport queues work, even if every row is mounted. */
+/** Queue only the active viewport plus the selected photo in Details. */
 export function useFileThumbnails(scope: Scope | null, wanted: readonly string[]) {
   const work = useRef<Work>({ scope: null, wanted: [], cache: new Map(), running: new Set() });
   const [ready, setReady] = useState<{ scope: Scope; images: ReadonlyMap<string, string> } | null>(null);
