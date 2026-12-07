@@ -14,7 +14,7 @@ Before 1.0, GitHub releases are marked as prereleases.
 
 - On Windows, tag files and folders and browse their locations from Tags without creating copies. Tags follow items and tagged descendants of folders moved or renamed in Wanderer when their identities still match.
 
-- With Islands on, move Places, Tree, Details, or Terminal to the left, right, or bottom. Reset the layout in Settings.
+- With Islands on, resize Places, Tree, Details, and Terminal, and dock any pane beside, above, or below another pane. Drag previews show where a pane will land. Reset the saved layout in Settings.
 
 - Drag from empty space in the file list or grid to select items; the selection follows the active Types filter.
 

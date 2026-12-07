@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { demoFolder, demoPlaces, demoStart, type Entry, type Folder, type Place } from "./demo";
 import { readAppearance, saveAppearance, type Theme } from "./appearance";
@@ -20,7 +20,9 @@ import { OrganizeDialog, type BatchRequest, type BatchResult, type CheckedOperat
 import { SelectionTypes } from "./SelectionTypes";
 import { useMarquee } from "./useMarquee";
 import { DockHandle, DockTargets, type DockTarget } from "./DockHandle";
-import { defaultDockLayout, dockPositions, dockZone, isDefaultDockLayout, moveDock, readDockLayout, saveDockLayout, type DockId, type DockZone } from "./dockLayout";
+import { defaultDockLayout, dockGeometry, dockIds, isDefaultDockLayout, moveDock, readDockLayout, resizeDock, saveDockLayout, type DockId, type DockLeaf, type DockRect } from "./dockLayout";
+import { DockDivider } from "./DockDivider";
+import { createDockTargetStore, dockCandidates, dockTargetAt } from "./dockTargets";
 import { matchesSelectionTypes, selectionExtension } from "./selectionScope";
 import "./App.css";
 
@@ -121,16 +123,51 @@ const themeChoices: { id: Theme; label: string; description: string }[] = [
   { id: "linen", label: "Linen", description: "Warm paper" },
   { id: "lagoon", label: "Lagoon", description: "Deep sea" },
 ];
+function DockOverlay({ store }: { store: ReturnType<typeof createDockTargetStore> }) {
+  const target = useSyncExternalStore(store.subscribe, store.snapshot);
+  return target && <DockTargets target={target}/>;
+}
 function App() {
   const [appearance, setAppearance] = useState(readAppearance);
   const [dockLayout, setDockLayout] = useState(readDockLayout);
-  const [dockTarget, setDockTarget] = useState<DockTarget | null>(null);
+  const [dockTargetStore] = useState(createDockTargetStore);
   const dockBusyRef = useRef(false);
+  const dockResizeRef = useRef(false);
+  const dockFrame = useRef<HTMLDivElement>(null);
+  const [splitViewport, setSplitViewport] = useState(() => matchMedia("(min-width: 900px) and (min-height: 540px)").matches);
+  const [dockSize, setDockSize] = useState({ width: 0, height: 0 });
+  const [dockResizing, setDockResizing] = useState(false);
+  const splitDocks = appearance.islands && splitViewport;
   const updateDockTarget = useCallback((target: DockTarget | null) => {
-    dockBusyRef.current = Boolean(target);
-    setDockTarget(current => current?.panel === target?.panel && current?.zone === target?.zone ? current : target);
+    dockBusyRef.current = dockResizeRef.current || Boolean(target);
+    dockTargetStore.update(target);
+  }, [dockTargetStore]);
+  const setDividerBusy = useCallback((busy: boolean) => {
+    dockResizeRef.current = busy;
+    dockBusyRef.current = busy;
+    setDockResizing(busy);
   }, []);
-  useEffect(() => { saveDockLayout(dockLayout); }, [dockLayout]);
+  const onDockResize = useCallback((id: string, ratio: number) => setDockLayout(current => resizeDock(current, id, ratio)), []);
+  useEffect(() => { if (!dockResizing) saveDockLayout(dockLayout); }, [dockLayout, dockResizing]);
+  useLayoutEffect(() => {
+    const media = matchMedia("(min-width: 900px) and (min-height: 540px)");
+    const change = () => setSplitViewport(media.matches);
+    change();
+    media.addEventListener("change", change);
+    return () => media.removeEventListener("change", change);
+  }, []);
+  useLayoutEffect(() => {
+    const frame = dockFrame.current;
+    if (!splitDocks || !frame) return;
+    const measure = () => {
+      const width = frame.clientWidth, height = frame.clientHeight;
+      setDockSize(previous => width === previous.width && height === previous.height ? previous : { width, height });
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(frame);
+    return () => observer.disconnect();
+  }, [splitDocks]);
   useEffect(() => {
     const clear = () => updateDockTarget(null);
     window.addEventListener("blur", clear);
@@ -1529,20 +1566,29 @@ function App() {
       }
     });
   };
-  const customDocks = appearance.islands && !isDefaultDockLayout(dockLayout);
-  const positions = dockPositions(dockLayout, {
+  const dockShown = useMemo(() => ({
     places: sidebarOpen, tree: treeOpen, details: inspectorOpen, terminal: terminalAvailable && terminalOpen,
-  });
-  const dockProps = (id: DockId) => {
-    const position = positions.panels[id];
-    return { "data-dock": id, "data-dock-side": dockZone(dockLayout, id), "data-dock-shown": Boolean(position),
-      style: { "--dock-col": position?.column, "--dock-row": position?.row } as React.CSSProperties };
+  }), [sidebarOpen, treeOpen, inspectorOpen, terminalAvailable, terminalOpen]);
+  const dockShape = useMemo(() => dockGeometry(dockLayout, dockShown, dockSize.width, dockSize.height), [dockLayout, dockShown, dockSize]);
+  const dockOptions = useMemo(() => Object.fromEntries(dockIds.map(id =>
+    [id, dockShown[id] && splitDocks ? dockCandidates(dockLayout, id, dockShown, dockSize.width, dockSize.height) : []],
+  )) as Record<DockId, ReturnType<typeof dockCandidates>>, [dockLayout, dockShown, dockSize, splitDocks]);
+  const rectStyle = (rect?: DockRect): React.CSSProperties | undefined => splitDocks && rect
+    ? { "--dock-x": `${rect.x}px`, "--dock-y": `${rect.y}px`, "--dock-w": `${rect.width}px`, "--dock-h": `${rect.height}px` } as React.CSSProperties : undefined;
+  const dockProps = (id: DockLeaf) => {
+    const position = dockShape.panels[id];
+    return { "data-dock": id, "data-dock-shown": Boolean(position), style: rectStyle(position) };
   };
-  const canMoveDock = (id: DockId, zone: DockZone) => moveDock(dockLayout, id, zone) !== dockLayout;
-  const dockHandle = (id: DockId) => appearance.islands && <DockHandle id={id} current={dockZone(dockLayout, id)}
-    canMove={zone => canMoveDock(id, zone)} onTarget={updateDockTarget}
-    onMove={zone => setDockLayout(current => moveDock(current, id, zone))}/>;
-  return <div className={`app-shell ${appearance.islands ? "islands" : ""} ${sidebarOpen ? "" : "sidebar-collapsed"} ${treeOpen ? "sidebar-tree-active" : ""} ${inspectorOpen ? "" : "inspector-collapsed"}`} data-palette={palette} data-theme={appearance.theme} data-islands={appearance.islands} data-tags-open={windowsNative && tagsOpen && sidebarOpen} data-custom-docks={customDocks} onPointerDownCapture={() => { ++interactionEpochRef.current; }} onKeyDownCapture={() => { ++interactionEpochRef.current; }}>
+  const dockHandle = (id: DockId) => splitDocks && dockShown[id] && <DockHandle id={id}
+    placements={dockOptions[id]} onTarget={updateDockTarget}
+    resolve={(x, y) => {
+      const bounds = dockFrame.current?.getBoundingClientRect();
+      if (!bounds) return null;
+      const snap = dockTargetAt(dockOptions[id], dockShape.panels, bounds.width, bounds.height, id, x - bounds.left, y - bounds.top);
+      return snap && { placement: snap.placement, rect: { ...snap.rect, x: bounds.left + snap.rect.x, y: bounds.top + snap.rect.y } };
+    }}
+    onMove={placement => setDockLayout(current => moveDock(current, id, placement))}/>;
+  return <div className={`app-shell ${appearance.islands ? "islands" : ""} ${sidebarOpen ? "" : "sidebar-collapsed"} ${treeOpen ? "sidebar-tree-active" : ""} ${inspectorOpen ? "" : "inspector-collapsed"}`} data-palette={palette} data-theme={appearance.theme} data-islands={appearance.islands} data-tags-open={windowsNative && tagsOpen && sidebarOpen} data-split-docks={splitDocks} onPointerDownCapture={() => { ++interactionEpochRef.current; }} onKeyDownCapture={() => { ++interactionEpochRef.current; }}>
     <header className="toolbar" inert={settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(zipCreate) || Boolean(editorItem) || Boolean(actionDialog) || Boolean(newFolderDialog)}>
       <div className="toolbar-leading">
         <IconButton icon="sidebar" buttonRef={sidebarToggleRef} label={`${sidebarOpen ? "Hide" : "Show"} sidebar (${keyModifier}B)`} pressed={sidebarOpen} onClick={toggleSidebar}/>
@@ -1593,6 +1639,7 @@ function App() {
       <button type="button" className="tab-new" aria-label="New tab (Ctrl+T or Command+T)" title="New tab" onClick={newTab}>+</button>
     </div>
     {tabWorkspace.tabs.filter(tab => tab.id !== tabWorkspace.active).map(tab => <div key={tab.id} id={`folder-panel-${tab.id}`} role="tabpanel" aria-labelledby={`folder-tab-${tab.id}`} hidden/>)}
+    <div className="split-dock-frame" ref={dockFrame} data-resizing={dockResizing}>
     <div className="workspace" inert={settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(zipCreate) || Boolean(editorItem) || Boolean(actionDialog && !inlineRenaming) || Boolean(newFolderDialog)}>
       <aside className="sidebar" {...dockProps("places")} ref={sidebarRef} aria-label="Folder navigation" aria-hidden={!sidebarOpen} inert={!sidebarOpen || inlineRenaming}>
         <div className="sidebar-inner">
@@ -1628,7 +1675,7 @@ function App() {
           </div>
         </aside>
       </div>
-      <main className="main-pane" style={{ "--dock-col": positions.center } as React.CSSProperties}>
+      <main className="main-pane" {...dockProps("files")}>
         <div className={`content-header ${showFolderHeading ? "" : "content-header-compact"}`} inert={inlineRenaming}>{showFolderHeading && <div>{!native && <div className="content-kicker">SAMPLE FILES</div>}<h1>{folder?.name || "Your files"}</h1></div>}<div className="content-actions"><SelectionTypes choices={extensionChoices} selected={selectionTypes} onChange={setSelectionTypes}/>{fileActions.newFolder && <button type="button" className="new-folder-button" onClick={beginNewFolder} title="New folder (Ctrl or Command+Shift+N)"><Icon name="folder" size={15}/>New folder</button>}<div className="sort-controls"><label className="sort-select"><span>Sort</span><select aria-label="Sort files by" value={sort.key} onChange={event => { const key = event.target.value as SortKey; if (key !== sortRef.current.key) chooseSort(key); }}><option value="name">Name</option><option value="modified">Modified</option><option value="size">Size</option><option value="kind">Kind</option></select></label><IconButton icon={sort.direction === "ascending" ? "up" : "down"} label={`Sort ${sort.direction === "ascending" ? "descending" : "ascending"}`} onClick={() => chooseSort(sort.key)}/></div><IconButton icon={showHidden ? "eye" : "eyeOff"} label={showHidden ? "Hide hidden files" : "Show hidden files"} pressed={showHidden} onClick={() => setShowHidden(value => !value)}/></div></div>
         <div className="file-canvas" ref={canvasRef} id={`folder-panel-${tabWorkspace.active}`} role="tabpanel" aria-labelledby={`folder-tab-${tabWorkspace.active}`} tabIndex={inlineRenaming ? -1 : 0} onKeyDown={onCanvasKey} onContextMenu={event => { if (event.target instanceof Element && event.target.closest("button, input, .inline-rename-layer")) return; event.preventDefault(); openCanvasMenu(event.clientX, event.clientY, event.currentTarget); }} onScroll={event => { onCanvasScroll(event); if (fileMenu) closeFileMenu(); }} onPointerDown={event => {
           if (dragRef.current) return;
@@ -1649,7 +1696,10 @@ function App() {
             onSetTag={tagLibrary.assign}/>}<div className="metadata"><div><span>Kind</span><strong>{typeLabel(selectedEntry)}</strong></div><div><span>Size</span><strong>{sizeLabel(selectedEntry.size)}</strong></div><div><span>Modified</span><strong>{dateLabel(selectedEntry.modified)}</strong></div><div><span>Location</span><strong title={folder?.path}>{folder?.name}</strong></div></div></> : <div className="inspector-empty"><div className="empty-symbol"><Icon name="info" size={28}/></div><h2>Nothing selected</h2><p>Choose a file or folder to see its details here.</p></div>}</div></aside>
     </div>
     {terminalAvailable && <TerminalDock placement={dockProps("terminal")} handle={dockHandle("terminal")} visible={terminalOpen} sessionOpen={terminalState !== "closed"} onHide={hideTerminal} onEnd={endTerminal} palette={palette} inactive={externalDropOpen || settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(zipCreate) || Boolean(editorItem) || Boolean(actionDialog) || Boolean(newFolderDialog)}/>}
-    {appearance.islands && dockTarget && <DockTargets target={dockTarget} canMove={zone => canMoveDock(dockTarget.panel, zone)}/>}
+    {splitDocks && !settingsOpen && !quickPreview && !zipItem && !zipCreate && !editorItem && !actionDialog && !newFolderDialog && !batchDialog && !externalDropOpen &&
+      dockShape.splitters.map(split => <DockDivider key={split.id} split={split} onResize={onDockResize} onBusy={setDividerBusy}/>)}
+    </div>
+    {splitDocks && <DockOverlay store={dockTargetStore}/>}
     {dragFeedback && <div className={`internal-drag-feedback ${dragFeedback.targetPath ? "valid" : ""}`} style={{ left: dragFeedback.x, top: dragFeedback.y }} aria-hidden="true"><span className={`file-symbol ${dragFeedback.icon}`}><Icon name={dragFeedback.icon} size={27}/></span><span className="drag-name">{dragFeedback.count > 1 ? `${dragFeedback.count} ${dragFeedback.icon === "folder" ? "folders" : "files"}` : dragFeedback.name}</span>{dragFeedback.targetName && <span className="drag-target">→ {dragFeedback.targetName}</span>}</div>}
     {zipItem && <ZipBrowser item={zipItem.entry} startWithExtractAll={zipItem.extractAll} onClose={closeZip}/>}
     {zipCreate && <ZipCreateDialog items={zipCreate.items} onClose={closeZipCreate}/>}
