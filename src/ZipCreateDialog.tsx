@@ -1,3 +1,4 @@
+import { displayPath } from "./displayPath";
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { Entry } from "./demo";
@@ -26,8 +27,8 @@ export function ZipCreateDialog({ items, onClose }: { items: Entry[]; onClose: (
       else if (!event.shiftKey && document.activeElement === buttons[buttons.length - 1]) { event.preventDefault(); buttons[0]?.focus(); }
     }}>
       <h2 id="zip-create-title">Create ZIP</h2>
-      <p>Compress {items.length} {items.length === 1 ? "file" : "files"} into a new archive in this folder. Existing files stay untouched.</p>
-      {created ? <p role="status">Created {created}</p> : <form onSubmit={event => { event.preventDefault(); void submit(); }}><label>Archive name<input ref={nameInput} value={name} onChange={event => { setName(event.target.value); setError(null); }} disabled={pending} /></label>{error && <p role="alert">{error}</p>}<div className="zip-create-actions"><button type="button" onClick={() => onClose(null)} disabled={pending}>Cancel</button><button type="submit" disabled={pending || !name.trim()}>{pending ? "Creating…" : "Create ZIP"}</button></div></form>}
+      <p>{items.length} {items.length === 1 ? "file" : "files"} · This folder</p>
+      {created ? <p role="status">Created {displayPath(created)}</p> : <form onSubmit={event => { event.preventDefault(); void submit(); }}><label>Archive name<input ref={nameInput} value={name} onChange={event => { setName(event.target.value); setError(null); }} disabled={pending} /></label>{error && <p role="alert">{error}</p>}<div className="zip-create-actions"><button type="button" onClick={() => onClose(null)} disabled={pending}>Cancel</button><button type="submit" disabled={pending || !name.trim()}>{pending ? "Creating…" : "Create ZIP"}</button></div></form>}
       {created && <div className="zip-create-actions"><button type="button" onClick={() => onClose(created)}>Done</button></div>}
     </section>
   </div>;
