@@ -21,6 +21,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 
 const FILE_RENAME_INFORMATION: u32 = 10;
+const FILE_EA_INFORMATION: u32 = 7;
 
 #[repr(C)]
 struct RenameIoStatus {
@@ -31,6 +32,8 @@ struct RenameIoStatus {
 #[link(name = "ntdll")]
 unsafe extern "system" {
     fn NtSetInformationFile(file: HANDLE, io: *mut RenameIoStatus,
+        information: *mut core::ffi::c_void, length: u32, class: u32) -> i32;
+    fn NtQueryInformationFile(file: HANDLE, io: *mut RenameIoStatus,
         information: *mut core::ffi::c_void, length: u32, class: u32) -> i32;
     fn RtlNtStatusToDosError(status: i32) -> u32;
 }
@@ -102,6 +105,45 @@ fn open_exact(path: &Path, moving: bool, directory: bool) -> Result<File, String
         .share_mode(FILE_SHARE_READ)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | if directory { FILE_FLAG_BACKUP_SEMANTICS } else { 0 })
         .open(path).map_err(|error| format!("The item is unavailable or in use ({error})"))
+}
+
+/// An exact ordinary folder open with FILE_LIST_DIRECTORY. Unlike a
+/// traversal-only scope handle, this can prove the folder is empty.
+pub(super) fn open_directory_slot(parent: &LocalFolder, name: &str, removing: bool) -> Result<(File, Identity), String> {
+    checked_name(name)?;
+    let path = parent.io_path().join(name);
+    let file = open_exact(&path, removing, true)?;
+    let identity = inspect(&file, &path, parent.volume_root(), true)?.identity;
+    Ok((file, identity))
+}
+
+/// Windows rechecks that the directory is empty when marking this exact
+/// handle for removal. Never use a recursive or path-based fallback.
+pub(super) fn remove_empty_directory(folder: File) -> Result<(), String> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+        FILE_DISPOSITION_INFO_EX, FileDispositionInfoEx, SetFileInformationByHandle,
+    };
+    // An empty listing does not rule out extended attributes. If their
+    // size cannot be checked, leave the directory in place.
+    let mut status = RenameIoStatus { status_or_pointer: 0, information: 0 };
+    let mut ea_size: u32 = 0;
+    let queried = unsafe { NtQueryInformationFile(folder.as_raw_handle(), &mut status,
+        (&mut ea_size as *mut u32).cast(), size_of::<u32>() as u32, FILE_EA_INFORMATION) };
+    if queried != 0 || status.information != size_of::<u32>() || ea_size != 0 {
+        return Err("Source folder has extended attributes or they could not be checked".into());
+    }
+    let disposition = FILE_DISPOSITION_INFO_EX {
+        Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+    };
+    let removed = unsafe {
+        SetFileInformationByHandle(folder.as_raw_handle(), FileDispositionInfoEx,
+            (&disposition as *const FILE_DISPOSITION_INFO_EX).cast(),
+            size_of::<FILE_DISPOSITION_INFO_EX>() as u32)
+    };
+    if removed == 0 { return Err(io::Error::last_os_error().to_string()); }
+    drop(folder);
+    Ok(())
 }
 
 /// Subtree metadata is inspected only through held slots (none is a reparse

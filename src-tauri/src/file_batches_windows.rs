@@ -1,9 +1,9 @@
 //! Windows-only Organize and Merge. The renderer proposes moves; a bounded,
 //! one-use native plan captures and rechecks the exact source and parents.
 use crate::{
-    external_drop_windows::create_batch_child,
+    external_drop_windows::{check_default_stream, checked_children, create_batch_child},
     operation_journal::{Event, Identity, Journal, MoveIntent, Revision},
-    operation_windows_io::{checked_name, file_name, folder_id, inspect, inspect_item, open_item, rename, requires_vacant, MAX_SUBTREE_ENTRIES},
+    operation_windows_io::{checked_name, file_name, folder_id, inspect, inspect_item, open_directory_slot, open_item, remove_empty_directory, rename, requires_vacant, MAX_SUBTREE_ENTRIES},
     workspace_paths_windows::{LocalFolder, local_scope, local_scope_for_publication},
 };
 use serde::{Deserialize, Serialize};
@@ -49,7 +49,7 @@ pub(crate) struct BatchRequest {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Prepared { plan_id: String }
+pub(crate) struct Prepared { plan_id: String, cleanup_paths: Vec<String> }
 
 struct Destination {
     path: PathBuf,
@@ -65,16 +65,30 @@ struct Item {
     destination_id: String,
 }
 
+struct MergeSource {
+    path: PathBuf,
+    parent: Identity,
+    original: Identity,
+    members: Vec<usize>,
+}
+struct RemovedSource {
+    parent: Identity,
+    original: Identity,
+    recreated: Option<Identity>,
+}
+
 struct Plan {
     id: String,
     issued: Instant,
     outputs: HashMap<String, Destination>,
     items: Vec<Item>,
+    merge_sources: Vec<MergeSource>,
 }
 
 struct Undo {
     id: String,
     log: Journal,
+    removed_sources: HashMap<PathBuf, RemovedSource>,
 }
 
 #[derive(Default)]
@@ -98,13 +112,22 @@ struct ItemResult {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+struct FolderCleanup {
+    path: String,
+    removed: bool,
+    message: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct BatchResult {
     items: Vec<ItemResult>,
+    folder_cleanup: Vec<FolderCleanup>,
     undo_id: Option<String>,
     warning: Option<String>,
 }
 impl BatchResult {
-    fn new() -> Self { Self { items: Vec::new(), undo_id: None, warning: None } }
+    fn new() -> Self { Self { items: Vec::new(), folder_cleanup: Vec::new(), undo_id: None, warning: None } }
     fn add(&mut self, path: &Path, destination: Option<PathBuf>, folder: bool, disposition: Result<(), String>) {
         let (status, message) = match disposition {
             Ok(()) => ("moved", None),
@@ -231,8 +254,80 @@ fn prepare(request: BatchRequest) -> Result<Plan, String> {
             destination_id: movement.destination_id,
         });
     }
+    let merge_sources = if matches!(request.mode, Mode::Merge) {
+        review_merge_sources(&scope, &items, &outputs)?
+    } else { Vec::new() };
     scope.verify_drive_mapping()?;
-    Ok(Plan { id: id()?, issued: Instant::now(), outputs, items })
+    Ok(Plan { id: id()?, issued: Instant::now(), outputs, items, merge_sources })
+}
+
+fn review_merge_sources(
+    scope: &LocalFolder, items: &[Item], outputs: &HashMap<String, Destination>,
+) -> Result<Vec<MergeSource>, String> {
+    let mut grouped = HashMap::<&Path, Vec<usize>>::new();
+    for (index, item) in items.iter().enumerate() {
+        if let Some(parent) = item.source.parent().filter(|parent| parent.parent() == Some(scope.identity())) {
+            grouped.entry(parent).or_default().push(index);
+        }
+    }
+    let scope_id = folder_id(scope)?;
+    let mut candidates = Vec::new();
+    for (path, members) in grouped {
+        // Do not remove a destination or a folder containing one.
+        if outputs.values().any(|output| output.path.starts_with(path)) { continue; }
+        let Ok((folder, original)) = open_directory_slot(scope, file_name(path)?, false) else { continue };
+        if members.iter().any(|&i| !items[i].source_parent.same_object(&original)) { continue; }
+        let Ok(children) = checked_children(&folder, members.len(), true) else { continue };
+        if children.len() != members.len() || children.iter().any(|(name, directory)| {
+            !members.iter().any(|&i| items[i].source.file_name() == Some(std::ffi::OsStr::new(name))
+                && items[i].revision.fingerprint.is_some() == *directory)
+        }) { continue; }
+        candidates.push(MergeSource { path: path.to_owned(), parent: scope_id.clone(), original, members });
+    }
+    candidates.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    Ok(candidates)
+}
+
+fn clean_merge_source(source: &MergeSource) -> Result<(), String> {
+    let name = file_name(&source.path)?;
+    let parent = local_scope(source.path.parent().ok_or("Source parent is unavailable")?)?;
+    destination_identity(&parent, &source.parent)?;
+    let (folder, current) = open_directory_slot(&parent, name, true)?;
+    if !current.same_object(&source.original) { return Err("Source folder changed".into()); }
+    if !checked_children(&folder, 1, true).is_ok_and(|children| children.is_empty()) {
+        return Err("Source folder is not verifiably empty".into());
+    }
+    check_default_stream(&folder, name, true).map_err(|_| "Source folder has data streams or they could not be checked")?;
+    parent.verify_drive_mapping()?;
+    remove_empty_directory(folder)
+}
+
+fn undo_destination(path: &Path, expected: &Identity, removed: &mut HashMap<PathBuf, RemovedSource>) -> Result<LocalFolder, String> {
+    let Some(entry) = removed.get_mut(path) else {
+        let target = local_scope_for_publication(path, path)?;
+        destination_identity(&target, expected)?;
+        return Ok(target);
+    };
+    if !entry.original.same_object(expected) { return Err("Original folder identity does not match the merge receipt".into()); }
+    if let Some(recreated) = &entry.recreated {
+        let target = local_scope_for_publication(path, path)?;
+        destination_identity(&target, recreated)?;
+        return Ok(target);
+    }
+    let parent_path = path.parent().ok_or("Original folder parent is unavailable")?;
+    let parent = local_scope(parent_path)?;
+    destination_identity(&parent, &entry.parent)?;
+    parent.verify_drive_mapping()?;
+    let name = file_name(path)?;
+    // FILE_CREATE is exclusive: do not use a different folder someone placed
+    // at the old path. Re-created folders inherit their parent settings.
+    requires_vacant(&parent.io_path(), name).map_err(|_| "The original folder name is occupied or unavailable; it was not reused")?;
+    let created = create_batch_child(parent.directory(), name, true)?;
+    let id = inspect(&created, &parent.io_path().join(name), parent.volume_root(), true)?.identity;
+    entry.recreated = Some(id.clone());
+    let target = local_scope_for_publication(path, path)?;
+    destination_identity(&target, &id)?;
+    Ok(target)
 }
 
 #[tauri::command]
@@ -241,8 +336,9 @@ pub(crate) async fn prepare_file_batch(window: Window, state: State<'_, BatchSta
     let plan = tauri::async_runtime::spawn_blocking(move || prepare(request)).await
         .map_err(|_| "Could not prepare the file batch")??;
     let plan_id = plan.id.clone();
+    let cleanup_paths = plan.merge_sources.iter().map(|source| source.path.to_string_lossy().into_owned()).collect();
     state.0.try_lock().map_err(|_| "Another file batch is running")?.pending = Some(plan);
-    Ok(Prepared { plan_id })
+    Ok(Prepared { plan_id, cleanup_paths })
 }
 
 fn create_log(window: &Window, plan: &Plan) -> Result<Journal, String> {
@@ -420,8 +516,24 @@ pub(crate) async fn execute_file_batch(window: Window, plan_id: String) -> Resul
                 result.warning = Some(reason);
                 batches.last = None;
             } else if log.receipts().is_ok_and(|receipts| !receipts.is_empty()) {
+                // Move receipts are durable before cleanup. Session Undo keeps
+                // the identities of emptied folders and never replays on restart.
+                let mut removed_sources = HashMap::new();
+                for source in &plan.merge_sources {
+                    if source.members.iter().any(|&i| result.items[i].status != "moved") { continue; }
+                    let result_of_cleanup = clean_merge_source(source);
+                    if result_of_cleanup.is_ok() {
+                        removed_sources.insert(source.path.clone(), RemovedSource {
+                            parent: source.parent.clone(), original: source.original.clone(), recreated: None,
+                        });
+                    }
+                    result.folder_cleanup.push(FolderCleanup {
+                        path: source.path.to_string_lossy().into_owned(), removed: result_of_cleanup.is_ok(),
+                        message: result_of_cleanup.err(),
+                    });
+                }
                 result.undo_id = Some(plan.id.clone());
-                batches.last = Some(Undo { id: plan.id, log });
+                batches.last = Some(Undo { id: plan.id, log, removed_sources });
             }
         } else {
             // Do not leave a stale Undo offer after an uncertain write.
@@ -431,22 +543,22 @@ pub(crate) async fn execute_file_batch(window: Window, plan_id: String) -> Resul
     }).await.map_err(|_| "The file batch was interrupted. Check both folders.")?
 }
 
-fn undo_item(log: &mut Journal, receipt: &crate::operation_journal::Receipt) -> Result<Result<(), String>, String> {
+fn undo_item(log: &mut Journal, receipt: &crate::operation_journal::Receipt,
+    removed: &mut HashMap<PathBuf, RemovedSource>) -> Result<Result<(), String>, String> {
     let from = Path::new(&receipt.planned.destination_display);
     let to = Path::new(&receipt.planned.source_display);
     let directory = receipt.at_destination.fingerprint.is_some();
-    let check = || -> Result<_, String> {
+    let mut check = || -> Result<_, String> {
         let from_parent = from.parent().ok_or("Moved file folder is unavailable")?;
         let to_parent = to.parent().ok_or("Original folder is unavailable")?;
         let source = local_scope_for_publication(from_parent, to_parent)?;
-        let target = local_scope_for_publication(to_parent, to_parent)?;
         destination_identity(&source, &receipt.planned.destination_parent)?;
-        destination_identity(&target, &receipt.planned.source_parent)?;
-        in_same_volume(&source, &target)?;
         let mut left = MAX_SUBTREE_ENTRIES;
         let (file, _, revision) = open_item(&source, file_name(from)?, true, directory, &mut left)?;
         if revision != receipt.at_destination { return Err("The moved item changed; it was left in place".into()); }
         let name = file_name(to)?;
+        let target = undo_destination(to_parent, &receipt.planned.source_parent, removed)?;
+        in_same_volume(&source, &target)?;
         requires_vacant(&target.io_path(), name)?;
         Ok((source, target, file, name))
     };
@@ -487,7 +599,7 @@ pub(crate) async fn undo_file_batch(window: Window, undo_id: String) -> Result<B
         let mut result = BatchResult::new();
         for receipt in receipts.iter().rev().filter(|receipt| !receipt.undone) {
             let path = Path::new(&receipt.planned.destination_display);
-            match undo_item(&mut undo.log, receipt) {
+            match undo_item(&mut undo.log, receipt, &mut undo.removed_sources) {
                 Ok(disposition) => result.add(path, Some(PathBuf::from(receipt.planned.source_display.as_str())), receipt.at_destination.fingerprint.is_some(), disposition),
                 Err(reason) => {
                     result.warning = Some(reason);

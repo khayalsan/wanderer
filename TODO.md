@@ -1,5 +1,7 @@
 # To be tested
 
+- Merge cleanup: merge disposable sibling folders into an existing and a new destination. Fully emptied sources should disappear; sources with conflicts and the destination stay. Undo should recreate each removed source, restore untouched items, and refuse to reuse an occupied source name.
+
 - Delete: use disposable files, a folder with children, and a mixed selection. Cancel first, then confirm and restore from the Windows Recycle Bin or Linux Trash. Check per-item errors with a locked or replaced item, and verify a volume without recycling leaves originals intact.
 
 - Windows file-action sheets: check the redesigned Organize/Merge review, skipped items and Undo, Move/Copy destination picker, external drops, and ZIP create/extract. Confirm native drive prefixes are hidden in labels, checked paths still work, and narrow windows keep action buttons and keyboard focus available.
