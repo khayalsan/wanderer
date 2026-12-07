@@ -1,15 +1,20 @@
 // The saved path is a hint and label only. Native code revalidates the whole identity before revealing a reference.
 export type Tag = { id: string; name: string };
-export type TagIdentity = {
+type WindowsTagIdentity = {
   path: string; volumeGuid: string; volumeSerial: string; fileId: number[]; creationTime: string; isDirectory: boolean;
 };
+type LinuxTagIdentity = {
+  path: string; filesystemId: string; objectId: string; birth: string; isDirectory: boolean;
+};
+export type TagIdentity = WindowsTagIdentity | LinuxTagIdentity;
+export type TagPlatform = "windows" | "linux";
 export type TagAssignment = { id: string; name: string; identity: TagIdentity; tagIds: string[] };
 export type Catalog = { version: 1; tags: Tag[]; assignments: TagAssignment[] };
 export const maxTags = 64;
 const maxAssignments = 1024;
 const maxSize = 1_000_000;
 const maxTagsPerItem = 12;
-const storageKey = "wanderer.tags.windows.v1";
+const storageKey = (platform: TagPlatform) => `wanderer.tags.${platform}.v1`;
 
 const empty = (): Catalog => ({ version: 1, tags: [], assignments: [] });
 const validId = (id: unknown): id is string => typeof id === "string" && /^[a-f0-9]{32}$/.test(id);
@@ -25,7 +30,14 @@ function validText(value: unknown, maxLength: number): value is string {
 }
 function validIdentity(value: unknown): value is TagIdentity {
   if (!value || typeof value !== "object") return false;
-  const id = value as Partial<TagIdentity>;
+  if ("filesystemId" in value) {
+    const id = value as Partial<LinuxTagIdentity>;
+    return validText(id.path, 4096) && id.path.startsWith("/") && typeof id.isDirectory === "boolean" &&
+      validText(id.filesystemId, 32) && /^[a-f0-9]{32}$/.test(id.filesystemId) && /[1-9a-f]/.test(id.filesystemId) &&
+      validText(id.objectId, 274) && /^[a-f0-9]{8}:[a-f0-9]{8}:(?:[a-f0-9]{2}){1,128}$/.test(id.objectId) &&
+      validText(id.birth, 39) && /^[1-9][0-9]*$/.test(id.birth);
+  }
+  const id = value as Partial<WindowsTagIdentity>;
   return validText(id.path, 4096) && /^(?:\\\\\?\\)?[A-Za-z]:\\/.test(id.path) &&
     validText(id.volumeGuid, 64) && validText(id.volumeSerial, 20) && /^\d+$/.test(id.volumeSerial) &&
     validText(id.creationTime, 20) && /^-?\d+$/.test(id.creationTime) && typeof id.isDirectory === "boolean" &&
@@ -33,6 +45,11 @@ function validIdentity(value: unknown): value is TagIdentity {
     id.fileId.every(byte => Number.isInteger(byte) && byte >= 0 && byte <= 255);
 }
 function sameTagObject(a: TagIdentity, b: TagIdentity) {
+  if ("filesystemId" in a) {
+    return "filesystemId" in b && a.filesystemId === b.filesystemId && a.objectId === b.objectId &&
+      a.birth === b.birth && a.isDirectory === b.isDirectory;
+  }
+  if ("filesystemId" in b) return false;
   return a.volumeGuid.toLowerCase() === b.volumeGuid.toLowerCase() && a.volumeSerial === b.volumeSerial &&
     a.creationTime === b.creationTime && a.isDirectory === b.isDirectory && a.fileId.every((byte, index) => byte === b.fileId[index]);
 }
@@ -46,7 +63,7 @@ export function relocateTag(catalog: Catalog, source: string, destination: TagId
   if (!validIdentity(destination) || source === destination.path) return catalog;
   const existing = catalog.assignments.find(ref => ref.identity.path === source && sameTagObject(ref.identity, destination));
   if (!existing) return catalog;
-  const name = destination.path.split("\\").pop();
+  const name = destination.path.split("filesystemId" in destination ? "/" : "\\").pop();
   if (!validText(name, 255)) return catalog;
   const atDestination = catalog.assignments.find(ref => sameTagIdentity(ref.identity, destination));
   const tagIds = [...new Set([...existing.tagIds, ...(atDestination?.tagIds ?? [])])];
@@ -56,9 +73,9 @@ export function relocateTag(catalog: Catalog, source: string, destination: TagId
     .map(ref => ref === existing ? { ...ref, name, identity: destination, tagIds } : ref) };
 }
 
-export function readTags(): Catalog {
+export function readTags(platform: TagPlatform): Catalog {
   try {
-    const raw = localStorage.getItem(storageKey);
+    const raw = localStorage.getItem(storageKey(platform));
     if (!raw || raw.length > maxSize) return empty();
     const data = JSON.parse(raw) as Partial<Catalog> | null;
     if (!data || data.version !== 1 || !Array.isArray(data.tags) || !Array.isArray(data.assignments)) return empty();
@@ -71,6 +88,7 @@ export function readTags(): Catalog {
     const assignments: TagAssignment[] = [];
     for (const item of data.assignments.slice(0, maxAssignments)) {
       if (!validId(item?.id) || !validText(item.name, 255) || !validIdentity(item.identity) || !Array.isArray(item.tagIds)
+        || ("filesystemId" in item.identity) !== (platform === "linux")
         || assignments.some(old => old.id === item.id || sameTagIdentity(old.identity, item.identity))) continue;
       const tagIds = [...new Set(item.tagIds.filter(id => tags.some(tag => tag.id === id)))].slice(0, maxTagsPerItem);
       if (tagIds.length) assignments.push({ id: item.id, name: item.name, identity: item.identity, tagIds });
@@ -78,10 +96,10 @@ export function readTags(): Catalog {
     return { version: 1, tags, assignments };
   } catch { return empty(); }
 }
-export function saveTags(catalog: Catalog): void {
+export function saveTags(catalog: Catalog, platform: TagPlatform): void {
   const raw = JSON.stringify(catalog);
   if (raw.length > maxSize) throw new Error("Tag storage is full.");
-  localStorage.setItem(storageKey, raw);
+  localStorage.setItem(storageKey(platform), raw);
 }
 export function createTag(catalog: Catalog, input: string): Catalog {
   const name = validTagName(input);

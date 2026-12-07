@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { Entry, Folder } from "./demo";
-import { assignTag, createTag, deleteTag, newTagId, readTags, relocateTag, removeReference, sameTagIdentity, saveTags, type Catalog, type TagIdentity } from "./tagModel";
+import { assignTag, createTag, deleteTag, newTagId, readTags, relocateTag, removeReference, sameTagIdentity, saveTags, type Catalog, type TagIdentity, type TagPlatform } from "./tagModel";
 import type { TagResult, TagResults } from "./TagsPane";
 
 export const maxTagSelection = 32;
@@ -12,8 +12,8 @@ type TagItem = { name: string; identity: TagIdentity };
 type Selected = { sessionKey: string; items: TagItem[] };
 type KnownMove = { source: string; destination: string; folder?: boolean };
 export type TagReveal = { folder: Folder; selected: string | null };
-export function useTags(browsing: boolean, editing: boolean, selected: readonly Entry[], tabId: number) {
-  const [catalog, setCatalog] = useState(readTags);
+export function useTags(browsing: boolean, editing: boolean, selected: readonly Entry[], tabId: number, platform: TagPlatform) {
+  const [catalog, setCatalog] = useState(() => readTags(platform));
   const catalogRef = useRef(catalog);
   const moveQueue = useRef(Promise.resolve());
   const [tagId, setTagId] = useState<string | null>(null);
@@ -43,12 +43,13 @@ export function useTags(browsing: boolean, editing: boolean, selected: readonly 
         const checked = { sessionKey: newTagId(), items };
         targetRef.current = checked;
         setTarget(checked);
-      } catch {
-        if (current) setSelectionError("Some selected items can’t be tagged. Check that they’re still available.");
+      } catch (cause) {
+        const reason = platform === "linux" && typeof cause === "string" ? cause : "";
+        if (current) setSelectionError(reason || "Some selected items can’t be tagged. Check that they’re still available.");
       }
     }, 120);
     return () => { current = false; window.clearTimeout(timer); targetRef.current = null; };
-  }, [editing, selected, tabId]);
+  }, [editing, selected, tabId, platform]);
 
   useEffect(() => {
     if (!browsing || !tagId) return;
@@ -74,15 +75,16 @@ export function useTags(browsing: boolean, editing: boolean, selected: readonly 
   }, [browsing, tagId, catalog, tabId, checkRevision]);
 
   const persist = useCallback((next: Catalog) => {
-    saveTags(next);
+    saveTags(next, platform);
     catalogRef.current = next;
     setCatalog(next);
-  }, []);
+  }, [platform]);
   const noteMoves = useCallback((moves: KnownMove[]) => {
     const apply = async () => {
       for (const { source, destination, folder } of moves) {
-        const childPrefix = source.endsWith("\\") ? source : source + "\\";
-        const destinationPrefix = destination.endsWith("\\") ? destination : destination + "\\";
+        const separator = platform === "linux" ? "/" : "\\";
+        const childPrefix = source.endsWith(separator) ? source : source + separator;
+        const destinationPrefix = destination.endsWith(separator) ? destination : destination + separator;
         // Only check paths already tagged. Do not list or traverse the moved tree.
         const mapped = new Map<string, string>();
         for (const { identity } of catalogRef.current.assignments) {
@@ -110,7 +112,7 @@ export function useTags(browsing: boolean, editing: boolean, selected: readonly 
     };
     moveQueue.current = moveQueue.current.then(apply, apply);
     return moveQueue.current;
-  }, [persist]);
+  }, [persist, platform]);
   const noteMove = useCallback((source: string, destination: string, folder: boolean) => noteMoves([{ source, destination, folder }]), [noteMoves]);
 
   const counts = new Map<string, number>();
@@ -139,7 +141,7 @@ export function useTags(browsing: boolean, editing: boolean, selected: readonly 
     removeReference: async (selectedTagId: string, referenceId: string) => {
       persist(removeReference(catalogRef.current, referenceId, selectedTagId));
     },
-    findMoved: async (selectedTagId: string, referenceId: string) => {
+    findMoved: platform === "linux" ? undefined : async (selectedTagId: string, referenceId: string) => {
       const reference = catalogRef.current.assignments.find(ref =>
         ref.id === referenceId && ref.tagIds.includes(selectedTagId));
       if (!browsing || !reference) throw new Error("This tag reference is unavailable.");

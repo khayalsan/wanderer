@@ -46,6 +46,8 @@ mod selected_roots;
 mod workspace_paths_windows;
 #[cfg(target_os = "windows")]
 mod tag_identity_windows;
+#[cfg(target_os = "linux")]
+mod tag_identity_linux;
 #[cfg(target_os = "windows")]
 mod recycle_windows;
 #[cfg(target_os = "windows")]
@@ -206,7 +208,7 @@ async fn check_tag_items(items: Vec<tag_identity_windows::TagIdentity>) -> Resul
         .collect()).await.map_err(|_| "Could not check the tagged items".into())
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 #[derive(Serialize)]
 struct TagReveal { folder: Folder, selected: Option<String> }
 
@@ -216,6 +218,30 @@ async fn reveal_tag_item(identity: tag_identity_windows::TagIdentity) -> Result<
     tauri::async_runtime::spawn_blocking(move || tag_identity_windows::reveal(&identity)
         .map(|(folder, selected)| TagReveal { folder: folder.into(), selected }))
         .await.map_err(|_| "Could not reveal the tagged item".to_string())?
+}
+
+#[cfg(target_os = "linux")]
+#[tauri::command]
+async fn capture_tag_item(path: String) -> Result<tag_identity_linux::TagIdentity, String> {
+    tauri::async_runtime::spawn_blocking(move || tag_identity_linux::capture(Path::new(&path)))
+        .await.map_err(|_| "Could not check this item".to_string())?
+}
+
+#[cfg(target_os = "linux")]
+#[tauri::command]
+async fn check_tag_items(items: Vec<tag_identity_linux::TagIdentity>) -> Result<Vec<bool>, String> {
+    if items.len() > 32 { return Err("Too many items to check at once".into()); }
+    tauri::async_runtime::spawn_blocking(move || items.iter().map(tag_identity_linux::check).collect())
+        .await.map_err(|_| "Could not check the tagged items".into())
+}
+
+#[cfg(target_os = "linux")]
+#[tauri::command]
+async fn reveal_tag_item(identity: tag_identity_linux::TagIdentity) -> Result<TagReveal, String> {
+    tauri::async_runtime::spawn_blocking(move ||
+        tag_identity_linux::reveal(&filesystem::home()?, &identity)
+            .map(|(folder, selected)| TagReveal { folder: folder.into(), selected })
+    ).await.map_err(|_| "Could not reveal the tagged item".to_string())?
 }
 
 #[derive(Serialize)]
@@ -326,9 +352,9 @@ async fn thumbnail_file(path: String, detail: Option<bool>, tag: Option<tag_iden
 
 #[cfg(target_os = "linux")]
 #[tauri::command]
-async fn thumbnail_file(path: String, detail: Option<bool>) -> Option<String> {
+async fn thumbnail_file(path: String, detail: Option<bool>, tag: Option<tag_identity_linux::TagIdentity>) -> Option<String> {
     let job = image_preview_linux::ThumbnailJob::try_start()?;
-    tauri::async_runtime::spawn_blocking(move || job.run(Path::new(&path), detail.unwrap_or(false)))
+    tauri::async_runtime::spawn_blocking(move || job.run(Path::new(&path), detail.unwrap_or(false), tag.as_ref()))
         .await.ok().flatten()
 }
 
@@ -849,6 +875,7 @@ pub fn run() {
     #[cfg(target_os = "linux")]
     let builder = builder.invoke_handler(tauri::generate_handler![
         thumbnail_file,
+        capture_tag_item, check_tag_items, reveal_tag_item,
         operation_linux_io::linux_batch_destination, linux_move_mounts_differ, move_file_across_drives,
         file_batches::prepare_file_batch, file_batches::execute_file_batch, file_batches::undo_file_batch,
         list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, move_folder_available, move_folder,
