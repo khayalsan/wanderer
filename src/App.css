@@ -762,3 +762,26 @@ button:disabled { cursor: default; }
 .cross-move-path label { grid-column: 1 / -1; font-size: 12px; color: var(--muted); }
 .cross-move-path input { min-width: 0; margin: 0; }
 .cross-move-note { color: var(--muted); font-size: 12px; margin-block: 7px; }
+/* File operations share the same compact sheet, destination, and review treatment. */
+.action-dialog { width: min(500px, 100%); }
+.action-dialog, .zip-create-dialog, .zip-dialog { border-radius: 14px; }
+.action-heading h2, .zip-create-dialog h2, .zip-heading h2 {
+  font-size: 18px; letter-spacing: -.025em; font-weight: 650;
+}
+.action-description { margin: 12px 0 16px; }
+.action-destination-summary {
+  display: grid; gap: 4px; margin: 14px 0 10px; padding: 11px 13px; border-radius: 9px;
+  background: var(--control); min-width: 0;
+}
+.action-destination-summary strong { font-size: 13px; }
+.action-destination-summary span { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.destination-picker { border-color: transparent; background: var(--control); padding: 4px; margin-top: 8px; }
+.destination-heading { background: transparent; padding: 7px 9px; }
+.destination-path { border: 0; padding: 2px 9px 9px; }
+.destination-list { min-height: 0; border: 0; padding: 2px; }
+.destination-row { background: transparent; border: 0; border-radius: 6px; padding: 7px 8px; }
+.destination-row:hover { background: var(--control-hover); }
+.action-results { border: 0; border-radius: 0; }
+.action-results li { align-items: start; padding: 9px 2px; }
+.action-results .failed span { color: var(--pdf); }
+.action-footer { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); }

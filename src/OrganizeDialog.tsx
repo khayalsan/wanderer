@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { normalizeExtension, previewMerge, previewOrganize, suggestMergeDestination } from "./operationPlan";
 import type { MergeInput, OperationPreview, OrganizeRule, PlanDestination, PlanEntry } from "./operationPlan";
+import { displayPath } from "./displayPath";
 import "./OrganizeDialog.css";
 
 type Output = { kind: "new" | "existing"; value: string };
@@ -79,6 +80,18 @@ function labelDestination(dest: PlanDestination): string {
   if (dest.kind === "existing") return dest.path;
   const sep = /^[a-z]:|^\\\\/i.test(dest.parentPath) ? "\\" : "/";
   return dest.parentPath + (dest.parentPath.endsWith(sep) ? "" : sep) + dest.name;
+}
+
+function PathLabel({ path }: { path: string }) {
+  const shown = displayPath(path);
+  const windowsPath = /^[A-Za-z]:[\\/]/.test(shown);
+  const last = windowsPath ? Math.max(shown.lastIndexOf("\\"), shown.lastIndexOf("/")) : shown.lastIndexOf("/");
+  const parent = last < 0 ? "" : shown.slice(0, last === 0 ? 1 : windowsPath && last === 2 ? 3 : last);
+  const name = shown.slice(last + 1) || shown;
+  return <span className="organize-path" title={shown}>
+    <strong className="organize-path-name">{name}</strong>
+    {parent && name !== shown && <small className="organize-path-parent">{parent}</small>}
+  </span>;
 }
 
 async function resolveOutput(
@@ -291,6 +304,8 @@ export function OrganizeDialog({ mode, scopePath, selected, extensionChoices = [
   const destinationsById = new Map<string, PlanDestination>(review?.destinations.map(destination => [destination.id, destination]));
   const counts = new Map<string, number>();
   for (const move of moves) counts.set(move.destinationId, (counts.get(move.destinationId) ?? 0) + 1);
+  const untouched = review ? review.preview.untouched.filter(entry =>
+    !review.destinations.some(destination => destination.kind === "existing" && destination.path === entry.path)) : [];
   const action = <button className="action-submit" type="button" disabled={Boolean(busy || !review?.planId || hardIssue || !moves.length || error)}
     onClick={() => void confirm()}>{partial ? "Move non-conflicting" : `Move ${moves.length} ${moves.length === 1 ? "item" : "items"}`}</button>;
 
@@ -304,7 +319,7 @@ export function OrganizeDialog({ mode, scopePath, selected, extensionChoices = [
     {result ? <>
       <div className="organize-content">
         <ul className="organize-list">{result.items.map((entry, index) => <li key={index}>
-          <span>{entry.sourcePath}</span><strong>{entry.status === "moved" ? showingUndo ? "Restored" : "Moved" : entry.message ?? (entry.status === "skipped" ? "Skipped" : "Failed")}</strong>
+          <PathLabel path={entry.sourcePath}/><strong className="organize-row-detail">{entry.status === "moved" ? showingUndo ? "Restored" : "Moved" : entry.message ?? (entry.status === "skipped" ? "Skipped" : "Failed")}</strong>
         </li>)}</ul>
         {result.warning && <p className="organize-status" role="status">{result.warning}</p>}
       </div>
@@ -319,32 +334,39 @@ export function OrganizeDialog({ mode, scopePath, selected, extensionChoices = [
         <button type="button" className="action-submit" disabled={Boolean(busy)} onClick={() => void restore()}>{busy === "undoing" ? "Undoing…" : "Undo"}</button>
       </footer>
     </> : review ? <>
-      <div className="organize-content">
-        <ul className="organize-list">
-          {review.destinations.filter(destination => counts.has(destination.id)).map(destination => <li key={destination.id}>
-            <span>{labelDestination(destination)}</span><strong>{counts.get(destination.id)}</strong>
-          </li>)}
-        </ul>
-        {moves.length > 0 && !hardIssue && <details className="organize-details">
-          <summary>{moves.length} to move</summary>
+      <div className="organize-content organize-review">
+        {counts.size > 0 && <section className="organize-review-destinations" aria-label="Destinations">
+          <h3>{counts.size === 1 ? "Destination" : "Destinations"}</h3>
+          <ul className="organize-destination-list">
+            {review.destinations.filter(destination => counts.has(destination.id)).map(destination => {
+              const count = counts.get(destination.id);
+              return <li key={destination.id}><PathLabel path={labelDestination(destination)}/>
+                <span className="organize-count">{count} {count === 1 ? "item" : "items"}</span>
+              </li>;
+            })}
+          </ul>
+        </section>}
+        {moves.length > 0 && !hardIssue && <details className="organize-details organize-review-section" open>
+          <summary>{moves.length} {moves.length === 1 ? "item" : "items"} to move</summary>
           <ul className="organize-list">{moves.map((move, index) => <li key={index}>
-            <span>{move.source.path}</span><strong>{destinationsById.get(move.destinationId)?.name}</strong>
+            <PathLabel path={move.source.path}/>
+            {counts.size > 1 && <span className="organize-row-detail">→ {destinationsById.get(move.destinationId)?.name}</span>}
           </li>)}</ul>
         </details>}
-        {review.preview.issues.length > 0 && <section className="organize-issues">
-          <h3>{hardIssue ? "Needs attention" : "Will be skipped"}</h3>
+        {review.preview.issues.length > 0 && <section className="organize-issues organize-review-section">
+          <h3>{hardIssue ? "Needs attention" : "Will be skipped"} <span className="organize-section-count">{review.preview.issues.length}</span></h3>
           <ul className="organize-list">{review.preview.issues.slice(0, 256).map((issue, index) => <li key={index}>
-            <span>{issue.sourcePath ?? destinationsById.get(issue.destinationId ?? "")?.name}</span><strong>{issue.message}</strong>
+            {issue.sourcePath ? <PathLabel path={issue.sourcePath}/> : <strong>{destinationsById.get(issue.destinationId ?? "")?.name ?? "Destination"}</strong>}
+            <span className="organize-row-detail">{issue.message}</span>
           </li>)}</ul>
           {review.preview.issues.length > 256 && <p className="organize-status">Showing 256 of {review.preview.issues.length} issues.</p>}
         </section>}
-        {review.preview.untouched.length > 0 && <details className="organize-details">
-          <summary>{review.preview.untouched.length} left in place</summary>
-              <ul className="organize-list">{review.preview.untouched.slice(0, 256).map((entry, index) => <li key={index}><span>{entry.path}</span></li>)}</ul>
-              {review.preview.untouched.length > 256 && <p className="organize-status">Showing the first 256.</p>}
+        {untouched.length > 0 && <details className="organize-details organize-review-section">
+          <summary>{untouched.length} left in place</summary>
+          <ul className="organize-list">{untouched.slice(0, 256).map((entry, index) => <li key={index}><PathLabel path={entry.path}/></li>)}</ul>
+          {untouched.length > 256 && <p className="organize-status">Showing the first 256.</p>}
         </details>}
         {!moves.length && !review.preview.issues.length && <p className="organize-status">Nothing to move.</p>}
-        {mode === "merge" && moves.length > 0 && <p className="organize-status">Source folders stay in place. Nested folders move intact.</p>}
         {busy === "moving" && <p className="organize-status" role="status">Moving…</p>}
       </div>
       <footer className="organize-footer">
@@ -404,7 +426,7 @@ export function OrganizeDialog({ mode, scopePath, selected, extensionChoices = [
           </> : <>
             <OutputFields label="Merge" output={mergeOutput} onChange={setMergeOutput} />
             {suggestion && (mergeOutput.kind !== "existing" || mergeOutput.value !== suggestion.path) &&
-              <button className="organize-text-button organize-suggestion" type="button" title={suggestion.path}
+              <button className="organize-text-button organize-suggestion" type="button" title={displayPath(suggestion.path)}
                 onClick={() => setMergeOutput({ kind: "existing", value: suggestion.path })}>Use {suggestion.name} · Fewest moves</button>}
           </>}
         </fieldset>

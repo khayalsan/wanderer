@@ -1,3 +1,4 @@
+import { displayPath } from "./displayPath";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { Entry, Folder, Place } from "./demo";
@@ -125,7 +126,7 @@ export function ZipBrowser({ item, startWithExtractAll = false, onClose }: { ite
         const write = extractAll
           ? invoke<string>("extract_zip_all", { ...target, outputFolderName: outputName })
           : invoke<string>("extract_zip_member", { ...target, memberName: extract?.fullName, outputName });
-        void write.then(path => { setExtractResult(`Created ${path}`); setExtract(null); setExtractAll(false); })
+        void write.then(path => { setExtractResult(`Created ${displayPath(path)}`); setExtract(null); setExtractAll(false); })
           .catch(reason => setExtractError(String(reason)))
           .finally(() => setExtracting(false));
       }}><label>{extractAll ? "New folder name" : "New file name"}<input autoFocus value={outputName} maxLength={200} onChange={event => setOutputName(event.target.value)} disabled={extracting} /></label>
@@ -135,14 +136,14 @@ export function ZipBrowser({ item, startWithExtractAll = false, onClose }: { ite
           {destination && <button type="button" disabled={extracting} onClick={() => { setDestination(null); closeDestination(); }}>Use ZIP folder</button>}
           <button type="button" ref={chooseFolderButton} disabled={extracting || destinationBrowse !== null} onClick={() => browseDestination(destination?.path || archiveFolder)}>Choose folder…</button>
         </div>
-        {destination && <div className="destination-path" title={destination.path}>{destination.path}</div>}
+        {destination && <div className="destination-path" title={displayPath(destination.path)}>{displayPath(destination.path)}</div>}
         {destinationBrowse !== null && <>
           <div className="destination-heading">
             <span>Choose a destination</span>
             <button type="button" onClick={closeDestination}>Back</button>
           </div>
           {destinationLoading ? <p role="status">Opening folder…</p> : destinationError ? <p role="alert">{destinationError}</p> : destinationFolder && <>
-            <div className="destination-path" title={destinationFolder.path}>{destinationFolder.path}</div>
+            <div className="destination-path" title={displayPath(destinationFolder.path)}>{displayPath(destinationFolder.path)}</div>
             <div className="destination-list">
               {destinationFolder.parent && <button className="destination-row" type="button" onClick={() => browseDestination(destinationFolder.parent!)}>Parent folder</button>}
               {destinationFolder.entries.filter(entry => entry.kind === "folder").map(entry =>
