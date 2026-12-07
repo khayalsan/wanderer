@@ -18,24 +18,24 @@ export type TagResults =
 type TagsPaneProps = {
   tags: readonly Tag[];
   activeTagId: string | null;
-  results: TagResults | null;
   onSelectTag: (tagId: string) => void;
   onCreateTag: (name: string) => Promise<void>;
+};
+
+type TagFolderActions = {
   onOpenReference: (tagId: string, referenceId: string) => Promise<void>;
   onFindMoved: (tagId: string, referenceId: string) => Promise<void>;
   onRemoveReference: (tagId: string, referenceId: string) => Promise<void>;
   onDeleteTag: (tagId: string) => Promise<void>;
 };
 
-export function TagsPane({ tags, activeTagId, results, onSelectTag, onCreateTag, onOpenReference, onFindMoved, onRemoveReference, onDeleteTag }: TagsPaneProps) {
+export function TagsPane({ tags, activeTagId, onSelectTag, onCreateTag }: TagsPaneProps) {
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const heading = useId();
   const entry = useRef<HTMLInputElement>(null);
-  const active = tags.find(tag => tag.id === activeTagId);
-  const matchingResults = active && results?.tagId === active.id ? results : null;
 
   async function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -78,23 +78,20 @@ export function TagsPane({ tags, activeTagId, results, onSelectTag, onCreateTag,
     </form>}
     {tags.length ? <nav aria-label="Tag folders">
       <ul className="tag-list">{tags.map(tag => <li key={tag.id}>
-        <button type="button" className="tag-row" aria-current={tag.id === active?.id ? "true" : undefined}
+        <button type="button" className="tag-row" aria-current={tag.id === activeTagId ? "true" : undefined}
           onClick={() => onSelectTag(tag.id)}>
           <TagGlyph kind="tag"/><span className="tag-name">{tag.name}</span>
         </button>
       </li>)}</ul>
     </nav> : !creating && <p className="tag-status">No tags yet</p>}
-    {active && <TagContents key={active.id} tag={active} results={matchingResults} onOpenReference={onOpenReference} onFindMoved={onFindMoved} onRemoveReference={onRemoveReference} onDeleteTag={onDeleteTag}/>}
   </section>;
 }
 
-function TagContents({ tag, results, onOpenReference, onFindMoved, onRemoveReference, onDeleteTag }: {
+export function TagFolder({ tag, results, panelId, tabLabel, onOpenReference, onFindMoved, onRemoveReference, onDeleteTag }: TagFolderActions & {
   tag: Tag;
   results: TagResults | null;
-  onOpenReference: TagsPaneProps["onOpenReference"];
-  onFindMoved: TagsPaneProps["onFindMoved"];
-  onRemoveReference: TagsPaneProps["onRemoveReference"];
-  onDeleteTag: TagsPaneProps["onDeleteTag"];
+  panelId: string;
+  tabLabel: string;
 }) {
   const heading = useId();
   const [limit, setLimit] = useState(100);
@@ -113,6 +110,7 @@ function TagContents({ tag, results, onOpenReference, onFindMoved, onRemoveRefer
       .find(button => button.dataset.tagReference === pending.id);
     target?.focus({ preventScroll: true });
   }, [items]);
+  useLayoutEffect(() => { section.current?.focus({ preventScroll: true }); }, []);
   const summary = !results || results.status === "loading" ? "Checking items…" :
     results.status === "error" ? "Could not load tagged items" :
     items.length ? `${items.length} ${items.length === 1 ? "item" : "items"}` : "No tagged items";
@@ -139,14 +137,32 @@ function TagContents({ tag, results, onOpenReference, onFindMoved, onRemoveRefer
     finally { setOpening(null); }
   }
 
-  return <section ref={section} className="tag-results" aria-labelledby={heading}>
-    <div className="tags-header"><h3 id={heading}>{tag.name}</h3><button type="button" className="tag-tool" onClick={() => setDeletePending(value => !value)}>Delete tag</button></div>
+  return <section ref={section} className="tag-folder" id={panelId} role="tabpanel" aria-labelledby={tabLabel}
+    tabIndex={-1} aria-busy={!results || results.status === "loading"} onKeyDown={event => {
+      if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || !["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+      if (event.target !== event.currentTarget && !(event.target instanceof HTMLButtonElement && event.target.hasAttribute("data-tag-reference"))) return;
+      const rows = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button[data-tag-reference]"));
+      if (!rows.length) return;
+      const current = rows.findIndex(row => row === event.target);
+      const index = event.key === "Home" ? 0 : event.key === "End" ? rows.length - 1 :
+        current < 0 ? (event.key === "ArrowUp" ? rows.length - 1 : 0) :
+        Math.max(0, Math.min(rows.length - 1, current + (event.key === "ArrowUp" ? -1 : 1)));
+      event.preventDefault();
+      rows[index]?.focus();
+    }}>
+    <div className="content-header tag-folder-header"><h1 id={heading} className="sr-only">{tag.name}</h1>
+      <button type="button" className="tag-tool" aria-expanded={deletePending} onClick={() => setDeletePending(value => !value)}>Delete tag</button></div>
+    <div className="file-canvas tag-folder-canvas" aria-labelledby={heading}>
     {deletePending && <div className="tag-actions">
       <button type="button" className="tag-tool" onClick={() => setDeletePending(false)}>Cancel</button>
       <button type="button" className="tag-tool" onClick={() => void onDeleteTag(tag.id).catch(() => setError("Could not delete the tag."))}>Delete</button>
     </div>}
-    <p className="tag-status" role="status">{summary}</p>
     {error && <p className="tag-status" role="alert">{error}</p>}
+    {!error && !items.length && <div className="state-view">
+      {results?.status === "ready" ? <><div className="state-icon"><TagGlyph kind="tag"/></div><h2>No tagged items</h2></> :
+        results?.status === "error" ? <h2>Could not load tagged items</h2> : <div className="loading-mark" aria-hidden="true"/>}
+    </div>}
+    {items.length > 0 && <div className="tag-folder-columns" aria-hidden="true"><span>Name</span><span>Location</span></div>}
     {items.length > 0 && <ul className="tag-list">{items.slice(0, limit).map(item => <li key={item.referenceId} className="tag-result-row">
       {item.available ? <button type="button" className="tag-row" data-tag-reference={item.referenceId} aria-disabled={opening !== null}
         aria-busy={opening === item.referenceId} title={item.kind === "folder" ? "Open folder" : "Show file in its folder"} onClick={() => void open(item)}>
@@ -161,6 +177,8 @@ function TagContents({ tag, results, onOpenReference, onFindMoved, onRemoveRefer
         onClick={() => void onRemoveReference(tag.id, item.referenceId).catch(() => setError("Could not remove the tag from this item."))}>×</button>
     </li>)}</ul>}
     {items.length > limit && <button type="button" className="tag-tool" onClick={() => setLimit(limit + 100)}>Show more</button>}
+    </div>
+    <div className="statusbar"><span role="status">{items.length || !results || results.status === "loading" ? summary : ""}</span></div>
   </section>;
 }
 

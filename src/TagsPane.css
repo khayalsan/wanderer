@@ -17,7 +17,7 @@
   padding-inline: 6px;
 }
 
-.tags-header h2, .tag-results h3 {
+.tags-header h2 {
   min-width: 0;
   margin: 0;
   overflow-wrap: anywhere;
@@ -103,16 +103,6 @@
 .tag-status { margin: 0; padding-inline: 6px; }
 .tag-unavailable, .tag-unavailable .tag-glyph { color: var(--muted); }
 
-.tag-results {
-  display: grid;
-  gap: 4px;
-  padding-block-start: 9px;
-  border-top: 1px solid var(--line);
-}
-
-.tag-results h3 { padding-inline: 6px; }
-.tag-results > .tag-tool { justify-self: start; margin-inline-start: 1px; }
-
 .tag-pane-toggle { flex: none; margin-bottom: 10px; }
 .tag-result-row, .tag-actions { display: flex; align-items: center; gap: 2px; }
 .tag-result-row .tag-row { flex: 1; min-width: 0; }
@@ -154,3 +144,27 @@ button.tag-badge:hover:not([aria-disabled="true"]), button.tag-badge:focus-visib
 .tag-editor-header p { margin: 4px 0 0; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tag-editor-header .tag-tool { flex: none; }
 .tag-editor .tag-form, .tag-editor > .tag-status { padding-inline: 0; }
+
+/* Tag folders are a virtual view. Keep the real folder and its scroll position behind it. */
+.main-pane { position: relative; }
+.normal-file-view { display: contents; }
+.normal-file-view[data-covered="true"] { visibility: hidden; }
+.tag-folder {
+  position: absolute; inset: 0; display: flex; flex-direction: column;
+  min-width: 0; min-height: 0; background: var(--canvas); outline: none;
+}
+.tag-location-crumb { display: inline-flex; align-items: center; gap: 6px; }
+.tag-folder-header { justify-content: flex-end; }
+.tag-folder-canvas .tag-status { padding-block: 8px; }
+.tag-folder-canvas .tag-list { display: grid; gap: 2px; }
+.tag-folder-columns { padding: 10px 0 10px 34px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 45%); color: var(--muted); font-size: 11px; font-weight: 650; border-bottom: 1px solid var(--line); }
+.tag-folder .tag-result-row { min-height: 46px; }
+.tag-folder .tag-row { min-height: 46px; flex: 1; border-radius: 8px; }
+.tag-folder .tag-item-label { flex: 1; display: grid; align-items: center; gap: 1px 12px; grid-template-columns: minmax(0, 1fr) minmax(0, 45%); }
+.tag-folder .tag-item-label .tag-location:last-child:not([title]) { grid-column: 1; }
+.tag-folder .tag-name { font-weight: 560; }
+@media (max-width: 650px) {
+  .tag-folder-columns { grid-template-columns: minmax(0, 1fr); }
+  .tag-folder-columns span:last-child { display: none; }
+  .tag-folder .tag-item-label { grid-template-columns: minmax(0, 1fr); }
+}
