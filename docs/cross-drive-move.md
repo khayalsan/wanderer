@@ -14,8 +14,11 @@ release until native Windows verification confirms the recovery behavior.
 4. Publish the staged file without replacing any existing file. Recheck the
    published handle and flush the retirement intent.
 5. Rename the exact held original, on its own volume, into the reserved
-   owner-private **Wanderer Recovery** folder. Never permanently delete it.
-   Flush completion; an ambiguous result identifies both locations to check.
+   **Wanderer Recovery** folder with a protected directory ACL. The rename
+   does not set a new file ACL. Don't assume the recovered original is private
+   just because other users cannot list its folder. Never permanently delete
+   the original. Flush completion; an ambiguous result identifies both
+   locations to check.
 
 The recovery copy stays on the source volume and must be removed or restored
 manually for now. This does not reclaim space on that drive. If source
@@ -28,9 +31,14 @@ directories and recovery journals remain for now; no cleanup by path is done.
 - Use disposable fixtures on two local NTFS drives in an ordinary account.
   Confirm source/destination timestamp, attributes, and file security match,
   and byte-check the destination and recovery files.
-- Demonstrate that recovery is accessible by the owner but not another
-  unprivileged account, and that the owner can manually restore the original
-  under a vacant name. Reopening the app must not replay the operation.
+- Check the recovery directory and file separately. Verify a second
+  unprivileged account cannot list the protected directory. Check access
+  using the exact recovery file path, with one fixture private to the owner
+  and another deliberately readable by the second account. Compare the
+  recovered file's ACL and effective access with its pre-move baseline;
+  unexpected changes block release.
+- Verify the owner can restore the original under a vacant name and
+  reopening the app does not replay the operation.
 - Verify both original and destination behavior for same-name collisions,
   locked source, lost permissions, insufficient space, drive remapping, and
   interruption before publication, before retirement, and after retirement.
