@@ -82,9 +82,9 @@ pub fn preview(root: &Path, requested: &Path) -> Result<Preview, String> {
     }))
 }
 
-pub(crate) fn preview_from(path: &Path, open: impl FnOnce() -> Result<fs::File, String>) -> Result<Preview, String> {
+pub(crate) fn text_preview_supported(path: &Path) -> bool {
     let ext = extension(path);
-    if !matches!(
+    matches!(
         ext.as_str(),
         "txt"
             | "md"
@@ -104,11 +104,12 @@ pub(crate) fn preview_from(path: &Path, open: impl FnOnce() -> Result<fs::File, 
             | "py"
             | "sh"
             | "log"
-    ) {
-        return Ok(Preview {
-            status: "unsupported",
-            text: None,
-        });
+    )
+}
+
+pub(crate) fn preview_from(path: &Path, open: impl FnOnce() -> Result<fs::File, String>) -> Result<Preview, String> {
+    if !text_preview_supported(path) {
+        return Ok(Preview { status: "unsupported", text: None });
     }
     let file = open()?;
     let mut bytes = Vec::new();

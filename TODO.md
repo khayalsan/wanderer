@@ -1,5 +1,7 @@
 # To be tested
 
+- Linux original-file Save: ordinary text inside and outside Home, preserve BOM/CRLF and mode, save twice, then try stale content, external replacement, hard links, ACLs/xattrs, read-only paths, unsupported filesystem, and interrupted publication. If a concurrent replacement is detected after exchange, verify the displaced copy is reachable at the reported recovery path.
+
 - Linux outside-Home browsing: File System, removable mounts, path bar, parent navigation, Tree, Pins, and tab restore. Check a denied folder and a symlink separately.
 - Linux outside-Home writes: New Folder, Rename, same-filesystem file and mixed-folder Move, Copy, and Duplicate. Check conflicts, denied folders, symlink ancestry, and an unsupported filesystem.
 - Linux outside-Home Trash: move a disposable file on the Home filesystem to Trash and restore it. On another mount without a safe Trash destination, confirm the file stays put.

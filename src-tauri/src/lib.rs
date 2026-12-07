@@ -34,6 +34,8 @@ mod open_terminal_linux;
 use tauri::Manager;
 #[cfg(target_os = "linux")]
 mod editor_save_as;
+#[cfg(all(target_os = "linux", feature = "dev-editor-save-as"))]
+mod editor_save_linux;
 #[cfg(target_os = "windows")]
 mod editor_save_as_windows;
 #[cfg(all(target_os = "windows", feature = "dev-editor-save-as"))]
@@ -545,7 +547,7 @@ struct EditorSaveOutcome { revision: Option<String>, recovery_copy: Option<Strin
 
 #[tauri::command]
 fn editor_save_original_available() -> bool {
-    cfg!(all(feature = "dev-editor-save-as", target_os = "windows"))
+    cfg!(all(feature = "dev-editor-save-as", any(target_os = "linux", target_os = "windows")))
 }
 
 #[tauri::command]
@@ -558,7 +560,12 @@ fn load_editor_snapshot(path: String) -> Result<EditorSnapshot, String> {
         let file = checked.child(0, path)?;
         return editor_save_windows::load(checked.root(), &file).map(|value| EditorSnapshot { text: value.text, revision: value.revision });
     }
-    #[cfg(not(all(feature = "dev-editor-save-as", target_os = "windows")))]
+    #[cfg(all(feature = "dev-editor-save-as", target_os = "linux"))]
+    {
+        return editor_save_linux::load(Path::new(&path))
+            .map(|value| EditorSnapshot { text: value.text, revision: value.revision });
+    }
+    #[cfg(not(all(feature = "dev-editor-save-as", any(target_os = "linux", target_os = "windows"))))]
     { let _ = path; Err("Save is unavailable in this build".into()) }
 }
 
@@ -577,7 +584,14 @@ async fn save_editor_original(path: String, expected_revision: String, text: Str
             })
         }).await.map_err(|_| "Save could not complete".to_owned())?;
     }
-    #[cfg(not(all(feature = "dev-editor-save-as", target_os = "windows")))]
+    #[cfg(all(feature = "dev-editor-save-as", target_os = "linux"))]
+    {
+        return tauri::async_runtime::spawn_blocking(move ||
+            editor_save_linux::save(Path::new(&path), &expected_revision, &text)
+                .map(|value| EditorSaveOutcome { revision: value.revision, recovery_copy: value.recovery_copy })
+        ).await.map_err(|_| "Save could not complete".to_owned())?;
+    }
+    #[cfg(not(all(feature = "dev-editor-save-as", any(target_os = "linux", target_os = "windows"))))]
     { let _ = (path, expected_revision, text); Err("Save is unavailable in this build".into()) }
 }
 
