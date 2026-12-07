@@ -2,6 +2,7 @@
 
 - Linux outside-Home browsing: File System, removable mounts, path bar, parent navigation, Tree, Pins, and tab restore. Check a denied folder and a symlink separately.
 - Linux outside-Home writes: New Folder, Rename, same-filesystem file and mixed-folder Move, Copy, and Duplicate. Check conflicts, denied folders, symlink ancestry, and an unsupported filesystem.
+- Linux outside Home: text and image previews, default-app open, desktop terminal, Save As, ZIP browsing, Compress, Extract As, and Extract All. Check access errors, collisions, symlinks, and removable media.
 
 - Linux Extract All: ZIP context menu and browser, nested folders and empty directories, exact contents, alternate destination, existing output name, stale/replaced ZIP, malformed late member, oversized ZIP, and linked destination. Confirm no output on preflight failures and no overwrite on interruption.
 
@@ -13,7 +14,7 @@
 
 - Linux thumbnails: portrait and EXIF-rotated photos in list and grid, crisp Details, Settings switch, sparse and large folders, and rapid tab switches.
 
-- Linux Quick Preview: open small PNG/JPEG files (including uppercase extensions); reject oversized, malformed, animated PNG, symlink, and out-of-Home fixtures. Check regular text previews and Windows image previews remain unchanged.
+- Linux Quick Preview: open small PNG/JPEG files (including uppercase extensions); reject oversized, malformed, animated PNG and symlinks; preview an ordinary PNG outside Home. Check regular text previews and Windows image previews remain unchanged.
 
 - Details: PNG, JPEG and other known binary files should not show Edit text. TXT, SVG and extensionless text still can be edited; preview and file actions still work. Check action labels have no trailing ellipses for single or mixed selections.
 

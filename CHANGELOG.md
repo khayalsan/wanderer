@@ -4,6 +4,8 @@ Before 1.0, GitHub releases are marked as prereleases.
 
 ## [Unreleased]
 
+- On Linux, preview and open files, open the desktop terminal, save a new text copy, and use ZIP actions outside Home. ZIP writes still require a supported destination.
+
 - On Linux, create folders, rename, move on the same filesystem, copy, and duplicate outside Home on supported local filesystems. Existing items are never replaced.
 
 - On Linux, browse outside Home from the path bar, Tree, or File System entry in Places. Places also lists detected mounted drives when the app starts.

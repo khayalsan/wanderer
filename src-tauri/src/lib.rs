@@ -297,6 +297,12 @@ async fn preview_file(path: String, include_image: Option<bool>) -> Result<Previ
                 return Ok(Preview { status: "image", text: None, data_url: Some(data_url) });
             }
         }
+        #[cfg(target_os = "linux")]
+        {
+            let result = filesystem::preview_from(path, || workspace_paths_linux::regular_file(path))?;
+            return Ok(Preview { status: result.status, text: result.text, data_url: None });
+        }
+        #[cfg(not(target_os = "linux"))]
         with_operation_root(&[parent_folder(path)?], |root| {
             let result = filesystem::preview(root, path)?;
             Ok(Preview { status: result.status, text: result.text, data_url: None })
@@ -331,7 +337,7 @@ async fn search_system_files(query: String) -> Result<Vec<system_search_windows:
 #[tauri::command]
 async fn browse_zip(path: String) -> Result<zip_browser::ZipListing, String> {
     tauri::async_runtime::spawn_blocking(move ||
-        zip_browser::browse(&filesystem::home()?, Path::new(&path))
+        zip_browser::browse(Path::new(workspace_paths_linux::ROOT), Path::new(&path))
     ).await.map_err(|_| "ZIP browsing could not complete".to_owned())?
 }
 
@@ -358,7 +364,7 @@ fn open_folder_in_terminal(path: String) -> Result<(), String> {
         return with_operation_root(&[path], |root| open_terminal_windows::open(root, path));
     }
     #[cfg(target_os = "linux")]
-    { open_terminal_linux::open(&filesystem::home()?, Path::new(&path)) }
+    { open_terminal_linux::open(Path::new(workspace_paths_linux::ROOT), Path::new(&path)) }
     #[cfg(not(any(target_os = "linux", all(feature = "dev-windows-folder-terminal", target_os = "windows"))))]
     { let _ = path; Err("Open in Terminal is unavailable on this platform or build".into()) }
 }
@@ -412,7 +418,11 @@ fn zip_extract_available() -> bool { zip_create_available() }
 fn compress_zip(paths: Vec<String>, archive_name: String) -> Result<String, String> {
     if !zip_create_available() { return Err("Create ZIP is unavailable in this build".into()); }
     #[cfg(all(feature = "dev-zip-writes", target_os = "linux"))]
-    { return zip_create::create(&filesystem::home()?, &paths, &archive_name).map(|path| path.to_string_lossy().into_owned()); }
+    {
+        let first = paths.first().ok_or("Choose files to compress")?;
+        let root = linux_write_root(&[parent_folder(Path::new(first))?])?;
+        return zip_create::create(&root, &paths, &archive_name).map(|path| path.to_string_lossy().into_owned());
+    }
     #[cfg(all(feature = "dev-zip-writes", target_os = "windows"))]
     {
         let first = paths.first().ok_or("Choose files to compress")?;
@@ -430,7 +440,15 @@ fn compress_zip(paths: Vec<String>, archive_name: String) -> Result<String, Stri
 fn extract_zip_member(path: String, member_name: String, output_name: String, expected_revision: Option<String>, destination_folder: Option<String>) -> Result<String, String> {
     if !zip_extract_available() { return Err("Extract As is unavailable in this build".into()); }
     #[cfg(all(feature = "dev-zip-writes", target_os = "linux"))]
-    { let _ = expected_revision; return zip_extract_one::extract_as(&filesystem::home()?, Path::new(&path), &member_name, &output_name, destination_folder.as_deref().map(Path::new)).map(|path| path.to_string_lossy().into_owned()); }
+    {
+        let _ = expected_revision;
+        let path = Path::new(&path);
+        let parent = parent_folder(path)?;
+        let destination = destination_folder.as_deref().map(Path::new).unwrap_or(parent);
+        let root = linux_write_root(&[parent, destination])?;
+        return zip_extract_one::extract_as(&root, path, &member_name, &output_name, Some(destination))
+            .map(|path| path.to_string_lossy().into_owned());
+    }
     #[cfg(all(feature = "dev-zip-writes", target_os = "windows"))]
     {
         let path = Path::new(&path);
@@ -476,8 +494,11 @@ async fn extract_zip_all(path: String, output_folder_name: String, expected_revi
     {
         tauri::async_runtime::spawn_blocking(move || {
             let revision = expected_revision.as_deref().ok_or("Close and reopen this ZIP before extracting")?;
-            zip_extract_all_linux::extract_all(&filesystem::home()?, Path::new(&path),
-                destination_folder.as_deref().map(Path::new), &output_folder_name, revision)
+            let path = Path::new(&path);
+            let parent = parent_folder(path)?;
+            let destination = destination_folder.as_deref().map(Path::new).unwrap_or(parent);
+            let root = linux_write_root(&[parent, destination])?;
+            zip_extract_all_linux::extract_all(&root, path, Some(destination), &output_folder_name, revision)
                 .map(|output| output.to_string_lossy().into_owned())
         }).await.map_err(|_| "Extract All could not complete".to_owned())?
     }
@@ -564,7 +585,11 @@ async fn save_editor_original(path: String, expected_revision: String, text: Str
 fn save_text_as(path: String, new_name: String, text: String) -> Result<String, String> {
     if !editor_save_as_available() { return Err("Text Save As is unavailable in this build".into()); }
     #[cfg(target_os = "linux")]
-    { return editor_save_as::save_as(&filesystem::home()?, Path::new(&path), &new_name, &text); }
+    {
+        let path = Path::new(&path);
+        let root = linux_write_root(&[parent_folder(path)?])?;
+        return editor_save_as::save_as(&root, path, &new_name, &text);
+    }
     #[cfg(target_os = "windows")]
     {
         let path = Path::new(&path);
@@ -580,11 +605,17 @@ fn save_text_as(path: String, new_name: String, text: String) -> Result<String, 
 #[tauri::command]
 fn open_file(path: String) -> Result<(), String> {
     let path = Path::new(&path);
-    with_operation_root(&[parent_folder(path)?], |root| {
-        let file = filesystem::openable_file(root, path)?;
-        tauri_plugin_opener::open_path(file, None::<&str>)
-            .map_err(|_| "The default app could not open this file".into())
-    })
+    #[cfg(target_os = "linux")]
+    let file = {
+        use std::os::unix::fs::MetadataExt;
+        let held = workspace_paths_linux::regular_file(path)?;
+        filesystem::check_external_open(path, held.metadata().map_err(|_| "File is unavailable")?.mode())?;
+        path.to_path_buf()
+    };
+    #[cfg(not(target_os = "linux"))]
+    let file = with_operation_root(&[parent_folder(path)?], |root| filesystem::openable_file(root, path))?;
+    tauri_plugin_opener::open_path(file, None::<&str>)
+        .map_err(|_| "The default app could not open this file".into())
 }
 
 #[tauri::command]

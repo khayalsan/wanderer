@@ -1,17 +1,10 @@
-//! Read a bounded raster from a checked regular file beneath Home.
-use crate::{editor_save_as::{open_beneath, open_home}, filesystem, image_preview};
-use std::{io::Read, os::unix::fs::MetadataExt, path::{Component, Path}};
+//! Read a bounded raster from a checked regular file on the local filesystem.
+use crate::{image_preview, workspace_paths_linux};
+use std::{io::Read, os::unix::fs::MetadataExt, path::Path};
 
 fn checked_image(path: &Path) -> Result<Option<image_preview::CheckedImage>, String> {
     let Some(format) = image_preview::format(path) else { return Ok(None); };
-    let root = filesystem::home()?;
-    let relative = path.strip_prefix(&root).map_err(|_| "Image must be inside Home")?;
-    if relative.components().any(|part| !matches!(part, Component::Normal(_))) {
-        return Err("Invalid image path".into());
-    }
-    let home = open_home(&root)?;
-    let mut file = open_beneath(&home, relative,
-        libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW, 0)?;
+    let mut file = workspace_paths_linux::regular_file(path)?;
     let before = file.metadata().map_err(|_| "Image is unavailable")?;
     if !before.is_file() || before.nlink() != 1 {
         return Err("Choose a regular, unlinked image".into());
