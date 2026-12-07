@@ -670,8 +670,8 @@ button:disabled { cursor: default; }
   flex: 1;
   min-width: 0;
   min-height: 0;
-  margin: 0 10px 10px;
 }
+.app-shell.islands[data-split-docks="true"] .split-dock-frame { margin: 0 10px 10px; }
 .app-shell[data-split-docks="true"] .workspace { display: contents; }
 .app-shell[data-split-docks="true"] .split-dock-frame [data-dock] {
   position: absolute;
@@ -688,6 +688,8 @@ button:disabled { cursor: default; }
     width .23s cubic-bezier(.22, 1, .36, 1), height .23s cubic-bezier(.22, 1, .36, 1), opacity .16s;
 }
 .app-shell[data-split-docks="true"] .split-dock-frame .inspector { z-index: auto; }
+.app-shell:not(.islands)[data-split-docks="true"] .split-dock-frame .inspector { box-shadow: none; }
+.app-shell:not(.islands)[data-split-docks="true"] :is(.sidebar, .inspector, .tree-island, .terminal-dock) { border: 0; }
 .app-shell[data-split-docks="true"] .split-dock-frame[data-resizing="true"] [data-dock] { transition: none; }
 /* Hidden panes stay mounted, but have no rendered box to transition from.
    On reveal, use the final split rectangle and animate opacity only. */
@@ -741,6 +743,16 @@ button:disabled { cursor: default; }
 .dock-divider:is(:hover, :focus-visible, :active) { background: var(--accent-soft); }
 .dock-divider:is(:hover, :focus-visible, :active)::after { background: var(--accent); opacity: 1; }
 .dock-divider:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+/* Keep the connected view flush without shrinking the divider's hit area. */
+.app-shell:not(.islands)[data-split-docks="true"] .dock-divider { border-radius: 0; }
+.app-shell:not(.islands)[data-split-docks="true"] .dock-divider[data-axis="x"] { min-width: 9px; margin-left: -4px; }
+.app-shell:not(.islands)[data-split-docks="true"] .dock-divider[data-axis="y"] { min-height: 9px; margin-top: -4px; }
+.app-shell:not(.islands)[data-split-docks="true"] .dock-divider::after {
+  max-width: none; max-height: none; background: var(--line); opacity: 1;
+}
+.app-shell:not(.islands)[data-split-docks="true"] .dock-divider[data-axis="x"]::after { width: 1px; }
+.app-shell:not(.islands)[data-split-docks="true"] .dock-divider[data-axis="y"]::after { height: 1px; }
+.app-shell:not(.islands)[data-split-docks="true"] .dock-divider:is(:hover, :focus-visible, :active)::after { background: var(--accent); }
 @media (forced-colors: active) {
   .dock-divider:focus-visible { outline-color: Highlight; }
 }

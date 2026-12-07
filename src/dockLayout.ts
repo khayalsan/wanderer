@@ -18,7 +18,6 @@ export const dockLabels: Record<DockId, string> = {
 
 const key = "wanderer.docks.v2";
 const oldKey = "wanderer.docks.v1";
-const gap = 8;
 const clamp = (n: number, min: number, max: number) => Math.min(max, Math.max(min, n));
 const leaf = (name: DockLeaf): DockNode => ({ leaf: name });
 const split = (id: number, axis: "x" | "y", ratio: number, first: DockNode, second: DockNode): DockNode =>
@@ -187,16 +186,16 @@ function visible(node: DockNode, shown: Record<DockId, boolean>): DockNode | nul
   return first === node.first && second === node.second ? node : { ...node, first, second };
 }
 
-function minimum(node: DockNode, axis: "x" | "y"): number {
+function minimum(node: DockNode, axis: "x" | "y", gap: number): number {
   if ("leaf" in node) {
     if (axis === "x") return node.leaf === "files" ? 260 : node.leaf === "terminal" ? 230 : 155;
     return node.leaf === "files" ? 160 : node.leaf === "terminal" ? 150 : 105;
   }
-  const first = minimum(node.first, axis), second = minimum(node.second, axis);
+  const first = minimum(node.first, axis, gap), second = minimum(node.second, axis, gap);
   return node.axis === axis ? first + second + gap : Math.max(first, second);
 }
 
-export function dockGeometry(layout: DockLayout, shown: Record<DockId, boolean>, width: number, height: number) {
+export function dockGeometry(layout: DockLayout, shown: Record<DockId, boolean>, width: number, height: number, gap = 8) {
   const panels: Partial<Record<DockLeaf, DockRect>> = {};
   const splitters: DockSplitter[] = [];
   const root = visible(layout.root, shown);
@@ -206,7 +205,7 @@ export function dockGeometry(layout: DockLayout, shown: Record<DockId, boolean>,
     const horizontal = node.axis === "x";
     const length = horizontal ? rect.width : rect.height;
     const available = Math.max(0, length - Math.min(gap, length));
-    const firstMinimum = minimum(node.first, node.axis), secondMinimum = minimum(node.second, node.axis);
+    const firstMinimum = minimum(node.first, node.axis, gap), secondMinimum = minimum(node.second, node.axis, gap);
     // If a narrow window cannot fit all preferred minima, shrink both
     // proportionally; neither pane may exceed the actual available extent.
     const scale = firstMinimum + secondMinimum > available && firstMinimum + secondMinimum > 0

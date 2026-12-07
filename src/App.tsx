@@ -137,7 +137,8 @@ function App() {
   const [splitViewport, setSplitViewport] = useState(() => matchMedia("(min-width: 900px) and (min-height: 540px)").matches);
   const [dockSize, setDockSize] = useState({ width: 0, height: 0 });
   const [dockResizing, setDockResizing] = useState(false);
-  const splitDocks = appearance.islands && splitViewport;
+  const splitDocks = splitViewport;
+  const dockGap = appearance.islands ? 8 : 1;
   const updateDockTarget = useCallback((target: DockTarget | null) => {
     dockBusyRef.current = dockResizeRef.current || Boolean(target);
     dockTargetStore.update(target);
@@ -1569,10 +1570,10 @@ function App() {
   const dockShown = useMemo(() => ({
     places: sidebarOpen, tree: treeOpen, details: inspectorOpen, terminal: terminalAvailable && terminalOpen,
   }), [sidebarOpen, treeOpen, inspectorOpen, terminalAvailable, terminalOpen]);
-  const dockShape = useMemo(() => dockGeometry(dockLayout, dockShown, dockSize.width, dockSize.height), [dockLayout, dockShown, dockSize]);
+  const dockShape = useMemo(() => dockGeometry(dockLayout, dockShown, dockSize.width, dockSize.height, dockGap), [dockLayout, dockShown, dockSize, dockGap]);
   const dockOptions = useMemo(() => Object.fromEntries(dockIds.map(id =>
-    [id, dockShown[id] && splitDocks ? dockCandidates(dockLayout, id, dockShown, dockSize.width, dockSize.height) : []],
-  )) as Record<DockId, ReturnType<typeof dockCandidates>>, [dockLayout, dockShown, dockSize, splitDocks]);
+    [id, dockShown[id] && splitDocks ? dockCandidates(dockLayout, id, dockShown, dockSize.width, dockSize.height, dockGap) : []],
+  )) as Record<DockId, ReturnType<typeof dockCandidates>>, [dockLayout, dockShown, dockSize, dockGap, splitDocks]);
   const rectStyle = (rect?: DockRect): React.CSSProperties | undefined => splitDocks && rect
     ? { "--dock-x": `${rect.x}px`, "--dock-y": `${rect.y}px`, "--dock-w": `${rect.width}px`, "--dock-h": `${rect.height}px` } as React.CSSProperties : undefined;
   const dockProps = (id: DockLeaf) => {
@@ -1753,11 +1754,9 @@ function App() {
         </div></fieldset>
         <div className="settings-rule"/>
         <label className="islands-setting"><span className="islands-copy"><strong>Islands</strong><span>Separated panels</span></span><input type="checkbox" role="switch" checked={appearance.islands} onChange={event => setAppearance(current => ({ ...current, islands: event.target.checked }))}/><span className="switch-track" aria-hidden="true"><span/></span></label>
-        {(appearance.islands || !isDefaultDockLayout(dockLayout)) && <>
-          <div className="settings-rule"/>
-          <div className="terminal-setting"><h3>Dock layout</h3><button type="button" disabled={isDefaultDockLayout(dockLayout)}
-            onClick={() => { updateDockTarget(null); setDockLayout(defaultDockLayout()); }}>Reset layout</button></div>
-        </>}
+        <div className="settings-rule"/>
+        <div className="terminal-setting"><h3>Dock layout</h3><button type="button" disabled={isDefaultDockLayout(dockLayout)}
+          onClick={() => { updateDockTarget(null); setDockLayout(defaultDockLayout()); }}>Reset layout</button></div>
         {windowsNative && terminalAvailable && <>
           <div className="settings-rule"/>
           <section aria-labelledby="terminal-settings-title">
