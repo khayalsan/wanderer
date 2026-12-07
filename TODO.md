@@ -1,5 +1,7 @@
 # To be tested
 
+- Linux Organize, Merge and Undo: review regular files and nested folders; use new and existing destinations; reject collisions, linked paths, different and bind-mounted filesystems, unsupported volumes, expired reviews, and replaced sources. Verify empty-source cleanup and restored mode/group; changed or occupied Undo destinations must be left untouched. Confirm interruption preserves files and the journal, and does not offer unverified Undo.
+
 - Linux original-file Save: ordinary text inside and outside Home, preserve BOM/CRLF and mode, save twice, then try stale content, external replacement, hard links, ACLs/xattrs, read-only paths, unsupported filesystem, and interrupted publication. If a concurrent replacement is detected after exchange, verify the displaced copy is reachable at the reported recovery path.
 
 - Linux outside-Home browsing: File System, removable mounts, path bar, parent navigation, Tree, Pins, and tab restore. Check a denied folder and a symlink separately.
