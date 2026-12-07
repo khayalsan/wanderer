@@ -22,7 +22,7 @@ import "./SystemSearch.css";
 import { TagBadges, TagEditor, TagFolder, TagsPane, tagPhoto, type TagResult } from "./TagsPane";
 import type { TagIdentity } from "./tagModel";
 import { canTagSelection, useTags } from "./useTags";
-import { OrganizeDialog, type BatchRequest, type BatchResult, type CheckedOperationFolder } from "./OrganizeDialog";
+import { OrganizeDialog, type BatchRequest, type BatchResult, type CheckedOperationFolder, type PreparedBatch } from "./OrganizeDialog";
 import { SelectionTypes } from "./SelectionTypes";
 import { useMarquee } from "./useMarquee";
 import { isThumbnailCandidate, thumbnailPaths, useFileThumbnails } from "./useFileThumbnails";
@@ -664,7 +664,7 @@ function App() {
     if (batchDialog && (batchDialog.tabId !== tabWorkspace.active || batchDialog.folderPath !== folder?.path)) closeBatchDialog();
   }, [batchDialog, tabWorkspace.active, folder?.path, closeBatchDialog]);
   const batchContextMatches = () => Boolean(batchDialog && tabWorkspaceRef.current.active === batchDialog.tabId && folderRef.current?.path === batchDialog.folderPath);
-  const prepareBatch = (request: BatchRequest): Promise<{ planId: string }> => {
+  const prepareBatch = (request: BatchRequest): Promise<PreparedBatch> => {
     if (!batchContextMatches()) return Promise.reject(new Error("The current folder changed. Open the action again."));
     return invoke("prepare_file_batch", { request });
   };

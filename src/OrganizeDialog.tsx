@@ -41,7 +41,9 @@ export type OperationResult = {
   message?: string | null;
 };
 
-export type BatchResult = { items: OperationResult[]; undoId: string | null; warning: string | null };
+type FolderCleanup = { path: string; removed: boolean; message?: string | null };
+export type PreparedBatch = { planId: string; cleanupPaths?: string[] };
+export type BatchResult = { items: OperationResult[]; folderCleanup?: FolderCleanup[]; undoId: string | null; warning: string | null };
 
 type Props = {
   mode: Mode;
@@ -53,13 +55,13 @@ type Props = {
   onClose: () => void;
   /** Advisory listing. No listing or renderer payload authorizes a move. */
   listFolder: (path: string) => Promise<CheckedOperationFolder>;
-  prepare: (operation: BatchRequest) => Promise<{ planId: string }>;
+  prepare: (operation: BatchRequest) => Promise<PreparedBatch>;
   execute: (planId: string) => Promise<BatchResult>;
   undo: (undoId: string) => Promise<BatchResult>;
   initialUndoId?: string;
 };
 
-type Review = { preview: OperationPreview; destinations: PlanDestination[]; planId: string | null };
+type Review = { preview: OperationPreview; destinations: PlanDestination[]; planId: string | null; cleanupPaths?: string[] };
 type MergeSources = { input: MergeInput; eligiblePaths: string[] };
 const defaultOutput: Output = { kind: "new", value: "" };
 const firstRule: RuleDraft = { id: "rule-1", extensions: "", output: defaultOutput };
@@ -248,14 +250,14 @@ export function OrganizeDialog({ mode, scopePath, selected, extensionChoices = [
         return;
       }
       const used = new Set(allowed.map(move => move.destinationId));
-      const { planId } = await prepare({
+      const { planId, cleanupPaths } = await prepare({
         mode, scopePath: scope.path, selectedPaths: mode === "merge" ? selected.map(entry => entry.path) : [],
         destinations: destinations.filter(destination => used.has(destination.id)).map(destination =>
           destination.kind === "existing" ? { id: destination.id, kind: "existing", path: destination.path }
             : { id: destination.id, kind: "new", parentPath: destination.parentPath, name: destination.name }),
         moves: allowed.map(move => ({ sourcePath: move.source.path, destinationId: move.destinationId, directory: move.source.kind === "folder" })),
       });
-      if (active.current) setReview({ destinations, preview, planId });
+      if (active.current) setReview({ destinations, preview, planId, cleanupPaths });
     } catch (failure) {
       if (active.current) setError(String(failure instanceof Error ? failure.message : failure));
     } finally {
@@ -304,8 +306,9 @@ export function OrganizeDialog({ mode, scopePath, selected, extensionChoices = [
   const destinationsById = new Map<string, PlanDestination>(review?.destinations.map(destination => [destination.id, destination]));
   const counts = new Map<string, number>();
   for (const move of moves) counts.set(move.destinationId, (counts.get(move.destinationId) ?? 0) + 1);
+  const cleanupPaths = review?.cleanupPaths ?? [];
   const untouched = review ? review.preview.untouched.filter(entry =>
-    !review.destinations.some(destination => destination.kind === "existing" && destination.path === entry.path)) : [];
+    !cleanupPaths.includes(entry.path) && !review.destinations.some(destination => destination.kind === "existing" && destination.path === entry.path)) : [];
   const action = <button className="action-submit" type="button" disabled={Boolean(busy || !review?.planId || hardIssue || !moves.length || error)}
     onClick={() => void confirm()}>{partial ? "Move non-conflicting" : `Move ${moves.length} ${moves.length === 1 ? "item" : "items"}`}</button>;
 
@@ -321,6 +324,13 @@ export function OrganizeDialog({ mode, scopePath, selected, extensionChoices = [
         <ul className="organize-list">{result.items.map((entry, index) => <li key={index}>
           <PathLabel path={entry.sourcePath}/><strong className="organize-row-detail">{entry.status === "moved" ? showingUndo ? "Restored" : "Moved" : entry.message ?? (entry.status === "skipped" ? "Skipped" : "Failed")}</strong>
         </li>)}</ul>
+        {Boolean(result.folderCleanup?.length) && <section className="organize-review-section">
+          <h3>Source folders</h3>
+          <ul className="organize-list">{result.folderCleanup?.map(folder => <li key={folder.path}>
+            <PathLabel path={folder.path}/>
+            <span className="organize-row-detail">{folder.removed ? "Removed" : `Kept: ${folder.message ?? "could not remove"}`}</span>
+          </li>)}</ul>
+        </section>}
         {result.warning && <p className="organize-status" role="status">{result.warning}</p>}
       </div>
       <footer className="organize-footer">
@@ -361,6 +371,11 @@ export function OrganizeDialog({ mode, scopePath, selected, extensionChoices = [
           </li>)}</ul>
           {review.preview.issues.length > 256 && <p className="organize-status">Showing 256 of {review.preview.issues.length} issues.</p>}
         </section>}
+        {cleanupPaths.length > 0 && <details className="organize-details organize-review-section">
+          <summary>{cleanupPaths.length} {cleanupPaths.length === 1 ? "folder" : "folders"} to remove if emptied</summary>
+          <ul className="organize-list">{cleanupPaths.map(path => <li key={path}><PathLabel path={path}/></li>)}</ul>
+          <p className="organize-status">Undo recreates removed folders with their parent’s settings.</p>
+        </details>}
         {untouched.length > 0 && <details className="organize-details organize-review-section">
           <summary>{untouched.length} left in place</summary>
           <ul className="organize-list">{untouched.slice(0, 256).map((entry, index) => <li key={index}><PathLabel path={entry.path}/></li>)}</ul>
