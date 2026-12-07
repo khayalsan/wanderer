@@ -14,7 +14,7 @@ Before 1.0, GitHub releases are marked as prereleases.
 
 - On Windows, tag files and folders and browse their locations from Tags without creating copies. Tags follow items and tagged descendants of folders moved or renamed in Wanderer when their identities still match.
 
-- Resize and rearrange Places, Tree, Details, and Terminal in either appearance mode. Islands adds space between the panes without changing their layout. Drag previews show where a pane will land.
+- Resize and rearrange Places, Tree, Details, and Terminal in either appearance mode. Islands adds space between the panes without changing their layout. Drag a pane out to preview its real split and size before dropping.
 
 - Drag from empty space in the file list or grid to select items; the selection follows the active Types filter.
 

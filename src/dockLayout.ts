@@ -139,18 +139,18 @@ function without(node: DockNode, id: DockLeaf): DockNode | null {
   return { ...node, first, second };
 }
 
-function beside(node: DockNode, target: DockLeaf, id: DockId, edge: DockEdge, nextId: number): DockNode {
+function beside(node: DockNode, target: DockLeaf, id: DockId, edge: DockEdge, nextId: number, share: number): DockNode {
   if ("leaf" in node) {
     if (node.leaf !== target) return node;
     const axis = edge === "left" || edge === "right" ? "x" : "y";
     const before = edge === "left" || edge === "top";
-    return split(nextId, axis, before ? .36 : .64, before ? leaf(id) : node, before ? node : leaf(id));
+    return split(nextId, axis, before ? share : 1 - share, before ? leaf(id) : node, before ? node : leaf(id));
   }
-  if (contains(node.first, target)) return { ...node, first: beside(node.first, target, id, edge, nextId) };
-  return { ...node, second: beside(node.second, target, id, edge, nextId) };
+  if (contains(node.first, target)) return { ...node, first: beside(node.first, target, id, edge, nextId, share) };
+  return { ...node, second: beside(node.second, target, id, edge, nextId, share) };
 }
 
-export function moveDock(layout: DockLayout, id: DockId, placement: DockPlacement): DockLayout {
+export function moveDock(layout: DockLayout, id: DockId, placement: DockPlacement, preferredShare?: number): DockLayout {
   if (!dockIds.includes(id) || !["left", "right", "top", "bottom"].includes(placement.edge)
       || placement.target === id || (placement.target !== "workspace"
       && !["files", ...dockIds].includes(placement.target))) return layout;
@@ -159,9 +159,11 @@ export function moveDock(layout: DockLayout, id: DockId, placement: DockPlacemen
   const { edge } = placement;
   const axis = edge === "left" || edge === "right" ? "x" : "y";
   const before = edge === "left" || edge === "top";
+  const share = preferredShare !== undefined && Number.isFinite(preferredShare)
+    ? clamp(preferredShare, .12, .68) : placement.target === "workspace" ? .22 : .36;
   const root = placement.target === "workspace"
-    ? split(layout.nextId, axis, before ? .22 : .78, before ? leaf(id) : reduced, before ? reduced : leaf(id))
-    : beside(reduced, placement.target, id, edge, layout.nextId);
+    ? split(layout.nextId, axis, before ? share : 1 - share, before ? leaf(id) : reduced, before ? reduced : leaf(id))
+    : beside(reduced, placement.target, id, edge, layout.nextId, share);
   return { version: 2, root, nextId: layout.nextId + 1 };
 }
 

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type PointerEvent } from "react";
+import { useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { dockLabels, type DockId, type DockPlacement, type DockRect } from "./dockLayout";
 import "./DockHandle.css";
 
@@ -6,15 +6,17 @@ export type DockTarget = {
   panel: DockId;
   x: number;
   y: number;
-  snap: { placement: DockPlacement; rect: DockRect } | null;
+  origin?: DockRect;
+  snap: { placement: DockPlacement; rect: DockRect; anchor: { x: number; y: number } } | null;
 };
 
 type PlacementOption = { placement: DockPlacement; label: string };
-type Drag = { pointer: number; x: number; y: number; moved: boolean };
+type Drag = { pointer: number; x: number; y: number; moved: boolean; origin?: DockRect };
 
-export function DockHandle({ id, placements, resolve, onTarget, onMove }: {
+export function DockHandle({ id, placements, getOrigin, resolve, onTarget, onMove }: {
   id: DockId;
   placements: readonly PlacementOption[];
+  getOrigin: () => DockRect | undefined;
   resolve: (x: number, y: number) => DockTarget["snap"];
   onTarget: (target: DockTarget | null) => void;
   onMove: (placement: DockPlacement) => void;
@@ -34,9 +36,8 @@ export function DockHandle({ id, placements, resolve, onTarget, onMove }: {
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
     if (!current.moved) return;
     suppressClick.current = true;
+    const snap = commit ? callbacks.current.resolve(event.clientX, event.clientY) : null;
     callbacks.current.onTarget(null);
-    if (!commit) return;
-    const snap = callbacks.current.resolve(event.clientX, event.clientY);
     if (snap) callbacks.current.onMove(snap.placement);
   };
 
@@ -77,7 +78,7 @@ export function DockHandle({ id, placements, resolve, onTarget, onMove }: {
       onPointerDown={event => {
         if (event.button !== 0 || !event.isPrimary || drag.current) return;
         suppressClick.current = false;
-        drag.current = { pointer: event.pointerId, x: event.clientX, y: event.clientY, moved: false };
+        drag.current = { pointer: event.pointerId, x: event.clientX, y: event.clientY, moved: false, origin: getOrigin() };
         try { event.currentTarget.setPointerCapture(event.pointerId); } catch { drag.current = null; }
       }}
       onPointerMove={event => {
@@ -86,7 +87,7 @@ export function DockHandle({ id, placements, resolve, onTarget, onMove }: {
         if (!current.moved && Math.hypot(event.clientX - current.x, event.clientY - current.y) < 6) return;
         current.moved = true;
         setMenu(null);
-        callbacks.current.onTarget({ panel: id, x: event.clientX, y: event.clientY,
+        callbacks.current.onTarget({ panel: id, x: event.clientX, y: event.clientY, origin: current.origin,
           snap: callbacks.current.resolve(event.clientX, event.clientY) });
       }}
       onPointerUp={event => finish(event, true)}
@@ -123,13 +124,20 @@ export function DockTargets({ target }: { target: DockTarget }) {
   const rect = target.snap?.rect;
   const smallWidth = 116;
   const smallHeight = 38;
+  const left = Math.max(8, Math.min(window.innerWidth - smallWidth - 8, target.x + 15));
+  const top = Math.max(8, Math.min(window.innerHeight - smallHeight - 8, target.y + 15));
+  const hasSnapped = useRef(false);
+  if (rect) hasSnapped.current = true;
+  const origin = useRef(target.origin && !rect ? {
+    dx: target.origin.x - left, dy: target.origin.y - top,
+    sx: target.origin.width / smallWidth, sy: target.origin.height / smallHeight,
+  } : undefined).current;
   return <div className="dock-drag-layer" aria-hidden="true">
-    {rect && <div className="dock-drop-outline" style={{ left: rect.x, top: rect.y, width: rect.width, height: rect.height }}/>}
-    <div className="dock-drag-ghost" data-snapped={Boolean(rect)} style={{
-      left: rect ? rect.x : Math.max(8, Math.min(window.innerWidth - smallWidth - 8, target.x + 15)),
-      top: rect ? rect.y : Math.max(8, Math.min(window.innerHeight - smallHeight - 8, target.y + 15)),
-      width: rect ? rect.width : smallWidth,
-      height: rect ? rect.height : smallHeight,
-    }}><span>{dockLabels[target.panel]}</span></div>
+    <div className="dock-drag-ghost" data-snapped={Boolean(rect)} data-origin={Boolean(origin) && !hasSnapped.current} style={{
+      left: rect?.x ?? left, top: rect?.y ?? top,
+      width: rect?.width ?? smallWidth, height: rect?.height ?? smallHeight,
+      "--dock-lift-x": `${origin?.dx ?? 0}px`, "--dock-lift-y": `${origin?.dy ?? 0}px`,
+      "--dock-lift-width": origin?.sx ?? 1, "--dock-lift-height": origin?.sy ?? 1,
+    } as CSSProperties}><span>{dockLabels[target.panel]}</span></div>
   </div>;
 }

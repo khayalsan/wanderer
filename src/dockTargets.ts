@@ -2,21 +2,39 @@ import type { DockTarget } from "./DockHandle";
 import { dockGeometry, dockIds, dockLabels, moveDock, type DockEdge, type DockId, type DockLayout, type DockLeaf, type DockPlacement, type DockRect } from "./dockLayout";
 
 const edges: DockEdge[] = ["left", "right", "top", "bottom"];
-type Candidate = { placement: DockPlacement; rect: DockRect; label: string };
+type Candidate = {
+  placement: DockPlacement; rect: DockRect; label: string;
+  layout: DockLayout; geometry: ReturnType<typeof dockGeometry>;
+};
+export function sameDockPlacement(left?: DockPlacement | null, right?: DockPlacement | null) {
+  return left?.target === right?.target && left?.edge === right?.edge;
+}
+export function containsDockPoint(rect: DockRect | undefined, x: number, y: number, padding = 0) {
+  return Boolean(rect && x >= rect.x - padding && y >= rect.y - padding &&
+    x <= rect.x + rect.width + padding && y <= rect.y + rect.height + padding);
+}
 
-export function dockCandidates(layout: DockLayout, id: DockId, shown: Record<DockId, boolean>, width: number, height: number, gap: number): Candidate[] {
+export function planDockDrag(layout: DockLayout, id: DockId, shown: Record<DockId, boolean>,
+  width: number, height: number, gap: number, source: DockRect) {
+  const vacant = dockGeometry(layout, { ...shown, [id]: false }, width, height, gap);
   const targets: DockPlacement["target"][] = ["workspace", "files", ...dockIds.filter(key => shown[key] && key !== id)];
-  return targets.flatMap(target => edges.flatMap(edge => {
+  const candidates: Candidate[] = targets.flatMap(target => edges.flatMap(edge => {
     const placement = { target, edge };
-    const next = moveDock(layout, id, placement);
+    const targetRect = target === "workspace" ? { width, height } : vacant.panels[target];
+    if (!targetRect) return [];
+    const axis = edge === "left" || edge === "right" ? "width" : "height";
+    const share = source[axis] / Math.max(1, targetRect[axis] - gap);
+    const next = moveDock(layout, id, placement, share);
     if (next === layout) return [];
-    const rect = dockGeometry(next, shown, width, height, gap).panels[id];
+    const geometry = dockGeometry(next, shown, width, height, gap);
+    const rect = geometry.panels[id];
     if (!rect || rect.width < 80 || rect.height < 64) return [];
     const name = target === "workspace" ? "workspace" : target === "files" ? "Files" : dockLabels[target];
     const direction = target === "workspace" ? edge[0].toUpperCase() + edge.slice(1) + " edge of" :
       edge === "top" ? "Above" : edge === "bottom" ? "Below" : edge === "left" ? "Left of" : "Right of";
-    return [{ placement, rect, label: `${direction} ${name}` }];
+    return [{ placement, rect, label: `${direction} ${name}`, layout: next, geometry }];
   }));
+  return { vacant, candidates };
 }
 
 function nearestEdge(rect: DockRect, x: number, y: number, relative: boolean): { edge: DockEdge; distance: number } {
@@ -37,7 +55,7 @@ export function dockTargetAt(candidates: Candidate[], panels: Partial<Record<Doc
   for (const target of ["files", ...dockIds] as const) {
     if (target === moving) continue;
     const panel = panels[target];
-    if (!panel || x < panel.x - 4 || y < panel.y - 4 || x > panel.x + panel.width + 4 || y > panel.y + panel.height + 4) continue;
+    if (!panel || !containsDockPoint(panel, x, y, 4)) continue;
     const nearest = nearestEdge(panel, x, y, true);
     if (nearest.distance > .32) return null;
     return candidates.find(c => c.placement.target === target && c.placement.edge === nearest.edge) ?? null;
