@@ -36,15 +36,17 @@ export function UpdateSettings() {
     void invoke<void>("open_update_release", { tag }).catch(() => setOpenError("Couldn’t open the release page."));
   };
 
+  const result = state.kind === "result" ? state.result : null;
+
   return <section aria-labelledby="updates-settings-title" className="update-settings">
     <div className="update-settings-row">
       <h3 id="updates-settings-title">Updates</h3>
       <button type="button" disabled={state.kind === "checking"} onClick={() => void check()}>{state.kind === "checking" ? "Checking…" : "Check for updates"}</button>
     </div>
-    {state.kind === "result" && <div role="status" className="update-settings-result">
-      {state.result.kind === "available" ? <><span>Version {state.result.version} is available.</span><button type="button" onClick={() => openRelease(state.result.tag)}>View release</button></>
-        : state.result.kind === "current" ? <span>Version {state.result.version} is up to date.</span>
-          : <span>Version {state.result.version} can’t be compared with tagged releases.</span>}
+    {result && <div role="status" className="update-settings-result">
+      {result.kind === "available" ? <><span>Version {result.version} is available.</span><button type="button" onClick={() => openRelease(result.tag)}>View release</button></>
+        : result.kind === "current" ? <span>Version {result.version} is up to date.</span>
+          : <span>Version {result.version} can’t be compared with tagged releases.</span>}
     </div>}
     {state.kind === "error" && <p role="alert">{state.message}</p>}
     {openError && <p role="alert">{openError}</p>}
