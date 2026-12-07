@@ -1,5 +1,7 @@
 # To be tested
 
+- Windows Search this PC: find an indexed file outside the current folder, a folder, and names with apostrophes, percent signs, underscores, brackets or non-ASCII letters; verify Show in folder selects the original and refuses stale results. Check empty/unindexed queries, unavailable index, keyboard focus, and that Find in folder beside New folder still filters only the current folder.
+
 - Windows file Rename: retest the original error 87 case, a fresh file with a different name, a case-only rename, and a taken name. Verify bytes and tags stay with the renamed file. Confirm Move into another folder is unchanged.
 
 - Windows cross-drive Move: use a disposable file on two local NTFS drives, verify the destination bytes and recoverable original, and check conflicts and invalid destinations. See the [Windows checklist](docs/cross-drive-move.md).

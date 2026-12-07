@@ -49,6 +49,8 @@ mod image_preview_windows;
 #[cfg(target_os = "windows")]
 mod thumbnail_windows;
 #[cfg(target_os = "windows")]
+mod system_search_windows;
+#[cfg(target_os = "windows")]
 mod external_drop_windows;
 #[cfg(target_os = "windows")]
 mod operation_journal;
@@ -262,6 +264,13 @@ async fn thumbnail_file(path: String, detail: Option<bool>, tag: Option<tag_iden
     let job = thumbnail_windows::Job::try_start()?;
     tauri::async_runtime::spawn_blocking(move || job.run(Path::new(&path), detail.unwrap_or(false), tag.as_ref()))
         .await.ok().flatten()
+}
+
+#[cfg(target_os = "windows")]
+#[tauri::command]
+async fn search_system_files(query: String) -> Result<Vec<system_search_windows::Hit>, String> {
+    tauri::async_runtime::spawn_blocking(move || system_search_windows::search(&query))
+        .await.map_err(|_| "Windows Search was interrupted.")?
 }
 
 #[tauri::command]
@@ -628,7 +637,7 @@ pub fn run() {
         });
     #[cfg(all(target_os = "windows", feature = "dev-windows-terminal"))]
     let builder = builder.invoke_handler(tauri::generate_handler![
-        thumbnail_file,
+        thumbnail_file, search_system_files,
         list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, move_folder_available, move_folder,
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member, zip_extract_all_available, extract_zip_all,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
@@ -642,7 +651,7 @@ pub fn run() {
     ]);
     #[cfg(all(target_os = "windows", not(feature = "dev-windows-terminal")))]
     let builder = builder.invoke_handler(tauri::generate_handler![
-        thumbnail_file,
+        thumbnail_file, search_system_files,
         list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, move_folder_available, move_folder,
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member, zip_extract_all_available, extract_zip_all,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,

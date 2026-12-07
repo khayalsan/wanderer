@@ -1,0 +1,40 @@
+.system-search-toggle {
+  display: inline-flex; align-items: center; gap: 7px; white-space: nowrap;
+  min-height: 32px; padding: 0 10px; border: 1px solid var(--control-border);
+  border-radius: 9px; background: var(--control); color: var(--ink); font-size: 12px;
+}
+.system-search-toggle svg { color: var(--symbol); flex: none; }
+.system-search-toggle:hover { background: var(--control-hover); }
+
+.system-search {
+  width: min(620px, calc(100vw - 32px)); max-height: min(620px, calc(100dvh - 32px));
+  box-sizing: border-box; padding: 18px; border: 1px solid var(--line); border-radius: 14px;
+  background: var(--inspector); color: var(--ink); box-shadow: 0 14px 48px #080f1b55;
+}
+.system-search[open] { display: flex; flex-direction: column; gap: 13px; }
+.system-search::backdrop { background: #080f1b70; }
+.system-search-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.system-search-header h2 { margin: 0; font-size: 17px; }
+.system-search-header p, .system-search-status { margin: 4px 0 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.system-search-status[role="alert"] { color: var(--pdf); }
+.system-search-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+.system-search-form input {
+  min-width: 0; padding: 7px 10px; border: 1px solid var(--control-border); border-radius: 8px;
+  background: var(--control); color: var(--ink);
+}
+.system-search-form input:focus { border-color: var(--focus); }
+.system-search-results { list-style: none; margin: 0; padding: 0; overflow: auto; min-height: 0; }
+.system-search-row {
+  display: flex; align-items: center; gap: 9px; width: 100%; text-align: start; min-height: 42px;
+  padding: 6px 8px; border: 0; border-radius: 7px; background: transparent; color: var(--ink);
+}
+.system-search-row:hover, .system-search-row:focus-visible { background: var(--file-hover); }
+.system-search-row svg { color: var(--symbol); flex: none; }
+.system-search-row strong, .system-search-row small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.system-search-row strong { font-size: 13px; font-weight: 600; }
+.system-search-row small { color: var(--muted); font-size: 11px; }
+.system-search-row span { min-width: 0; flex: 1; }
+@media (max-width: 740px) {
+  .system-search-toggle { width: 34px; justify-content: center; padding: 0; }
+  .system-search-toggle span, .system-search-reveal { display: none !important; }
+}

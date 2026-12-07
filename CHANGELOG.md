@@ -4,6 +4,8 @@ Before 1.0, GitHub releases are marked as prereleases.
 
 ## [Unreleased]
 
+- Use Find in folder next to the file toolbar controls. On Windows, Search this PC searches indexed file and folder names across local locations.
+
 - On Windows, PNG and JPEG thumbnails appear in the list and grid, and Details loads a sharper preview of the selected photo. Turn them off in Settings to show file-type icons instead.
 
 - Create a Custom theme with editable workspace, panel, text, and accent colors. Preview changes live and keep them when switching back to a built-in theme.
