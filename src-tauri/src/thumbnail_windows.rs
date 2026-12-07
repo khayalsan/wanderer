@@ -18,7 +18,9 @@ use windows::Win32::{
 };
 
 const THUMBNAIL_EDGE: u32 = 96;
+const DETAIL_EDGE: u32 = 640;
 const MAX_THUMBNAIL_BYTES: usize = 64 * 1024;
+const MAX_DETAIL_BYTES: usize = 2 * 1024 * 1024;
 const MAX_JOBS: usize = 2;
 static ACTIVE_JOBS: AtomicUsize = AtomicUsize::new(0);
 
@@ -32,9 +34,11 @@ impl Job {
         }).ok().map(|_| Self(()))
     }
 
-    pub(crate) fn run(self, path: &Path) -> Option<String> {
+    pub(crate) fn run(self, path: &Path, detail: bool) -> Option<String> {
+        let (edge, max_bytes) = if detail { (DETAIL_EDGE, MAX_DETAIL_BYTES) }
+            else { (THUMBNAIL_EDGE, MAX_THUMBNAIL_BYTES) };
         let image = checked_image(path).ok()??;
-        let (width, height, pixels) = decode_pixels(&image).ok()?;
+        let (width, height, pixels) = decode_pixels(&image, edge).ok()?;
         let orientation = if image.mime == "image/jpeg" { jpeg_orientation(&image.bytes) } else { None };
         let (width, height, pixels) = orient_pixels(width, height, pixels, orientation.unwrap_or(1));
         let mut png = Vec::new();
@@ -44,7 +48,7 @@ impl Job {
         let mut writer = encoder.write_header().ok()?;
         writer.write_image_data(&pixels).ok()?;
         writer.finish().ok()?;
-        if png.len() > MAX_THUMBNAIL_BYTES { return None; }
+        if png.len() > max_bytes { return None; }
         Some(format!("data:image/png;base64,{}", encode_base64(&png)))
     }
 }
@@ -122,7 +126,7 @@ fn jpeg_orientation(bytes: &[u8]) -> Option<u16> {
 }
 
 // Only the bounded thumbnail is transformed; all coordinates below refer
-// to a raster of at most THUMBNAIL_EDGE squared pixels.
+// to a raster of at most DETAIL_EDGE squared pixels.
 fn orient_pixels(width: u32, height: u32, pixels: Vec<u8>, orientation: u16) -> (u32, u32, Vec<u8>) {
     if !(2..=8).contains(&orientation) { return (width, height, pixels); }
     let (out_width, out_height) = if orientation >= 5 { (height, width) } else { (width, height) };
@@ -147,14 +151,14 @@ fn orient_pixels(width: u32, height: u32, pixels: Vec<u8>, orientation: u16) -> 
     (out_width, out_height, output)
 }
 
-fn scaled_dimensions(width: u32, height: u32) -> (u32, u32) {
+fn scaled_dimensions(width: u32, height: u32, edge: u32) -> (u32, u32) {
     let longest = width.max(height);
-    if longest <= THUMBNAIL_EDGE { return (width, height); }
-    let fit = |extent: u32| ((extent * THUMBNAIL_EDGE + longest / 2) / longest).max(1);
+    if longest <= edge { return (width, height); }
+    let fit = |extent: u32| ((extent * edge + longest / 2) / longest).max(1);
     (fit(width), fit(height))
 }
 
-fn decode_pixels(image: &CheckedImage) -> Result<(u32, u32, Vec<u8>), ()> {
+fn decode_pixels(image: &CheckedImage, edge: u32) -> Result<(u32, u32, Vec<u8>), ()> {
     let _com = ComApartment::init().map_err(|_| ())?;
     // Select the known Microsoft raster decoder instead of enumerating codecs
     // or letting a path, registry thumbnail provider, or file choose the codec.
@@ -178,7 +182,7 @@ fn decode_pixels(image: &CheckedImage) -> Result<(u32, u32, Vec<u8>), ()> {
         let (mut width, mut height) = (0, 0);
         frame.GetSize(&mut width, &mut height).map_err(|_| ())?;
         if (width, height) != (image.width, image.height) { return Err(()); }
-        let (width, height) = scaled_dimensions(width, height);
+        let (width, height) = scaled_dimensions(width, height, edge);
         let source = factory.CreateFormatConverter().map_err(|_| ())?;
         source.Initialize(&frame, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone,
             None::<&IWICPalette>, 0.0, WICBitmapPaletteTypeCustom).map_err(|_| ())?;

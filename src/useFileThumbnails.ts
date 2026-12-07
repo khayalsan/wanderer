@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { Entry } from "./demo";
 
@@ -7,6 +7,8 @@ const maxCached = 80;
 const maxConcurrent = 2;
 const freshFor = 30_000;
 const maxDataLength = 87_500; // 64 KiB of image bytes encoded as Base64.
+const maxDetailDataLength = 2_796_226; // 2 MiB encoded as Base64, plus the PNG data prefix.
+const detailPrefix = "\0"; // Internal cache namespace; a Windows path cannot contain NUL.
 const empty: ReadonlyMap<string, string> = new Map();
 
 function isThumbnailCandidate(item: Entry | null | undefined): item is Entry {
@@ -41,13 +43,15 @@ type Work = {
   running: Set<Request>;
 };
 
-function imageUrl(value: unknown): string | null {
-  return typeof value === "string" && value.length <= maxDataLength && /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(value)
+function imageUrl(value: unknown, detail: boolean): string | null {
+  return typeof value === "string" && value.length <= (detail ? maxDetailDataLength : maxDataLength) && /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(value)
     ? value : null;
 }
 
 /** Queue only the active viewport plus the selected photo in Details. */
-export function useFileThumbnails(scope: Scope | null, wanted: readonly string[]) {
+export function useFileThumbnails(scope: Scope | null, wanted: readonly string[], selectedImage: Entry | null) {
+  const detailKey = isThumbnailCandidate(selectedImage) ? detailPrefix + selectedImage.path : null;
+  const queue = useMemo(() => detailKey ? [detailKey, ...wanted] : wanted, [detailKey, wanted]);
   const work = useRef<Work>({ scope: null, wanted: [], cache: new Map(), running: new Set() });
   const [ready, setReady] = useState<{ scope: Scope; images: ReadonlyMap<string, string> } | null>(null);
   const pump = useCallback(function drain() {
@@ -59,11 +63,12 @@ export function useFileThumbnails(scope: Scope | null, wanted: readonly string[]
       const path = state.wanted.find(path => (state.cache.get(path)?.until ?? 0) <= now &&
         ![...state.running].some(request => request.scope === scope && request.path === path));
       if (!path) return;
+      const detail = path.startsWith(detailPrefix);
       const request = { scope, path };
       state.running.add(request);
       const receive = (value: unknown) => {
         if (state.scope !== scope || !state.wanted.includes(path)) return;
-        const image = imageUrl(value);
+        const image = imageUrl(value, detail);
         const oldImage = state.cache.get(path)?.image ?? null;
         state.cache.delete(path);
         state.cache.set(path, { image, until: Date.now() + freshFor });
@@ -83,7 +88,7 @@ export function useFileThumbnails(scope: Scope | null, wanted: readonly string[]
           setReady({ scope, images });
         }
       };
-      void invoke<unknown>("thumbnail_file", { path }).then(receive, () => receive(null)).finally(() => {
+      void invoke<unknown>("thumbnail_file", { path: detail ? path.slice(detailPrefix.length) : path, detail }).then(receive, () => receive(null)).finally(() => {
         state.running.delete(request);
         drain();
       });
@@ -104,8 +109,20 @@ export function useFileThumbnails(scope: Scope | null, wanted: readonly string[]
       state.cache.clear();
       setReady(null);
     }
-    state.wanted = scope ? wanted : [];
-    if (!scope || !wanted.length) return;
+    state.wanted = scope ? queue : [];
+    // Keep at most one enlarged image; grid cache remains lightweight.
+    for (const key of state.cache.keys()) {
+      if (key.startsWith(detailPrefix) && key !== detailKey) state.cache.delete(key);
+    }
+    setReady(previous => {
+      if (!previous || previous.scope !== scope) return previous;
+      const stale = [...previous.images.keys()].find(key => key.startsWith(detailPrefix) && key !== detailKey);
+      if (!stale) return previous;
+      const images = new Map(previous.images);
+      images.delete(stale);
+      return { scope: previous.scope, images };
+    });
+    if (!scope || !queue.length) return;
     // Give a fast scroll time to settle and recheck an unchanged listing
     // periodically in case an external edit preserved its size and timestamp.
     const first = window.setTimeout(pump, 35);
@@ -116,7 +133,8 @@ export function useFileThumbnails(scope: Scope | null, wanted: readonly string[]
       window.clearInterval(refresh);
       document.removeEventListener("visibilitychange", pump);
     };
-  }, [scope, wanted, pump]);
+  }, [scope, queue, detailKey, pump]);
 
-  return scope && ready?.scope === scope ? ready.images : empty;
+  const images = scope && ready?.scope === scope ? ready.images : empty;
+  return { thumbnails: images, detailImage: detailKey ? images.get(detailKey) : undefined };
 }
