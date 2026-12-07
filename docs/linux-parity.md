@@ -5,6 +5,8 @@ which mounts, file identities, Trash locations and desktop integrations are avai
 
 ## On dev
 
+- Cross-filesystem Move supports one owned regular file up to 1 GiB on supported, separately mounted local filesystems. The staged copy is checked and published without replacement before the original is relocated into a private recovery folder on its source filesystem. Links and extended metadata are refused; folders, multiple items, and aliases of one filesystem remain unsupported. Keep the recovery copy until the new file is confirmed.
+
 - Organize and Merge use the existing review dialog on Linux. Mutations are same-mount, no-replace, and guarded by item and parent revisions. Eligible empty Merge sources are cleaned up; session Undo revalidates the receipts and never replays them at startup.
 
 - Save back to an eligible UTF-8 text file on supported Linux filesystems. Preserve LF/CRLF, BOM, and ordinary mode bits. A stale revision before publication refuses Save; a concurrent change detected after the atomic exchange leaves the displaced entry at a reported recovery path. Files with links, executable bits, extended metadata, or unsupported formats use Save As instead.
@@ -27,10 +29,9 @@ Native checks for these changes are in [TODO.md](../TODO.md).
 
 ## Remaining
 
-1. **Cross-filesystem moves:** Verify the destination before touching the source and keep a recovery path if interrupted.
-2. **Tags:** Add persistent tags and track same-filesystem moves and renames.
-3. **Search:** Expose indexed name search where a local provider is installed. Don't silently replace it with a full-disk scan.
-4. **Desktop drag and drop:** Add incoming drops from Linux file managers using native desktop events, checked sources and copy confirmation. Verify X11 and Wayland where available.
+1. **Tags:** Add persistent tags and track same-filesystem moves and renames.
+2. **Search:** Expose indexed name search where a local provider is installed. Don't silently replace it with a full-disk scan.
+3. **Desktop drag and drop:** Add incoming drops from Linux file managers using native desktop events, checked sources and copy confirmation. Verify X11 and Wayland where available.
 
 Avoid weakening no-overwrite, conflict review, ZIP limits or recovery behavior to
 enable a feature. Use the platform's mechanisms instead of emulating Windows APIs.

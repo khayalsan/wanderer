@@ -40,7 +40,7 @@ fn descriptor(file: &File) -> PathBuf { PathBuf::from(format!("/proc/self/fd/{}"
 fn fd_location(file: &File) -> Result<PathBuf, String> {
     fs::read_link(descriptor(file)).map_err(|_| "The checked path is unavailable".into())
 }
-fn mount_id(file: &File) -> Result<String, String> {
+pub(super) fn mount_id(file: &File) -> Result<String, String> {
     let data = fs::read_to_string(format!("/proc/self/fdinfo/{}", file.as_raw_fd()))
         .map_err(|_| "Mount identity is unavailable")?;
     let number = data.lines().find_map(|line| line.strip_prefix("mnt_id:"))
@@ -176,7 +176,7 @@ pub(super) fn requires_vacant(parent: &Path, name: &str) -> Result<(), String> {
     }
 }
 
-fn raw_move(from: &File, source: &str, to: &File, name: &str) -> Result<(), String> {
+pub(super) fn raw_move(from: &File, source: &str, to: &File, name: &str) -> Result<(), String> {
     checked_name(source)?;
     checked_name(name)?;
     let source = CString::new(source).map_err(|_| "Invalid source name")?;

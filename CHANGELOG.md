@@ -4,6 +4,8 @@ Before 1.0, GitHub releases are marked as prereleases.
 
 ## [Unreleased]
 
+- On Linux, move one eligible regular file at a time between supported local filesystems. Wanderer verifies the destination and keeps a recovery copy on the source mount.
+
 - On Linux, review and organize files or merge folders on a supported local mount without overwriting. Undo verified moves during the same session.
 
 - On Linux, save edits back to eligible text files. Stale edits are refused before saving, and an entry displaced by a concurrent change during publication is kept for recovery.
