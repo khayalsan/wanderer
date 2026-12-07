@@ -26,6 +26,8 @@ mod zip_extract_one_windows;
 mod zip_extract_all_windows;
 #[cfg(target_os = "linux")]
 mod terminal;
+#[cfg(target_os = "linux")]
+mod open_terminal_linux;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 use tauri::Manager;
 #[cfg(target_os = "linux")]
@@ -301,7 +303,10 @@ fn browse_zip(path: String) -> Result<zip_browser::ZipListing, String> {
 
 #[tauri::command]
 fn external_terminal_available() -> bool {
-    cfg!(all(feature = "dev-windows-folder-terminal", target_os = "windows"))
+    #[cfg(target_os = "linux")]
+    { open_terminal_linux::available() }
+    #[cfg(not(target_os = "linux"))]
+    { cfg!(all(feature = "dev-windows-folder-terminal", target_os = "windows")) }
 }
 
 #[tauri::command]
@@ -311,7 +316,9 @@ fn open_folder_in_terminal(path: String) -> Result<(), String> {
         let path = Path::new(&path);
         return with_operation_root(&[path], |root| open_terminal_windows::open(root, path));
     }
-    #[cfg(not(all(feature = "dev-windows-folder-terminal", target_os = "windows")))]
+    #[cfg(target_os = "linux")]
+    { open_terminal_linux::open(&filesystem::home()?, Path::new(&path)) }
+    #[cfg(not(any(target_os = "linux", all(feature = "dev-windows-folder-terminal", target_os = "windows"))))]
     { let _ = path; Err("Open in Terminal is unavailable on this platform or build".into()) }
 }
 
