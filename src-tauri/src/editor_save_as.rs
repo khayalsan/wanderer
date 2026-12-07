@@ -45,6 +45,27 @@ fn new_name(name: &str) -> Result<(), String> {
 pub fn save_as(home: &Path, source: &Path, target_name: &str, text: &str) -> Result<String, String> {
     if text.len() > MAX_BYTES { return Err("Text exceeds the 64 KB Save As limit".into()); }
     new_name(target_name)?;
+    if home == Path::new("/") {
+        let _source = crate::workspace_paths_linux::regular_file(source)?;
+        let parent = source.parent().ok_or("Source folder is unavailable")?;
+        let directory = crate::workspace_paths_linux::directory(parent)?;
+        crate::workspace_paths_linux::checked_path(&directory, parent)?;
+        crate::workspace_paths_linux::verify_write_directory(&directory, parent)?;
+        let name = CString::new(target_name).map_err(|_| "Invalid file name")?;
+        let fd = unsafe { libc::openat(directory.as_raw_fd(), name.as_ptr(),
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC, 0o600) };
+        if fd < 0 {
+            return Err(if std::io::Error::last_os_error().kind() == std::io::ErrorKind::AlreadyExists {
+                "A file with that name already exists".into()
+            } else { "The new text file could not be created".into() });
+        }
+        let mut created = unsafe { File::from_raw_fd(fd) };
+        let target = parent.join(target_name);
+        if created.write_all(text.as_bytes()).and_then(|_| created.sync_all()).is_err() {
+            return Err(format!("Write incomplete; a partial file may remain at {}", target.display()));
+        }
+        return Ok(target.to_string_lossy().into_owned());
+    }
     let relative = source.strip_prefix(home).map_err(|_| "Source must be inside Home")?;
     let parts: Vec<_> = relative.components().collect();
     if parts.is_empty() || parts.iter().any(|part| !matches!(part, Component::Normal(_))) { return Err("Invalid source path".into()); }

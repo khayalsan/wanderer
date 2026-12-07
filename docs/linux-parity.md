@@ -5,6 +5,8 @@ which mounts, file identities, Trash locations and desktop integrations are avai
 
 ## On dev
 
+- Preview and open files, hand off to the desktop terminal, Save As, and use ZIP actions outside Home. Existing file-type, size, and no-overwrite limits still apply.
+
 - Create folders, rename or move files and folders, copy files, and duplicate files on supported local filesystems outside Home. Move remains same-filesystem only.
 
 - Browse outside Home from the path bar, Tree, File System, and mounted-drive shortcuts. Links are not followed.
@@ -19,7 +21,7 @@ Native checks for these changes are in [TODO.md](../TODO.md).
 
 ## Remaining
 
-1. **Outside-Home actions:** Extend checked previews, opening files, terminal handoff, Save As, and ZIP operations. Keep Trash recoverable on other filesystems or report that it is unavailable.
+1. **Outside-Home Trash:** Use the existing Home Trash where the source and Trash share a filesystem. Do not fall back to permanent deletion.
 2. **Editor:** Save text back to the original with stale-content detection and a recovery path.
 3. **Bulk moves:** Add Organize, Merge and session Undo using file and directory identities.
 4. **Cross-filesystem moves:** Verify the destination before touching the source and keep a recovery path if interrupted.

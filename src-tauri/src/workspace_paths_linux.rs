@@ -181,3 +181,21 @@ pub(crate) fn verify_write_directory(handle: &File, path: &Path) -> Result<(), S
     }
     Ok(())
 }
+
+/// Bind an ordinary file before reading; inspecting it with O_PATH avoids
+/// opening devices or FIFOs, including when the pathname changes.
+pub(crate) fn regular_file(path: &Path) -> Result<File, String> {
+    let relative = path.strip_prefix(ROOT).map_err(|_| "Use an absolute file path")?;
+    if relative.as_os_str().is_empty() || relative.components().any(|part| !matches!(part, Component::Normal(_))) {
+        return Err("Invalid file path".into());
+    }
+    let root = open_home(Path::new(ROOT))?;
+    let handle = open_beneath(&root, relative, libc::O_PATH, 0)?;
+    if !handle.metadata().map_err(|_| "File is unavailable")?.is_file() {
+        return Err("Choose a regular file".into());
+    }
+    if fs::read_link(descriptor_path(&handle)).ok().as_deref() != Some(path) {
+        return Err("The file path changed".into());
+    }
+    File::open(descriptor_path(&handle)).map_err(|_| "The file could not be read".into())
+}

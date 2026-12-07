@@ -121,6 +121,9 @@ pub(crate) fn parse_reader(file: &mut (impl Read + Seek), name: String, length: 
 
 #[cfg(target_os = "linux")]
 fn open_home_file(home: &Path, requested: &Path, _deny_write: bool) -> Result<(File, Vec<File>), String> {
+    if home == Path::new("/") {
+        return crate::workspace_paths_linux::regular_file(requested).map(|file| (file, Vec::new()));
+    }
     use std::{ffi::CString, os::{fd::{AsRawFd, FromRawFd}, unix::ffi::OsStrExt}};
     let relative = requested.strip_prefix(home).map_err(|_| "Archive must be in Home")?;
     let parts: Vec<_> = relative.components().collect();

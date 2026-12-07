@@ -48,6 +48,7 @@ struct Snapshot {
 }
 
 fn open_archive(home: &Path, requested: &Path) -> Result<File, String> {
+    if home == Path::new("/") { return crate::workspace_paths_linux::regular_file(requested); }
     let relative = requested.strip_prefix(home).map_err(|_| "Archive must be in Home")?;
     if relative.as_os_str().is_empty() || relative.components().any(|part| !matches!(part, Component::Normal(_))) {
         return Err("Invalid archive path".into());
@@ -152,6 +153,10 @@ pub(crate) fn extract_all(home: &Path, requested: &Path, destination: Option<&Pa
     let home_directory = open_home(home)?;
     let relative = if relative.as_os_str().is_empty() { Path::new(".") } else { relative };
     let parent = open_beneath(&home_directory, relative, libc::O_RDONLY | libc::O_DIRECTORY, 0)?;
+    if home == Path::new("/") {
+        verify_directory(&parent, destination)?;
+        crate::workspace_paths_linux::verify_write_directory(&parent, destination)?;
+    }
 
     let snapshot = snapshot(home, requested)?.ok_or("Extract All is limited to ZIPs up to 64 MiB")?;
     if reviewed != snapshot.revision { return Err(STALE.into()); }

@@ -76,7 +76,14 @@ fn extension(path: &Path) -> String {
 
 pub fn preview(root: &Path, requested: &Path) -> Result<Preview, String> {
     let path = scoped_file(root, requested)?;
-    let ext = extension(&path);
+    preview_from(&path, || fs::File::open(&path).map_err(|error| match error.kind() {
+        std::io::ErrorKind::PermissionDenied => "Permission denied for this file".to_string(),
+        _ => "This file could not be previewed".to_string(),
+    }))
+}
+
+pub(crate) fn preview_from(path: &Path, open: impl FnOnce() -> Result<fs::File, String>) -> Result<Preview, String> {
+    let ext = extension(path);
     if !matches!(
         ext.as_str(),
         "txt"
@@ -103,10 +110,7 @@ pub fn preview(root: &Path, requested: &Path) -> Result<Preview, String> {
             text: None,
         });
     }
-    let file = fs::File::open(&path).map_err(|error| match error.kind() {
-        std::io::ErrorKind::PermissionDenied => "Permission denied for this file".to_string(),
-        _ => "This file could not be previewed".to_string(),
-    })?;
+    let file = open()?;
     let mut bytes = Vec::new();
     file.take(MAX_PREVIEW_BYTES + 1)
         .read_to_end(&mut bytes)
@@ -151,24 +155,29 @@ pub fn preview(root: &Path, requested: &Path) -> Result<Preview, String> {
 
 pub fn openable_file(root: &Path, requested: &Path) -> Result<PathBuf, String> {
     let path = scoped_file(root, requested)?;
-    let ext = extension(&path);
+    #[cfg(unix)]
+    let permissions = {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(&path).map_err(|_| "This file is no longer available")?.permissions().mode()
+    };
+    #[cfg(not(unix))]
+    let permissions = 0;
+    check_external_open(&path, permissions)?;
+    Ok(path)
+}
+
+pub(crate) fn check_external_open(path: &Path, permissions: u32) -> Result<(), String> {
+    let ext = extension(path);
     if !matches!(
         ext.as_str(),
         "txt" | "md" | "csv" | "json" | "pdf" | "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp"
     ) {
         return Err("Wanderer cannot open this file type with another app".into());
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let permissions = fs::metadata(&path)
-            .map_err(|_| "This file is no longer available")?
-            .permissions();
-        if permissions.mode() & 0o111 != 0 {
-            return Err("Executable files cannot be opened from Wanderer".into());
-        }
+    if permissions & 0o111 != 0 {
+        return Err("Executable files cannot be opened from Wanderer".into());
     }
-    Ok(path)
+    Ok(())
 }
 
 pub fn browse(root: &Path, requested: &Path) -> Result<Folder, String> {
