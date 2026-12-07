@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { maxTags, validTagName, type Tag } from "./tagModel";
 import "./TagsPane.css";
 
@@ -172,43 +172,88 @@ function TagItemLabel({ item }: { item: TagResult }) {
   </span>;
 }
 
-type TagAssignmentProps = {
-  tags: readonly Tag[];
-  /** Change sessionKey whenever the checked selection changes, even at the same path. */
-  target: { sessionKey: string; displayName: string; assignedTagIds: readonly string[] };
-  /** Revalidate the initiating selection and fail closed on stale sessions before persisting. */
-  onSetTag: (sessionKey: string, tagId: string, assigned: boolean) => Promise<void>;
-};
+type SelectionTags = { sessionKey: string; total: number; counts: ReadonlyMap<string, number> };
+type BadgeProps = { tags: readonly Tag[]; target: SelectionTags | null };
 
-export function TagAssignmentEditor(props: TagAssignmentProps) {
-  return <TagAssignmentFieldset key={props.target.sessionKey} {...props}/>;
+export function TagBadges({ tags, target, onEdit }: BadgeProps & { onEdit: (origin: HTMLButtonElement) => void }) {
+  const applied = target ? tags.filter(tag => target.counts.has(tag.id)) : [];
+  return <div className="tag-badges" aria-label="Tags">
+    {applied.map(tag => {
+      const count = target?.counts.get(tag.id) ?? 0;
+      return <span key={tag.id} className="tag-badge" title={tag.name}>
+        {tag.name}{target && count < target.total && <small aria-label={count + " of " + target.total + " selected"}>{count}/{target.total}</small>}
+      </span>;
+    })}
+    <button type="button" className="tag-badge tag-badge-edit" onClick={event => onEdit(event.currentTarget)}
+      aria-label={applied.length ? "Edit tags" : "Add tags"} title={applied.length ? "Edit tags" : "Add tags"}>
+      <TagGlyph kind="tag"/>{applied.length ? "Edit" : "Add tags"}
+    </button>
+  </div>;
 }
 
-function TagAssignmentFieldset({ target, tags, onSetTag }: TagAssignmentProps) {
+type TagEditorProps = BadgeProps & {
+  selectionLabel: string;
+  selectionError: string;
+  onSetTag: (sessionKey: string, tagId: string, assigned: boolean) => Promise<void>;
+  onCreateTag: (sessionKey: string, name: string) => Promise<void>;
+  onClose: () => void;
+};
+
+export function TagEditor({ tags, target, selectionLabel, selectionError, onSetTag, onCreateTag, onClose }: TagEditorProps) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const heading = useId();
+  const subtitle = useId();
+  const busy = useRef(false);
   const [pending, setPending] = useState(false);
+  const [name, setName] = useState("");
   const [error, setError] = useState("");
-  async function assign(tagId: string, assigned: boolean) {
-    if (pending) return;
-    setError("");
+  useLayoutEffect(() => {
+    const panel = dialog.current;
+    panel?.showModal();
+    return () => { panel?.close(); };
+  }, []);
+  async function change(action: () => Promise<void>) {
+    if (busy.current) return;
+    busy.current = true;
     setPending(true);
-    try {
-      await onSetTag(target.sessionKey, tagId, assigned);
-    } catch {
-      setError("Could not update the tag.");
-    } finally {
-      setPending(false);
-    }
+    setError("");
+    try { await action(); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : "Could not update tags."); }
+    finally { busy.current = false; setPending(false); }
   }
-  return <fieldset className="tag-assignment" aria-busy={pending}>
-    <legend>Tags<span className="sr-only"> for {target.displayName}</span></legend>
-    {tags.length ? <ul className="tag-list">{tags.map(tag => <li key={tag.id}>
-      <button type="button" className="tag-row" aria-pressed={target.assignedTagIds.includes(tag.id)} aria-disabled={pending}
-        onClick={() => void assign(tag.id, !target.assignedTagIds.includes(tag.id))}>
-        <TagGlyph kind={target.assignedTagIds.includes(tag.id) ? "check" : "tag"}/><span className="tag-name">{tag.name}</span>
-      </button>
-    </li>)}</ul> : <p className="tag-status">Create a tag in Tags first.</p>}
+  const clean = validTagName(name);
+  const close = () => { if (!busy.current) onClose(); };
+  return <dialog className="tag-editor" ref={dialog} aria-labelledby={heading} aria-describedby={subtitle}
+    onCancel={event => { event.preventDefault(); close(); }}>
+    <header className="tag-editor-header">
+      <div><h2 id={heading}>Tags</h2><p id={subtitle} title={selectionLabel}>{selectionLabel}</p></div>
+      <button type="button" className="tag-tool" aria-label="Close tags" disabled={pending} onClick={close}>×</button>
+    </header>
+    {!target && <p className="tag-status" role={selectionError ? "alert" : "status"}>{selectionError || "Checking selection…"}</p>}
+    {target && tags.length > 0 && <div className="tag-badges" aria-label="Available tags">
+      {tags.map(tag => {
+        const count = target.counts.get(tag.id) ?? 0;
+        const all = count === target.total;
+        const mixed = !all && count > 0;
+        return <button type="button" key={tag.id} className="tag-badge" role="checkbox"
+          aria-checked={mixed ? "mixed" : all} aria-disabled={pending}
+          onClick={() => void change(() => onSetTag(target.sessionKey, tag.id, !all))}>
+          {all && <TagGlyph kind="check"/>}{tag.name}{mixed && <small>{count}/{target.total}</small>}
+        </button>;
+      })}
+    </div>}
+    {target && <form className="tag-form" onSubmit={event => {
+      event.preventDefault();
+      if (!clean || tags.length >= maxTags) return;
+      void change(async () => { await onCreateTag(target.sessionKey, clean); setName(""); });
+    }}>
+      <input aria-label="New tag name" placeholder="New tag" maxLength={32} value={name} readOnly={pending || tags.length >= maxTags}
+        onChange={event => setName(event.currentTarget.value)}/>
+      <button type="submit" className="tag-tool" disabled={pending || !clean || tags.length >= maxTags}>Create &amp; apply</button>
+      {tags.length >= maxTags && <p className="tag-status">Tag limit reached</p>}
+    </form>}
     {error && <p className="tag-status" role="alert">{error}</p>}
-  </fieldset>;
+  </dialog>;
 }
 
 function TagGlyph({ kind }: { kind: "file" | "folder" | "tag" | "check" }) {

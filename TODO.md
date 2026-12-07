@@ -17,6 +17,8 @@
 
 - Windows batch results: approve Organize and Merge and confirm the app stays visible and lists each result, including partial failures. Use Undo from the results dialog and confirm restored and failed items are shown without losing the workspace.
 
+- Windows tag badges: with Places and Details closed, open Tags… from a file’s context menu and create/apply a new tag. Select a folder and file with mixed tags, apply to both, then clear from both. Check Details badges, keyboard focus return, stale selections, and no partial changes if one target cannot be checked.
+
 - Windows virtual tags: assign/unassign files and folders, relaunch, delete tags without file changes, reveal files in place, move and rename in Wanderer and externally, verify tagged descendants, sibling names with a common prefix, and Organize/Merge Undo, replace a path with a different item, reassign a test drive letter, and check stale replies and keyboard access.
 
 - Open Terminal from closed and after hiding it in each dock position. It should appear in its slot without flying in from the corner, and hiding should preserve the running shell.
