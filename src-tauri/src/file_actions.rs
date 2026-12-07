@@ -266,6 +266,18 @@ mod windows_move {
         },
     };
 
+    const FILE_RENAME_INFORMATION: u32 = 10;
+    #[repr(C)]
+    struct RenameIoStatus { status_or_pointer: isize, information: usize }
+
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtSetInformationFile(file: windows_sys::Win32::Foundation::HANDLE,
+            io: *mut RenameIoStatus, information: *mut core::ffi::c_void,
+            length: u32, class: u32) -> i32;
+        fn RtlNtStatusToDosError(status: i32) -> u32;
+    }
+
     // Keeping every ancestor open without FILE_SHARE_DELETE prevents a checked
     // directory from being renamed out of Home before the handle-based move.
     fn open_component(path: &Path, directory: bool) -> Result<fs::File, String> {
@@ -365,9 +377,13 @@ mod windows_move {
         let source_dirs = guarded_path(home, source_parent, true)?;
         let target_dirs = guarded_path(home, target_parent, true)?;
         let source_file = open_component(source, false)?;
-        // Bind the native target to its held directory on the GUID path.
-        // The legacy DOS path remains for the standalone Windows fixture.
-        let (root_directory, target_wide) = if is_bound_volume(target) {
+        let same_parent = source_parent == target_parent;
+        // Native same-directory rename needs only a leaf and a null root:
+        // the held source handle already identifies the parent. Keep the
+        // directory-handle form for moves to a different checked directory.
+        let (root_directory, target_wide) = if same_parent {
+            (std::ptr::null_mut(), target_leaf)
+        } else if is_bound_volume(target) {
             (target_dirs.last().ok_or("Destination folder is unavailable")?.as_raw_handle(), target_leaf)
         } else {
             let absolute = target.to_str().ok_or("Destination path is unavailable")?;
@@ -382,7 +398,7 @@ mod windows_move {
         // A pre-existing target is rejected even when it is a hard link to the
         // source. This check is only a helpful early rejection: the Windows
         // rename call below is the authority for racing target creation.
-        let case_only = source_parent == target_parent
+        let case_only = same_parent
             && source_name != target_name
             && source_name.to_string_lossy().eq_ignore_ascii_case(&target_name.to_string_lossy());
         if !case_only && fs::symlink_metadata(target).is_ok() {
@@ -403,17 +419,36 @@ mod windows_move {
             });
             std::ptr::copy_nonoverlapping(target_wide.as_ptr(),
                 std::ptr::addr_of_mut!((*info).FileName).cast::<u16>(), target_wide.len());
-            let success = SetFileInformationByHandle(source_file.as_raw_handle(), FileRenameInfo,
-                info.cast(), bytes as u32);
-            if success == 0 {
-                let error = std::io::Error::last_os_error();
+            let (error, native_status) = if same_parent {
+                // Use the native class because the Win32 wrapper may resolve
+                // a bare name relative to the process, not to the source.
+                // open_component used a synchronous handle (no OVERLAPPED).
+                let mut io = RenameIoStatus { status_or_pointer: 0, information: 0 };
+                let status = NtSetInformationFile(source_file.as_raw_handle(), &mut io, info.cast(),
+                    bytes as u32, FILE_RENAME_INFORMATION);
+                if status < 0 {
+                    (Some(std::io::Error::from_raw_os_error(RtlNtStatusToDosError(status) as i32)), Some(status as u32))
+                } else {
+                    (None, None)
+                }
+            } else if SetFileInformationByHandle(source_file.as_raw_handle(), FileRenameInfo,
+                info.cast(), bytes as u32) == 0 {
+                (Some(std::io::Error::last_os_error()), None)
+            } else {
+                (None, None)
+            };
+            if let Some(error) = error {
                 #[cfg(test)] eprintln!("Windows no-replace rename failed: {error}");
                 return match error.raw_os_error().map(|v| v as u32) {
                     Some(ERROR_ALREADY_EXISTS | ERROR_FILE_EXISTS) => Err("A file with that name already exists".into()),
                     Some(ERROR_NOT_SAME_DEVICE) => Err("Moving between volumes is not supported".into()),
                     Some(ERROR_ACCESS_DENIED) => Err(format!("Windows denied the rename or move. The original remains in place. ({error})")),
                     Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION) => Err(format!("A file or folder handle blocked the rename or move. The original remains in place. ({error})")),
-                    _ => Err(format!("The file could not be renamed or moved. The original remains in place. ({error})")),
+                    _ => {
+                        let detail = native_status.map_or_else(|| error.to_string(),
+                            |status| format!("{error}; NTSTATUS 0x{status:08X}"));
+                        Err(format!("The file could not be renamed or moved. The original remains in place. ({detail})"))
+                    },
                 };
             }
         }
