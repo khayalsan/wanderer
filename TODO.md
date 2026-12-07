@@ -6,7 +6,7 @@
 
 - Windows external tag relink: Explorer rename and same-volume move, unavailable/unsupported volume, recycle bin, duplicate or replaced old path, network/reparse paths, insufficient access, drive remapping, stale replies, and no cross-drive guess. After cross-drive Move, Find must not reattach to the verified recovery original; after restoration outside Recovery, Find should reattach. A similarly named ordinary folder must not block Find.
 
-- Windows thumbnails: toggle on/off and relaunch. Check bounded PNG/JPEG previews in list and grid at 399, 400, 401, and 1,521 entries, fast scroll and tab switches, and replacement at the same path. Check oversized, malformed, linked, or unsupported files fall back to icons, and file/thumbnail selection and dragging still work.
+- Windows thumbnails: toggle on/off and relaunch. Check bounded PNG/JPEG previews in list and grid at 399, 400, 401, and 1,521 entries, fast scroll and tab switches, and replacement at the same path. Check oversized, malformed, linked, or unsupported files fall back to icons, and file/thumbnail selection and dragging still work. Compare portrait and mirrored EXIF JPEG thumbnails with Quick Preview, including a normal-orientation control.
 
 - Windows image Quick Preview: PNG/JPEG on local drives, size and dimension limits, animated or malformed images, links, stale selection, and text preview/editor parity.
 
