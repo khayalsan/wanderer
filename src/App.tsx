@@ -16,7 +16,7 @@ import { TextEditor, type KeptEditorDraft } from "./TextEditor";
 import { TerminalDock } from "./TerminalPanel";
 import { ExternalDropDialog } from "./ExternalDropDialog";
 import { UpdateSettings } from "./UpdateSettings";
-import { TagBadges, TagEditor, TagsPane } from "./TagsPane";
+import { TagBadges, TagEditor, TagFolder, TagsPane } from "./TagsPane";
 import { canTagSelection, useTags } from "./useTags";
 import { OrganizeDialog, type BatchRequest, type BatchResult, type CheckedOperationFolder } from "./OrganizeDialog";
 import { SelectionTypes } from "./SelectionTypes";
@@ -236,6 +236,7 @@ function App() {
   const [sort, setSort] = useState<SortOrder>(defaultSort);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [tagsOpen, setTagsOpen] = useState(false);
+  const [tagView, setTagView] = useState<{ tabId: TabId; fromPath: string | undefined } | null>(null);
   const tagNavEpoch = useRef(0);
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [view, setView] = useState<"list" | "grid">("list");
@@ -316,7 +317,7 @@ function App() {
   const interactionEpochRef = useRef(0);
   const interactionBusyRef = useRef(false);
   const marqueeBusyRef = useRef(false);
-  interactionBusyRef.current = Boolean(externalDropOpen || fileMenu || settingsOpen || quickPreview || zipItem || zipCreate || editorItem || actionDialog || newFolderDialog || batchDialog || tagDialog || pathEditing || pathPending || dragRef.current);
+  interactionBusyRef.current = Boolean(tagView || externalDropOpen || fileMenu || settingsOpen || quickPreview || zipItem || zipCreate || editorItem || actionDialog || newFolderDialog || batchDialog || tagDialog || pathEditing || pathPending || dragRef.current);
   const visible = useMemo(() => sortEntries((folder?.entries || []).filter(item => (showHidden || !item.hidden) && item.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())), sort), [folder, showHidden, query, sort]);
   const extensionChoices = useMemo(() => [...new Set([...selectionTypes, ...(folder?.entries || []).flatMap(entry => { const ext = selectionExtension(entry); return ext ? [ext] : []; })])].sort(), [folder, selectionTypes]);
   const visibleRef = useRef(visible);
@@ -335,8 +336,8 @@ function App() {
   const selectedEntry = selected ? entryByPath.get(selected) || null : null;
   const showThumbnails = windowsNative && appearance.thumbnails;
   const inspectorThumbnailEntry = inspectorOpen ? selectedEntry : null;
-  const thumbnailScope = useMemo(() => showThumbnails && folder ? { tabId: activeTab.id, folder } : null,
-    [showThumbnails, activeTab.id, folder]);
+  const thumbnailScope = useMemo(() => showThumbnails && folder && !tagView ? { tabId: activeTab.id, folder } : null,
+    [showThumbnails, activeTab.id, folder, tagView]);
   const firstVisibleRow = Math.floor(Math.max(0, canvasMetrics.scroll - (view === "list" ? 36 : 0)) / rowHeight);
   const lastVisibleRow = firstVisibleRow + Math.ceil(canvasMetrics.height / rowHeight) + 1;
   const thumbnailQueue = useMemo(() => thumbnailScope
@@ -394,7 +395,17 @@ function App() {
   const taggable = windowsNative && selectedEntries.length === selection.length && canTagSelection(selectedEntries);
   const tagDialogCurrent = Boolean(tagDialog && tagDialog.tabId === tabWorkspace.active && tagDialog.folder === folder &&
     tagDialog.paths.length === selection.length && tagDialog.paths.every((path, index) => path === selection[index]));
-  const tagLibrary = useTags(windowsNative && tagsOpen && sidebarOpen, taggable && (inspectorOpen || tagDialogCurrent), selectedEntries, tabWorkspace.active);
+  const tagViewCurrent = Boolean(tagView && tagView.tabId === tabWorkspace.active && tagView.fromPath === folder?.path);
+  const tagLibrary = useTags(windowsNative && tagViewCurrent, taggable && !tagViewCurrent && (inspectorOpen || tagDialogCurrent), selectedEntries, tabWorkspace.active);
+  const activeTag = tagViewCurrent ? tagLibrary.tags.find(tag => tag.id === tagLibrary.tagId) : undefined;
+  const closeTagView = useCallback((restoreFocus = true) => {
+    ++tagNavEpoch.current;
+    setTagView(null);
+    if (restoreFocus) requestAnimationFrame(() => canvasRef.current?.focus({ preventScroll: true }));
+  }, []);
+  useLayoutEffect(() => {
+    if (tagView && !activeTag) closeTagView(tagViewCurrent);
+  }, [tagView, tagViewCurrent, activeTag, closeTagView]);
   const noteTaggedMove = tagLibrary.noteMove;
   const beginTags = (origin: HTMLElement | null) => {
     if (!taggable || !folder || folderRef.current !== folder || tabWorkspaceRef.current.active !== tabWorkspace.active ||
@@ -642,10 +653,11 @@ function App() {
     return () => { stopped = true; window.clearTimeout(timer); window.removeEventListener("focus", onFocus); document.removeEventListener("visibilitychange", onFocus); };
   }, [folder?.path, tabWorkspace.active, externalDropOpen, settingsOpen, quickPreview, zipItem, editorItem, actionDialog, fileMenu, pathEditing, pathPending, dragFeedback, navigateTab]);
   const navigate = useCallback((path: string, mode: "push" | "back" | "forward" = "push") => {
+    if (tagView) closeTagView(false);
     ++sessionRevisionRef.current;
     const id = tabWorkspaceRef.current.active;
     return navigateTab(id, mode === "push" ? { mode, path } : { mode });
-  }, [navigateTab]);
+  }, [navigateTab, tagView, closeTagView]);
   const resolveLocation = useCallback((basePath: string, input: string): Promise<FolderLocation> => {
     if (native) return invoke<FolderLocation>("resolve_folder_path", { basePath, input });
     return Promise.resolve(resolveDemoInput(basePath, demoPlaces[0].path, input));
@@ -1425,6 +1437,15 @@ function App() {
       if (quickPreview) { if (event.key === "Escape") { event.preventDefault(); closePreview(); } return; }
       if (command && event.code === "Comma") { event.preventDefault(); if (settingsOpen) closeSettings(); else setSettingsOpen(true); return; }
       if (settingsOpen) { if (event.key === "Escape") { event.preventDefault(); closeSettings(); } return; }
+      if (activeTag && (event.key === "Escape" || command && (event.key === "[" || event.key === "ArrowUp") ||
+        event.altKey && !command && ["ArrowLeft", "ArrowUp"].includes(event.key))) {
+        event.preventDefault(); closeTagView(); return;
+      }
+      if (activeTag && (command && ["l", "f", "1", "2", "]"].includes(event.key.toLowerCase()) ||
+        command && event.shiftKey && event.key.toLowerCase() === "n" ||
+        event.altKey && !command && ["d", "arrowright"].includes(event.key.toLowerCase()))) {
+        event.preventDefault(); return;
+      }
       if (pathEditing) { if (event.key === "Escape") { event.preventDefault(); closePath(); } return; }
       if ((command && event.key.toLowerCase() === "l") || (event.altKey && !command && event.key.toLowerCase() === "d")) { event.preventDefault(); editPath(); return; }
       if (event.altKey && !command && !(event.target instanceof HTMLInputElement) && !(event.target instanceof HTMLSelectElement)) {
@@ -1451,7 +1472,7 @@ function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [goHistory, goUp, choose, settingsOpen, closeSettings, quickPreview, closePreview, actionDialog, closeAction, newFolderDialog, closeNewFolder, beginNewFolder, pathEditing, closePath, editPath, newTab, removeTab, switchTab, cancelInternalDrag, toggleSidebar, toggleInspector, fileMenu, closeFileMenu, zipItem, zipCreate, editorItem, externalDropOpen, batchDialog, tagDialog]);
+  }, [goHistory, goUp, choose, settingsOpen, closeSettings, quickPreview, closePreview, actionDialog, closeAction, newFolderDialog, closeNewFolder, beginNewFolder, pathEditing, closePath, editPath, newTab, removeTab, switchTab, cancelInternalDrag, toggleSidebar, toggleInspector, fileMenu, closeFileMenu, zipItem, zipCreate, editorItem, externalDropOpen, batchDialog, tagDialog, activeTag, closeTagView]);
   useEffect(() => {
     if (!terminalAvailable) return;
     const toggle = (event: KeyboardEvent) => {
@@ -1608,6 +1629,7 @@ function App() {
     const tagEpoch = ++tagNavEpoch.current;
     const resolved = await tagLibrary.reveal(tagId, referenceId);
     if (tagNavEpoch.current !== tagEpoch || sessionRevisionRef.current !== revision || tabWorkspaceRef.current.active !== from) return;
+    setTagView(null);
     commitPreparedFolder(from, resolved.folder, true);
     const entry = resolved.selected && resolved.folder.entries.find(item => item.path === resolved.selected);
     if (entry && (!entry.hidden || showHidden)) choose(entry.path);
@@ -1681,12 +1703,15 @@ function App() {
         <IconButton icon="sidebar" buttonRef={sidebarToggleRef} label={`${sidebarOpen ? "Hide" : "Show"} sidebar (${keyModifier}B)`} pressed={sidebarOpen} onClick={toggleSidebar}/>
         <IconButton icon="tree" buttonRef={treeToggleRef} label={treeOpen ? "Close folder tree" : "Open folder tree"} pressed={treeOpen} disabled={!places.length} onClick={() => treeOpen ? closeTree() : setTreeOpen(true)}/>
         <span className="toolbar-divider"/>
-        <IconButton icon="back" label={`Back (${keyModifier}[)`} disabled={historyIndex <= 0} onClick={() => goHistory(-1)}/>
-        <IconButton icon="forward" label={`Forward (${keyModifier}])`} disabled={historyIndex >= history.length - 1} onClick={() => goHistory(1)}/>
-        <IconButton icon="up" label={`Parent folder (${keyModifier}↑)`} disabled={!folder?.parent} onClick={goUp}/>
+        <IconButton icon="back" label={activeTag ? "Back to folder" : `Back (${keyModifier}[)`} disabled={!activeTag && historyIndex <= 0} onClick={() => activeTag ? closeTagView() : goHistory(-1)}/>
+        <IconButton icon="forward" label={`Forward (${keyModifier}])`} disabled={Boolean(activeTag) || historyIndex >= history.length - 1} onClick={() => goHistory(1)}/>
+        <IconButton icon="up" label={`Parent folder (${keyModifier}↑)`} disabled={Boolean(activeTag) || !folder?.parent} onClick={goUp}/>
       </div>
       <div className={`path-area ${pathEditing ? "editing" : ""}`}>
-        {pathEditing ? <form className="path-entry" onSubmit={event => { event.preventDefault(); void submitPath(); }}>
+        {activeTag ? <nav className="breadcrumbs" aria-label="Current tag">
+          <span className="crumb-wrap"><span className="crumb tag-location-crumb"><Icon name="tag" size={15}/>Tags</span></span>
+          <span className="crumb-wrap"><Icon name="forward" size={12}/><span className="crumb current" aria-current="location">{activeTag.name}</span></span>
+        </nav> : pathEditing ? <form className="path-entry" onSubmit={event => { event.preventDefault(); void submitPath(); }}>
           <input ref={pathInputRef} role="combobox" aria-autocomplete="list" aria-expanded={pathSuggestions.length > 0} aria-controls={pathSuggestions.length ? "path-suggestions" : undefined} aria-activedescendant={pathSuggestionIndex >= 0 ? `path-suggestion-${pathSuggestionIndex}` : undefined} aria-label="Folder path" aria-invalid={Boolean(pathError)} aria-describedby={pathError ? "path-entry-error" : undefined} value={pathDraft} onChange={event => { setPathDraft(event.target.value); setPathSuggestions([]); setPathSuggestionIndex(-1); setPathError(null); }} onKeyDown={event => {
             if ((event.key === "ArrowDown" || event.key === "ArrowUp") && pathSuggestions.length) { event.preventDefault(); event.stopPropagation(); setPathSuggestionIndex(current => event.key === "ArrowDown" ? (current + 1) % pathSuggestions.length : current < 0 ? pathSuggestions.length - 1 : (current - 1 + pathSuggestions.length) % pathSuggestions.length); }
             else if (event.key === "Enter" && pathSuggestionIndex >= 0 && pathSuggestions[pathSuggestionIndex]) { event.preventDefault(); event.stopPropagation(); setPathDraft(pathSuggestions[pathSuggestionIndex].value); setPathSuggestions([]); setPathSuggestionIndex(-1); }
@@ -1701,9 +1726,9 @@ function App() {
         </nav><button type="button" className="path-edit-button" aria-label="Edit path (Ctrl+L or Command+L)" title={location?.displayPath || "Edit path"} onClick={editPath} disabled={!folder}><Icon name="folder" size={15}/><span>Path</span></button></>}
       </div>
       <div className="toolbar-trailing">
-        <label className="search-box"><Icon name="search" size={16}/><input ref={searchRef} value={query} onChange={event => { setQuery(event.target.value); choose(""); }} placeholder="Find in folder" aria-label="Find in this folder"/>{query && <button className="clear-search" aria-label="Clear search" onClick={() => setQuery("")}><Icon name="close" size={13}/></button>}</label>
+        {!activeTag && <><label className="search-box"><Icon name="search" size={16}/><input ref={searchRef} value={query} onChange={event => { setQuery(event.target.value); choose(""); }} placeholder="Find in folder" aria-label="Find in this folder"/>{query && <button className="clear-search" aria-label="Clear search" onClick={() => setQuery("")}><Icon name="close" size={13}/></button>}</label>
         <span className="toolbar-divider optional"/>
-        <div className="view-switch" aria-label="View mode"><IconButton icon="list" label={`List view (${keyModifier}1)`} pressed={view === "list"} onClick={() => setView("list")}/><IconButton icon="grid" label={`Grid view (${keyModifier}2)`} pressed={view === "grid"} onClick={() => setView("grid")}/></div>
+        <div className="view-switch" aria-label="View mode"><IconButton icon="list" label={`List view (${keyModifier}1)`} pressed={view === "list"} onClick={() => setView("list")}/><IconButton icon="grid" label={`Grid view (${keyModifier}2)`} pressed={view === "grid"} onClick={() => setView("grid")}/></div></>}
         <IconButton icon="info" buttonRef={inspectorToggleRef} label={`${inspectorOpen ? "Hide" : "Show"} details (${keyModifier}I)`} pressed={inspectorOpen} onClick={toggleInspector}/>
         {terminalAvailable && <IconButton icon="terminal" buttonRef={terminalButtonRef} label="Terminal (Ctrl+`)" pressed={terminalOpen} onClick={() => terminalOpen ? hideTerminal() : setTerminalState("open")} className="terminal-toggle"/>}
         <button type="button" className="settings-button" ref={settingsButtonRef} aria-haspopup="dialog" aria-expanded={settingsOpen} aria-label={`Settings (${shortcut})`} title={`Settings (${shortcut})`} onClick={() => setSettingsOpen(true)}><Icon name="settings" size={17}/><span>Settings</span></button>
@@ -1720,7 +1745,7 @@ function App() {
       requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(`[data-tab-id="${id}"]`)?.focus());
     }}>
       {tabWorkspace.tabs.map(tab => <div className={`tab-shell ${tab.id === tabWorkspace.active ? "active" : ""}`} key={tab.id}>
-        <button type="button" role="tab" id={`folder-tab-${tab.id}`} aria-controls={`folder-panel-${tab.id}`} data-tab-id={tab.id} aria-selected={tab.id === tabWorkspace.active} tabIndex={tab.id === tabWorkspace.active ? 0 : -1} title={tab.folder?.path || tab.restore?.path || "Opening Home"} onClick={() => switchTab(tab.id)}>{tab.pending && tab.pending.mode !== "refresh" ? <span className="tab-loading-slot" aria-hidden="true"><span className="tab-loading"/></span> : <Icon name="folder" size={15}/>}<span className="tab-label">{tab.folder?.name || tab.restore?.label || "Home"}</span></button>
+        <button type="button" role="tab" id={`folder-tab-${tab.id}`} aria-controls={`folder-panel-${tab.id}`} data-tab-id={tab.id} aria-selected={tab.id === tabWorkspace.active} tabIndex={tab.id === tabWorkspace.active ? 0 : -1} title={(tab.id === tabWorkspace.active ? activeTag?.name : undefined) || tab.folder?.path || tab.restore?.path || "Opening Home"} onClick={() => switchTab(tab.id)}>{tab.pending && tab.pending.mode !== "refresh" ? <span className="tab-loading-slot" aria-hidden="true"><span className="tab-loading"/></span> : <Icon name={tab.id === tabWorkspace.active && activeTag ? "tag" : "folder"} size={15}/>}<span className="tab-label">{(tab.id === tabWorkspace.active ? activeTag?.name : undefined) || tab.folder?.name || tab.restore?.label || "Home"}</span></button>
         {tabWorkspace.tabs.length > 1 && <button type="button" className="tab-close" aria-label={`Close ${tab.folder?.name || tab.restore?.label || "Home"} tab`} onClick={() => removeTab(tab.id)}><Icon name="close" size={12}/></button>}
       </div>)}
       <button type="button" className="tab-new" aria-label="New tab (Ctrl+T or Command+T)" title="New tab" onClick={newTab}>+</button>
@@ -1733,14 +1758,18 @@ function App() {
           <div className="sidebar-heading"><span>{tagsOpen ? "Navigation" : "Places"}</span><span className="sidebar-rule"/>{dockHandle("places")}</div>
           {windowsNative && <button type="button" className="place tag-pane-toggle"
             aria-pressed={tagsOpen} aria-label={tagsOpen ? "Show Places" : "Show Tags"}
-            onClick={() => { ++tagNavEpoch.current; setTagsOpen(value => !value); }}>
+            onClick={() => setTagsOpen(value => !value)}>
             <Icon name={tagsOpen ? "folder" : "tag"} size={18}/><span>{tagsOpen ? "Places" : "Tags"}</span>
           </button>}
           <div className="sidebar-tab-panel">
-          {windowsNative && tagsOpen ? <TagsPane tags={tagLibrary.tags} activeTagId={tagLibrary.tagId}
-            results={tagLibrary.results} onSelectTag={id => { ++tagNavEpoch.current; tagLibrary.setTagId(id); }}
-            onCreateTag={tagLibrary.add} onOpenReference={revealTaggedItem} onFindMoved={tagLibrary.findMoved}
-            onRemoveReference={tagLibrary.removeReference} onDeleteTag={tagLibrary.delete}/> : <>
+          {windowsNative && tagsOpen ? <TagsPane tags={tagLibrary.tags} activeTagId={activeTag?.id ?? null}
+            onSelectTag={id => {
+              ++tagNavEpoch.current;
+              closePath(false);
+              closeFileMenu(false);
+              setTagView({ tabId: tabWorkspace.active, fromPath: folder?.path });
+              tagLibrary.setTagId(id);
+            }} onCreateTag={tagLibrary.add}/> : <>
           <nav>{places.map(place => <button key={place.path} className={`place ${folder?.path === place.path ? "active" : ""} ${dragFeedback?.targetPath === place.path ? "drop-target" : ""}`} data-drop-folder={native ? place.path : undefined} data-drop-kind="place" onClick={() => void navigate(place.path)} title={place.path} aria-label={place.name} tabIndex={sidebarOpen ? 0 : -1}><Icon name={place.name === "Home" ? "home" : place.name === "Documents" ? "documents" : place.name === "Downloads" ? "downloads" : "folder"} size={18}/><span>{place.name}</span></button>)}</nav>
           <div className="sidebar-heading pins-heading"><span>Pinned</span><span className="sidebar-rule"/><button type="button" className="pin-add" onClick={pinCurrent} disabled={!location || location.path !== folder?.path || pins.some(pin => pin.path === location?.path) || pins.length >= maxPins} title="Pin current folder" aria-label="Pin current folder" tabIndex={sidebarOpen ? 0 : -1}>+</button></div>
           <nav aria-label="Pinned folders">{pins.length ? pins.map(pin => <div className={`pin-row ${pin.available ? "" : "unavailable"}`} key={pin.path}>
@@ -1763,8 +1792,14 @@ function App() {
         </aside>
       </div>
       <main className="main-pane" {...dockProps("files")}>
+        {activeTag && <TagFolder key={activeTag.id} tag={activeTag}
+          panelId={`folder-panel-${tabWorkspace.active}`} tabLabel={`folder-tab-${tabWorkspace.active}`}
+          results={tagLibrary.results?.tagId === activeTag.id ? tagLibrary.results : null}
+          onOpenReference={revealTaggedItem} onFindMoved={tagLibrary.findMoved}
+          onRemoveReference={tagLibrary.removeReference} onDeleteTag={tagLibrary.delete}/>}
+        <div className="normal-file-view" data-covered={Boolean(activeTag)} inert={Boolean(activeTag)} aria-hidden={activeTag ? true : undefined}>
         <div className="content-header" inert={inlineRenaming}><h1 className="sr-only">{folder?.name || "Your files"}</h1>{!native && <span className="content-kicker">SAMPLE FILES</span>}<div className="content-actions"><SelectionTypes choices={extensionChoices} selected={selectionTypes} onChange={setSelectionTypes}/>{fileActions.newFolder && <button type="button" className="new-folder-button" onClick={beginNewFolder} title="New folder (Ctrl or Command+Shift+N)"><Icon name="folder" size={15}/>New folder</button>}<div className="sort-controls"><label className="sort-select"><span>Sort</span><select aria-label="Sort files by" value={sort.key} onChange={event => { const key = event.target.value as SortKey; if (key !== sortRef.current.key) chooseSort(key); }}><option value="name">Name</option><option value="modified">Modified</option><option value="size">Size</option><option value="kind">Kind</option></select></label><IconButton icon={sort.direction === "ascending" ? "up" : "down"} label={`Sort ${sort.direction === "ascending" ? "descending" : "ascending"}`} onClick={() => chooseSort(sort.key)}/></div><IconButton icon={showHidden ? "eye" : "eyeOff"} label={showHidden ? "Hide hidden files" : "Show hidden files"} pressed={showHidden} onClick={() => setShowHidden(value => !value)}/></div></div>
-        <div className="file-canvas" ref={canvasRef} id={`folder-panel-${tabWorkspace.active}`} role="tabpanel" aria-labelledby={`folder-tab-${tabWorkspace.active}`} tabIndex={inlineRenaming ? -1 : 0} onKeyDown={onCanvasKey} onContextMenu={event => { if (event.target instanceof Element && event.target.closest("button, input, .inline-rename-layer")) return; event.preventDefault(); openCanvasMenu(event.clientX, event.clientY, event.currentTarget); }} onScroll={event => { onCanvasScroll(event); if (fileMenu) closeFileMenu(); }} onPointerDown={event => {
+        <div className="file-canvas" ref={canvasRef} id={activeTag ? undefined : `folder-panel-${tabWorkspace.active}`} role="tabpanel" aria-labelledby={`folder-tab-${tabWorkspace.active}`} tabIndex={inlineRenaming ? -1 : 0} onKeyDown={onCanvasKey} onContextMenu={event => { if (event.target instanceof Element && event.target.closest("button, input, .inline-rename-layer")) return; event.preventDefault(); openCanvasMenu(event.clientX, event.clientY, event.currentTarget); }} onScroll={event => { onCanvasScroll(event); if (fileMenu) closeFileMenu(); }} onPointerDown={event => {
           if (dragRef.current) return;
           marquee.start(event);
         }} onPointerMove={event => { if (!marquee.move(event)) moveInternalDrag(event); }}
@@ -1778,8 +1813,9 @@ function App() {
         </div>
         <div className="statusbar"><span role={pinError || externalTerminalError ? "alert" : undefined}>{externalTerminalError || pinError || (selection.length ? `${selection.length} selected · ${status}` : status)}</span></div>
         <div className="sr-only" role="status" aria-atomic="true">{folderAnnouncement}</div><div className="sr-only" role="status" aria-atomic="true">{dragFeedback?.targetPath ? `Release to review moving ${dragFeedback.count} ${dragFeedback.icon === "folder" ? dragFeedback.count === 1 ? "folder" : "folders" : dragFeedback.count === 1 ? "file" : "files"} to ${dragFeedback.targetName}` : ""}</div>
+        </div>
       </main>
-      <aside className="inspector" {...dockProps("details")} ref={inspectorRef} aria-label="Details" aria-hidden={!inspectorOpen} inert={!inspectorOpen || inlineRenaming}><div className="inspector-inner"><div className="inspector-top"><span>Details</span><div className="dock-heading-actions">{dockHandle("details")}<IconButton icon="close" label="Close details" onClick={toggleInspector}/></div></div>{selection.length > 1 ? <div className="multi-details"><div className="multi-symbol"><Icon name="file" size={36}/></div><h2>{selection.length} items selected</h2>{detailsTags}<p>{batchEligible ? "Choose a destination or review each item before moving it to system Trash." : "Batch actions require regular files only."}</p>{batchEligible && fileActions.renameMove && <button type="button" className="file-action primary" onClick={() => beginBatchAction("move")}>Move {selection.length} files…</button>}{batchEligible && fileActions.trash && <button type="button" className="file-action trash-action" onClick={() => beginBatchAction("trash")}>Move {selection.length} files to Trash…</button>}<p className="inspector-foot">Shift selects a range. Ctrl or Command toggles an item.</p></div> : selectedEntry ? <><InspectorVisual key={selectedEntry.path} item={selectedEntry} thumbnail={showThumbnails ? detailImage ?? thumbnails.get(selectedEntry.path) : undefined}/><h2 title={selectedEntry.name}>{selectedEntry.name}</h2><div className="inspector-subtitle">{typeLabel(selectedEntry)}</div>{detailsTags}{selectedEntry.kind === "file" && <div className="file-actions"><button type="button" className="file-action primary" onClick={() => showPreview(selectedEntry)}>Quick Preview <span>Space</span></button><button type="button" className="file-action" onClick={() => { editorOpenerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : canvasRef.current; setEditorItem(selectedEntry); }}>Edit text…</button>{native && <button type="button" className="file-action" onClick={() => openFile(selectedEntry)}>{zipBrowseAvailable && selectedEntry.name.toLowerCase().endsWith(".zip") ? "Browse ZIP" : "Open with default app"}</button>}{fileActions.renameMove && <div className="file-action-pair"><button type="button" className="file-action" onClick={() => beginAction("rename", selectedEntry)}>Rename</button><button type="button" className="file-action" onClick={() => beginAction("move", selectedEntry)}>Move…</button></div>}{fileActions.copy && <div className="file-action-pair"><button type="button" className="file-action" onClick={() => beginAction("copy", selectedEntry)}>Copy…</button><button type="button" className="file-action" onClick={() => beginAction("duplicate", selectedEntry)}>Duplicate</button></div>}{fileActions.trash && <button type="button" className="file-action trash-action" onClick={() => beginAction("trash", selectedEntry)}>Move to Trash…</button>}{openError && <p className="file-action-error" role="alert">{openError}</p>}</div>}<div className="metadata"><div><span>Kind</span><strong>{typeLabel(selectedEntry)}</strong></div><div><span>Size</span><strong>{sizeLabel(selectedEntry.size)}</strong></div><div><span>Modified</span><strong>{dateLabel(selectedEntry.modified)}</strong></div><div><span>Location</span><strong title={folder?.path}>{folder?.name}</strong></div></div></> : <div className="inspector-empty"><div className="empty-symbol"><Icon name="info" size={28}/></div><h2>Nothing selected</h2><p>Choose a file or folder to see its details here.</p></div>}</div></aside>
+      <aside className="inspector" {...dockProps("details")} ref={inspectorRef} aria-label="Details" aria-hidden={!inspectorOpen} inert={!inspectorOpen || inlineRenaming}><div className="inspector-inner"><div className="inspector-top"><span>Details</span><div className="dock-heading-actions">{dockHandle("details")}<IconButton icon="close" label="Close details" onClick={toggleInspector}/></div></div>{activeTag ? <div className="inspector-empty"><div className="empty-symbol"><Icon name="info" size={28}/></div><h2>Nothing selected</h2></div> : selection.length > 1 ? <div className="multi-details"><div className="multi-symbol"><Icon name="file" size={36}/></div><h2>{selection.length} items selected</h2>{detailsTags}<p>{batchEligible ? "Choose a destination or review each item before moving it to system Trash." : "Batch actions require regular files only."}</p>{batchEligible && fileActions.renameMove && <button type="button" className="file-action primary" onClick={() => beginBatchAction("move")}>Move {selection.length} files…</button>}{batchEligible && fileActions.trash && <button type="button" className="file-action trash-action" onClick={() => beginBatchAction("trash")}>Move {selection.length} files to Trash…</button>}<p className="inspector-foot">Shift selects a range. Ctrl or Command toggles an item.</p></div> : selectedEntry ? <><InspectorVisual key={selectedEntry.path} item={selectedEntry} thumbnail={showThumbnails ? detailImage ?? thumbnails.get(selectedEntry.path) : undefined}/><h2 title={selectedEntry.name}>{selectedEntry.name}</h2><div className="inspector-subtitle">{typeLabel(selectedEntry)}</div>{detailsTags}{selectedEntry.kind === "file" && <div className="file-actions"><button type="button" className="file-action primary" onClick={() => showPreview(selectedEntry)}>Quick Preview <span>Space</span></button><button type="button" className="file-action" onClick={() => { editorOpenerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : canvasRef.current; setEditorItem(selectedEntry); }}>Edit text…</button>{native && <button type="button" className="file-action" onClick={() => openFile(selectedEntry)}>{zipBrowseAvailable && selectedEntry.name.toLowerCase().endsWith(".zip") ? "Browse ZIP" : "Open with default app"}</button>}{fileActions.renameMove && <div className="file-action-pair"><button type="button" className="file-action" onClick={() => beginAction("rename", selectedEntry)}>Rename</button><button type="button" className="file-action" onClick={() => beginAction("move", selectedEntry)}>Move…</button></div>}{fileActions.copy && <div className="file-action-pair"><button type="button" className="file-action" onClick={() => beginAction("copy", selectedEntry)}>Copy…</button><button type="button" className="file-action" onClick={() => beginAction("duplicate", selectedEntry)}>Duplicate</button></div>}{fileActions.trash && <button type="button" className="file-action trash-action" onClick={() => beginAction("trash", selectedEntry)}>Move to Trash…</button>}{openError && <p className="file-action-error" role="alert">{openError}</p>}</div>}<div className="metadata"><div><span>Kind</span><strong>{typeLabel(selectedEntry)}</strong></div><div><span>Size</span><strong>{sizeLabel(selectedEntry.size)}</strong></div><div><span>Modified</span><strong>{dateLabel(selectedEntry.modified)}</strong></div><div><span>Location</span><strong title={folder?.path}>{folder?.name}</strong></div></div></> : <div className="inspector-empty"><div className="empty-symbol"><Icon name="info" size={28}/></div><h2>Nothing selected</h2><p>Choose a file or folder to see its details here.</p></div>}</div></aside>
     </div>
     {terminalAvailable && <TerminalDock placement={dockProps("terminal")} handle={dockHandle("terminal")} visible={terminalOpen} sessionOpen={terminalState !== "closed"} onHide={hideTerminal} onEnd={endTerminal} palette={terminalPalette} inactive={externalDropOpen || settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(zipCreate) || Boolean(editorItem) || Boolean(actionDialog) || Boolean(newFolderDialog)}/>}
     {splitDocks && !settingsOpen && !quickPreview && !zipItem && !zipCreate && !editorItem && !actionDialog && !newFolderDialog && !batchDialog && !externalDropOpen &&
@@ -1832,7 +1868,7 @@ function App() {
       {(fileMenu.items.some(item => item.kind === "link") || fileMenu.items.length > 1 && fileMenu.items.some(item => item.kind !== "file") && !(windowsNative && (canTagSelection(fileMenu.items) || fileActions.renameMove && canMerge(fileMenu.items)))) && <><div className="file-context-empty">No actions for this selection</div><button type="button" role="menuitem" onClick={() => closeFileMenu()}>Close menu</button></>}
     </div>}
     {windowsNative && <ExternalDropDialog folder={folder}
-      blocked={Boolean(settingsOpen || quickPreview || zipItem || zipCreate || editorItem || actionDialog || newFolderDialog || batchDialog || tagDialog || pathEditing || pathPending || fileMenu || dragRef.current || marqueeBusyRef.current || dockBusyRef.current)}
+      blocked={Boolean(activeTag || settingsOpen || quickPreview || zipItem || zipCreate || editorItem || actionDialog || newFolderDialog || batchDialog || tagDialog || pathEditing || pathPending || fileMenu || dragRef.current || marqueeBusyRef.current || dockBusyRef.current)}
       onOpenChange={setExternalDropOpen}
       onCopied={path => { if (folderRef.current?.path === path) void navigateTab(tabWorkspaceRef.current.active, { mode: "refresh", path }); }}/>}
     {settingsOpen && <div className="settings-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) closeSettings(); }}>

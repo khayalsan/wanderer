@@ -19,6 +19,8 @@
 
 - Windows tag badges: with Places and Details closed, open Tags… from a file’s context menu and create/apply a new tag. Select a folder and file with mixed tags, apply to both, then clear from both. Check Details badges, keyboard focus return, stale selections, and no partial changes if one target cannot be checked.
 
+- Windows tag folders: clicking a tag shows its files and folders in the main pane, not the sidebar. Close the sidebar, open/reveal a tagged item, return with Back or Escape, and check the previous folder selection and scroll. Switch tags or tabs during a lookup; stale results must not take over the current view.
+
 - Windows virtual tags: assign/unassign files and folders, relaunch, delete tags without file changes, reveal files in place, move and rename in Wanderer and externally, verify tagged descendants, sibling names with a common prefix, and Organize/Merge Undo, replace a path with a different item, reassign a test drive letter, and check stale replies and keyboard access.
 
 - Open Terminal from closed and after hiding it in each dock position. It should appear in its slot without flying in from the corner, and hiding should preserve the running shell.
