@@ -4,6 +4,8 @@ Before 1.0, GitHub releases are marked as prereleases.
 
 ## [Unreleased]
 
+- Delete files, folders, or a mixed selection from the context menu, Details, or the Delete key. Items move to the Windows Recycle Bin or Linux Trash, with no permanent-delete fallback.
+
 - File-action dialogs use shorter path labels, clearer destinations, and grouped batch review and results.
 
 - Use Find in folder next to the file toolbar controls. On Windows, Search this PC searches indexed file and folder names across local locations.

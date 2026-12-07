@@ -41,6 +41,8 @@ mod workspace_paths_windows;
 #[cfg(target_os = "windows")]
 mod tag_identity_windows;
 #[cfg(target_os = "windows")]
+mod recycle_windows;
+#[cfg(target_os = "windows")]
 mod tag_relink_windows;
 #[cfg(target_os = "windows")]
 mod cross_drive_move_windows;
@@ -499,7 +501,7 @@ fn open_file(path: String) -> Result<(), String> {
 fn file_actions_available() -> FileActionCapabilities {
     FileActionCapabilities {
         rename_move: cfg!(any(target_os = "linux", target_os = "windows")),
-        trash: cfg!(target_os = "linux"),
+        trash: cfg!(any(target_os = "linux", target_os = "windows")),
         new_folder: cfg!(all(feature = "dev-file-writes", any(target_os = "linux", target_os = "windows"))),
         copy: cfg!(all(feature = "dev-file-writes", any(target_os = "linux", target_os = "windows"))),
     }
@@ -546,10 +548,20 @@ fn move_file(path: String, target_folder: String, new_name: Option<String>) -> R
     { file_actions::move_file_no_replace(&filesystem::home()?, source, destination, name).map(|output| output.to_string_lossy().into_owned()) }
 }
 
+#[cfg(target_os = "windows")]
 #[tauri::command]
-fn trash_file(path: String) -> Result<(), String> {
-    let root = filesystem::home()?;
-    file_actions::trash_file(&root, Path::new(&path))
+async fn trash_file(path: String, identity: tag_identity_windows::TagIdentity) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || recycle_windows::recycle(Path::new(&path), &identity))
+        .await.map_err(|_| "The Recycle Bin operation could not finish")?
+}
+
+#[cfg(not(target_os = "windows"))]
+#[tauri::command]
+async fn trash_file(path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = filesystem::home()?;
+        file_actions::trash_file(&root, Path::new(&path))
+    }).await.map_err(|_| "The Trash operation could not finish")?
 }
 
 #[tauri::command]

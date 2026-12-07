@@ -246,7 +246,7 @@ pub fn move_file_no_replace(
         return Err("A file with that name already exists".into());
     }
 
-    atomic_move_no_replace(&home, &source, &target)?;
+    atomic_move_no_replace(&home, &source, &target, None)?;
     Ok(target)
     }
 }
@@ -457,7 +457,7 @@ mod windows_move {
     }
 }
 
-/// Move one regular file into the FreeDesktop system Trash. The `.trashinfo`
+/// Move one regular file or folder into the FreeDesktop system Trash. The `.trashinfo`
 /// record is written first, then the source is atomically renamed into
 /// `Trash/files`. If any preparation or rename fails, the source remains.
 #[cfg(target_os = "linux")]
@@ -475,7 +475,11 @@ pub fn trash_file(home: &Path, source: &Path) -> Result<(), String> {
 fn trash_file_in(home: &Path, source: &Path, data_home: &Path) -> Result<(), String> {
     use std::{ffi::CString, os::{fd::{AsRawFd, FromRawFd}, unix::{ffi::OsStrExt, fs::MetadataExt}}};
     let home = action_canonicalize(home).map_err(|_| "Home folder is unavailable")?;
-    let source = regular_file_in_home(&home, source)?;
+    reject_links_in_path(&home, source)?;
+    let expected = fs::symlink_metadata(source).map_err(|_| "Item is unavailable")?;
+    if !expected.is_file() && !expected.is_dir() { return Err("Choose a regular file or folder".into()); }
+    let source = action_canonicalize(source).map_err(|_| "Item is unavailable")?;
+    if source == home || !source.starts_with(&home) { return Err("Choose an item inside Home".into()); }
     if !data_home.starts_with(&home) {
         return Err("System Trash must be on the home volume".into());
     }
@@ -491,7 +495,9 @@ fn trash_file_in(home: &Path, source: &Path, data_home: &Path) -> Result<(), Str
     let trash = data_home.join("Trash");
     let files = trash.join("files");
     let info = trash.join("info");
-    if source.starts_with(&trash) { return Err("A file already in Trash cannot be trashed again".into()); }
+    if source.starts_with(&trash) || trash.starts_with(&source) {
+        return Err("Choose an item outside the Trash directory and its parents".into());
+    }
     // A desktop-created FreeDesktop Trash must already exist. We do not create
     // directories through a path that might be swapped for a link.
     let mut opened = Vec::new();
@@ -550,25 +556,33 @@ fn trash_file_in(home: &Path, source: &Path, data_home: &Path) -> Result<(), Str
             unsafe { libc::unlinkat(info_dir.as_raw_fd(), info_name.as_ptr(), 0) };
             return Err("System Trash changed during access".into());
         }
-        match move_file_no_replace(&home, &source, &files, &name) {
-            Ok(_) => return Ok(()),
+        let result = (|| {
+            let current = fs::symlink_metadata(&source).map_err(|_| "Item is unavailable")?;
+            if current.dev() != expected.dev() || current.ino() != expected.ino() {
+                return Err("The selected item changed".into());
+            }
+            let target = destination(&home, &files, &name)?;
+            atomic_move_no_replace(&home, &source, &target, Some(&expected))
+        })();
+        match result {
+            Ok(()) => return Ok(()),
             Err(error) => {
                 unsafe { libc::unlinkat(info_dir.as_raw_fd(), info_name.as_ptr(), 0) };
                 if error == "A file with that name already exists" { continue; }
-                return Err(format!("Could not move file to system Trash: {error}"));
+                return Err(format!("Could not move item to system Trash: {error}"));
             }
         }
     }
     Err("Could not reserve a unique system Trash name".into())
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
 pub fn trash_file(_home: &Path, _source: &Path) -> Result<(), String> {
     Err("Recoverable system Trash is not available on this platform yet".into())
 }
 
 #[cfg(target_os = "linux")]
-fn atomic_move_no_replace(home: &Path, source: &Path, target: &Path) -> Result<(), String> {
+fn atomic_move_no_replace(home: &Path, source: &Path, target: &Path, reviewed: Option<&fs::Metadata>) -> Result<(), String> {
     use std::{ffi::CString, os::{fd::AsRawFd, unix::ffi::OsStrExt}};
 
     unsafe extern "C" {
@@ -596,7 +610,9 @@ fn atomic_move_no_replace(home: &Path, source: &Path, target: &Path) -> Result<(
         .map_err(|_| "Source changed during move")?;
     let expected = fs::symlink_metadata(source).map_err(|_| "Source changed during move")?;
     use std::os::unix::fs::MetadataExt;
-    if !observed.is_file() || observed.file_type().is_symlink()
+    let directory = reviewed.is_some_and(|metadata| metadata.is_dir());
+    if !(if directory { observed.is_dir() } else { observed.is_file() }) || observed.file_type().is_symlink()
+        || reviewed.is_some_and(|before| before.dev() != observed.dev() || before.ino() != observed.ino())
         || observed.dev() != expected.dev() || observed.ino() != expected.ino() {
         return Err("Source changed during move".into());
     }
@@ -912,7 +928,6 @@ mod tests {
         let source = home.join("From/Case.txt");
         fs::write(&source, b"synthetic payload").unwrap();
         assert!(move_file_no_replace(&home, &source, &home.join("To"), "case.txt").is_err());
-        assert!(trash_file(&home, &source).is_err());
         assert_eq!(fs::read(&source).unwrap(), b"synthetic payload");
         fs::remove_dir_all(home).unwrap();
     }
@@ -938,7 +953,6 @@ mod tests {
         assert_eq!(fs::read(&blocked).unwrap(), b"blocked bytes");
         assert!(!home.join("To/moved.txt").exists());
         drop(hold);
-        assert!(trash_file(&home, &blocked).is_err());
         assert_eq!(fs::read(&blocked).unwrap(), b"blocked bytes");
         fs::remove_dir_all(home).unwrap();
     }
