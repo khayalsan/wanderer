@@ -30,7 +30,7 @@
 - Enlarged transparent icon at tiny Windows taskbar and macOS Dock sizes.
 - Pane motion: Tree and terminal open/close on narrow and wide windows, both Islands settings, rapid toggles, terminal dragging, and reduced motion.
 - Independent Tree island: open/close while Places and files stay visible, compact layouts, both Islands settings, and keyboard focus return.
-- Lazy folder tree: keyboard expansion/opening, explicit Retry/Refresh, matching active-folder updates, hidden items, stale reads, list-selection restoration, and large folders on native Windows and Linux.
+- Lazy folder tree: keyboard expansion/opening, re-expansion refresh without a row button, Retry on a failed read, matching active-folder updates, hidden items, stale reads, list-selection restoration, and large folders on native Windows and Linux.
 - Windows installer install, launch, and upgrade; verify supported features without flags and exercise writes inside and outside Home.
 - Home-folder browsing, tabs, typed paths, pins after restart, sorting, and keyboard navigation.
 - Typed-path suggestions: Windows separators and drive-relative input, Linux literal backslashes, Up/Down/Enter/Escape, stale results, and screen readers.
