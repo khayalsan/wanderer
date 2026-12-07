@@ -1,5 +1,7 @@
 # To be tested
 
+- Delete: use disposable files, a folder with children, and a mixed selection. Cancel first, then confirm and restore from the Windows Recycle Bin or Linux Trash. Check per-item errors with a locked or replaced item, and verify a volume without recycling leaves originals intact.
+
 - Windows file-action sheets: check the redesigned Organize/Merge review, skipped items and Undo, Move/Copy destination picker, external drops, and ZIP create/extract. Confirm native drive prefixes are hidden in labels, checked paths still work, and narrow windows keep action buttons and keyboard focus available.
 
 - Windows Search this PC: find an indexed file outside the current folder, a folder, and names with apostrophes, percent signs, underscores, brackets or non-ASCII letters; verify Show in folder selects the original and refuses stale results. Check empty/unindexed queries, unavailable index, keyboard focus, and that Find in folder beside New folder still filters only the current folder.
