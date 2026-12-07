@@ -19,7 +19,7 @@ import { UpdateSettings } from "./UpdateSettings";
 import { SystemSearch, type SystemSearchHit } from "./SystemSearch";
 import { displayPath } from "./displayPath";
 import "./SystemSearch.css";
-import { TagBadges, TagEditor, TagFolder, TagsPane, tagPhoto, type TagResult } from "./TagsPane";
+import { RevealInFolderButton, TagBadges, TagEditor, TagFolder, TagsPane, tagPhoto, type TagResult } from "./TagsPane";
 import type { TagIdentity } from "./tagModel";
 import { canTagSelection, useTags } from "./useTags";
 import { OrganizeDialog, type BatchRequest, type BatchResult, type CheckedOperationFolder, type PreparedBatch } from "./OrganizeDialog";
@@ -143,11 +143,14 @@ function InspectorTagSelection({ item, tag, thumbnail, pending, error, onReveal 
     <h2 title={item.name}>{item.name}</h2>
     <div className="inspector-subtitle">{typeLabel(item)}</div>
     <div className="tag-badges"><span className="tag-badge">{tag}</span></div>
-    <div className="file-actions">
-      <button type="button" className="file-action primary" disabled={pending} onClick={onReveal}>Show in folder</button>
+    <div className="metadata">
+      <div className="tag-detail-location">
+        <span>Location</span>
+        {item.location && <strong title={item.location}>{item.location}</strong>}
+        <RevealInFolderButton name={item.name} disabled={pending || !item.available} onClick={onReveal}/>
+      </div>
       {error && <p className="file-action-error" role="alert">{error}</p>}
     </div>
-    {item.location && <div className="metadata"><div><span>Location</span><strong title={item.location}>{item.location}</strong></div></div>}
   </>;
 }
 const native = isTauri();
