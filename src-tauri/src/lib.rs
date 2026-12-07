@@ -47,6 +47,8 @@ mod cross_drive_move_windows;
 #[cfg(target_os = "windows")]
 mod image_preview_windows;
 #[cfg(target_os = "windows")]
+mod thumbnail_windows;
+#[cfg(target_os = "windows")]
 mod external_drop_windows;
 #[cfg(target_os = "windows")]
 mod operation_journal;
@@ -252,6 +254,14 @@ async fn preview_file(path: String, include_image: Option<bool>) -> Result<Previ
             Ok(Preview { status: result.status, text: result.text, data_url: None })
         })
     }).await.map_err(|_| "Preview was interrupted")?
+}
+
+#[cfg(target_os = "windows")]
+#[tauri::command]
+async fn thumbnail_file(path: String) -> Option<String> {
+    let job = thumbnail_windows::Job::try_start()?;
+    tauri::async_runtime::spawn_blocking(move || job.run(Path::new(&path)))
+        .await.ok().flatten()
 }
 
 #[tauri::command]
@@ -618,6 +628,7 @@ pub fn run() {
         });
     #[cfg(all(target_os = "windows", feature = "dev-windows-terminal"))]
     let builder = builder.invoke_handler(tauri::generate_handler![
+        thumbnail_file,
         list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, move_folder_available, move_folder,
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member, zip_extract_all_available, extract_zip_all,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
@@ -631,6 +642,7 @@ pub fn run() {
     ]);
     #[cfg(all(target_os = "windows", not(feature = "dev-windows-terminal")))]
     let builder = builder.invoke_handler(tauri::generate_handler![
+        thumbnail_file,
         list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, move_folder_available, move_folder,
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member, zip_extract_all_available, extract_zip_all,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
