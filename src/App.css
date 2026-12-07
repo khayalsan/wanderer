@@ -260,10 +260,11 @@ button:disabled { cursor: default; }
 .file-item:hover .file-disclosure, .file-item.selected .file-disclosure { opacity: 1; }
 .file-items.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 12px; padding: 5px 6px; }
 .file-items.grid .file-item { min-height: 122px; border-radius: 12px; padding: 17px 8px 11px; display: flex; flex-direction: column; align-items: center; gap: 12px; justify-content: center; text-align: center; }
-.file-items.grid .file-symbol { height: 38px; }
+.file-items.grid .file-symbol { position: relative; height: 38px; overflow: hidden; }
 .app-shell[data-thumbnails="true"] .file-items.grid .file-symbol { width: 86px; max-width: 100%; height: 56px; }
 .file-thumbnail { display: block; width: 24px; max-width: 100%; height: 24px; object-fit: contain; border-radius: 3px; pointer-events: none; }
-.file-items.grid .file-thumbnail { width: 100%; height: 100%; border-radius: 5px; }
+/* Keep intrinsic image dimensions out of the tile’s grid sizing. */
+.file-items.grid .file-thumbnail { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: 5px; }
 .file-items.grid .file-name { max-width: 100%; font-size: 12px; }
 .file-items.grid .file-date, .file-items.grid .file-size, .file-items.grid .file-disclosure { display: none; }
 .statusbar { height: 34px; flex: none; border-top: 1px solid var(--line); padding: 0 28px; display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--subtle); font-size: 11px; white-space: nowrap; }
