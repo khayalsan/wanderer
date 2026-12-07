@@ -81,6 +81,18 @@ fn inspect(file: &File, expected_path: &Path) -> Result<(u64, [u8; 16], i64, boo
     }
 }
 
+/// Validate the same open handle that will supply image bytes.
+pub(crate) fn check_image_handle(file: &File, path: &Path, volume: &Path, tag: &TagIdentity) -> Result<(), String> {
+    let (serial, id, creation, directory) = inspect(file, path)?;
+    if directory || tag.is_directory || id == [0; 16] || id != tag.file_id
+        || serial.to_string() != tag.volume_serial || creation.to_string() != tag.creation_time
+        || !volume.to_str().is_some_and(|guid| guid.eq_ignore_ascii_case(&tag.volume_guid))
+    {
+        return Err("The tagged image is unavailable".into());
+    }
+    Ok(())
+}
+
 /// Capture an ordinary entry by its checked DOS path. Ancestor handles are held
 /// against rename while the child is opened; the child is checked by its own
 /// handle rather than by a second path lookup. No contents are read.
@@ -114,11 +126,8 @@ pub(crate) fn reveal(identity: &TagIdentity) -> Result<(crate::filesystem::Folde
     let path = Path::new(&identity.path);
     with_identity(path, |current| {
         if current != *identity { return Err("The tagged item is unavailable".into()); }
-        let (folder_path, selected) = if identity.is_directory {
-            (path, None)
-        } else {
-            (path.parent().ok_or("The tagged folder is unavailable")?, Some(identity.path.clone()))
-        };
+        let folder_path = path.parent().ok_or("The tagged item’s parent folder is unavailable")?;
+        let selected = Some(identity.path.clone());
         let checked = local_scope(folder_path)?;
         if !checked.volume_root().to_str().is_some_and(|guid| guid.eq_ignore_ascii_case(&identity.volume_guid)) {
             return Err("The tagged drive changed while opening this folder".into());

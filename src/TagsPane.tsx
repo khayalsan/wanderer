@@ -1,10 +1,11 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
-import { maxTags, validTagName, type Tag } from "./tagModel";
+import { maxTags, validTagName, type Tag, type TagIdentity } from "./tagModel";
 import "./TagsPane.css";
 
 /** IDs are issued by the tag repository; a display path is never an argument to open. */
 export type TagResult = {
   referenceId: string;
+  identity: TagIdentity;
   name: string;
   location?: string;
   kind: "file" | "folder";
@@ -87,11 +88,18 @@ export function TagsPane({ tags, activeTagId, onSelectTag, onCreateTag }: TagsPa
   </section>;
 }
 
-export function TagFolder({ tag, results, panelId, tabLabel, onOpenReference, onFindMoved, onRemoveReference, onDeleteTag }: TagFolderActions & {
+export const tagPhoto = (item: TagResult | null | undefined) => Boolean(item?.available && item.kind === "file" && /\.(?:png|jpe?g)$/i.test(item.name));
+
+const emptyResults: readonly TagResult[] = [];
+export function TagFolder({ tag, results, panelId, tabLabel, selectedId, photos, onSelect, onVisible, onOpenReference, onFindMoved, onRemoveReference, onDeleteTag }: TagFolderActions & {
   tag: Tag;
   results: TagResults | null;
   panelId: string;
   tabLabel: string;
+  selectedId: string | null;
+  photos: ReadonlyMap<string, string>;
+  onSelect: (id: string) => void;
+  onVisible: (tagId: string, ids: string[]) => void;
 }) {
   const heading = useId();
   const [limit, setLimit] = useState(100);
@@ -99,8 +107,24 @@ export function TagFolder({ tag, results, panelId, tabLabel, onOpenReference, on
   const [opening, setOpening] = useState<string | null>(null);
   const [error, setError] = useState("");
   const section = useRef<HTMLElement>(null);
+  const canvas = useRef<HTMLDivElement>(null);
   const pendingFocus = useRef<{ id: string; opener: HTMLButtonElement } | null>(null);
-  const items = results?.status === "ready" ? results.items : [];
+  const items = results?.status === "ready" ? results.items : emptyResults;
+  useEffect(() => {
+    const root = canvas.current;
+    if (!root) return;
+    const visible = new Set<string>();
+    const observer = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        const id = (entry.target as HTMLElement).dataset.tagPhoto;
+        if (!id) continue;
+        if (entry.isIntersecting) visible.add(id); else visible.delete(id);
+      }
+      onVisible(tag.id, [...visible].slice(0, 48));
+    }, { root, rootMargin: "100px 0px" });
+    root.querySelectorAll("[data-tag-photo]").forEach(row => observer.observe(row));
+    return () => observer.disconnect();
+  }, [items, limit, tag.id, onVisible]);
   useEffect(() => {
     const pending = pendingFocus.current;
     if (!pending || !items.some(item => item.referenceId === pending.id && item.available)) return;
@@ -148,11 +172,13 @@ export function TagFolder({ tag, results, panelId, tabLabel, onOpenReference, on
         current < 0 ? (event.key === "ArrowUp" ? rows.length - 1 : 0) :
         Math.max(0, Math.min(rows.length - 1, current + (event.key === "ArrowUp" ? -1 : 1)));
       event.preventDefault();
-      rows[index]?.focus();
+      const row = rows[index];
+      row?.focus();
+      if (row?.dataset.tagReference) onSelect(row.dataset.tagReference);
     }}>
     <div className="content-header tag-folder-header"><h1 id={heading} className="sr-only">{tag.name}</h1>
       <button type="button" className="tag-tool" aria-expanded={deletePending} onClick={() => setDeletePending(value => !value)}>Delete tag</button></div>
-    <div className="file-canvas tag-folder-canvas" aria-labelledby={heading}>
+    <div ref={canvas} className="file-canvas tag-folder-canvas" aria-labelledby={heading}>
     {deletePending && <div className="tag-actions">
       <button type="button" className="tag-tool" onClick={() => setDeletePending(false)}>Cancel</button>
       <button type="button" className="tag-tool" onClick={() => void onDeleteTag(tag.id).catch(() => setError("Could not delete the tag."))}>Delete</button>
@@ -163,13 +189,16 @@ export function TagFolder({ tag, results, panelId, tabLabel, onOpenReference, on
         results?.status === "error" ? <h2>Could not load tagged items</h2> : <div className="loading-mark" aria-hidden="true"/>}
     </div>}
     {items.length > 0 && <div className="tag-folder-columns" aria-hidden="true"><span>Name</span><span>Location</span></div>}
-    {items.length > 0 && <ul className="tag-list">{items.slice(0, limit).map(item => <li key={item.referenceId} className="tag-result-row">
-      {item.available ? <button type="button" className="tag-row" data-tag-reference={item.referenceId} aria-disabled={opening !== null}
-        aria-busy={opening === item.referenceId} title={item.kind === "folder" ? "Open folder" : "Show file in its folder"} onClick={() => void open(item)}>
-        <TagGlyph kind={item.kind}/><TagItemLabel item={item}/>
+    {items.length > 0 && <ul className="tag-list">{items.slice(0, limit).map(item => <li key={item.referenceId} className="tag-result-row"
+      data-tag-photo={tagPhoto(item) ? item.referenceId : undefined}>
+      {item.available ? <button type="button" className="tag-row" data-tag-reference={item.referenceId}
+        aria-pressed={selectedId === item.referenceId} onClick={() => onSelect(item.referenceId)}>
+        <TagRowVisual item={item} image={photos.get(item.identity.path)}/><TagItemLabel item={item}/>
       </button> : <div className="tag-row tag-unavailable">
-        <TagGlyph kind={item.kind}/><TagItemLabel item={item}/>
+        <TagRowVisual item={item}/><TagItemLabel item={item}/>
       </div>}
+      {item.available && selectedId === item.referenceId && <button type="button" className="tag-tool tag-reveal"
+        disabled={opening !== null} onClick={() => void open(item)}>Show in folder</button>}
       {!item.available && <button type="button" className="tag-tool" title="Look up by file ID on the same drive"
         aria-label={`Find moved ${item.name}`} disabled={opening !== null}
         onClick={event => void findMoved(item, event.currentTarget)}>Find</button>}
@@ -180,6 +209,13 @@ export function TagFolder({ tag, results, panelId, tabLabel, onOpenReference, on
     </div>
     <div className="statusbar"><span role="status">{items.length || !results || results.status === "loading" ? summary : ""}</span></div>
   </section>;
+}
+
+function TagRowVisual({ item, image }: { item: TagResult; image?: string }) {
+  const [failed, setFailed] = useState<string | null>(null);
+  return <span className="tag-row-visual">{image && image !== failed
+    ? <img className="file-thumbnail" src={image} alt="" draggable={false} onError={() => setFailed(image)}/>
+    : <TagGlyph kind={item.kind}/>}</span>;
 }
 
 function TagItemLabel({ item }: { item: TagResult }) {

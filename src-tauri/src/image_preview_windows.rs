@@ -125,7 +125,7 @@ fn read_checked(file: &mut File, path: &Path) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-fn read_local(path: &Path) -> Result<Vec<u8>, String> {
+fn read_local(path: &Path, tag: Option<&crate::tag_identity_windows::TagIdentity>) -> Result<Vec<u8>, String> {
     let parent = path.parent().ok_or("Choose an image")?;
     let bound = BoundWrite::new(&[parent], None)?;
     let checked = bound.child(0, path)?;
@@ -134,12 +134,16 @@ fn read_local(path: &Path) -> Result<Vec<u8>, String> {
         .share_mode(FILE_SHARE_READ)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(&checked).map_err(|_| "This image is unavailable")?;
+    if let Some(tag) = tag {
+        if Path::new(&tag.path) != path { return Err("The tagged image path changed".into()); }
+        crate::tag_identity_windows::check_image_handle(&file, &checked, bound.root(), tag)?;
+    }
     read_checked(&mut file, &checked)
 }
 
 /// Return bytes from the checked handle only for a bounded raster, for use by
 /// Quick Preview and thumbnail decoding. Handles close before header checks.
-pub(crate) fn checked_image(path: &Path) -> Result<Option<CheckedImage>, String> {
+pub(crate) fn checked_image(path: &Path, tag: Option<&crate::tag_identity_windows::TagIdentity>) -> Result<Option<CheckedImage>, String> {
     let kind = path.extension().and_then(|part| part.to_str())
         .unwrap_or_default().to_ascii_lowercase();
     type ReadDimensions = fn(&[u8]) -> Option<(u32, u32)>;
@@ -148,7 +152,7 @@ pub(crate) fn checked_image(path: &Path) -> Result<Option<CheckedImage>, String>
         "jpg" | "jpeg" => ("image/jpeg", jpeg_dimensions),
         _ => return Ok(None),
     };
-    let bytes = read_local(path)?;
+    let bytes = read_local(path, tag)?;
     let (width, height) = dimensions(&bytes)
         .filter(|&(width, height)| bounded_dimensions(width, height))
         .ok_or("This image cannot be safely previewed")?;
@@ -156,7 +160,7 @@ pub(crate) fn checked_image(path: &Path) -> Result<Option<CheckedImage>, String>
 }
 
 pub(crate) fn preview(path: &Path) -> Result<Option<String>, String> {
-    Ok(checked_image(path)?.map(|image| format!(
+    Ok(checked_image(path, None)?.map(|image| format!(
         "data:{};base64,{}", image.mime, encode_base64(&image.bytes),
     )))
 }
