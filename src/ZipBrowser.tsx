@@ -85,7 +85,7 @@ export function ZipBrowser({ item, startWithExtractAll = false, onClose }: { ite
     return [...found.values()].sort((a, b) => Number(b.directory) - Number(a.directory) || a.name.localeCompare(b.name));
   }, [listing, parts]);
   const extractionReady = canExtract && (!navigator.platform.toLowerCase().includes("win") || Boolean(listing?.revision));
-  const extractAllReady = canExtractAll && extractionReady && Boolean(listing?.members.length);
+  const extractAllReady = canExtractAll && extractionReady && Boolean(listing?.revision && listing.members.length);
   const defaultFolderName = item.name.replace(/\.zip$/i, "") || "Extracted files";
   const openExtractAll = () => {
     setExtract(null); setExtractAll(true); setOutputName(defaultFolderName);
@@ -156,6 +156,7 @@ export function ZipBrowser({ item, startWithExtractAll = false, onClose }: { ite
       <button type="button" disabled={extracting} onClick={cancelExtract}>Cancel</button><button type="submit" disabled={extracting || destinationBrowse !== null || !outputName.trim()}>{extractAll ? "Extract All" : "Extract"}</button>{extractError && <p role="alert">{extractError} {extractError.includes("Archive changed") && <button type="button" onClick={() => setRefreshIndex(index => index + 1)}>Reopen ZIP</button>}</p>}</form>}
       {extractResult && <p className="zip-result" role="status">{extractResult}</p>}
       {canExtract && listing && !extractionReady && <div className="zip-foot">This ZIP exceeds the 64 MiB extraction limit.</div>}
+      {canExtractAll && extractionReady && listing && !listing.revision && <div className="zip-foot">Extract All is limited to ZIPs up to 64 MiB. You can still extract individual files.</div>}
     </section>
   </div>;
 }
