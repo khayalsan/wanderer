@@ -1,0 +1,79 @@
+/* Palette references: https://catppuccin.com/palette/ and
+   https://www.nordtheme.com/docs/colors-and-palettes/.
+   Roles and interaction shades are tuned for Wanderer's panels. */
+[data-theme-preset="catppuccin-latte"] {
+  --ink: #4c4f69; --muted: #565970; --subtle: #5c5f77; --line: #c4c9d7;
+  --accent: #7530c6; --accent-soft: #e7dcf6; --accent-ink: #54238b;
+  --backdrop: #dce0e8; --toolbar: #eff1f5; --sidebar: #e6e9ef;
+  --canvas: #f7f8fb; --inspector: #eff1f5; --control: #f7f8fb;
+  --control-border: #8a8fa5; --control-hover: #e8ebf2; --control-pressed: #e2d8f3;
+  --switch-bg: #80869d; --file-hover: #edeff5; --preview: #e6e9ef;
+  --symbol: #626a89; --folder: #235ca7; --image: #177568;
+  --code: #4f5d85; --pdf: #a71e45; --archive: #7132a9; --danger: #a71e45;
+  --focus: #7530c6; --scrim: #25244070;
+  color-scheme: light;
+}
+[data-theme-preset="catppuccin-frappe"] {
+  --ink: #c6d0f5; --muted: #bdc7eb; --subtle: #bac3e6; --line: #51576d;
+  --accent: #81c8be; --accent-soft: #3b555c; --accent-ink: #b8e9e1;
+  --backdrop: #232634; --toolbar: #292c3c; --sidebar: #34384b;
+  --canvas: #303446; --inspector: #35394e; --control: #3b4055;
+  --control-border: #7f87a5; --control-hover: #454b62; --control-pressed: #414f60;
+  --switch-bg: #848da9; --file-hover: #3a3f54; --preview: #3d4359;
+  --symbol: #b5bfe2; --folder: #8caaee; --image: #81c8be;
+  --code: #a6d189; --pdf: #ffb8ba; --archive: #ca9ee6; --danger: #ffb8ba;
+  --focus: #a4dfd6; --scrim: #131623ac;
+  color-scheme: dark;
+}
+[data-theme-preset="catppuccin-macchiato"] {
+  --ink: #cad3f5; --muted: #c0c9eb; --subtle: #bbc5e8; --line: #494d64;
+  --accent: #8aadf4; --accent-soft: #3c5075; --accent-ink: #d3e2ff;
+  --backdrop: #181926; --toolbar: #24273a; --sidebar: #2b3046;
+  --canvas: #24273a; --inspector: #2a2e43; --control: #333950;
+  --control-border: #7682a6; --control-hover: #3e4662; --control-pressed: #414f71;
+  --switch-bg: #7984a7; --file-hover: #30364d; --preview: #363a4f;
+  --symbol: #b8c0e0; --folder: #8aadf4; --image: #8bd5ca;
+  --code: #a6da95; --pdf: #ffb2be; --archive: #c6a0f6; --danger: #ffb2be;
+  --focus: #a4c0fc; --scrim: #11121eae;
+  color-scheme: dark;
+}
+[data-theme-preset="catppuccin-mocha"] {
+  --ink: #cdd6f4; --muted: #bac2de; --subtle: #aeb7d5; --line: #45475a;
+  --accent: #cba6f7; --accent-soft: #473957; --accent-ink: #e9d9fc;
+  --backdrop: #11111b; --toolbar: #181825; --sidebar: #28283a;
+  --canvas: #1e1e2e; --inspector: #242436; --control: #303046;
+  --control-border: #777b98; --control-hover: #3a3b54; --control-pressed: #453953;
+  --switch-bg: #7d819d; --file-hover: #2c2c41; --preview: #313244;
+  --symbol: #bac2de; --folder: #89b4fa; --image: #94e2d5;
+  --code: #a6e3a1; --pdf: #f38ba8; --archive: #cba6f7; --danger: #f38ba8;
+  --focus: #d7baf7; --scrim: #101019bc;
+  color-scheme: dark;
+}
+[data-theme-preset="nord"] {
+  --ink: #eceff4; --muted: #d8dee9; --subtle: #c7d2e4; --line: #4c566a;
+  --accent: #88c0d0; --accent-soft: #3d5669; --accent-ink: #ccebf2;
+  --backdrop: #262c38; --toolbar: #303746; --sidebar: #363e50;
+  --canvas: #2e3440; --inspector: #343c4c; --control: #3b4252;
+  --control-border: #7887a1; --control-hover: #434c5e; --control-pressed: #415469;
+  --switch-bg: #8190a8; --file-hover: #394252; --preview: #3b4557;
+  --symbol: #b8c8df; --folder: #9dbedf; --image: #8fbcbb;
+  --code: #a3be8c; --pdf: #ffc0c6; --archive: #d0b2cb; --danger: #ffc0c6;
+  --focus: #a6d4e0; --scrim: #181d28b0;
+  color-scheme: dark;
+}
+[data-theme-preset="ember"] {
+  --ink: #faeadc; --muted: #dcc3b2; --subtle: #d0b5a4; --line: #57463e;
+  --accent: #f1b383; --accent-soft: #584132; --accent-ink: #ffe1c7;
+  --backdrop: #1b1716; --toolbar: #2b2220; --sidebar: #322824;
+  --canvas: #251e1d; --inspector: #2e2522; --control: #392d29;
+  --control-border: #90786c; --control-hover: #483731; --control-pressed: #514036;
+  --switch-bg: #9b7c6d; --file-hover: #362a25; --preview: #3d302b;
+  --symbol: #d2b7a6; --folder: #edb684; --image: #c1c18f;
+  --code: #b6c6a5; --pdf: #f3a499; --archive: #e1b8ca; --danger: #f3a499;
+  --focus: #ffd1aa; --scrim: #15100fbc;
+  color-scheme: dark;
+}
+.theme-swatch[data-theme-preset] { background: var(--canvas); border-color: var(--line); }
+.theme-swatch[data-theme-preset] > span:first-child { background: var(--sidebar); }
+.theme-swatch[data-theme-preset] > span:nth-child(2) { background: var(--accent); }
+.theme-swatch[data-theme-preset] > span:last-child { background: var(--inspector); }

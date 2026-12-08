@@ -4,6 +4,8 @@ Before 1.0, GitHub releases are marked as prereleases.
 
 ## [Unreleased]
 
+- Choose from six new themes: Catppuccin Latte, Frappé, Macchiato, Mocha, Nord, and Ember.
+
 - Open folders in Explorer on Windows or the system file manager on Linux from the folder or blank-space context menu.
 - On Windows, opening a local EXE uses the Windows shell. Supported documents still open in their default app.
 
