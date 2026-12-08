@@ -8,15 +8,19 @@ export function listedFolderLocation(path: string, home: string, platform: "wind
   if (platform === "windows") {
     // list_folder commits canonical extended DOS paths. Keep that identity
     // on the navigation targets, but leave the extended prefix out of labels.
-    const prefix = path.match(/^\\\\\\?\\[A-Z]:\\/i)?.[0];
-    if (!prefix) return null;
-    const ancestors = [{ label: prefix.slice(4), path: prefix }];
+    const extended = "\\\\?\\";
+    if (!path.startsWith(extended)) return null;
+    const displayPath = path.slice(extended.length);
+    const drive = displayPath.match(/^[A-Z]:\\/i)?.[0];
+    if (!drive) return null;
+    const prefix = extended + drive;
+    const ancestors = [{ label: drive, path: prefix }];
     let parent = prefix;
     for (const name of path.slice(prefix.length).split("\\").filter(Boolean)) {
       parent += (parent === prefix ? "" : "\\") + name;
       ancestors.push({ label: parent === home ? "Home" : name, path: parent });
     }
-    return { path, displayPath: path.slice(4), ancestors };
+    return { path, displayPath, ancestors };
   }
 
   const prefix = home === "/" ? "/" : `${home}/`;

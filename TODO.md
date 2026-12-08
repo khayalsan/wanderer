@@ -1,5 +1,7 @@
 # To be tested
 
+- Windows breadcrumbs: open Home and a nested folder on another local drive. Check clickable ancestors, clean drive labels, Path editing, and tab switches without stale breadcrumbs.
+
 - Theme presets: switch among Catppuccin Latte, Frappé, Macchiato, Mocha, Nord and Ember with Islands on and off. Check selection, menus, terminal colors, keyboard focus, and persistence after relaunch on Windows and Linux. Confirm Custom colors and System behavior are unchanged.
 
 - System file manager: open a folder from its row and the current folder from blank space, on Windows and Linux. Check paths with spaces or Unicode and verify links and missing folders are refused.
