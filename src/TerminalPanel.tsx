@@ -27,7 +27,7 @@ function DockButton({ action, onClick }: { action: keyof typeof dockActions; onC
   </button>;
 }
 
-type DockProps = { linux: boolean; dividerResizing: boolean; visible: boolean; onHide: () => void; onEnd: () => void; palette: string; inactive: boolean; handle?: React.ReactNode };
+type DockProps = { folderPath?: string; linux: boolean; dividerResizing: boolean; visible: boolean; onHide: () => void; onEnd: () => void; palette: string; inactive: boolean; handle?: React.ReactNode };
 
 export function TerminalDock({ sessionOpen, placement, ...props }: DockProps & { sessionOpen: boolean; placement: React.HTMLAttributes<HTMLDivElement> }) {
   const [height, setHeight] = useState(300);
@@ -40,7 +40,10 @@ export function TerminalDock({ sessionOpen, placement, ...props }: DockProps & {
   </div>;
 }
 
-function TerminalPanel({ linux, dividerResizing, visible, height, onHeightChange, onHide, onEnd, palette, inactive, handle }: DockProps & { height: number; onHeightChange: (height: number) => void }) {
+function TerminalPanel({ folderPath, linux, dividerResizing, visible, height, onHeightChange, onHide, onEnd, palette, inactive, handle }: DockProps & { height: number; onHeightChange: (height: number) => void }) {
+  // A session starts where it was opened. Tab changes and reopening a hidden
+  // dock must not restart the shell or change a directory chosen in the shell.
+  const [startFolder] = useState(folderPath);
   const mount = useRef<HTMLDivElement>(null);
   const instance = useRef<Terminal | null>(null);
   const fitVisible = useRef<(() => void) | null>(null);
@@ -53,6 +56,7 @@ function TerminalPanel({ linux, dividerResizing, visible, height, onHeightChange
   useEffect(() => {
     const host = mount.current;
     if (!host) return;
+    if (!startFolder) { setMessage("Open a folder before starting the terminal."); return; }
     const colors = getComputedStyle(host);
     setShellName("Terminal");
     setMessage("Opening terminal…");
@@ -170,9 +174,10 @@ function TerminalPanel({ linux, dividerResizing, visible, height, onHeightChange
     }, 40);
     let releaseClose!: () => void;
     const closedSignal = new Promise<void>(resolve => { releaseClose = resolve; });
-    const start = terminalTurn.then(() => closed ? null : invoke<Started>("terminal_start", windowsDock ? {
-      initialCols: initial.cols, initialRows: initial.rows,
-    } : undefined));
+    const start = terminalTurn.then(() => closed ? null : invoke<Started>("terminal_start", {
+      folderPath: startFolder,
+      ...(windowsDock ? { initialCols: initial.cols, initialRows: initial.rows } : {}),
+    }));
     terminalTurn = start.then(async started => {
       await closedSignal;
       if (started) await closeSession(started.id);
@@ -206,7 +211,7 @@ function TerminalPanel({ linux, dividerResizing, visible, height, onHeightChange
       terminal.dispose();
       releaseClose();
     };
-  }, []);
+  }, [startFolder]);
 
   useLayoutEffect(() => {
     const host = mount.current;

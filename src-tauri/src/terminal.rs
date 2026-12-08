@@ -1,8 +1,8 @@
-//! One explicit, Home-started Linux Bash PTY. This is never used by file actions.
+//! One explicit Linux Bash PTY. This is never used by file actions.
 use std::{collections::VecDeque, ffi::CString, fs::{self, File}, io::Read, os::fd::{AsRawFd, FromRawFd}, path::Path, sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Arc, Mutex}, thread};
 use serde::Serialize;
 use tauri::State;
-use crate::filesystem;
+use crate::{filesystem, workspace_paths_linux};
 
 const QUEUE_LIMIT: usize = 256 * 1024;
 const TAKE_LIMIT: usize = 16 * 1024;
@@ -59,11 +59,14 @@ impl Drop for TerminalState {
 }
 
 #[tauri::command]
-pub fn terminal_start(window: tauri::Window, state: State<'_, TerminalState>) -> Result<Started, String> {
+pub fn terminal_start(window: tauri::Window, state: State<'_, TerminalState>, folder_path: String) -> Result<Started, String> {
     if !cfg!(feature = "dev-linux-terminal") { return Err("The Bash terminal is disabled in this build".into()); }
     let shell = bash()?;
     let home = filesystem::home()?;
-    let cwd = CString::new(home.as_os_str().as_encoded_bytes()).map_err(|_| "Home path is unavailable")?;
+    let requested = Path::new(&folder_path);
+    let directory = workspace_paths_linux::directory(requested)?;
+    let cwd = workspace_paths_linux::checked_path(&directory, requested)?;
+    let dir_fd = directory.as_raw_fd();
     let executable = CString::new(shell).unwrap();
     let args = [CString::new("bash").unwrap(), CString::new("--noprofile").unwrap(), CString::new("--norc").unwrap(), CString::new("-i").unwrap()];
     let argv = [args[0].as_ptr(), args[1].as_ptr(), args[2].as_ptr(), args[3].as_ptr(), std::ptr::null()];
@@ -81,7 +84,7 @@ pub fn terminal_start(window: tauri::Window, state: State<'_, TerminalState>) ->
     if child == 0 {
         // Only async-signal-safe libc calls after fork in the multithreaded Tauri process.
         unsafe {
-            if libc::chdir(cwd.as_ptr()) != 0 { libc::_exit(126); }
+            if libc::fchdir(dir_fd) != 0 { libc::_exit(126); }
             libc::execve(executable.as_ptr(), argv.as_ptr(), envp.as_ptr());
             libc::_exit(127);
         }
@@ -126,7 +129,7 @@ pub fn terminal_start(window: tauri::Window, state: State<'_, TerminalState>) ->
     }
     let id = state.next.fetch_add(1, Ordering::Relaxed) + 1;
     *guard = Some(Session { id, owner: window.label().into(), child, master, output, stop });
-    Ok(Started { id, shell, cwd: home.to_string_lossy().into_owned() })
+    Ok(Started { id, shell, cwd: cwd.to_string_lossy().into_owned() })
 }
 
 #[tauri::command]
