@@ -1,5 +1,7 @@
 # To be tested
 
+- Theme presets: switch among Catppuccin Latte, Frappé, Macchiato, Mocha, Nord and Ember with Islands on and off. Check selection, menus, terminal colors, keyboard focus, and persistence after relaunch on Windows and Linux. Confirm Custom colors and System behavior are unchanged.
+
 - System file manager: open a folder from its row and the current folder from blank space, on Windows and Linux. Check paths with spaces or Unicode and verify links and missing folders are refused.
 - Windows Open: double-click a known local EXE and open a supported document with its associated app; check Enter, list/grid, and a normal ZIP. Confirm a missing or invalid EXE reports an error and shortcuts or scripts do not use the EXE path.
 
