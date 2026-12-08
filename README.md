@@ -47,4 +47,34 @@ No account or cloud sync is required. Themes, pins, and session preferences stay
 
 ## Build from source
 
-Wanderer uses Tauri, Rust, React, and TypeScript. The [development guide](docs/development.md) covers prerequisites, keyboard controls, and how to build the [Windows installer](docs/development.md#build-a-windows-installer-locally).
+Install Git, Node.js 24, Rust, and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your OS. Then clone the 1.1.0 source and install the JavaScript dependencies:
+
+```sh
+git clone --branch v1.1.0 --depth 1 https://github.com/khayalsan/wanderer.git
+cd wanderer
+npm ci
+```
+
+To run the desktop app locally: `npm run tauri dev`.
+
+To build a package, run the command for your OS from the repository root:
+
+**Windows x64** (PowerShell, NSIS installer):
+
+```powershell
+npm run tauri -- build --target x86_64-pc-windows-msvc --bundles nsis --no-sign -- --locked
+```
+
+Find the unsigned `*-setup.exe` in `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/`.
+
+**Linux x86-64** (Linux shell, AppImage):
+
+```sh
+npm run tauri -- build --bundles appimage -- --locked
+```
+
+Find the `.AppImage` in `src-tauri/target/release/bundle/appimage/`. See the [development guide](docs/development.md#run-locally) for more detail.
+
+## License
+
+Wanderer is licensed under the [MIT License](LICENSE).
