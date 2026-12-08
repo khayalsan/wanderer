@@ -2057,7 +2057,7 @@ function App() {
       {fileMenu.scope === "item" && canTrash(fileMenu.items) && fileActions.trash && <button type="button" role="menuitem" className="file-context-danger" onClick={() => activateFileMenu("trash")}>Delete</button>}
       {(fileMenu.items.some(item => item.kind === "link") || fileMenu.items.length > 1 && fileMenu.items.some(item => item.kind !== "file") && !(nativeTags && canTagSelection(fileMenu.items) || nativeFileBatches && fileActions.renameMove && canMerge(fileMenu.items))) && <><div className="file-context-empty">No actions for this selection</div><button type="button" role="menuitem" onClick={() => closeFileMenu()}>Close menu</button></>}
     </div>}
-    {windowsNative && <ExternalDropDialog folder={folder}
+    {(windowsNative || linuxNative) && <ExternalDropDialog folder={folder}
       blocked={Boolean(systemSearchOpen || activeTag || settingsOpen || quickPreview || zipItem || zipCreate || editorItem || actionDialog || newFolderDialog || batchDialog || tagDialog || pathEditing || pathPending || fileMenu || dragRef.current || marqueeBusyRef.current || dockBusyRef.current)}
       onOpenChange={setExternalDropOpen}
       onCopied={path => { if (folderRef.current?.path === path) void navigateTab(tabWorkspaceRef.current.active, { mode: "refresh", path }); }}/>}

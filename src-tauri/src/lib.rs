@@ -70,6 +70,10 @@ mod system_search_windows;
 mod system_search_linux;
 #[cfg(target_os = "windows")]
 mod external_drop_windows;
+#[cfg(target_os = "linux")]
+mod external_drop_linux;
+#[cfg(target_os = "linux")]
+mod linux_drop_copy;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod operation_journal;
 #[cfg(target_os = "windows")]
@@ -845,9 +849,12 @@ pub fn run() {
     let builder = tauri::Builder::default();
     #[cfg(target_os = "linux")]
     let builder = builder.manage(terminal::TerminalState::default())
+        .manage(external_drop_linux::DropInbox::default())
+        .setup(|app| { external_drop_linux::install(app)?; Ok(()) })
         .manage(file_batches::BatchState::default())
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
+                external_drop_linux::close(window);
                 window.state::<terminal::TerminalState>().close_owner(window.label());
             }
         });
@@ -893,6 +900,7 @@ pub fn run() {
     let builder = builder.invoke_handler(tauri::generate_handler![
         thumbnail_file,
         capture_tag_item, check_tag_items, reveal_tag_item, search_system_files, reveal_system_search_item,
+        external_drop_linux::prepare_external_drop, external_drop_linux::copy_external_drop, external_drop_linux::discard_external_drop,
         operation_linux_io::linux_batch_destination, linux_move_mounts_differ, move_file_across_drives,
         file_batches::prepare_file_batch, file_batches::execute_file_batch, file_batches::undo_file_batch,
         list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, move_folder_available, move_folder,
@@ -907,7 +915,16 @@ pub fn run() {
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member, zip_extract_all_available, extract_zip_all,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file, open_update_release,
     ]);
+    let context = tauri::generate_context!();
+    #[cfg(target_os = "linux")]
+    let context = {
+        let mut context = context;
+        if let Some(window) = context.config_mut().app.windows.iter_mut().find(|window| window.label == "main") {
+            window.drag_drop_enabled = false;
+        }
+        context
+    };
     builder
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running Wanderer");
 }
