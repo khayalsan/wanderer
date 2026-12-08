@@ -45,6 +45,8 @@ mod selected_roots;
 #[cfg(target_os = "windows")]
 mod workspace_paths_windows;
 #[cfg(target_os = "windows")]
+mod desktop_open_windows;
+#[cfg(target_os = "windows")]
 mod tag_identity_windows;
 #[cfg(target_os = "linux")]
 mod tag_identity_linux;
@@ -424,6 +426,24 @@ fn open_folder_in_terminal(path: String) -> Result<(), String> {
     { let _ = path; Err("Open in Terminal is unavailable on this platform or build".into()) }
 }
 
+#[tauri::command]
+async fn open_folder_in_file_manager(path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = Path::new(&path);
+        #[cfg(target_os = "windows")]
+        { desktop_open_windows::open_folder(path) }
+        #[cfg(target_os = "linux")]
+        {
+            let directory = workspace_paths_linux::directory(path)?;
+            let path = workspace_paths_linux::checked_path(&directory, path)?;
+            tauri_plugin_opener::open_path(path, None::<&str>)
+                .map_err(|_| "The system file manager could not open this folder".into())
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+        { let _ = path; Err("The system file manager is unavailable in this build".into()) }
+    }).await.map_err(|_| "Could not open this folder".to_owned())?
+}
+
 #[cfg(target_os = "linux")]
 fn linux_write_root(directories: &[&Path]) -> Result<std::path::PathBuf, String> {
     workspace_paths_linux::write_root(&filesystem::home()?, directories)
@@ -669,6 +689,14 @@ fn save_text_as(path: String, new_name: String, text: String) -> Result<String, 
     { let _ = (path, new_name, text); Err("Text Save As is unavailable on this platform".into()) }
 }
 
+#[cfg(target_os = "windows")]
+#[tauri::command]
+async fn open_file(path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || desktop_open_windows::open_file(Path::new(&path)))
+        .await.map_err(|_| "The open operation could not complete".to_owned())?
+}
+
+#[cfg(not(target_os = "windows"))]
 #[tauri::command]
 fn open_file(path: String) -> Result<(), String> {
     let path = Path::new(&path);
@@ -875,7 +903,7 @@ pub fn run() {
     #[cfg(all(target_os = "windows", feature = "dev-windows-terminal"))]
     let builder = builder.invoke_handler(tauri::generate_handler![
         thumbnail_file, search_system_files,
-        list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, move_folder_available, move_folder,
+        list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, open_folder_in_file_manager, move_folder_available, move_folder,
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member, zip_extract_all_available, extract_zip_all,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
         move_file_across_drives,
@@ -889,7 +917,7 @@ pub fn run() {
     #[cfg(all(target_os = "windows", not(feature = "dev-windows-terminal")))]
     let builder = builder.invoke_handler(tauri::generate_handler![
         thumbnail_file, search_system_files,
-        list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, move_folder_available, move_folder,
+        list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, open_folder_in_file_manager, move_folder_available, move_folder,
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member, zip_extract_all_available, extract_zip_all,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
         move_file_across_drives,
@@ -905,7 +933,7 @@ pub fn run() {
         external_drop_linux::prepare_external_drop, external_drop_linux::copy_external_drop, external_drop_linux::discard_external_drop,
         operation_linux_io::linux_batch_destination, linux_move_mounts_differ, move_file_across_drives,
         file_batches::prepare_file_batch, file_batches::execute_file_batch, file_batches::undo_file_batch,
-        list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, move_folder_available, move_folder,
+        list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, open_folder_in_file_manager, move_folder_available, move_folder,
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member, zip_extract_all_available, extract_zip_all,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
         open_update_release, terminal::terminal_start, terminal::terminal_input, terminal::terminal_resize,
@@ -913,7 +941,7 @@ pub fn run() {
     ]);
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     let builder = builder.invoke_handler(tauri::generate_handler![
-        list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, move_folder_available, move_folder,
+        list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, open_folder_in_file_manager, move_folder_available, move_folder,
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member, zip_extract_all_available, extract_zip_all,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file, open_update_release,
     ]);

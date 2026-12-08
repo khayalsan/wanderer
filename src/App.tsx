@@ -247,7 +247,7 @@ function App() {
   const [places, setPlaces] = useState<Place[]>(native ? [] : demoPlaces);
   const [pins, setPins] = useState<Pin[]>([]);
   const [pinError, setPinError] = useState<string | null>(null);
-  const [externalTerminalError, setExternalTerminalError] = useState<string | null>(null);
+  const [externalOpenError, setExternalOpenError] = useState<string | null>(null);
   const [externalTerminalAvailable, setExternalTerminalAvailable] = useState(false);
   const [folderMoveAvailable, setFolderMoveAvailable] = useState(false);
   const [pathEditing, setPathEditing] = useState(false);
@@ -258,7 +258,7 @@ function App() {
   const [pathPending, setPathPending] = useState(false);
   const [folder, setFolder] = useState<Folder | null>(null);
   const [tabWorkspace, setTabWorkspace] = useState<Workspace<Folder>>(createWorkspace);
-  useEffect(() => { setExternalTerminalError(null); }, [tabWorkspace.active, folder?.path]);
+  useEffect(() => { setExternalOpenError(null); }, [tabWorkspace.active, folder?.path]);
   const tabWorkspaceRef = useRef(tabWorkspace);
   const initialTabIdRef = useRef(tabWorkspace.active);
   const sessionRevisionRef = useRef(0);
@@ -1204,7 +1204,14 @@ function App() {
     window.addEventListener("resize", resize);
     return () => { window.removeEventListener("pointerdown", dismiss, true); window.removeEventListener("resize", resize); };
   }, [fileMenu]);
-  const activateFileMenu = (action: "open" | "preview" | "rename" | "move" | "trash" | "copy" | "duplicate" | "pin" | "unpin" | "refresh" | "new-folder" | "terminal" | "compress" | "extract-all" | "organize" | "merge" | "undo-batch" | "tags") => {
+  const nativeFileManager = windowsNative || linuxNative;
+  const fileManagerLabel = windowsNative ? "Open in Explorer" : "Open in File Manager";
+  const openExternalFolder = (action: "terminal" | "file-manager", path: string, onError: (message: string) => void) => {
+    setExternalOpenError(null);
+    const command = action === "terminal" ? "open_folder_in_terminal" : "open_folder_in_file_manager";
+    void invoke<void>(command, { path }).catch(reason => onError(String(reason)));
+  };
+  const activateFileMenu = (action: "open" | "preview" | "rename" | "move" | "trash" | "copy" | "duplicate" | "pin" | "unpin" | "refresh" | "new-folder" | "terminal" | "file-manager" | "compress" | "extract-all" | "organize" | "merge" | "undo-batch" | "tags") => {
     const current = fileMenu;
     if (!current || current.tabId !== tabWorkspaceRef.current.active || current.revision !== sessionRevisionRef.current || current.folderSnapshot !== folderRef.current || current.folderSnapshot !== folder) { closeFileMenu(); return; }
     if (current.scope === "canvas") {
@@ -1216,10 +1223,9 @@ function App() {
       }
       if (action === "refresh") void navigateTab(current.tabId, { mode: "refresh", path: current.folderPath });
       else if (action === "new-folder" && folderRef.current?.path === current.folderPath) beginNewFolder();
-      else if (action === "terminal" && externalTerminalAvailable && native) {
-        setExternalTerminalError(null);
-        void invoke<void>("open_folder_in_terminal", { path: current.folderPath }).catch(reason => {
-          if (tabWorkspaceRef.current.active === current.tabId && folderRef.current?.path === current.folderPath) setExternalTerminalError(String(reason));
+      else if (action === "terminal" && externalTerminalAvailable && native || action === "file-manager" && nativeFileManager) {
+        openExternalFolder(action, current.folderPath, message => {
+          if (tabWorkspaceRef.current.active === current.tabId && folderRef.current === current.folderSnapshot) setExternalOpenError(message);
         });
       }
       else if (location?.path === current.folderPath && action === "pin") pinCurrent();
@@ -1238,10 +1244,9 @@ function App() {
       batchOpenerRef.current = origin;
       setBatchDialog({ mode: "merge", tabId: current.tabId, folderPath: current.folderPath, items: live });
     }
-    else if (action === "terminal" && current.items.length === 1 && first.kind === "folder" && externalTerminalAvailable && native) {
-      setExternalTerminalError(null);
-      void invoke<void>("open_folder_in_terminal", { path: first.path }).catch(reason => {
-        if (tabWorkspaceRef.current.active === current.tabId && folderRef.current === current.folderSnapshot) setExternalTerminalError(String(reason));
+    else if (live.length === 1 && first.kind === "folder" && (action === "terminal" && externalTerminalAvailable && native || action === "file-manager" && nativeFileManager)) {
+      openExternalFolder(action, first.path, message => {
+        if (tabWorkspaceRef.current.active === current.tabId && folderRef.current === current.folderSnapshot) setExternalOpenError(message);
       });
       requestAnimationFrame(() => {
         if (tabWorkspaceRef.current.active === current.tabId && folderRef.current === current.folderSnapshot && document.activeElement === document.body) origin?.focus({ preventScroll: true });
@@ -1997,7 +2002,7 @@ function App() {
           {marquee.frame && <div className="marquee-selection" style={marquee.frame.rect} aria-hidden="true"/>}
           {inlineRenaming && <div className="inline-rename-layer" ref={renameLayerRef} onContextMenu={event => event.stopPropagation()}><input ref={renameInputRef} className="inline-rename-input" aria-label={`Rename ${actionDialog?.item.name || "file"}`} aria-invalid={Boolean(actionDialog?.error)} aria-describedby={actionDialog?.error ? "inline-rename-error" : undefined} value={actionDialog?.name || ""} readOnly={actionDialog?.pending} onChange={event => setActionDialog(current => current?.kind === "rename" ? { ...current, name: event.target.value, error: null } : current)} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); void submitAction(); } else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); if (!actionDialog?.pending) closeAction(); } }} onBlur={() => { if (!actionDialog?.pending) closeAction(); }}/>{actionDialog?.error && <span className="inline-rename-error" id="inline-rename-error" role="alert">{actionDialog.error}</span>}</div>}
         </div>
-        <div className="statusbar"><span role={pinError || externalTerminalError ? "alert" : undefined}>{externalTerminalError || pinError || (selection.length ? `${selection.length} selected · ${status}` : status)}</span></div>
+        <div className="statusbar"><span role={pinError || externalOpenError || (!inspectorOpen && openError) ? "alert" : undefined}>{externalOpenError || (!inspectorOpen && openError) || pinError || (selection.length ? `${selection.length} selected · ${status}` : status)}</span></div>
         <div className="sr-only" role="status" aria-atomic="true">{folderAnnouncement}</div><div className="sr-only" role="status" aria-atomic="true">{dragFeedback?.targetPath ? `Release to review moving ${dragFeedback.count} ${dragFeedback.icon === "folder" ? dragFeedback.count === 1 ? "folder" : "folders" : dragFeedback.count === 1 ? "file" : "files"} to ${dragFeedback.targetName}` : ""}</div>
         </div>
       </main>
@@ -2036,10 +2041,11 @@ function App() {
       items[next]?.focus();
     }}>
       <div className="file-context-label" title={fileMenu.scope === "item" && fileMenu.items.length === 1 ? fileMenu.items[0].name : undefined}>{fileMenu.scope === "canvas" ? folder?.name || "Current folder" : fileMenu.items.length > 1 ? `${fileMenu.items.length} selected` : fileMenu.items[0].name}</div>
-      {fileMenu.scope === "canvas" && <>{fileActions.newFolder && <button type="button" role="menuitem" onClick={() => activateFileMenu("new-folder")}>New folder</button>}<button type="button" role="menuitem" onClick={() => activateFileMenu("refresh")}>Refresh folder</button>{externalTerminalAvailable && native && <button type="button" role="menuitem" onClick={() => activateFileMenu("terminal")}>Open in Terminal</button>}{location?.path === fileMenu.folderPath && <><div className="file-context-rule" role="separator"/><button type="button" role="menuitem" disabled={!pins.some(pin => pin.path === fileMenu.folderPath) && pins.length >= maxPins} onClick={() => activateFileMenu(pins.some(pin => pin.path === fileMenu.folderPath) ? "unpin" : "pin")}>{pins.some(pin => pin.path === fileMenu.folderPath) ? "Unpin folder" : "Pin folder"}</button></>}</>}
+      {fileMenu.scope === "canvas" && <>{fileActions.newFolder && <button type="button" role="menuitem" onClick={() => activateFileMenu("new-folder")}>New folder</button>}<button type="button" role="menuitem" onClick={() => activateFileMenu("refresh")}>Refresh folder</button>{externalTerminalAvailable && native && <button type="button" role="menuitem" onClick={() => activateFileMenu("terminal")}>Open in Terminal</button>}{nativeFileManager && <button type="button" role="menuitem" onClick={() => activateFileMenu("file-manager")}>{fileManagerLabel}</button>}{location?.path === fileMenu.folderPath && <><div className="file-context-rule" role="separator"/><button type="button" role="menuitem" disabled={!pins.some(pin => pin.path === fileMenu.folderPath) && pins.length >= maxPins} onClick={() => activateFileMenu(pins.some(pin => pin.path === fileMenu.folderPath) ? "unpin" : "pin")}>{pins.some(pin => pin.path === fileMenu.folderPath) ? "Unpin folder" : "Pin folder"}</button></>}</>}
       {fileMenu.scope === "item" && fileMenu.items.length === 1 && fileMenu.items[0].kind !== "link" && <button type="button" role="menuitem" onClick={() => activateFileMenu("open")}>{fileMenu.items[0].kind === "folder" ? "Open folder" : native ? zipBrowseAvailable && fileMenu.items[0].name.toLowerCase().endsWith(".zip") ? "Browse ZIP" : "Open with default app" : "Open sample preview"}<span className="file-context-hint" aria-hidden="true">Enter</span></button>}
       {fileMenu.scope === "item" && zipExtractAllAvailable && fileMenu.items.length === 1 && fileMenu.items[0].kind === "file" && fileMenu.items[0].name.toLowerCase().endsWith(".zip") && <button type="button" role="menuitem" onClick={() => activateFileMenu("extract-all")}>Extract All</button>}
       {fileMenu.scope === "item" && fileMenu.items.length === 1 && fileMenu.items[0].kind === "folder" && externalTerminalAvailable && native && <button type="button" role="menuitem" onClick={() => activateFileMenu("terminal")}>Open in Terminal</button>}
+      {fileMenu.scope === "item" && fileMenu.items.length === 1 && fileMenu.items[0].kind === "folder" && nativeFileManager && <button type="button" role="menuitem" onClick={() => activateFileMenu("file-manager")}>{fileManagerLabel}</button>}
       {fileMenu.scope === "item" && fileMenu.items.length === 1 && fileMenu.items[0].kind === "file" && <button type="button" role="menuitem" onClick={() => activateFileMenu("preview")}>Quick Preview <span className="file-context-hint" aria-hidden="true">Space</span></button>}
       {fileMenu.scope === "item" && fileMenu.items.length === 1 && fileMenu.items[0].kind === "folder" && <><div className="file-context-rule" role="separator"/><button type="button" role="menuitem" disabled={!pins.some(pin => pin.path === fileMenu.items[0].path) && pins.length >= maxPins} onClick={() => activateFileMenu(pins.some(pin => pin.path === fileMenu.items[0].path) ? "unpin" : "pin")}>{pins.some(pin => pin.path === fileMenu.items[0].path) ? "Unpin folder" : "Pin folder"}</button></>}
       {fileMenu.scope === "item" && fileMenu.items.every(item => item.kind === "file") && fileActions.renameMove && <><div className="file-context-rule" role="separator"/>{fileMenu.items.length === 1 && <button type="button" role="menuitem" onClick={() => activateFileMenu("rename")}>Rename <span className="file-context-hint" aria-hidden="true">F2</span></button>}<button type="button" role="menuitem" onClick={() => activateFileMenu("move")}>{fileMenu.items.length > 1 ? `Move ${fileMenu.items.length} files` : "Move"}</button></>}

@@ -4,6 +4,9 @@ Before 1.0, GitHub releases are marked as prereleases.
 
 ## [Unreleased]
 
+- Open folders in Explorer on Windows or the system file manager on Linux from the folder or blank-space context menu.
+- On Windows, opening a local EXE uses the Windows shell. Supported documents still open in their default app.
+
 - Indexed search results show PNG and JPEG thumbnails when thumbnails are enabled in Settings.
 
 - New embedded terminal sessions start in the current folder. Hiding a running terminal keeps its session and working directory.

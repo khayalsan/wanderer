@@ -1,5 +1,8 @@
 # To be tested
 
+- System file manager: open a folder from its row and the current folder from blank space, on Windows and Linux. Check paths with spaces or Unicode and verify links and missing folders are refused.
+- Windows Open: double-click a known local EXE and open a supported document with its associated app; check Enter, list/grid, and a normal ZIP. Confirm a missing or invalid EXE reports an error and shortcuts or scripts do not use the EXE path.
+
 - Indexed search thumbnails: search for PNG/JPEG on Windows and Linux, scroll results, toggle thumbnails in Settings, and confirm unsupported or stale hits show a file icon.
 
 - Embedded terminal: end the old session, open a folder outside Home with spaces or Unicode, and check `Get-Location` or `pwd`. On Windows try a second drive. Switch tabs, then hide and reopen the terminal without changing its session or shell directory.
