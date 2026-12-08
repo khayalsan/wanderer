@@ -5,6 +5,8 @@ which mounts, file identities, Trash locations and desktop integrations are avai
 
 ## On dev
 
+- Drop local files and folders from a Linux file manager onto Wanderer, then review and confirm Copy. Drops never request Move or overwrite existing items. Copy handles up to 32 top-level items, 2,048 total entries and 4 GiB on supported local filesystems. New copies use private permissions and do not inherit extended metadata. Links, nested mounts and self-drops are refused. Uncertain or partial staging is reported and left for review, never replayed automatically.
+
 - Search indexed file and folder names with the top toolbar or Ctrl+Shift+F. Linux uses the installed plocate system index, returns up to 50 checked matches, and never scans drives or builds the index. Install and initialize plocate separately if the index is unavailable. Find in folder is unchanged.
 
 - Persistent tags for ordinary files and folders on supported ext4, XFS and Btrfs volumes. Tags follow checked same-filesystem renames and moves in Wanderer, including tagged descendants and moves from Organize, Merge and Undo. Tags are references, not copies. They require a kernel/filesystem that exposes durable IDs. External moves, cross-filesystem moves, and replacements leave the old reference unavailable rather than guessing a new identity.
@@ -31,9 +33,9 @@ which mounts, file identities, Trash locations and desktop integrations are avai
 
 Native checks for these changes are in [TODO.md](../TODO.md).
 
-## Remaining
+## Validation
 
-1. **Desktop drag and drop:** Add incoming drops from Linux file managers using native desktop events, checked sources and copy confirmation. Verify X11 and Wayland where available.
+The seven parity steps are on dev. Native checks remain pending, including desktop drop behavior on X11 and Wayland. Outbound native drag is not included.
 
 Avoid weakening no-overwrite, conflict review, ZIP limits or recovery behavior to
 enable a feature. Use the platform's mechanisms instead of emulating Windows APIs.
