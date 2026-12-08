@@ -1,11 +1,13 @@
 //! Read a bounded raster from a checked regular file on the local filesystem.
-use crate::{image_preview, tag_identity_linux::{self, TagIdentity}, workspace_paths_linux};
+use crate::{image_preview, system_search_linux::{self, Identity as SearchIdentity},
+    tag_identity_linux::{self, TagIdentity}, workspace_paths_linux};
 use std::{io::Read, os::unix::fs::MetadataExt, path::Path};
 
-fn checked_image(path: &Path, tag: Option<&TagIdentity>) -> Result<Option<image_preview::CheckedImage>, String> {
+fn checked_image(path: &Path, tag: Option<&TagIdentity>, search: Option<&SearchIdentity>) -> Result<Option<image_preview::CheckedImage>, String> {
     let Some(format) = image_preview::format(path) else { return Ok(None); };
     let mut file = workspace_paths_linux::regular_file(path)?;
     if let Some(tag) = tag { tag_identity_linux::check_image_handle(&file, path, tag)?; }
+    if let Some(hit) = search { system_search_linux::check_thumbnail_handle(&file, path, hit)?; }
     let before = file.metadata().map_err(|_| "Image is unavailable")?;
     if !before.is_file() || before.nlink() != 1 {
         return Err("Choose a regular, unlinked image".into());
@@ -23,11 +25,12 @@ fn checked_image(path: &Path, tag: Option<&TagIdentity>) -> Result<Option<image_
         return Err("The image changed while reading it".into());
     }
     if let Some(tag) = tag { tag_identity_linux::check_image_handle(&file, path, tag)?; }
+    if let Some(hit) = search { system_search_linux::check_thumbnail_handle(&file, path, hit)?; }
     image_preview::inspect(bytes, format).map(Some)
 }
 
 pub(crate) fn preview(path: &Path) -> Result<Option<String>, String> {
-    Ok(checked_image(path, None)?.map(image_preview::CheckedImage::into_data_url))
+    Ok(checked_image(path, None, None)?.map(image_preview::CheckedImage::into_data_url))
 }
 
 use gdk_pixbuf::{PixbufLoader, prelude::PixbufLoaderExt};
@@ -44,8 +47,8 @@ impl ThumbnailJob {
         Some(Self)
     }
 
-    pub(crate) fn run(self, path: &Path, detail: bool, tag: Option<&TagIdentity>) -> Option<String> {
-        let checked = checked_image(path, tag).ok()??;
+    pub(crate) fn run(self, path: &Path, detail: bool, tag: Option<&TagIdentity>, search: Option<&SearchIdentity>) -> Option<String> {
+        let checked = checked_image(path, tag, search).ok()??;
         let edge = if detail { 640 } else { 96 };
         let loader = PixbufLoader::with_mime_type(checked.mime).ok()?;
         let _size_handler = loader.connect_size_prepared(move |loader, width, height| {

@@ -81,7 +81,7 @@ pub(crate) struct Hit {
     pub identity: Identity,
 }
 
-fn check_path(root: &File, path: &str) -> Result<(File, Identity), String> {
+fn searchable_path(path: &str) -> Result<(&Path, &Path), String> {
     let target = Path::new(path);
     let relative = target.strip_prefix("/").map_err(|_| UNAVAILABLE)?;
     if path.len() > 4096 || path.chars().any(char::is_control) ||
@@ -89,13 +89,31 @@ fn check_path(root: &File, path: &str) -> Result<(File, Identity), String> {
         ["/proc", "/dev", "/sys"].iter().any(|base| target.starts_with(*base)) {
         return Err(UNAVAILABLE.into());
     }
-    let file = open_beneath(root, relative, libc::O_PATH, 0)?;
+    Ok((target, relative))
+}
+
+fn checked_identity(file: &File, target: &Path, path: &str) -> Result<Identity, String> {
     let meta = file.metadata().map_err(|_| UNAVAILABLE)?;
-    if (!meta.is_file() && !meta.is_dir()) || workspace_paths_linux::checked_path(&file, target)? != target {
+    if (!meta.is_file() && !meta.is_dir()) || workspace_paths_linux::checked_path(file, target)? != target {
         return Err(UNAVAILABLE.into());
     }
     let revision = format!("{}:{}:{}:{}", meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec());
-    Ok((file, Identity { path: path.to_owned(), revision, is_directory: meta.is_dir() }))
+    Ok(Identity { path: path.to_owned(), revision, is_directory: meta.is_dir() })
+}
+
+fn check_path(root: &File, path: &str) -> Result<(File, Identity), String> {
+    let (target, relative) = searchable_path(path)?;
+    let file = open_beneath(root, relative, libc::O_PATH, 0)?;
+    let identity = checked_identity(&file, target, path)?;
+    Ok((file, identity))
+}
+
+pub(crate) fn check_thumbnail_handle(file: &File, path: &Path, identity: &Identity) -> Result<(), String> {
+    let (target, _) = searchable_path(&identity.path)?;
+    if identity.is_directory || path != target || checked_identity(file, target, &identity.path)? != *identity {
+        return Err(UNAVAILABLE.into());
+    }
+    Ok(())
 }
 
 pub(crate) fn search(query: &str) -> Result<Vec<Hit>, String> {

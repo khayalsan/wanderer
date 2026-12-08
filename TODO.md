@@ -1,5 +1,12 @@
 # To be tested
 
+- System file manager: open a folder from its row and the current folder from blank space, on Windows and Linux. Check paths with spaces or Unicode and verify links and missing folders are refused.
+- Windows Open: double-click a known local EXE and open a supported document with its associated app; check Enter, list/grid, and a normal ZIP. Confirm a missing or invalid EXE reports an error and shortcuts or scripts do not use the EXE path.
+
+- Indexed search thumbnails: search for PNG/JPEG on Windows and Linux, scroll results, toggle thumbnails in Settings, and confirm unsupported or stale hits show a file icon.
+
+- Embedded terminal: end the old session, open a folder outside Home with spaces or Unicode, and check `Get-Location` or `pwd`. On Windows try a second drive. Switch tabs, then hide and reopen the terminal without changing its session or shell directory.
+
 - Linux cross-filesystem Move: verify bytes, permissions, group and modification time across two local mounts. Verify collisions and unsupported metadata keep the source, and inspect recovery after an interrupted or concurrently changed move. Try a bind mount, a remounted destination, a linked file, a folder, a mixed selection, and a file above 1 GiB. Confirm ordinary same-mount moves still use Rename.
 
 - Linux Organize, Merge and Undo: review regular files and nested folders; use new and existing destinations; reject collisions, linked paths, different and bind-mounted filesystems, unsupported volumes, expired reviews, and replaced sources. Verify empty-source cleanup and restored mode/group; changed or occupied Undo destinations must be left untouched. Confirm interruption preserves files and the journal, and does not offer unverified Undo.

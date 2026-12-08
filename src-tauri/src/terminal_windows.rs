@@ -14,7 +14,7 @@ use windows_sys::Win32::{
         Threading::{CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess, InitializeProcThreadAttributeList, ResumeThread, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, STARTUPINFOEXW},
     },
 };
-use crate::{filesystem, open_terminal_windows};
+use crate::{filesystem, open_terminal_windows, workspace_paths_windows};
 
 const GIT_CMD_DIR: &str = r"C:\Program Files\Git\cmd";
 const SHELL_NAME: &str = "Windows PowerShell";
@@ -254,26 +254,32 @@ fn new_job() -> Result<Handle, String> {
     Ok(job)
 }
 
+fn shell_path(path: &Path) -> &Path {
+    // Use the ordinary DOS spelling when it still resolves to the checked
+    // canonical directory. This keeps PowerShell from displaying a provider prefix.
+    path.to_str().and_then(|value| value.strip_prefix(r"\\?\")).map(Path::new)
+        .filter(|ordinary| ordinary.as_os_str().encode_wide().count() < 260
+            && fs::canonicalize(ordinary).is_ok_and(|resolved| resolved.as_path() == path))
+        .unwrap_or(path)
+}
+
 #[tauri::command]
 pub fn terminal_start(
     window: tauri::Window,
     state: State<'_, TerminalState>,
+    folder_path: String,
     initial_cols: Option<u16>,
     initial_rows: Option<u16>,
 ) -> Result<Started, String> {
     let mut guard = state.session.lock().map_err(|_| "Terminal is unavailable")?;
     if guard.is_some() || state.closing.load(Ordering::Acquire) { return Err("Close the current terminal first".into()); }
     let home = filesystem::home()?;
-    let _cwd = open_terminal_windows::hold_home_folder(&home, &home)?;
-    // Keep PowerShell's prompt on the ordinary DOS path when that spelling
-    // resolves to the exact held Home directory.
-    let cwd_path = home.to_str().and_then(|path| path.strip_prefix(r"\\?\")).map(Path::new)
-        .filter(|path| path.as_os_str().encode_wide().count() < 260
-            && fs::canonicalize(path).is_ok_and(|resolved| resolved == home))
-        .unwrap_or(home.as_path());
+    let _home = open_terminal_windows::hold_home_folder(&home, &home)?;
+    let folder = workspace_paths_windows::local_scope(Path::new(&folder_path))?;
+    let cwd_path = shell_path(folder.identity());
     let (executable_path, _executable, _installation) = checked_powershell()?;
     let system = system_directory()?;
-    let env = environment(cwd_path, &system)?;
+    let env = environment(shell_path(&home), &system)?;
     let (input_read, input_write) = pipe()?;
     let (output_read, output_write) = pipe()?;
     let mut pseudo = 0isize;
@@ -301,12 +307,15 @@ pub fn terminal_start(
     let application = wide(executable_path.as_os_str());
     let cwd = wide(cwd_path.as_os_str());
     let mut process = PROCESS_INFORMATION::default();
+    // The checked directory chain is held while Windows resolves the working
+    // directory. Recheck the drive before passing the DOS path to CreateProcess.
+    folder.verify_drive_mapping()?;
     let created = unsafe { CreateProcessW(application.as_ptr(), command.as_mut_ptr(), null(), null(), 0,
         CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
         env.as_ptr().cast(), cwd.as_ptr(), &startup.StartupInfo, &mut process) };
     if created == 0 {
         let error = unsafe { GetLastError() };
-        return Err(format!("{} could not start in ConPTY (Windows error {error})", SHELL_NAME));
+        return Err(format!("{} could not start in this folder (Windows error {error})", SHELL_NAME));
     }
     session.console_input.take(); session.console_output.take();
     session.process = Some(Handle::new(process.hProcess)?);
