@@ -358,9 +358,11 @@ async fn thumbnail_file(path: String, detail: Option<bool>, tag: Option<tag_iden
 
 #[cfg(target_os = "linux")]
 #[tauri::command]
-async fn thumbnail_file(path: String, detail: Option<bool>, tag: Option<tag_identity_linux::TagIdentity>) -> Option<String> {
+async fn thumbnail_file(path: String, detail: Option<bool>, tag: Option<tag_identity_linux::TagIdentity>,
+    search: Option<system_search_linux::Identity>) -> Option<String> {
     let job = image_preview_linux::ThumbnailJob::try_start()?;
-    tauri::async_runtime::spawn_blocking(move || job.run(Path::new(&path), detail.unwrap_or(false), tag.as_ref()))
+    tauri::async_runtime::spawn_blocking(move ||
+        job.run(Path::new(&path), detail.unwrap_or(false), tag.as_ref(), search.as_ref()))
         .await.ok().flatten()
 }
 

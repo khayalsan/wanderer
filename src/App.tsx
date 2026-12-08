@@ -476,7 +476,7 @@ function App() {
   const { thumbnails, detailImage } = useFileThumbnails(
     activeTag ? tagPhotos : thumbnailScope, activeTag ? tagThumbnailQueue : thumbnailQueue,
     activeTag ? tagDetailPath : isThumbnailCandidate(inspectorThumbnailEntry) ? inspectorThumbnailEntry.path : null,
-    activeTag ? tagPhotos?.identities : undefined,
+    activeTag ? tagPhotos?.identities : undefined, undefined, systemSearchOpen,
   );
   const closeTagView = useCallback((restoreFocus = true) => {
     ++tagNavEpoch.current;
@@ -2017,7 +2017,7 @@ function App() {
     {dragFeedback && <div className={`internal-drag-feedback ${dragFeedback.targetPath ? "valid" : ""}`} style={{ left: dragFeedback.x, top: dragFeedback.y }} aria-hidden="true"><span className={`file-symbol ${dragFeedback.icon}`}><Icon name={dragFeedback.icon} size={27}/></span><span className="drag-name">{dragFeedback.count > 1 ? `${dragFeedback.count} ${dragFeedback.icon === "folder" ? "folders" : "files"}` : dragFeedback.name}</span>{dragFeedback.targetName && <span className="drag-target">→ {dragFeedback.targetName}</span>}</div>}
     {zipItem && <ZipBrowser item={zipItem.entry} startWithExtractAll={zipItem.extractAll} onClose={closeZip}/>}
     {zipCreate && <ZipCreateDialog items={zipCreate.items} onClose={closeZipCreate}/>}
-    {systemSearchOpen && <SystemSearch linux={linuxNative} onClose={() => closeSystemSearch()} onReveal={revealSearchResult}/>}
+    {systemSearchOpen && <SystemSearch linux={linuxNative} thumbnailsEnabled={showThumbnails} onClose={() => closeSystemSearch()} onReveal={revealSearchResult}/>}
     {tagDialog && tagDialogCurrent && <TagEditor tags={tagLibrary.tags} target={tagLibrary.target}
       selectionLabel={tagDialog.label} selectionError={tagLibrary.selectionError}
       onSetTag={tagLibrary.assign} onCreateTag={tagLibrary.createForSelection} onClose={closeTags}/>}

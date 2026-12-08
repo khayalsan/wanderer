@@ -1,5 +1,7 @@
 # To be tested
 
+- Indexed search thumbnails: search for PNG/JPEG on Windows and Linux, scroll results, toggle thumbnails in Settings, and confirm unsupported or stale hits show a file icon.
+
 - Embedded terminal: end the old session, open a folder outside Home with spaces or Unicode, and check `Get-Location` or `pwd`. On Windows try a second drive. Switch tabs, then hide and reopen the terminal without changing its session or shell directory.
 
 - Linux cross-filesystem Move: verify bytes, permissions, group and modification time across two local mounts. Verify collisions and unsupported metadata keep the source, and inspect recovery after an interrupted or concurrently changed move. Try a bind mount, a remounted destination, a linked file, a folder, a mixed selection, and a file above 1 GiB. Confirm ordinary same-mount moves still use Rename.

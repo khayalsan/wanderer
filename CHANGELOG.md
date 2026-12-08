@@ -4,6 +4,8 @@ Before 1.0, GitHub releases are marked as prereleases.
 
 ## [Unreleased]
 
+- Indexed search results show PNG and JPEG thumbnails when thumbnails are enabled in Settings.
+
 - New embedded terminal sessions start in the current folder. Hiding a running terminal keeps its session and working directory.
 
 - On Linux, move one eligible regular file at a time between supported local filesystems. Wanderer verifies the destination and keeps a recovery copy on the source mount.
