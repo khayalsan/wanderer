@@ -24,6 +24,7 @@ use windows_sys::Win32::{
     },
 };
 use crate::{
+    clipboard_transfer_progress::Progress,
     file_clipboard_windows::{self, NativeClipboard, Operation},
     operation_windows_io::{file_name, folder_id, inspect, rename, requires_vacant},
     workspace_paths_windows::{self, LocalFolder},
@@ -196,11 +197,12 @@ pub(crate) async fn copy_external_drop(
         if receipt.issued.elapsed() > EXPIRES_AFTER { return Err("This drop expired. Drop the items again.".into()); }
         receipt.prepared.ok_or("The drop destination is not ready")?
     };
+    let mut progress = Progress::new(window, ticket);
     tauri::async_runtime::spawn_blocking(move || {
         let _slot = slot;
         match receipt {
-            PreparedTransfer::Copy(copy) => copy_drop(copy),
-            PreparedTransfer::Cut(cut) => move_cut(cut),
+            PreparedTransfer::Copy(copy) => copy_drop(copy, &mut progress),
+            PreparedTransfer::Cut(cut) => move_cut(cut, &mut progress),
         }
     }).await.map_err(|_| "Could not finish transferring these items".to_owned())?
 }
@@ -536,7 +538,7 @@ fn prepare_drop(paths: &[PathBuf], destination: &Path, expected: Option<&[crate:
     Ok(PreparedDrop { destination, sources })
 }
 
-fn copy_drop(prepared: PreparedDrop) -> Result<Vec<DropCopyResult>, String> {
+fn copy_drop(prepared: PreparedDrop, progress: &mut Progress) -> Result<Vec<DropCopyResult>, String> {
     let PreparedDrop { destination, sources } = prepared;
     destination.verify_drive_mapping()?;
     let mut results = Vec::with_capacity(sources.len());
@@ -549,7 +551,9 @@ fn copy_drop(prepared: PreparedDrop) -> Result<Vec<DropCopyResult>, String> {
         plans.push((name, planned));
     }
     destination.verify_drive_mapping()?;
-    for (name, plan) in plans {
+    let total = plans.len();
+    for (index, (name, plan)) in plans.into_iter().enumerate() {
+        progress.item(&name, index + 1, total);
         let result = plan.and_then(|plan| copy_plan(destination.directory(), plan));
         match result {
             Ok(()) => results.push(DropCopyResult { name, ok: true, message: "Copied".into(), source_path: None, destination_path: None, is_directory: None }),
@@ -635,7 +639,7 @@ fn prepare_cut(destination_path: &Path, clipboard: NativeClipboard) -> Result<Pr
     Ok(PreparedCut { clipboard, destination, entries })
 }
 
-fn move_cut(prepared: PreparedCut) -> Result<Vec<DropCopyResult>, String> {
+fn move_cut(prepared: PreparedCut, progress: &mut Progress) -> Result<Vec<DropCopyResult>, String> {
     let PreparedCut { clipboard, destination, entries } = prepared;
     // The dialog may have remained open while a volume was remapped or a
     // source changed. Recheck every exact held source before mutating any.
@@ -649,7 +653,8 @@ fn move_cut(prepared: PreparedCut) -> Result<Vec<DropCopyResult>, String> {
     }
     let (mut rows, cleared) = file_clipboard_windows::commit_owned_cut(&clipboard, || {
         let mut rows = Vec::with_capacity(entries.len());
-        for (input, slot) in clipboard.entries.iter().zip(&entries) {
+        for (index, (input, slot)) in clipboard.entries.iter().zip(&entries).enumerate() {
+            progress.item(&slot.name, index + 1, entries.len());
             let result = slot.origin.verify_drive_mapping().and_then(|()| destination.verify_drive_mapping())
                 .and_then(|()| requires_vacant(&destination.io_path(), &slot.name))
                 .and_then(|()| rename(&slot.source, destination.directory(), &slot.name));

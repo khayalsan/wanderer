@@ -931,6 +931,9 @@ fn duplicate_file(path: String) -> Result<String, String> {
 }
 
 #[cfg(any(target_os = "windows", target_os = "linux"))]
+mod clipboard_transfer_progress;
+
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 #[tauri::command]
 async fn copy_selection_to_clipboard(window: tauri::Window, paths: Vec<String>) -> Result<(), String> {
     #[cfg(target_os = "windows")]

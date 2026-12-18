@@ -1,4 +1,5 @@
 import { displayPath } from "./displayPath";
+import { TransferProgress } from "./TransferProgress";
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -6,6 +7,7 @@ import { listen } from "@tauri-apps/api/event";
 type FolderSummary = { path: string; name: string };
 type Offer = { ticket: string; names: string[]; over_limit: boolean; clipboard_destination?: string | null; clipboard_move?: boolean };
 type Review = Offer & { destination: FolderSummary };
+type ItemProgress = { ticket: string; name: string; index: number; total: number };
 type Result = {
   name: string; ok: boolean; message: string;
   source_path?: string | null; destination_path?: string | null; is_directory?: boolean | null;
@@ -23,6 +25,7 @@ export function ExternalDropDialog(props: Props) {
   const [results, setResults] = useState<Result[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [transferring, setTransferring] = useState(false);
+  const [progress, setProgress] = useState<ItemProgress | null>(null);
   const [prepared, setPrepared] = useState(false);
   const activeTicket = useRef<string | null>(null);
   const dialog = useRef<HTMLElement>(null);
@@ -97,7 +100,12 @@ export function ExternalDropDialog(props: Props) {
     if (busy.current || !prepared || review.over_limit || destinationChanged || results || error) return;
     busy.current = true;
     setTransferring(true);
+    setProgress(null);
+    let unlisten: (() => void) | undefined;
     try {
+      unlisten = await listen<ItemProgress>("wanderer:clipboard-transfer-progress", ({ payload }) => {
+        if (busy.current && payload.ticket === review.ticket) setProgress(payload);
+      }).catch(() => undefined);
       const outcome = await invoke<Result[]>("copy_external_drop", { ticket: review.ticket });
       setResults(outcome);
       activeTicket.current = null;
@@ -105,6 +113,7 @@ export function ExternalDropDialog(props: Props) {
     } catch (failure) {
       setError(String(failure));
     } finally {
+      unlisten?.();
       busy.current = false;
       setTransferring(false);
     }
@@ -139,7 +148,9 @@ export function ExternalDropDialog(props: Props) {
         {review.names.map((name, index) => <li key={index}><strong>{name}</strong></li>)}
       </ul>}
       {!prepared && !review.over_limit && !finished && <p className="action-description" role="status">Checking items…</p>}
-      {transferring && <p className="action-description" role="status">{moving ? "Moving…" : "Copying…"}</p>}
+      {transferring && <TransferProgress stage={moving ? "Moving" : "Copying"}
+        item={progress?.name ?? review.names[0] ?? review.destination.name}
+        index={progress?.index ?? 1} total={progress?.total ?? review.names.length}/>}
       {error && <p className="action-error" role="alert">{error}</p>}
       {results && <ul className="action-results external-drop-list" aria-live="polite" aria-label={moving ? "Move results" : "Copy results"}>
         {results.map((result, index) => <li key={index} className={result.ok ? "ok" : "failed"}>
