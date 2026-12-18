@@ -5,8 +5,9 @@ import { displayPath } from "./displayPath";
 export type FolderSearchHit = { name: string; path: string; parent: string; directory: boolean };
 type SearchResult = { hits: FolderSearchHit[]; incomplete: boolean };
 
-export function SubfolderSearch({ folder, onClose, onReveal }: {
+export function SubfolderSearch({ folder, showHidden, onClose, onReveal }: {
   folder: { path: string; name: string };
+  showHidden: boolean;
   onClose: () => void;
   onReveal: (hit: FolderSearchHit) => Promise<void>;
 }) {
@@ -39,7 +40,7 @@ export function SubfolderSearch({ folder, onClose, onReveal }: {
     setError("");
     setStatus("searching");
     try {
-      const found = await invoke<SearchResult>("search_folder_tree", { folder: folder.path, query: clean });
+      const found = await invoke<SearchResult>("search_folder_tree", { folder: folder.path, query: clean, showHidden });
       if (live.current) setResult(found);
     } catch (reason) {
       if (live.current) setError(typeof reason === "string" ? reason : "Could not search this folder.");

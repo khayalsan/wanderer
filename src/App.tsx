@@ -2301,7 +2301,7 @@ function App() {
     {zipItem && <ZipBrowser item={zipItem.entry} startWithExtractAll={zipItem.extractAll} onClose={closeZip}/>}
     {zipCreate && <ZipCreateDialog items={zipCreate.items} onClose={closeZipCreate}/>}
     {systemSearchOpen && (folderSearchContext
-      ? <SubfolderSearch folder={folderSearchContext} onClose={() => closeSystemSearch()} onReveal={revealSubfolderResult}/>
+      ? <SubfolderSearch folder={folderSearchContext} showHidden={showHidden} onClose={() => closeSystemSearch()} onReveal={revealSubfolderResult}/>
       : <SystemSearch linux={linuxNative} thumbnailsEnabled={showThumbnails} onClose={() => closeSystemSearch()} onReveal={revealSearchResult}/>)}
     {tagDialog && tagDialogCurrent && <TagEditor tags={tagLibrary.tags} target={tagLibrary.target}
       selectionLabel={tagDialog.label} selectionError={tagLibrary.selectionError}
