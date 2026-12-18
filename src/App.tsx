@@ -19,6 +19,7 @@ import { ExternalDropDialog } from "./ExternalDropDialog";
 import { TransferProgress } from "./TransferProgress";
 import { UpdateSettings } from "./UpdateSettings";
 import { SystemSearch, type SystemSearchHit } from "./SystemSearch";
+import { SubfolderSearch, type FolderSearchHit } from "./SubfolderSearch";
 import { displayPath } from "./displayPath";
 import "./SystemSearch.css";
 import { RevealInFolderButton, TagBadges, TagEditor, TagFolder, TagsPane, tagPhoto, type TagResult } from "./TagsPane";
@@ -61,6 +62,7 @@ function crossDrivePercent(progress?: CrossDriveProgress) {
 }
 type CrossDriveRun = { operationId: string | null; stopping: boolean; cancelSent: boolean };
 type BatchDialog = { mode: "organize" | "merge" | "undo"; tabId: TabId; folderPath: string; items: Entry[]; undoId?: string };
+type FolderSearchContext = { tabId: TabId; path: string; name: string; revision: number };
 type PreviewCursor = { item: Entry; tabId: TabId; folderPath: string | null };
 type TagDialog = { tabId: TabId; folder: Folder; paths: string[]; label: string };
 const driveOf = (path: string) => (path.startsWith("\\\\?\\") ? path.slice(4) : path).slice(0, 2).toUpperCase();
@@ -352,6 +354,9 @@ function App() {
   const [systemSearchOpen, setSystemSearchOpen] = useState(false);
   const systemSearchEpoch = useRef(0);
   const systemSearchButton = useRef<HTMLButtonElement>(null);
+  const subfolderSearchButton = useRef<HTMLButtonElement>(null);
+  const [folderSearchContext, setFolderSearchContext] = useState<FolderSearchContext | null>(null);
+  const folderSearchRef = useRef<FolderSearchContext | null>(null);
   const tagOpenerRef = useRef<HTMLElement | null>(null);
   const [batchUndoId, setBatchUndoId] = useState<string | null>(null);
   const batchOpenerRef = useRef<HTMLElement | null>(null);
@@ -1784,9 +1789,52 @@ function App() {
   }, []);
   const closeSystemSearch = useCallback((restore = true) => {
     ++systemSearchEpoch.current;
+    const opener = folderSearchRef.current ? subfolderSearchButton : systemSearchButton;
+    folderSearchRef.current = null;
+    setFolderSearchContext(null);
     setSystemSearchOpen(false);
-    if (restore) requestAnimationFrame(() => systemSearchButton.current?.focus({ preventScroll: true }));
+    if (restore) requestAnimationFrame(() => opener.current?.focus({ preventScroll: true }));
   }, []);
+  const openSubfolderSearch = () => {
+    const current = folderRef.current;
+    if (!current || systemSearchOpen) return;
+    closePath(false);
+    const context = { tabId: tabWorkspaceRef.current.active, path: current.path, name: current.name, revision: sessionRevisionRef.current };
+    folderSearchRef.current = context;
+    setFolderSearchContext(context);
+    setSystemSearchOpen(true);
+  };
+  useEffect(() => {
+    if (folderSearchContext && (folderSearchContext.tabId !== tabWorkspace.active || folderSearchContext.path !== folder?.path)) {
+      closeSystemSearch(false);
+    }
+  }, [folderSearchContext, tabWorkspace.active, folder?.path, closeSystemSearch]);
+  const revealSubfolderResult = async (hit: FolderSearchHit) => {
+    const context = folderSearchRef.current;
+    if (!context) return;
+    const unchanged = () => folderSearchRef.current === context && tabWorkspaceRef.current.active === context.tabId &&
+      folderRef.current?.path === context.path && sessionRevisionRef.current === context.revision;
+    if (!unchanged()) throw new Error("This search folder changed. Start a new search.");
+    // Reveal only: list the checked parent and select the name if it still
+    // exists. Do not launch the hit or pass it to a file action.
+    const next = await invoke<Folder>("list_folder", { path: hit.parent })
+      .catch(() => { throw new Error("This search result is no longer available."); });
+    if (!unchanged()) return;
+    const match = next.path === hit.parent && next.entries.find(item => item.path === hit.path &&
+      item.kind === (hit.directory ? "folder" : "file"));
+    if (!match) throw new Error("This search result is no longer available.");
+    if (match.hidden && !showHidden) throw new Error("Turn on hidden files before showing this result.");
+    ++sessionRevisionRef.current;
+    closeSystemSearch(false);
+    commitPreparedFolder(context.tabId, next, true);
+    choose(match.path);
+    requestAnimationFrame(() => {
+      if (tabWorkspaceRef.current.active !== context.tabId || folderRef.current !== next) return;
+      canvasRef.current?.focus({ preventScroll: true });
+      const index = visibleRef.current.findIndex(item => item.path === match.path);
+      if (index >= 0) focusIndexRef.current(index);
+    });
+  };
   const revealSearchResult = async (hit: SystemSearchHit) => {
     const tab = tabWorkspaceRef.current.active;
     const epoch = ++systemSearchEpoch.current;
@@ -2218,7 +2266,8 @@ function App() {
           onOpenReference={revealTaggedItem} onFindMoved={tagLibrary.findMoved}
           onRemoveReference={tagLibrary.removeReference} onDeleteTag={tagLibrary.delete}/>}
         <div className="normal-file-view" data-covered={Boolean(activeTag)} inert={Boolean(activeTag)} aria-hidden={activeTag ? true : undefined}>
-        <div className="content-header" inert={inlineRenaming}><h1 className="sr-only">{folder?.name || "Your files"}</h1>{!native && <span className="content-kicker">SAMPLE FILES</span>}<div className="content-actions"><div className="folder-search"><Icon name="search" size={16}/><input ref={searchRef} value={query} onChange={event => { setQuery(event.target.value); choose(""); }} placeholder="Find in folder" aria-label="Find in this folder"/>{query && <button className="clear-search" aria-label="Clear search" onClick={() => setQuery("")}><Icon name="close" size={13}/></button>}</div><SelectionTypes choices={extensionChoices} selected={selectionTypes} onChange={setSelectionTypes}/>{fileActions.newFolder && <button type="button" className="new-folder-button" onClick={beginNewFolder} title="New folder (Ctrl or Command+Shift+N)"><Icon name="folder" size={15}/>New folder</button>}<div className="sort-controls"><label className="sort-select"><span>Sort</span><select aria-label="Sort files by" value={sort.key} onChange={event => { const key = event.target.value as SortKey; if (key !== sortRef.current.key) chooseSort(key); }}><option value="name">Name</option><option value="modified">Modified</option><option value="size">Size</option><option value="kind">Kind</option></select></label><IconButton icon={sort.direction === "ascending" ? "up" : "down"} label={`Sort ${sort.direction === "ascending" ? "descending" : "ascending"}`} onClick={() => chooseSort(sort.key)}/></div><IconButton icon={showHidden ? "eye" : "eyeOff"} label={showHidden ? "Hide hidden files" : "Show hidden files"} pressed={showHidden} onClick={() => setShowHidden(value => !value)}/></div></div>
+        <div className="content-header" inert={inlineRenaming}><h1 className="sr-only">{folder?.name || "Your files"}</h1>{!native && <span className="content-kicker">SAMPLE FILES</span>}<div className="content-actions"><div className="folder-search"><Icon name="search" size={16}/><input ref={searchRef} value={query} onChange={event => { setQuery(event.target.value); choose(""); }} placeholder="Find in folder" aria-label="Find in this folder"/>{query && <button className="clear-search" aria-label="Clear search" onClick={() => setQuery("")}><Icon name="close" size={13}/></button>}</div>{nativeFileManager && folder && <button type="button" className="system-search-toggle" ref={subfolderSearchButton}
+          title="Search this folder and its subfolders" aria-label="Search subfolders" onClick={openSubfolderSearch}><Icon name="search" size={15}/><span>Search subfolders</span></button>}<SelectionTypes choices={extensionChoices} selected={selectionTypes} onChange={setSelectionTypes}/>{fileActions.newFolder && <button type="button" className="new-folder-button" onClick={beginNewFolder} title="New folder (Ctrl or Command+Shift+N)"><Icon name="folder" size={15}/>New folder</button>}<div className="sort-controls"><label className="sort-select"><span>Sort</span><select aria-label="Sort files by" value={sort.key} onChange={event => { const key = event.target.value as SortKey; if (key !== sortRef.current.key) chooseSort(key); }}><option value="name">Name</option><option value="modified">Modified</option><option value="size">Size</option><option value="kind">Kind</option></select></label><IconButton icon={sort.direction === "ascending" ? "up" : "down"} label={`Sort ${sort.direction === "ascending" ? "descending" : "ascending"}`} onClick={() => chooseSort(sort.key)}/></div><IconButton icon={showHidden ? "eye" : "eyeOff"} label={showHidden ? "Hide hidden files" : "Show hidden files"} pressed={showHidden} onClick={() => setShowHidden(value => !value)}/></div></div>
         <div className="file-canvas" ref={canvasRef} id={activeTag ? undefined : `folder-panel-${tabWorkspace.active}`} role="tabpanel" aria-labelledby={`folder-tab-${tabWorkspace.active}`} tabIndex={inlineRenaming ? -1 : 0} onKeyDown={onCanvasKey} onContextMenu={event => { if (event.target instanceof Element && event.target.closest("button, input, .inline-rename-layer")) return; event.preventDefault(); openCanvasMenu(event.clientX, event.clientY, event.currentTarget); }} onScroll={event => { onCanvasScroll(event); if (fileMenu) closeFileMenu(); }} onPointerDownCapture={() => { if (!externalDragRunning.current) suppressDragClickRef.current = false; }} onPointerDown={event => {
           if (dragRef.current || externalDragRunning.current) return;
           marquee.start(event);
@@ -2251,7 +2300,9 @@ function App() {
     {dragFeedback && <div className={`internal-drag-feedback ${dragFeedback.targetPath ? "valid" : ""}`} style={{ left: dragFeedback.x, top: dragFeedback.y }} aria-hidden="true"><span className={`file-symbol ${dragFeedback.icon}`}><Icon name={dragFeedback.icon} size={27}/></span><span className="drag-name">{dragFeedback.count > 1 ? `${dragFeedback.count} ${dragFeedback.icon === "folder" ? "folders" : "files"}` : dragFeedback.name}</span>{dragFeedback.targetName && <span className="drag-target">→ {dragFeedback.targetName}</span>}</div>}
     {zipItem && <ZipBrowser item={zipItem.entry} startWithExtractAll={zipItem.extractAll} onClose={closeZip}/>}
     {zipCreate && <ZipCreateDialog items={zipCreate.items} onClose={closeZipCreate}/>}
-    {systemSearchOpen && <SystemSearch linux={linuxNative} thumbnailsEnabled={showThumbnails} onClose={() => closeSystemSearch()} onReveal={revealSearchResult}/>}
+    {systemSearchOpen && (folderSearchContext
+      ? <SubfolderSearch folder={folderSearchContext} onClose={() => closeSystemSearch()} onReveal={revealSubfolderResult}/>
+      : <SystemSearch linux={linuxNative} thumbnailsEnabled={showThumbnails} onClose={() => closeSystemSearch()} onReveal={revealSearchResult}/>)}
     {tagDialog && tagDialogCurrent && <TagEditor tags={tagLibrary.tags} target={tagLibrary.target}
       selectionLabel={tagDialog.label} selectionError={tagLibrary.selectionError}
       onSetTag={tagLibrary.assign} onCreateTag={tagLibrary.createForSelection} onClose={closeTags}/>}
