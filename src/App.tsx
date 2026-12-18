@@ -189,6 +189,13 @@ const linuxNative = native && /\bLinux\b/i.test(navigator.userAgent) && !/\bAndr
 const nativeThumbnails = windowsNative || linuxNative;
 const nativeFileBatches = windowsNative || linuxNative;
 const nativeTags = windowsNative || linuxNative;
+const executableOpenTypes = new Set(["exe", "com", "dll", "scr", "pif", "lnk", "url", "appref-ms", "desktop", "appimage",
+  "msi", "msp", "msix", "appx", "cpl", "msc", "hta", "cmd", "bat", "ps1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "reg", "sh", "bash", "zsh", "fish", "command"]);
+function offersAppChooser(item: Entry) {
+  const dot = item.name.lastIndexOf(".");
+  return (windowsNative || linuxNative) && item.kind === "file" &&
+    !executableOpenTypes.has(dot >= 0 ? item.name.slice(dot + 1).toLowerCase() : "");
+}
 const indexedSearch = windowsNative || linuxNative;
 const trashName = windowsNative ? "Recycle Bin" : "Trash";
 const themeChoices: { id: Theme; label: string; description?: string }[] = [
@@ -1079,6 +1086,27 @@ function App() {
       if (tabWorkspaceRef.current.active === originTabId) setOpenError(message);
     });
   }, [choose, showPreview]);
+  const appChooserBusy = useRef(false);
+  const openWith = useCallback((item: Entry, opener?: HTMLElement | null) => {
+    if (!offersAppChooser(item) || appChooserBusy.current) return;
+    appChooserBusy.current = true;
+    const tab = tabWorkspaceRef.current.active;
+    const restore = opener ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    openErrorsRef.current.delete(tab);
+    setOpenError(null);
+    void invoke<void>("open_file_with", { path: item.path }).catch(cause => {
+      if (!tabWorkspaceRef.current.tabs.some(entry => entry.id === tab)) return;
+      const message = String(cause);
+      openErrorsRef.current.set(tab, message);
+      if (tabWorkspaceRef.current.active === tab) setOpenError(message);
+    }).finally(() => {
+      appChooserBusy.current = false;
+      if (tabWorkspaceRef.current.active === tab && document.hasFocus() &&
+          (!document.activeElement || document.activeElement === document.body || document.activeElement === canvasRef.current)) {
+        (restore?.isConnected ? restore : canvasRef.current)?.focus({ preventScroll: true });
+      }
+    });
+  }, []);
   const open = useCallback((item: Entry) => { if (item.kind === "folder") void navigate(item.path); else openFile(item); }, [navigate, openFile]);
 
   const closeAction = useCallback(() => {
@@ -1234,7 +1262,7 @@ function App() {
     const command = action === "terminal" ? "open_folder_in_terminal" : "open_folder_in_file_manager";
     void invoke<void>(command, { path }).catch(reason => onError(String(reason)));
   };
-  const activateFileMenu = (action: "open" | "preview" | "rename" | "move" | "trash" | "copy" | "duplicate" | "pin" | "unpin" | "refresh" | "new-folder" | "terminal" | "file-manager" | "compress" | "extract-all" | "organize" | "merge" | "undo-batch" | "tags") => {
+  const activateFileMenu = (action: "open" | "open-with" | "preview" | "rename" | "move" | "trash" | "copy" | "duplicate" | "pin" | "unpin" | "refresh" | "new-folder" | "terminal" | "file-manager" | "compress" | "extract-all" | "organize" | "merge" | "undo-batch" | "tags") => {
     const current = fileMenu;
     if (!current || current.tabId !== tabWorkspaceRef.current.active || current.revision !== sessionRevisionRef.current || current.folderSnapshot !== folderRef.current || current.folderSnapshot !== folder) { closeFileMenu(); return; }
     if (current.scope === "canvas") {
@@ -1283,6 +1311,7 @@ function App() {
       zipCreateOpenerRef.current = origin;
       setZipCreate({ items: live, tabId: current.tabId, folderPath: current.folderPath });
     }
+    else if (action === "open-with" && live.length === 1 && offersAppChooser(first)) openWith(first, origin);
     else if (action === "open" && current.items.length === 1 && first.kind === "folder") {
       void navigate(first.path).then(() => requestAnimationFrame(() => {
         if (tabWorkspaceRef.current.active === current.tabId && (document.activeElement === document.body || document.activeElement === canvasRef.current)) canvasRef.current?.focus({ preventScroll: true });
@@ -2115,7 +2144,7 @@ function App() {
       <aside className="inspector" {...dockProps("details")} ref={inspectorRef} aria-label="Details" aria-hidden={!inspectorOpen} inert={!inspectorOpen || inlineRenaming}><div className="inspector-inner"><div className="inspector-top"><span>Details</span><div className="dock-heading-actions">{dockHandle("details")}<IconButton icon="close" label="Close details" onClick={toggleInspector}/></div></div>{activeTag ? <><InspectorTagSelection item={selectedTagItem} tag={activeTag.name}
           thumbnail={selectedTagItem ? detailImage ?? thumbnails.get(selectedTagItem.identity.path) : undefined}
           pending={tagDetailsOpening} error={tagDetailsError?.id === selectedTagItem?.referenceId ? tagDetailsError?.message : undefined}
-          onReveal={() => void showTaggedFromDetails()}/></> : selection.length > 1 ? <div className="multi-details"><div className="multi-symbol"><Icon name="file" size={36}/></div><h2>{selection.length} items selected</h2>{detailsTags}{batchEligible && fileActions.renameMove && <button type="button" className="file-action primary" onClick={() => beginBatchAction("move")}>Move {selection.length} files</button>}{selectedEntries.length === selection.length && canTrash(selectedEntries) && fileActions.trash && <button type="button" className="file-action trash-action" onClick={() => beginBatchAction("trash")}>Delete {selection.length} items</button>}<p className="inspector-foot">Shift selects a range. Ctrl or Command toggles an item.</p></div> : selectedEntry ? <><InspectorVisual key={selectedEntry.path} item={selectedEntry} thumbnail={showThumbnails ? detailImage ?? thumbnails.get(selectedEntry.path) : undefined}/><h2 title={selectedEntry.name}>{selectedEntry.name}</h2><div className="inspector-subtitle">{typeLabel(selectedEntry)}</div>{detailsTags}{selectedEntry.kind === "file" && <div className="file-actions"><button type="button" className="file-action primary" onClick={() => showPreview(selectedEntry)}>Quick Preview <span>Space</span></button>{offersTextEditor(selectedEntry) && <button type="button" className="file-action" onClick={() => { editorOpenerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : canvasRef.current; setEditorItem(selectedEntry); }}>Edit text</button>}{native && <button type="button" className="file-action" onClick={() => openFile(selectedEntry)}>{zipBrowseAvailable && selectedEntry.name.toLowerCase().endsWith(".zip") ? "Browse ZIP" : "Open with default app"}</button>}{fileActions.renameMove && <div className="file-action-pair"><button type="button" className="file-action" onClick={() => beginAction("rename", selectedEntry)}>Rename</button><button type="button" className="file-action" onClick={() => beginAction("move", selectedEntry)}>Move</button></div>}{fileActions.copy && <div className="file-action-pair"><button type="button" className="file-action" onClick={() => beginAction("copy", selectedEntry)}>Copy</button><button type="button" className="file-action" onClick={() => beginAction("duplicate", selectedEntry)}>Duplicate</button></div>}{openError && <p className="file-action-error" role="alert">{openError}</p>}</div>}{fileActions.trash && canTrash([selectedEntry]) && <div className="file-actions"><button type="button" className="file-action trash-action" onClick={() => beginAction("trash", selectedEntry)}>Delete</button></div>}<div className="metadata"><div><span>Kind</span><strong>{typeLabel(selectedEntry)}</strong></div><div><span>Size</span><strong>{sizeLabel(selectedEntry.size)}</strong></div><div><span>Modified</span><strong>{dateLabel(selectedEntry.modified)}</strong></div><div><span>Location</span><strong title={folder ? displayPath(folder.path) : undefined}>{folder?.name}</strong></div></div></> : <div className="inspector-empty"><div className="empty-symbol"><Icon name="info" size={28}/></div><h2>Nothing selected</h2><p>Choose a file or folder to see its details here.</p></div>}</div></aside>
+          onReveal={() => void showTaggedFromDetails()}/></> : selection.length > 1 ? <div className="multi-details"><div className="multi-symbol"><Icon name="file" size={36}/></div><h2>{selection.length} items selected</h2>{detailsTags}{batchEligible && fileActions.renameMove && <button type="button" className="file-action primary" onClick={() => beginBatchAction("move")}>Move {selection.length} files</button>}{selectedEntries.length === selection.length && canTrash(selectedEntries) && fileActions.trash && <button type="button" className="file-action trash-action" onClick={() => beginBatchAction("trash")}>Delete {selection.length} items</button>}<p className="inspector-foot">Shift selects a range. Ctrl or Command toggles an item.</p></div> : selectedEntry ? <><InspectorVisual key={selectedEntry.path} item={selectedEntry} thumbnail={showThumbnails ? detailImage ?? thumbnails.get(selectedEntry.path) : undefined}/><h2 title={selectedEntry.name}>{selectedEntry.name}</h2><div className="inspector-subtitle">{typeLabel(selectedEntry)}</div>{detailsTags}{selectedEntry.kind === "file" && <div className="file-actions"><button type="button" className="file-action primary" onClick={() => showPreview(selectedEntry)}>Quick Preview <span>Space</span></button>{offersTextEditor(selectedEntry) && <button type="button" className="file-action" onClick={() => { editorOpenerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : canvasRef.current; setEditorItem(selectedEntry); }}>Edit text</button>}{native && <button type="button" className="file-action" onClick={() => openFile(selectedEntry)}>{zipBrowseAvailable && selectedEntry.name.toLowerCase().endsWith(".zip") ? "Browse ZIP" : "Open with default app"}</button>}{offersAppChooser(selectedEntry) && <button type="button" className="file-action" onClick={() => openWith(selectedEntry)}>Open With</button>}{fileActions.renameMove && <div className="file-action-pair"><button type="button" className="file-action" onClick={() => beginAction("rename", selectedEntry)}>Rename</button><button type="button" className="file-action" onClick={() => beginAction("move", selectedEntry)}>Move</button></div>}{fileActions.copy && <div className="file-action-pair"><button type="button" className="file-action" onClick={() => beginAction("copy", selectedEntry)}>Copy</button><button type="button" className="file-action" onClick={() => beginAction("duplicate", selectedEntry)}>Duplicate</button></div>}{openError && <p className="file-action-error" role="alert">{openError}</p>}</div>}{fileActions.trash && canTrash([selectedEntry]) && <div className="file-actions"><button type="button" className="file-action trash-action" onClick={() => beginAction("trash", selectedEntry)}>Delete</button></div>}<div className="metadata"><div><span>Kind</span><strong>{typeLabel(selectedEntry)}</strong></div><div><span>Size</span><strong>{sizeLabel(selectedEntry.size)}</strong></div><div><span>Modified</span><strong>{dateLabel(selectedEntry.modified)}</strong></div><div><span>Location</span><strong title={folder ? displayPath(folder.path) : undefined}>{folder?.name}</strong></div></div></> : <div className="inspector-empty"><div className="empty-symbol"><Icon name="info" size={28}/></div><h2>Nothing selected</h2><p>Choose a file or folder to see its details here.</p></div>}</div></aside>
     </div>
     {terminalAvailable && <TerminalDock linux={linuxNative} folderPath={committedPath} dividerResizing={dockResizing} placement={dockProps("terminal")} handle={dockHandle("terminal")} visible={terminalOpen} sessionOpen={terminalState !== "closed"} onHide={hideTerminal} onEnd={endTerminal} palette={terminalPalette} inactive={externalDropOpen || settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(zipCreate) || Boolean(editorItem) || Boolean(actionDialog) || Boolean(newFolderDialog)}/>}
     {splitDocks && !settingsOpen && !quickPreview && !zipItem && !zipCreate && !editorItem && !actionDialog && !newFolderDialog && !batchDialog && !externalDropOpen &&
@@ -2149,6 +2178,7 @@ function App() {
       <div className="file-context-label" title={fileMenu.scope === "item" && fileMenu.items.length === 1 ? fileMenu.items[0].name : undefined}>{fileMenu.scope === "canvas" ? folder?.name || "Current folder" : fileMenu.items.length > 1 ? `${fileMenu.items.length} selected` : fileMenu.items[0].name}</div>
       {fileMenu.scope === "canvas" && <>{fileActions.newFolder && <button type="button" role="menuitem" onClick={() => activateFileMenu("new-folder")}>New folder</button>}<button type="button" role="menuitem" onClick={() => activateFileMenu("refresh")}>Refresh folder</button>{externalTerminalAvailable && native && <button type="button" role="menuitem" onClick={() => activateFileMenu("terminal")}>Open in Terminal</button>}{nativeFileManager && <button type="button" role="menuitem" onClick={() => activateFileMenu("file-manager")}>{fileManagerLabel}</button>}{location?.path === fileMenu.folderPath && <><div className="file-context-rule" role="separator"/><button type="button" role="menuitem" disabled={!pins.some(pin => pin.path === fileMenu.folderPath) && pins.length >= maxPins} onClick={() => activateFileMenu(pins.some(pin => pin.path === fileMenu.folderPath) ? "unpin" : "pin")}>{pins.some(pin => pin.path === fileMenu.folderPath) ? "Unpin folder" : "Pin folder"}</button></>}</>}
       {fileMenu.scope === "item" && fileMenu.items.length === 1 && fileMenu.items[0].kind !== "link" && <button type="button" role="menuitem" onClick={() => activateFileMenu("open")}>{fileMenu.items[0].kind === "folder" ? "Open folder" : native ? zipBrowseAvailable && fileMenu.items[0].name.toLowerCase().endsWith(".zip") ? "Browse ZIP" : "Open with default app" : "Open sample preview"}<span className="file-context-hint" aria-hidden="true">Enter</span></button>}
+      {fileMenu.scope === "item" && fileMenu.items.length === 1 && offersAppChooser(fileMenu.items[0]) && <button type="button" role="menuitem" onClick={() => activateFileMenu("open-with")}>Open With</button>}
       {fileMenu.scope === "item" && zipExtractAllAvailable && fileMenu.items.length === 1 && fileMenu.items[0].kind === "file" && fileMenu.items[0].name.toLowerCase().endsWith(".zip") && <button type="button" role="menuitem" onClick={() => activateFileMenu("extract-all")}>Extract All</button>}
       {fileMenu.scope === "item" && fileMenu.items.length === 1 && fileMenu.items[0].kind === "folder" && externalTerminalAvailable && native && <button type="button" role="menuitem" onClick={() => activateFileMenu("terminal")}>Open in Terminal</button>}
       {fileMenu.scope === "item" && fileMenu.items.length === 1 && fileMenu.items[0].kind === "folder" && nativeFileManager && <button type="button" role="menuitem" onClick={() => activateFileMenu("file-manager")}>{fileManagerLabel}</button>}

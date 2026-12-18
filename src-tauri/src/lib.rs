@@ -46,6 +46,8 @@ mod selected_roots;
 mod workspace_paths_windows;
 #[cfg(target_os = "windows")]
 mod desktop_open_windows;
+#[cfg(target_os = "linux")]
+mod desktop_open_linux;
 #[cfg(target_os = "windows")]
 mod tag_identity_windows;
 #[cfg(target_os = "linux")]
@@ -702,18 +704,19 @@ async fn open_file(path: String) -> Result<(), String> {
         .await.map_err(|_| "The open operation could not complete".to_owned())?
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "windows")]
+#[tauri::command]
+async fn open_file_with(window: tauri::Window, path: String) -> Result<(), String> {
+    if window.label() != "main" { return Err("Use the main window to choose an app".into()); }
+    let owner = window.hwnd().map_err(|_| "The app chooser window is unavailable")?.0 as isize;
+    tauri::async_runtime::spawn_blocking(move || desktop_open_windows::open_file_with(Path::new(&path), owner))
+        .await.map_err(|_| "The app chooser could not complete".to_owned())?
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 #[tauri::command]
 fn open_file(path: String) -> Result<(), String> {
     let path = Path::new(&path);
-    #[cfg(target_os = "linux")]
-    let file = {
-        use std::os::unix::fs::MetadataExt;
-        let held = workspace_paths_linux::regular_file(path)?;
-        filesystem::check_external_open(path, held.metadata().map_err(|_| "File is unavailable")?.mode())?;
-        path.to_path_buf()
-    };
-    #[cfg(not(target_os = "linux"))]
     let file = with_operation_root(&[parent_folder(path)?], |root| filesystem::openable_file(root, path))?;
     tauri_plugin_opener::open_path(file, None::<&str>)
         .map_err(|_| "The default app could not open this file".into())
@@ -962,7 +965,7 @@ pub fn run() {
         move_file_across_drives, move_folder_across_drives, cross_drive_progress::cancel_cross_drive_move,
         capture_tag_item, check_tag_items, reveal_tag_item, relink_tag_item,
         file_batches::prepare_file_batch, file_batches::execute_file_batch, file_batches::undo_file_batch,
-        external_drag_windows::start_external_drag,
+        open_file_with, external_drag_windows::start_external_drag,
         external_drop_windows::prepare_external_drop, external_drop_windows::copy_external_drop, external_drop_windows::discard_external_drop,
         selected_roots::choose_read_root, selected_roots::list_selected_folder,
         open_wsl_setup_guide, open_update_release, terminal_windows::terminal_start, terminal_windows::terminal_input, terminal_windows::terminal_resize,
@@ -977,7 +980,7 @@ pub fn run() {
         move_file_across_drives, move_folder_across_drives, cross_drive_progress::cancel_cross_drive_move,
         capture_tag_item, check_tag_items, reveal_tag_item, relink_tag_item,
         file_batches::prepare_file_batch, file_batches::execute_file_batch, file_batches::undo_file_batch,
-        external_drag_windows::start_external_drag,
+        open_file_with, external_drag_windows::start_external_drag,
         external_drop_windows::prepare_external_drop, external_drop_windows::copy_external_drop, external_drop_windows::discard_external_drop,
         selected_roots::choose_read_root, selected_roots::list_selected_folder, selected_roots::release_read_root, open_update_release,
     ]);
@@ -985,11 +988,11 @@ pub fn run() {
     let builder = builder.invoke_handler(tauri::generate_handler![
         thumbnail_file,
         capture_tag_item, check_tag_items, reveal_tag_item, search_system_files, reveal_system_search_item,
-        native_drag_out_linux::start_external_drag,
+        desktop_open_linux::open_file_with, native_drag_out_linux::start_external_drag,
         external_drop_linux::prepare_external_drop, external_drop_linux::copy_external_drop, external_drop_linux::discard_external_drop,
         operation_linux_io::linux_batch_destination, linux_move_mounts_differ, move_file_across_drives, move_folder_across_drives, cross_drive_progress::cancel_cross_drive_move,
         file_batches::prepare_file_batch, file_batches::execute_file_batch, file_batches::undo_file_batch,
-        list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, open_folder_in_file_manager, move_folder_available, move_folder,
+        list_places, list_folder, resolve_folder_path, preview_file, browse_zip, desktop_open_linux::open_file, editor_save_as_available, save_text_as, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, open_folder_in_file_manager, move_folder_available, move_folder,
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member, zip_extract_all_available, extract_zip_all,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
         open_update_release, terminal::terminal_start, terminal::terminal_input, terminal::terminal_resize,
