@@ -8,6 +8,8 @@
 
 - Stable transfer review: review disposable selection A, then drop B before and after the review is ready, including an oversized B. A’s destination, items and conflict choice should stay fixed. Confirm only A transfers. After Cancel or dismissing an expired review, B can start a fresh review. Repeat with A from an owned Cut.
 
+- Linux staged copy: try a rejected folder followed by a valid item in the same selection. With disposable files, also check a taken target, interrupted writes, and a changed staging entry. A verified copy should publish only complete data; an uncertain outcome should identify where to check and leave originals in place.
+
 - Transfer conflicts: paste or drop duplicate file and folder names. Verify Skip is the default, Keep both chooses an unused numbered name, and a late collision does not overwrite anything. Repeat with owned Cut; tags should follow the actual new path and skipped originals should stay in place.
 
 - Transfer progress: paste or drop several disposable files and a large folder. Check the active item and count, that verification does not show a completed bar while still running, and that progress disappears on success, interruption, or error.
