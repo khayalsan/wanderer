@@ -14,6 +14,8 @@ Before 1.0, GitHub releases are marked as prereleases.
 
 - Choose Skip or Keep both in the Paste and desktop-drop review. Keep both adds a numbered name without replacing the existing item.
 
+- Search file and folder names in the current folder and its subfolders without a system index.
+
 ## [1.2.0]
 
 Source milestone. No installers have been published for this version.
