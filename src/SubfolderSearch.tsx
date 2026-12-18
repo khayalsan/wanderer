@@ -17,6 +17,7 @@ export function SubfolderSearch({ folder, showHidden, onClose, onReveal }: {
   const busy = useRef(false);
   const title = useId();
   const scope = useId();
+  const scopeLimit = useId();
   const [query, setQuery] = useState("");
   const [result, setResult] = useState<SearchResult | null>(null);
   const [lastQuery, setLastQuery] = useState("");
@@ -63,10 +64,14 @@ export function SubfolderSearch({ folder, showHidden, onClose, onReveal }: {
     }
   }
 
-  return <dialog className="system-search" ref={panel} aria-labelledby={title} aria-describedby={scope}
+  return <dialog className="system-search" ref={panel} aria-labelledby={title} aria-describedby={`${scope} ${scopeLimit}`}
     onCancel={event => { event.preventDefault(); onClose(); }}>
     <header className="system-search-header">
-      <div><h2 id={title}>Search subfolders</h2><p id={scope} title={displayPath(folder.path)}>{displayPath(folder.path)}</p></div>
+      <div>
+        <h2 id={title}>Search subfolders</h2>
+        <p id={scope} title={displayPath(folder.path)}>{displayPath(folder.path)}</p>
+        <p id={scopeLimit}>This drive only. Skips linked folders and nested mounts.</p>
+      </div>
       <button type="button" className="icon-button" aria-label="Close search" onClick={onClose}>×</button>
     </header>
     <form className="system-search-form" onSubmit={event => { event.preventDefault(); void search(); }}>
@@ -78,7 +83,7 @@ export function SubfolderSearch({ folder, showHidden, onClose, onReveal }: {
     {error && <p className="system-search-status" role="alert">{error}</p>}
     {status === "searching" && <p className="system-search-status" role="status">Searching…</p>}
     {result && <p className="system-search-status" role="status">
-      {result.hits.length === 0 ? `No matches found for “${lastQuery}”`
+      {result.hits.length === 0 ? `No matches in this search for “${lastQuery}”`
         : `${result.hits.length} ${result.hits.length === 1 ? "match" : "matches"} for “${lastQuery}”`}
       {result.incomplete && " · Search was incomplete"}
     </p>}
