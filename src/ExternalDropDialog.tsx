@@ -16,6 +16,7 @@ type Result = {
 type Props = {
   folder: FolderSummary | null;
   blocked: boolean;
+  blockDesktopDrop: boolean;
   outboundActive: () => boolean;
   onOpenChange: (open: boolean) => void;
   onTransferred: (path: string, results: Result[]) => void;
@@ -48,8 +49,9 @@ export function ExternalDropDialog(props: Props) {
         void invoke("discard_external_drop", { ticket }).catch(() => {});
         return;
       }
-      const { folder, blocked, outboundActive, onOpenChange } = latest.current;
+      const { folder, blocked, blockDesktopDrop, outboundActive, onOpenChange } = latest.current;
       if (!folder || blocked || outboundActive() ||
+          (blockDesktopDrop && !event.payload.clipboard_destination) ||
           (event.payload.clipboard_destination && event.payload.clipboard_destination !== folder.path)) {
         void invoke("discard_external_drop", { ticket: event.payload.ticket }).catch(() => {});
         return;
