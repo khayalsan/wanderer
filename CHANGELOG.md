@@ -4,6 +4,8 @@ Before 1.0, GitHub releases are marked as prereleases.
 
 ## [Unreleased]
 
+- Open more documents and media with the system default app, or use Open With to choose an app for one file without changing its default.
+
 ## [1.2.0]
 
 Source milestone. No installers have been published for this version.
