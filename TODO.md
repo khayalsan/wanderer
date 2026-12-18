@@ -6,6 +6,8 @@
 
 - System Cut/Paste: use Ctrl+X/Ctrl+V and the menus for a file, a folder with tagged descendants, and a mixed selection on the same drive. Check Cancel, a taken name, clipboard replacement during review, replaced sources, and a partial move. Confirm the originals stay until approval, a completed cut clears only its own clipboard, and no destination is overwritten. Verify pasting onto another drive leaves the sources in place, and that Explorer/Nautilus/Dolphin/Thunar see Cut exports as copies.
 
+- Stable transfer review: review disposable selection A, then drop B before and after the review is ready, including an oversized B. A’s destination, items and conflict choice should stay fixed. Confirm only A transfers. After Cancel or dismissing an expired review, B can start a fresh review. Repeat with A from an owned Cut.
+
 - Transfer conflicts: paste or drop duplicate file and folder names. Verify Skip is the default, Keep both chooses an unused numbered name, and a late collision does not overwrite anything. Repeat with owned Cut; tags should follow the actual new path and skipped originals should stay in place.
 
 - Transfer progress: paste or drop several disposable files and a large folder. Check the active item and count, that verification does not show a completed bar while still running, and that progress disappears on success, interruption, or error.
