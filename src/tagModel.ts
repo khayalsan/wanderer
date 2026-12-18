@@ -7,6 +7,7 @@ type LinuxTagIdentity = {
   path: string; filesystemId: string; objectId: string; birth: string; isDirectory: boolean;
 };
 export type TagIdentity = WindowsTagIdentity | LinuxTagIdentity;
+export type TagRelocation = { source: TagIdentity; destination: TagIdentity };
 export type TagPlatform = "windows" | "linux";
 export type TagAssignment = { id: string; name: string; identity: TagIdentity; tagIds: string[] };
 export type Catalog = { version: 1; tags: Tag[]; assignments: TagAssignment[] };
@@ -62,6 +63,19 @@ export function sameTagIdentity(a: TagIdentity, b: TagIdentity) {
 export function relocateTag(catalog: Catalog, source: string, destination: TagIdentity): Catalog {
   if (!validIdentity(destination) || source === destination.path) return catalog;
   const existing = catalog.assignments.find(ref => ref.identity.path === source && sameTagObject(ref.identity, destination));
+  return replaceTagIdentity(catalog, existing, destination);
+}
+
+// This transfer is intentionally distinct from same-volume relocation: only an
+// identity pair issued by a completed native cross-volume transaction is valid.
+export function transferTag(catalog: Catalog, { source, destination }: TagRelocation): Catalog {
+  if (!validIdentity(source) || !validIdentity(destination) || source.path === destination.path ||
+      source.isDirectory !== destination.isDirectory ||
+      ("filesystemId" in source) !== ("filesystemId" in destination)) return catalog;
+  return replaceTagIdentity(catalog, catalog.assignments.find(ref => sameTagIdentity(ref.identity, source)), destination);
+}
+
+function replaceTagIdentity(catalog: Catalog, existing: TagAssignment | undefined, destination: TagIdentity): Catalog {
   if (!existing) return catalog;
   const name = destination.path.split("filesystemId" in destination ? "/" : "\\").pop();
   if (!validText(name, 255)) return catalog;

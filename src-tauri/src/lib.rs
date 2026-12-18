@@ -54,6 +54,8 @@ mod tag_identity_linux;
 mod recycle_windows;
 #[cfg(target_os = "windows")]
 mod tag_relink_windows;
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+mod cross_drive_progress;
 #[cfg(target_os = "windows")]
 mod cross_drive_move_windows;
 #[cfg(target_os = "linux")]
@@ -741,13 +743,34 @@ fn rename_file(path: String, new_name: String) -> Result<String, String> {
 }
 
 #[cfg(target_os = "windows")]
-#[tauri::command]
-async fn move_file_across_drives(window: tauri::Window, path: String, target_folder: String, name: String) -> Result<cross_drive_move_windows::CrossDriveOutcome, String> {
-    if window.label() != "main" { return Err("Use the main window to move a file".into()); }
-    let directory = window.path().app_local_data_dir().map_err(|_| "Wanderer data folder is unavailable")?;
+async fn move_across_windows_volumes(
+    window: tauri::Window, path: String, target_folder: String, name: String,
+    directory: bool, operation_id: Option<String>, tags: Option<Vec<tag_identity_windows::TagIdentity>>,
+) -> Result<cross_drive_move_windows::CrossDriveOutcome, String> {
+    let profile = window.path().app_local_data_dir().map_err(|_| "Wanderer data folder is unavailable")?;
+    let transfer = cross_drive_progress::start(window, operation_id)?;
     tauri::async_runtime::spawn_blocking(move ||
-        cross_drive_move_windows::move_candidate(Path::new(&path), Path::new(&target_folder), &name, &directory)
+        cross_drive_move_windows::move_candidate(Path::new(&path), Path::new(&target_folder), &name,
+            &profile, directory, tags.unwrap_or_default(), transfer)
     ).await.map_err(|_| "Move was interrupted. Check the destination and recovery folder.".to_owned())?
+}
+
+#[cfg(target_os = "windows")]
+#[tauri::command]
+async fn move_file_across_drives(
+    window: tauri::Window, path: String, target_folder: String, name: String,
+    operation_id: Option<String>, tags: Option<Vec<tag_identity_windows::TagIdentity>>,
+) -> Result<cross_drive_move_windows::CrossDriveOutcome, String> {
+    move_across_windows_volumes(window, path, target_folder, name, false, operation_id, tags).await
+}
+
+#[cfg(target_os = "windows")]
+#[tauri::command]
+async fn move_folder_across_drives(
+    window: tauri::Window, path: String, target_folder: String, name: String,
+    operation_id: Option<String>, tags: Option<Vec<tag_identity_windows::TagIdentity>>,
+) -> Result<cross_drive_move_windows::CrossDriveOutcome, String> {
+    move_across_windows_volumes(window, path, target_folder, name, true, operation_id, tags).await
 }
 
 #[cfg(target_os = "linux")]
@@ -765,12 +788,34 @@ async fn linux_move_mounts_differ(path: String, target_folder: String) -> Result
 }
 
 #[cfg(target_os = "linux")]
-#[tauri::command]
-async fn move_file_across_drives(window: tauri::Window, path: String, target_folder: String, name: String) -> Result<cross_drive_move_linux::CrossDriveOutcome, String> {
-    if window.label() != "main" { return Err("Use the main window to move a file".into()); }
+async fn move_across_linux_mounts(
+    window: tauri::Window, path: String, target_folder: String, name: String,
+    directory: bool, operation_id: Option<String>, tags: Option<Vec<tag_identity_linux::TagIdentity>>,
+) -> Result<cross_drive_move_linux::CrossDriveOutcome, String> {
+    if window.label() != "main" { return Err("Use the main window to move an item".into()); }
+    let mut transfer = cross_drive_progress::start(window, operation_id)?;
     tauri::async_runtime::spawn_blocking(move ||
-        cross_drive_move_linux::move_candidate(Path::new(&path), Path::new(&target_folder), &name)
+        cross_drive_move_linux::move_candidate(Path::new(&path), Path::new(&target_folder), &name, directory,
+            tags.unwrap_or_default(), &mut transfer)
     ).await.map_err(|_| "Move was interrupted. Check the destination and recovery folder.".to_owned())?
+}
+
+#[cfg(target_os = "linux")]
+#[tauri::command]
+async fn move_file_across_drives(
+    window: tauri::Window, path: String, target_folder: String, name: String,
+    operation_id: Option<String>, tags: Option<Vec<tag_identity_linux::TagIdentity>>,
+) -> Result<cross_drive_move_linux::CrossDriveOutcome, String> {
+    move_across_linux_mounts(window, path, target_folder, name, false, operation_id, tags).await
+}
+
+#[cfg(target_os = "linux")]
+#[tauri::command]
+async fn move_folder_across_drives(
+    window: tauri::Window, path: String, target_folder: String, name: String,
+    operation_id: Option<String>, tags: Option<Vec<tag_identity_linux::TagIdentity>>,
+) -> Result<cross_drive_move_linux::CrossDriveOutcome, String> {
+    move_across_linux_mounts(window, path, target_folder, name, true, operation_id, tags).await
 }
 
 #[tauri::command]
@@ -906,7 +951,7 @@ pub fn run() {
         list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, open_folder_in_file_manager, move_folder_available, move_folder,
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member, zip_extract_all_available, extract_zip_all,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
-        move_file_across_drives,
+        move_file_across_drives, move_folder_across_drives, cross_drive_progress::cancel_cross_drive_move,
         capture_tag_item, check_tag_items, reveal_tag_item, relink_tag_item,
         file_batches::prepare_file_batch, file_batches::execute_file_batch, file_batches::undo_file_batch,
         external_drop_windows::prepare_external_drop, external_drop_windows::copy_external_drop, external_drop_windows::discard_external_drop,
@@ -920,7 +965,7 @@ pub fn run() {
         list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, open_folder_in_file_manager, move_folder_available, move_folder,
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member, zip_extract_all_available, extract_zip_all,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
-        move_file_across_drives,
+        move_file_across_drives, move_folder_across_drives, cross_drive_progress::cancel_cross_drive_move,
         capture_tag_item, check_tag_items, reveal_tag_item, relink_tag_item,
         file_batches::prepare_file_batch, file_batches::execute_file_batch, file_batches::undo_file_batch,
         external_drop_windows::prepare_external_drop, external_drop_windows::copy_external_drop, external_drop_windows::discard_external_drop,
@@ -931,7 +976,7 @@ pub fn run() {
         thumbnail_file,
         capture_tag_item, check_tag_items, reveal_tag_item, search_system_files, reveal_system_search_item,
         external_drop_linux::prepare_external_drop, external_drop_linux::copy_external_drop, external_drop_linux::discard_external_drop,
-        operation_linux_io::linux_batch_destination, linux_move_mounts_differ, move_file_across_drives,
+        operation_linux_io::linux_batch_destination, linux_move_mounts_differ, move_file_across_drives, move_folder_across_drives, cross_drive_progress::cancel_cross_drive_move,
         file_batches::prepare_file_batch, file_batches::execute_file_batch, file_batches::undo_file_batch,
         list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, open_folder_in_file_manager, move_folder_available, move_folder,
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member, zip_extract_all_available, extract_zip_all,

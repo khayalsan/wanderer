@@ -13,7 +13,7 @@ Before 1.0, GitHub releases are marked as prereleases.
 
 - New embedded terminal sessions start in the current folder. Hiding a running terminal keeps its session and working directory.
 
-- On Linux, move one eligible regular file at a time between supported local filesystems. Wanderer verifies the destination and keeps a recovery copy on the source mount.
+- Move files and folders between supported drives on Windows and Linux, including mixed selections and files above 1 GiB. Moves show progress and can stop before publication. Verified moves retain tags and keep the original in recovery on the source drive.
 
 - On Linux, review and organize files or merge folders on a supported local mount without overwriting. Undo verified moves during the same session.
 

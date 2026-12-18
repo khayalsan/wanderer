@@ -1,54 +1,45 @@
-# Cross-drive Move (Windows dev)
+# Cross-drive Move
 
-The dev build supports cross-drive Move for one regular file at a time. In
-the Move dialog, enter a full destination path, choose Go, review the notice,
-and choose Move here. Test with disposable files only. Keep this out of a
-release until native Windows verification confirms the recovery behavior.
+In the Move dialog, browse to another drive or enter its full path and choose
+**Go**, then confirm the move. Files, folders and mixed selections use the same
+review. Moving between filesystems copies and verifies each item separately.
+Cancel stops before the current item is published, or between items if
+publication has already started. Completed items stay moved.
 
-1. Bind both paths to checked local volume GUIDs and keep their parents held.
-2. Stage the copy in an exclusively created, owner-private destination folder.
-   Compare length, SHA-256, supported timestamps, attributes, and checked
-   owner/group/DACL. Refuse unverified representation rather than degrade it.
-3. Flush the copy and journal the source, destination, and recovery identities
-   in an exclusive, owner-private file under Wanderer's local profile.
-4. Publish the staged file without replacing any existing file. Recheck the
-   published handle and flush the retirement intent.
-5. Rename the exact held original, on its own volume, into the reserved
-   **Wanderer Recovery** folder with a protected directory ACL. The rename
-   does not set a new file ACL. Don't assume the recovered original is private
-   just because other users cannot list its folder. Never permanently delete
-   the original. Flush completion; an ambiguous result identifies both
-   locations to check.
+The original is moved to a recovery folder on its source drive only after the
+destination is published without replacing an existing item. Wanderer does not
+automatically purge recovery originals, so this does not free space on the
+source drive. If retirement fails or cannot be confirmed, the results show
+where to check. Cancelled or interrupted operations can leave private staging
+data behind. Check the result before retrying or removing any recovery copy.
 
-The recovery copy stays on the source volume and must be removed or restored
-manually for now. This does not reclaim space on that drive. If source
-retirement fails, the dialog reports the verified destination plus the
-original still in place, rather than claiming Move succeeded. Empty staging
-directories and recovery journals remain for now; no cleanup by path is done.
+The destination must be able to preserve the metadata Wanderer verifies.
+Unsupported filesystems, links, and unsupported metadata are reported without
+retiring the original. There is no fixed file-size cap. The tree verifier keeps
+a manifest in memory and refuses a single tree beyond the bounded review
+(roughly 8,000 entries or 48 nested levels) before copying. On Linux, bind
+aliases of the same filesystem are not treated as separate drives. Ordinary
+same-drive Move, Organize, Merge, and Undo keep their own behavior.
 
-## Native Windows acceptance required
+## Native acceptance
 
-- Use disposable fixtures on two local NTFS drives in an ordinary account.
-  Confirm source/destination timestamp, attributes, and file security match,
-  and byte-check the destination and recovery files.
-- Check the recovery directory and file separately. Verify a second
-  unprivileged account cannot list the protected directory. Check access
-  using the exact recovery file path, with one fixture private to the owner
-  and another deliberately readable by the second account. Compare the
-  recovered file's ACL and effective access with its pre-move baseline;
-  unexpected changes block release.
-- Verify the owner can restore the original under a vacant name and
-  reopening the app does not replay the operation.
-- Verify both original and destination behavior for same-name collisions,
-  locked source, lost permissions, insufficient space, drive remapping, and
-  interruption before publication, before retirement, and after retirement.
-- Confirm a refused copy, failed retirement, and uncertain final receipt are
-  distinct and actionable, without source data loss or automatic overwrites.
-- Choose a valid destination, then type a nonexistent path. Move must stay
-  disabled before and after Go fails, including if the field is cleared.
-  Confirm another valid path or choose Use previous folder to re-enable Move.
-- Retest same-drive Move, and show the path chooser only on Windows. In this
-  draft folders, multiple selections, links, streams beyond the default, and
-  files over 1 GiB are not supported cross-drive. Organize/Merge and session
-  Undo are unchanged. Transferring tags across volumes needs a separate native
-  receipt-based mapping and is not wired.
+Use disposable fixtures and two supported local drives on Windows and Linux.
+
+- Move one file larger than 1 GiB, a folder with nested and empty directories,
+  and mixed selections. Verify names, contents, metadata, and byte hashes.
+- Tag the root and a nested descendant. Confirm tags follow verified moves, not
+  copies or uncertain outcomes. Replace a formerly tagged source and confirm its
+  old tags do not transfer to the replacement.
+- Cancel during copy and verification, then try stopping the remainder of a
+  mixed selection while one item finishes. Confirm originals not yet moved stay
+  in place and completed items remain in the destination.
+- Exercise an already-taken name, insufficient space, changes during copying,
+  unsupported metadata, links, nested mounts, and Windows drive-letter remaps.
+  Verify the destination is never overwritten and no unverified original is
+  retired. A failure in one item must not be reported as whole-batch success.
+- Check the recovery path, interrupted-operation journal, and manual restoration
+  under a vacant name. Restart must not silently retry the move. On Windows,
+  check effective access with a second unprivileged account, not just whether
+  that account can list the protected recovery folder.
+- On each platform, confirm same-drive Move remains unchanged. Type an invalid
+  destination and confirm Move stays disabled until a valid folder is selected.
