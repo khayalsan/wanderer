@@ -1,7 +1,9 @@
 //! Linux GTK drop receipts. A renderer can review a native offer, but cannot
 //! submit source paths or choose move semantics. The native clipboard may
 //! authorize a move only for a still-owned, reviewed Cut offer.
-use crate::{clipboard_transfer_progress::Progress, file_clipboard_linux as clipboard, linux_drop_copy::{self as copy, CopyResult, PreparedCut, PreparedDrop}};
+use crate::{clipboard_transfer_progress::Progress, file_clipboard_linux as clipboard,
+    linux_drop_copy::{self as copy, CopyResult, PreparedCut, PreparedDrop},
+    transfer_conflicts::ConflictChoice};
 use gtk::{gdk::{Atom, DragAction, DragContext}, prelude::*, DestDefaults, TargetEntry, TargetFlags};
 use serde::Serialize;
 use std::{cell::RefCell, path::PathBuf, rc::Rc, sync::{Mutex, atomic::{AtomicBool, AtomicU64, Ordering}},
@@ -190,7 +192,7 @@ pub(crate) async fn prepare_external_drop(window: tauri::Window, inbox: State<'_
 }
 
 #[tauri::command]
-pub(crate) async fn copy_external_drop(window: tauri::Window, inbox: State<'_, DropInbox>, ticket: String) -> Result<Vec<CopyResult>, String> {
+pub(crate) async fn copy_external_drop(window: tauri::Window, inbox: State<'_, DropInbox>, ticket: String, conflict: Option<ConflictChoice>) -> Result<Vec<CopyResult>, String> {
     if window.label() != "main" { return Err("This drop belongs to the main window".into()); }
     if inbox.copying.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
         return Err("Another paste or copy is in progress".into());
@@ -211,15 +213,16 @@ pub(crate) async fn copy_external_drop(window: tauri::Window, inbox: State<'_, D
         pending.take().and_then(|receipt| receipt.prepared).ok_or("Drop the items again.")?
     };
     let mut progress = Progress::new(window.clone(), ticket);
+    let choice = conflict.unwrap_or(ConflictChoice::Skip);
     match drop {
         Prepared::Copy(drop) => tauri::async_runtime::spawn_blocking(move || {
             let _slot = slot;
-            copy::copy(drop, &mut progress)
+            copy::copy(drop, choice, &mut progress)
         }).await.map_err(|_| "Copy was interrupted. Check the destination before retrying.".into()),
         Prepared::Cut { sequence, items } => {
             let permit = clipboard::authorize_cut(&window, sequence).await?;
             let (slot, permit, mut results, completed) = tauri::async_runtime::spawn_blocking(move || {
-                let (results, completed) = copy::move_cut(items, &permit, &mut progress);
+                let (results, completed) = copy::move_cut(items, &permit, choice, &mut progress);
                 (slot, permit, results, completed)
             }).await.map_err(|_| "Paste was interrupted. Check both locations before retrying.")?;
             let _slot = slot;

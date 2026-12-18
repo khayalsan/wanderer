@@ -6,6 +6,8 @@
 
 - System Cut/Paste: use Ctrl+X/Ctrl+V and the menus for a file, a folder with tagged descendants, and a mixed selection on the same drive. Check Cancel, a taken name, clipboard replacement during review, replaced sources, and a partial move. Confirm the originals stay until approval, a completed cut clears only its own clipboard, and no destination is overwritten. Verify pasting onto another drive leaves the sources in place, and that Explorer/Nautilus/Dolphin/Thunar see Cut exports as copies.
 
+- Transfer conflicts: paste or drop duplicate file and folder names. Verify Skip is the default, Keep both chooses an unused numbered name, and a late collision does not overwrite anything. Repeat with owned Cut; tags should follow the actual new path and skipped originals should stay in place.
+
 - Transfer progress: paste or drop several disposable files and a large folder. Check the active item and count, that verification does not show a completed bar while still running, and that progress disappears on success, interruption, or error.
 
 - Drag out: drag beyond Wanderer’s window to Explorer on Windows or a desktop file manager on Linux. Check one file, a folder with nested content, a mixed selection, Unicode names, and a destination on another drive. Verify Copy only, source unchanged, and that the destination handles collisions. On Windows verify Explorer accepts volume-rooted paths and test a destination at the source drive root.

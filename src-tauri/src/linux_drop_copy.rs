@@ -2,8 +2,9 @@
 //! Only a still-owned clipboard Cut can authorize a same-mount rename.
 use crate::{clipboard_transfer_progress::Progress, editor_save_as::{open_beneath, open_home}, file_clipboard_linux::{CutPermit, Identity as ClipboardIdentity, MAX_CUT_ITEMS},
     operation_journal::{Identity, Revision},
-    operation_linux_io::{checked_children, create_batch_child, file_name, folder_id, inspect,
+    operation_linux_io::{checked_children, checked_name, create_batch_child, file_name, folder_id, inspect,
         local_scope, mount_id, open_item, raw_move, sync_move, LocalFolder, MAX_SUBTREE_ENTRIES},
+    transfer_conflicts::{ConflictChoice, choose_name},
     workspace_paths_linux as paths};
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, ffi::CString, fs::File, io::{self, Read, Seek, Write},
@@ -137,12 +138,15 @@ pub(super) fn prepare_cut(sources: &[PathBuf], destination: &Path, expected: &[C
     Ok(PreparedCut { destination, destination_id, sources: reviewed })
 }
 
-enum MoveOutcome { Verified { destination: PathBuf, sync_warning: Option<String> }, Uncertain(String) }
+enum MoveOutcome {
+    Skipped,
+    Verified { name: String, destination: PathBuf, sync_warning: Option<String> },
+    Uncertain(String),
+}
 
-fn move_one(source: &MoveSource, dest: &LocalFolder, dest_id: &Identity, permit: &CutPermit) -> Result<MoveOutcome, String> {
+fn move_one(source: &MoveSource, dest: &LocalFolder, dest_id: &Identity, permit: &CutPermit, choice: ConflictChoice) -> Result<MoveOutcome, String> {
     permit.verify()?;
     let name = file_name(&source.path)?;
-    let output = dest.identity().join(name);
     source.parent.verify_drive_mapping()?;
     if source.parent_id != folder_id(&source.parent)? || &folder_id(dest)? != dest_id ||
         !source.parent.same_volume(dest) {
@@ -155,6 +159,8 @@ fn move_one(source: &MoveSource, dest: &LocalFolder, dest_id: &Identity, permit:
     if current_path != source.path || current_revision != source.revision {
         return Err("The source changed since review".into());
     }
+    let Some(output_name) = output_name(dest, name, source.directory, choice)? else { return Ok(MoveOutcome::Skipped); };
+    let output = dest.identity().join(&output_name);
     paths::checked_path(dest.directory(), dest.identity())?;
     paths::checked_path(source.parent.directory(), source.parent.identity())?;
     let held = metadata_key(&source.item)?;
@@ -168,8 +174,8 @@ fn move_one(source: &MoveSource, dest: &LocalFolder, dest_id: &Identity, permit:
     // Linux has no rename-by-fd. Use the exact, held parents, recheck the leaf
     // immediately above, forbid replacement, and verify the result by held ID.
     permit.verify()?;
-    raw_move(source.parent.directory(), name, dest.directory(), name)?;
-    let checked = open_beneath(dest.directory(), Path::new(name), libc::O_PATH, 0)
+    raw_move(source.parent.directory(), name, dest.directory(), &output_name)?;
+    let checked = open_beneath(dest.directory(), Path::new(&output_name), libc::O_PATH, 0)
         .and_then(|file| inspect(&file, &output, dest.volume_root(), source.directory));
     if !checked.is_ok_and(|revision| revision.identity == source.revision.identity) ||
         paths::checked_path(&source.item, &output).is_err() ||
@@ -177,7 +183,8 @@ fn move_one(source: &MoveSource, dest: &LocalFolder, dest_id: &Identity, permit:
         return Ok(MoveOutcome::Uncertain(format!("The move could not be verified. Check {} and {}.",
             source.path.display(), output.display())));
     }
-    Ok(MoveOutcome::Verified { destination: output, sync_warning: sync_move(&source.parent, dest.directory()).err() })
+    Ok(MoveOutcome::Verified { name: output_name, destination: output,
+        sync_warning: sync_move(&source.parent, dest.directory()).err() })
 }
 
 fn check_destination(source: &File, source_path: &Path, dest: &LocalFolder, directory: bool) -> Result<(), String> {
@@ -190,13 +197,21 @@ fn check_destination(source: &File, source_path: &Path, dest: &LocalFolder, dire
             }
         }
     }
-    let name = file_name(source_path)?;
-    // Check through the held destination directory instead of its path alias.
-    match std::fs::symlink_metadata(descriptor(dest.directory()).join(name)) {
-        Ok(_) => Err("That name already exists. Nothing was replaced.".into()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(_) => Err("The destination could not be checked".into()),
-    }
+    Ok(())
+}
+
+fn output_name(dest: &LocalFolder, name: &str, directory: bool, choice: ConflictChoice) -> Result<Option<String>, String> {
+    // Match the actual held directory's namespace, including dangling symlinks
+    // and names published by an earlier item in this batch.
+    let path = descriptor(dest.directory());
+    choose_name(name, directory, choice, |candidate| {
+        checked_name(candidate)?;
+        match std::fs::symlink_metadata(path.join(candidate)) {
+            Ok(_) => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(_) => Err("The destination could not be checked".into()),
+        }
+    })
 }
 
 pub(super) fn prepare(sources: &[PathBuf], destination: &Path, expected: Option<&[crate::file_clipboard_linux::Identity]>) -> Result<PreparedDrop, String> {
@@ -284,7 +299,9 @@ fn new_stage_name() -> Result<String, String> {
     Ok(format!(".wanderer-drop-{}", random.iter().map(|byte| format!("{byte:02x}")).collect::<Vec<_>>().join("")))
 }
 
-fn copy_one(source: Source, dest: &LocalFolder) -> Result<Option<String>, String> {
+enum CopyOutcome { Skipped, Published { name: String, warning: Option<String> } }
+
+fn copy_one(source: Source, dest: &LocalFolder, choice: ConflictChoice) -> Result<CopyOutcome, String> {
     let dest_id = folder_id(dest)?;
     let current = open_source(&source.path)?;
     if snapshot(&current, &source.path, &source.mount, 0, &mut Budget::new())? != source.tree ||
@@ -292,6 +309,9 @@ fn copy_one(source: Source, dest: &LocalFolder) -> Result<Option<String>, String
         return Err("The source changed since review".into());
     }
     check_destination(&source.handle, &source.path, dest, source.tree.directory)?;
+    let Some(output_name) = output_name(dest, &source.tree.name, source.tree.directory, choice)? else {
+        return Ok(CopyOutcome::Skipped);
+    };
 
     let name = new_stage_name()?;
     let stage_path = dest.identity().join(&name);
@@ -318,18 +338,20 @@ fn copy_one(source: Source, dest: &LocalFolder) -> Result<Option<String>, String
             return Err("The staged copy could not be verified".into());
         }
         let key = metadata_key(&held)?;
-        raw_move(&stage, STAGED, dest.directory(), &source.tree.name)?;
+        // A concurrent occupant after the name check must never be replaced.
+        raw_move(&stage, STAGED, dest.directory(), &output_name)?;
         Ok(key)
     })();
     let expected = staged.map_err(|error|
         format!("{error}. Originals were not modified. Check private staging at {}", stage_path.display()))?;
 
-    let output = dest.identity().join(&source.tree.name);
-    let checked_output = open_beneath(dest.directory(), Path::new(&source.tree.name), libc::O_PATH, 0)
+    let output = dest.identity().join(&output_name);
+    let checked_output = open_beneath(dest.directory(), Path::new(&output_name), libc::O_PATH, 0)
         .and_then(|file| metadata_key(&file));
     if !checked_output.is_ok_and(|key| key == expected) || dest.verify_drive_mapping().is_err() ||
         dest.directory().sync_all().is_err() || stage.sync_all().is_err() {
-        return Ok(Some(format!("Copy was published. Check {} before retrying.", output.display())));
+        return Ok(CopyOutcome::Published { name: output_name,
+            warning: Some(format!("Check {} before retrying.", output.display())) });
     }
 
     // Never recursively remove staging. Only unlink the checked, empty folder.
@@ -337,10 +359,11 @@ fn copy_one(source: Source, dest: &LocalFolder) -> Result<Option<String>, String
         if paths::checked_path(&stage, &stage_path).is_ok_and(|path| path == stage_path)
             && unsafe { libc::unlinkat(dest.directory().as_raw_fd(), leaf.as_ptr(), libc::AT_REMOVEDIR) } == 0 {
             let _ = dest.directory().sync_all();
-            return Ok(None);
+            return Ok(CopyOutcome::Published { name: output_name, warning: None });
         }
     }
-    Ok(Some(format!("Copied. Empty staging may remain at {}", stage_path.display())))
+    Ok(CopyOutcome::Published { name: output_name,
+        warning: Some(format!("Empty staging may remain at {}", stage_path.display())) })
 }
 
 #[derive(serde::Serialize)]
@@ -348,6 +371,7 @@ pub(crate) struct CopyResult {
     name: String,
     ok: bool,
     message: String,
+    skipped: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     source_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -358,23 +382,36 @@ pub(crate) struct CopyResult {
 
 impl CopyResult {
     fn item(name: String, ok: bool, message: String) -> Self {
-        Self { name, ok, message, source_path: None, destination_path: None, is_directory: None }
+        Self { name, ok, message, skipped: false, source_path: None, destination_path: None, is_directory: None }
+    }
+
+    fn skipped(name: String) -> Self {
+        Self { skipped: true, ..Self::item(name, false, "Skipped: name already exists.".into()) }
     }
 }
 
-pub(super) fn copy(drop: PreparedDrop, progress: &mut Progress) -> Vec<CopyResult> {
+fn result_message(verb: &str, name: &str, output: &str, warning: Option<String>) -> String {
+    let status = if name == output { verb.to_owned() } else { format!("{verb} as {output}") };
+    match warning { Some(warning) => format!("{status} · {warning}"), None => status }
+}
+
+pub(super) fn copy(drop: PreparedDrop, choice: ConflictChoice, progress: &mut Progress) -> Vec<CopyResult> {
     let PreparedDrop { destination, sources } = drop;
     let total = sources.len();
     sources.into_iter().enumerate().map(|(index, (name, source))| {
         progress.item(&name, index + 1, total);
-        match source.and_then(|source| copy_one(source, &destination)) {
-            Ok(warning) => CopyResult::item(name, true, warning.unwrap_or_else(|| "Copied".into())),
+        match source.and_then(|source| copy_one(source, &destination, choice)) {
+            Ok(CopyOutcome::Skipped) => CopyResult::skipped(name),
+            Ok(CopyOutcome::Published { name: output, warning }) => {
+                let message = result_message("Copied", &name, &output, warning);
+                CopyResult::item(name, true, message)
+            }
             Err(message) => CopyResult::item(name, false, message),
         }
     }).collect()
 }
 
-pub(super) fn move_cut(cut: PreparedCut, permit: &CutPermit, progress: &mut Progress) -> (Vec<CopyResult>, HashSet<String>) {
+pub(super) fn move_cut(cut: PreparedCut, permit: &CutPermit, choice: ConflictChoice, progress: &mut Progress) -> (Vec<CopyResult>, HashSet<String>) {
     let PreparedCut { destination, destination_id, sources } = cut;
     let mut completed = HashSet::new();
     let mut stopped = false;
@@ -386,12 +423,14 @@ pub(super) fn move_cut(cut: PreparedCut, permit: &CutPermit, progress: &mut Prog
             Ok(source) => source,
             Err(error) => return CopyResult::item(name, false, error),
         };
-        match move_one(&source, &destination, &destination_id, permit) {
-            Ok(MoveOutcome::Verified { destination, sync_warning }) => {
+        match move_one(&source, &destination, &destination_id, permit, choice) {
+            Ok(MoveOutcome::Skipped) => CopyResult::skipped(name),
+            Ok(MoveOutcome::Verified { name: output, destination, sync_warning }) => {
                 let source_path = source.path.to_string_lossy().into_owned();
                 completed.insert(source_path.clone());
+                let message = result_message("Moved", &name, &output, sync_warning);
                 CopyResult {
-                    name, ok: true, message: sync_warning.unwrap_or_else(|| "Moved".into()),
+                    name, ok: true, message, skipped: false,
                     source_path: Some(source_path), destination_path: Some(destination.to_string_lossy().into_owned()),
                     is_directory: Some(source.directory),
                 }
