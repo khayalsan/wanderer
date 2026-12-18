@@ -31,7 +31,7 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
-enum Mode { Organize, Merge }
+enum Mode { Organize, Merge, Move }
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase", deny_unknown_fields)]
@@ -97,6 +97,7 @@ struct Plan {
     outputs: HashMap<String, Destination>,
     items: Vec<Item>,
     merge_sources: Vec<MergeSource>,
+    ordinary_move: bool,
 }
 
 struct Undo {
@@ -139,17 +140,21 @@ pub(crate) struct BatchResult {
     folder_cleanup: Vec<FolderCleanup>,
     undo_id: Option<String>,
     warning: Option<String>,
+    move_not_started: bool,
 }
 impl BatchResult {
-    fn new() -> Self { Self { items: Vec::new(), folder_cleanup: Vec::new(), undo_id: None, warning: None } }
+    fn new() -> Self { Self { items: Vec::new(), folder_cleanup: Vec::new(), undo_id: None, warning: None, move_not_started: false } }
     fn add(&mut self, path: &Path, destination: Option<PathBuf>, folder: bool, disposition: Result<(), String>) {
         let (status, message) = match disposition {
             Ok(()) => ("moved", None),
             Err(message) => ("failed", Some(message)),
         };
+        self.record(path, if status == "moved" { destination } else { None }, folder, status, message);
+    }
+    fn record(&mut self, path: &Path, destination: Option<PathBuf>, folder: bool, status: &'static str, message: Option<String>) {
         self.items.push(ItemResult {
             source_path: path.to_string_lossy().into_owned(),
-            destination_path: if status == "moved" { destination.map(|path| path.to_string_lossy().into_owned()) } else { None },
+            destination_path: destination.map(|path| path.to_string_lossy().into_owned()),
             folder, status, message,
         });
     }
@@ -183,6 +188,12 @@ fn prepare(request: BatchRequest) -> Result<Plan, String> {
     if !(1..=MAX_MOVES).contains(&request.moves.len()) || request.selected_paths.len() > MAX_MOVES
         || !(1..=MAX_DESTINATIONS).contains(&request.destinations.len()) {
         return Err("Review up to 256 items and 32 destinations at a time".into());
+    }
+    let ordinary_move = matches!(request.mode, Mode::Move);
+    if ordinary_move && (request.moves.len() != 1 || request.moves[0].directory
+        || !request.selected_paths.is_empty() || request.destinations.len() != 1
+        || !matches!(&request.destinations[0], Output::Existing { .. })) {
+        return Err("Choose one file and an existing destination folder".into());
     }
     let scope = local_scope(checked_path(&request.scope_path)?)?;
     let scope_path = scope.identity();
@@ -230,13 +241,14 @@ fn prepare(request: BatchRequest) -> Result<Plan, String> {
         let source = checked_path(&movement.source_path)?;
         let parent_path = source.parent().ok_or("Source folder is unavailable")?;
         let source_in_scope = match request.mode {
-            Mode::Organize => parent_path == scope_path,
+            Mode::Organize | Mode::Move => parent_path == scope_path,
             Mode::Merge => (parent_path == scope_path && selected.contains(source))
                 || (parent_path.parent() == Some(scope_path) && selected.contains(parent_path)),
         };
         let may_move_directory = match request.mode {
             Mode::Organize => movement.destination_id == "others",
             Mode::Merge => parent_path != scope_path,
+            Mode::Move => false,
         };
         if !source_in_scope || !sources.insert(source.to_owned()) || movement.directory && !may_move_directory {
             return Err("A source is outside the reviewed selection or appears twice".into());
@@ -272,7 +284,7 @@ fn prepare(request: BatchRequest) -> Result<Plan, String> {
         review_merge_sources(&scope, &items, &outputs)?
     } else { Vec::new() };
     scope.verify_drive_mapping()?;
-    Ok(Plan { id: id()?, issued: Instant::now(), outputs, items, merge_sources })
+    Ok(Plan { id: id()?, issued: Instant::now(), outputs, items, merge_sources, ordinary_move })
 }
 
 fn review_merge_sources(
@@ -402,6 +414,32 @@ fn destination_identity(folder: &LocalFolder, wanted: &Identity) -> Result<Ident
     Ok(actual)
 }
 
+#[cfg(target_os = "linux")]
+fn verify_published_entry(
+    parent: &std::fs::File, path: &Path, name: &str, expected_parent: &Identity,
+    expected_item: &Revision, directory: bool,
+) -> Result<(), String> {
+    let uncertain = || "A moved item could not be verified. Check both folders before trying again.".to_owned();
+    let volume = Path::new(&expected_parent.volume);
+    let visible_parent = crate::workspace_paths_linux::directory(path).map_err(|_| uncertain())?;
+    let held = inspect(parent, path, volume, true).map_err(|_| uncertain())?;
+    let visible = inspect(&visible_parent, path, volume, true).map_err(|_| uncertain())?;
+    if !held.identity.same_object(expected_parent) || !visible.identity.same_object(expected_parent) {
+        return Err(uncertain());
+    }
+    // Checking the original descriptor alone does not prove that the leaf
+    // visible through the reviewed destination parent is the same item.
+    let flags = if directory { libc::O_RDONLY | libc::O_DIRECTORY } else { libc::O_PATH };
+    let entry = crate::editor_save_as::open_beneath(&visible_parent, Path::new(name), flags, 0)
+        .map_err(|_| uncertain())?;
+    let observed = inspect(&entry, &path.join(name), volume, directory).map_err(|_| uncertain())?;
+    if !observed.identity.same_object(&expected_item.identity) || observed.size != expected_item.size
+        || observed.change_time != expected_item.change_time || observed.last_write != expected_item.last_write {
+        return Err(uncertain());
+    }
+    Ok(())
+}
+
 fn run_item(
     log: &mut Journal, index: u32, item: &Item, output: &Destination,
     created: &mut HashMap<PathBuf, Identity>,
@@ -489,6 +527,8 @@ fn run_item(
     if after.size != revision.size || after.last_write != revision.last_write {
         return Err("The item changed during the move. Check both locations before trying again.".into());
     }
+    #[cfg(target_os = "linux")]
+    verify_published_entry(destination.handle(), &destination.io_path(), name, &destination_parent, &after, directory)?;
     log.append(Event::Moved { index, destination: after })?;
     Ok(Ok(()))
 }
@@ -522,8 +562,17 @@ pub(crate) async fn execute_file_batch(window: Window, plan_id: String) -> Resul
             return Err("This review expired. Review the moves again.".into());
         }
         let plan = batches.pending.take().ok_or("The review is unavailable")?;
-        let mut log = create_log(&window, &plan)?;
         let mut result = BatchResult::new();
+        let mut log = match create_log(&window, &plan) {
+            Ok(log) => log,
+            Err(_) if plan.ordinary_move => {
+                // No source or destination was changed. The ordinary Move can
+                // still run without Undo if the receipt file cannot be opened.
+                result.move_not_started = true;
+                return Ok(result);
+            }
+            Err(reason) => return Err(reason),
+        };
         let mut created = HashMap::new();
         // Journal intent indices are contiguous, regardless of how many items
         // are refused before the point where an intent can be emitted.
@@ -535,10 +584,9 @@ pub(crate) async fn execute_file_batch(window: Window, plan_id: String) -> Resul
                 Ok(disposition) => result.add(&item.source, item.source.file_name().map(|name| output.path.join(name)), item.revision.fingerprint.is_some(), disposition),
                 Err(reason) => {
                     result.warning = Some(reason);
-                    result.items.push(ItemResult {
-                        source_path: item.source.to_string_lossy().into_owned(), destination_path: None, folder: item.revision.fingerprint.is_some(),
-                        status: "failed", message: Some("Check the source and destination before retrying".into()),
-                    });
+                    // The move may have changed the filesystem before failing verification.
+                    result.record(&item.source, item.source.file_name().map(|name| output.path.join(name)),
+                        item.revision.fingerprint.is_some(), "unverified", None);
                     break;
                 }
             }
@@ -546,9 +594,7 @@ pub(crate) async fn execute_file_batch(window: Window, plan_id: String) -> Resul
         }
         if result.items.len() < plan.items.len() {
             for item in &plan.items[result.items.len()..] {
-                result.items.push(ItemResult {
-                    source_path: item.source.to_string_lossy().into_owned(), destination_path: None, folder: item.revision.fingerprint.is_some(), status: "skipped", message: None,
-                });
+                result.record(&item.source, None, item.revision.fingerprint.is_some(), "notAttempted", None);
             }
         }
         if result.warning.is_none() {
@@ -635,6 +681,8 @@ fn undo_item(log: &mut Journal, receipt: &crate::operation_journal::Receipt,
     if original.size != receipt.at_destination.size || original.last_write != receipt.at_destination.last_write {
         return Err("The item changed during Undo. Check both locations.".into());
     }
+    #[cfg(target_os = "linux")]
+    verify_published_entry(target.directory(), target.identity(), name, &folder_id(&target)?, &original, directory)?;
     log.append(Event::Undone { index, source: original })?;
     Ok(Ok(()))
 }
@@ -651,15 +699,23 @@ pub(crate) async fn undo_file_batch(window: Window, undo_id: String) -> Result<B
         let mut undo = batches.last.take().ok_or("Undo is unavailable")?;
         let receipts = undo.log.receipts()?.to_vec();
         let mut result = BatchResult::new();
-        for receipt in receipts.iter().rev().filter(|receipt| !receipt.undone) {
+        let mut remaining = receipts.iter().rev().filter(|receipt| !receipt.undone);
+        for receipt in remaining.by_ref() {
             let path = Path::new(&receipt.planned.destination_display);
+            let expected = PathBuf::from(receipt.planned.source_display.as_str());
+            let folder = receipt.at_destination.fingerprint.is_some();
             match undo_item(&mut undo.log, receipt, &mut undo.removed_sources) {
-                Ok(disposition) => result.add(path, Some(PathBuf::from(receipt.planned.source_display.as_str())), receipt.at_destination.fingerprint.is_some(), disposition),
+                Ok(disposition) => result.add(path, Some(expected), folder, disposition),
                 Err(reason) => {
                     result.warning = Some(reason);
+                    result.record(path, Some(expected), folder, "unverified", None);
                     break;
                 }
             }
+        }
+        for receipt in remaining {
+            result.record(Path::new(&receipt.planned.destination_display), None,
+                receipt.at_destination.fingerprint.is_some(), "notAttempted", None);
         }
         if result.warning.is_none() && undo.log.receipts()?.iter().any(|receipt| !receipt.undone) {
             result.undo_id = Some(undo.id.clone());

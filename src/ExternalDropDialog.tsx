@@ -1,27 +1,36 @@
 import { displayPath } from "./displayPath";
+import { TransferProgress } from "./TransferProgress";
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
 type FolderSummary = { path: string; name: string };
-type Offer = { ticket: string; names: string[]; over_limit: boolean };
+type Offer = { ticket: string; names: string[]; over_limit: boolean; clipboard_destination?: string | null; clipboard_move?: boolean };
 type Review = Offer & { destination: FolderSummary };
-type Result = { name: string; ok: boolean; message: string };
+type ConflictChoice = "skip" | "keepBoth";
+type ItemProgress = { ticket: string; name: string; index: number; total: number };
+type Result = {
+  name: string; ok: boolean; message: string; skipped?: boolean;
+  source_path?: string | null; destination_path?: string | null; is_directory?: boolean | null;
+};
 type Props = {
   folder: FolderSummary | null;
   blocked: boolean;
   outboundActive: () => boolean;
   onOpenChange: (open: boolean) => void;
-  onCopied: (path: string) => void;
+  onTransferred: (path: string, results: Result[]) => void;
 };
 
 export function ExternalDropDialog(props: Props) {
   const [review, setReview] = useState<Review | null>(null);
   const [results, setResults] = useState<Result[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [copying, setCopying] = useState(false);
+  const [transferring, setTransferring] = useState(false);
+  const [progress, setProgress] = useState<ItemProgress | null>(null);
   const [prepared, setPrepared] = useState(false);
+  const [conflict, setConflict] = useState<ConflictChoice>("skip");
   const activeTicket = useRef<string | null>(null);
+  const openTicket = useRef<string | null>(null);
   const dialog = useRef<HTMLElement>(null);
   const first = useRef<HTMLButtonElement>(null);
   const opener = useRef<HTMLElement | null>(null);
@@ -32,18 +41,26 @@ export function ExternalDropDialog(props: Props) {
   useEffect(() => {
     let active = true;
     const subscription = listen<Offer>("wanderer:external-drop", event => {
-      if (!active || busy.current) return;
+      if (!active) return;
+      const { ticket, over_limit } = event.payload;
+      if (openTicket.current === ticket) return;
+      if (openTicket.current || busy.current) {
+        void invoke("discard_external_drop", { ticket }).catch(() => {});
+        return;
+      }
       const { folder, blocked, outboundActive, onOpenChange } = latest.current;
-      if (!folder || blocked || outboundActive()) {
+      if (!folder || blocked || outboundActive() ||
+          (event.payload.clipboard_destination && event.payload.clipboard_destination !== folder.path)) {
         void invoke("discard_external_drop", { ticket: event.payload.ticket }).catch(() => {});
         return;
       }
       if (!dialog.current) opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      const { ticket, over_limit } = event.payload;
+      openTicket.current = ticket;
       activeTicket.current = ticket;
       setResults(null);
       setError(null);
       setPrepared(false);
+      setConflict("skip");
       setReview({ ...event.payload, destination: { path: folder.path, name: folder.name } });
       onOpenChange(true);
       if (!over_limit) {
@@ -65,22 +82,24 @@ export function ExternalDropDialog(props: Props) {
       activeTicket.current = null;
       void invoke("discard_external_drop", { ticket }).catch(() => {});
       setPrepared(false);
-      setError("This drop expired. Drop the items again.");
+      setError("This review expired. Start again.");
     }, 5 * 60 * 1000);
     return () => window.clearTimeout(expiry);
   }, [review?.ticket]);
 
   useEffect(() => {
-    if (copying) dialog.current?.focus();
+    if (transferring) dialog.current?.focus();
     else if (results || error) first.current?.focus();
-  }, [copying, results, error]);
+  }, [transferring, results, error]);
 
   if (!review) return null;
+  const moving = review.clipboard_move === true;
   const destinationChanged = props.folder?.path !== review.destination.path;
   const close = () => {
     if (busy.current) return;
     void invoke("discard_external_drop", { ticket: review.ticket }).catch(() => {});
     activeTicket.current = null;
+    openTicket.current = null;
     setReview(null);
     props.onOpenChange(false);
     const restore = opener.current;
@@ -88,62 +107,78 @@ export function ExternalDropDialog(props: Props) {
     requestAnimationFrame(() => { if (restore?.isConnected) restore.focus({ preventScroll: true }); });
   };
 
-  const copy = async () => {
+  const transfer = async () => {
     if (busy.current || !prepared || review.over_limit || destinationChanged || results || error) return;
     busy.current = true;
-    setCopying(true);
+    setTransferring(true);
+    setProgress(null);
+    let unlisten: (() => void) | undefined;
     try {
-      const outcome = await invoke<Result[]>("copy_external_drop", { ticket: review.ticket });
+      unlisten = await listen<ItemProgress>("wanderer:clipboard-transfer-progress", ({ payload }) => {
+        if (busy.current && payload.ticket === review.ticket) setProgress(payload);
+      }).catch(() => undefined);
+      const outcome = await invoke<Result[]>("copy_external_drop", { ticket: review.ticket, conflict });
       setResults(outcome);
       activeTicket.current = null;
-      latest.current.onCopied(review.destination.path);
+      latest.current.onTransferred(review.destination.path, outcome);
     } catch (failure) {
       setError(String(failure));
     } finally {
+      unlisten?.();
       busy.current = false;
-      setCopying(false);
+      setTransferring(false);
     }
   };
   const finished = Boolean(results || error);
 
   return <div className="action-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) close(); }}>
     <section className="action-dialog" ref={dialog} tabIndex={-1} role="dialog" aria-modal="true"
-      aria-labelledby="external-drop-title" aria-describedby="external-drop-destination" aria-busy={copying}
+      aria-labelledby="external-drop-title" aria-describedby="external-drop-destination" aria-busy={transferring}
       onKeyDown={event => {
         if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(); }
         if (event.key !== "Tab") return;
-        const buttons = Array.from(dialog.current?.querySelectorAll<HTMLButtonElement>("button:enabled") ?? []);
-        if (!buttons.length) { event.preventDefault(); return; }
-        const firstButton = buttons[0];
-        const lastButton = buttons[buttons.length - 1];
+        const controls = Array.from(dialog.current?.querySelectorAll<HTMLElement>("button:enabled, select:enabled") ?? []);
+        if (!controls.length) { event.preventDefault(); return; }
+        const firstControl = controls[0];
+        const lastControl = controls[controls.length - 1];
         const target = document.activeElement;
-        if (event.shiftKey && (target === firstButton || target === dialog.current)) {
-          event.preventDefault(); lastButton.focus();
-        } else if (!event.shiftKey && target === lastButton) {
-          event.preventDefault(); firstButton.focus();
+        if (event.shiftKey && (target === firstControl || target === dialog.current)) {
+          event.preventDefault(); lastControl.focus();
+        } else if (!event.shiftKey && target === lastControl) {
+          event.preventDefault(); firstControl.focus();
         }
       }}>
-      <div className="action-heading"><h2 id="external-drop-title">Copy dropped items</h2></div>
+      <div className="action-heading"><h2 id="external-drop-title">{moving ? "Move cut items" : review.clipboard_destination ? "Paste files and folders" : "Copy dropped items"}</h2></div>
       <div className="action-destination-summary" id="external-drop-destination">
         <strong>{review.destination.name}</strong>
         <span title={displayPath(review.destination.path)}>{displayPath(review.destination.path)}</span>
       </div>
-      {review.over_limit && <p className="action-error" role="alert">Drop up to 32 files or folders at a time.</p>}
-      {destinationChanged && !finished && <p className="action-error" role="alert">The destination changed. Open the folder and drop the items again.</p>}
-      {!review.over_limit && !finished && <ul className="action-results external-drop-list" aria-label="Items to copy">
+      {review.over_limit && <p className="action-error" role="alert">Choose up to 32 files or folders for one copy.</p>}
+      {destinationChanged && !finished && <p className="action-error" role="alert">The destination changed. Open the folder and start again.</p>}
+      {!review.over_limit && !finished && <ul className="action-results external-drop-list" aria-label={moving ? "Items to move" : "Items to copy"}>
         {review.names.map((name, index) => <li key={index}><strong>{name}</strong></li>)}
       </ul>}
-      {!prepared && !review.over_limit && !finished && <p className="action-description" role="status">Checking dropped items…</p>}
-      {copying && <p className="action-description" role="status">Copying…</p>}
+      {!review.over_limit && !finished && <label className="transfer-conflict">
+        <span>When a name is taken</span>
+        <select className="action-input" value={conflict} disabled={transferring || destinationChanged}
+          onChange={event => setConflict(event.currentTarget.value === "keepBoth" ? "keepBoth" : "skip")}>
+          <option value="skip">Skip</option>
+          <option value="keepBoth">Keep both</option>
+        </select>
+      </label>}
+      {!prepared && !review.over_limit && !finished && <p className="action-description" role="status">Checking items…</p>}
+      {transferring && <TransferProgress stage={moving ? "Moving" : "Copying"}
+        item={progress?.name ?? review.names[0] ?? review.destination.name}
+        index={progress?.index ?? 1} total={progress?.total ?? review.names.length}/>}
       {error && <p className="action-error" role="alert">{error}</p>}
-      {results && <ul className="action-results external-drop-list" aria-live="polite" aria-label="Copy results">
-        {results.map((result, index) => <li key={index} className={result.ok ? "ok" : "failed"}>
+      {results && <ul className="action-results external-drop-list" aria-live="polite" aria-label={moving ? "Move results" : "Copy results"}>
+        {results.map((result, index) => <li key={index} className={result.skipped ? "skipped" : result.ok ? "ok" : "failed"}>
           <strong>{result.name}</strong><span>{result.message}</span>
         </li>)}
       </ul>}
       <div className="action-footer">
-        <button type="button" ref={first} className="action-cancel" disabled={copying} onClick={close}>{finished || review.over_limit ? "Done" : "Cancel"}</button>
-        {!finished && !review.over_limit && <button type="button" className="action-submit" disabled={copying || !prepared || destinationChanged} onClick={() => void copy()}>Copy here</button>}
+        <button type="button" ref={first} className="action-cancel" disabled={transferring} onClick={close}>{finished || review.over_limit ? "Done" : "Cancel"}</button>
+        {!finished && !review.over_limit && <button type="button" className="action-submit" disabled={transferring || !prepared || destinationChanged} onClick={() => void transfer()}>{moving ? "Move here" : "Copy here"}</button>}
       </div>
     </section>
   </div>;

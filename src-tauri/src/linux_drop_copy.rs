@@ -1,8 +1,10 @@
-//! Prepare a bounded copy from native drop paths, then publish each checked
-//! tree independently. Sources are never renamed, opened for writing or deleted.
-use crate::{editor_save_as::{open_beneath, open_home}, operation_journal::Revision,
-    operation_linux_io::{checked_children, create_batch_child, file_name, folder_id, inspect,
-        local_scope, mount_id, raw_move, LocalFolder},
+//! Prepare checked native drop/clipboard receipts. Copy never modifies a source.
+//! Only a still-owned clipboard Cut can authorize a same-mount rename.
+use crate::{clipboard_transfer_progress::Progress, editor_save_as::{open_beneath, open_home}, file_clipboard_linux::{CutPermit, Identity as ClipboardIdentity, MAX_CUT_ITEMS},
+    operation_journal::{Identity, Revision},
+    operation_linux_io::{checked_children, checked_name, create_batch_child, file_name, folder_id, inspect,
+        local_scope, mount_id, open_item, raw_move, sync_move, LocalFolder, MAX_SUBTREE_ENTRIES},
+    transfer_conflicts::{ConflictChoice, choose_name},
     workspace_paths_linux as paths};
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, ffi::CString, fs::File, io::{self, Read, Seek, Write},
@@ -14,6 +16,7 @@ const BYTE_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
 const DEPTH_LIMIT: usize = 24;
 const STAGED: &str = "copy";
 
+#[derive(Clone, Copy)]
 struct Budget { entries: usize, bytes: u64 }
 impl Budget {
     fn new() -> Self { Self { entries: ENTRY_LIMIT, bytes: BYTE_LIMIT } }
@@ -37,6 +40,21 @@ struct Source {
 pub(super) struct PreparedDrop {
     destination: LocalFolder,
     sources: Vec<(String, Result<Source, String>)>,
+}
+
+struct MoveSource {
+    parent: LocalFolder,
+    parent_id: Identity,
+    item: File,
+    path: PathBuf,
+    revision: Revision,
+    directory: bool,
+}
+
+pub(super) struct PreparedCut {
+    destination: LocalFolder,
+    destination_id: Identity,
+    sources: Vec<(String, Result<MoveSource, String>)>,
 }
 
 fn descriptor(file: &File) -> PathBuf { PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd())) }
@@ -79,32 +97,132 @@ fn hidden_staging(name: &str) -> bool {
         .iter().any(|kind| name[".wanderer-".len()..].starts_with(*kind))
 }
 
+pub(super) fn prepare_cut(sources: &[PathBuf], destination: &Path, expected: &[ClipboardIdentity]) -> Result<PreparedCut, String> {
+    if sources.is_empty() || sources.len() > MAX_CUT_ITEMS {
+        return Err(format!("Paste up to {MAX_CUT_ITEMS} cut items at a time"));
+    }
+    if sources.len() != expected.len() { return Err("The clipboard selection changed".into()); }
+    let destination = local_scope(destination)?;
+    if destination.identity().ancestors().take(257).count() > 256 { return Err("The destination path is too deeply nested".into()); }
+    let destination_id = folder_id(&destination)?;
+    let mut seen = HashSet::new();
+    let mut reviewed = Vec::with_capacity(sources.len());
+    for (path, expected) in sources.iter().zip(expected) {
+        let label = path.file_name().and_then(|name| name.to_str()).unwrap_or("Unavailable item").to_owned();
+        let source = (|| {
+            if path.ancestors().filter_map(Path::file_name).filter_map(|name| name.to_str()).any(hidden_staging) {
+                return Err("Wanderer recovery and staging items cannot be pasted".into());
+            }
+            if sources.iter().any(|other| other != path && path.starts_with(other)) {
+                return Err("This item is already inside another selected folder".into());
+            }
+            let parent = local_scope(path.parent().ok_or("The source folder is unavailable")?)?;
+            if !parent.same_volume(&destination) {
+                return Err("Cut and paste requires the same mount. Use Move for another drive.".into());
+            }
+            let parent_id = folder_id(&parent)?;
+            if parent_id == destination_id { return Err("The item is already in this folder".into()); }
+            let name = file_name(path)?;
+            let mut limit = MAX_SUBTREE_ENTRIES;
+            let (item, actual_path, revision) = open_item(&parent, name, true, expected.directory, &mut limit)?;
+            let meta = item.metadata().map_err(|_| "The source is unavailable")?;
+            if &actual_path != path || (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec(), meta.is_dir()) !=
+               (expected.device, expected.inode, expected.ctime, expected.ctime_nanos, expected.directory) {
+                return Err("The clipboard item changed".into());
+            }
+            if !seen.insert(metadata_key(&item)?) { return Err("The clipboard contains the same item more than once".into()); }
+            check_destination(&item, path, &destination, expected.directory)?;
+            Ok(MoveSource { parent, parent_id, item, path: path.clone(), revision, directory: expected.directory })
+        })();
+        reviewed.push((label, source));
+    }
+    Ok(PreparedCut { destination, destination_id, sources: reviewed })
+}
+
+enum MoveOutcome {
+    Skipped,
+    Verified { name: String, destination: PathBuf, sync_warning: Option<String> },
+    Uncertain(String),
+}
+
+fn move_one(source: &MoveSource, dest: &LocalFolder, dest_id: &Identity, permit: &CutPermit, choice: ConflictChoice) -> Result<MoveOutcome, String> {
+    permit.verify()?;
+    let name = file_name(&source.path)?;
+    source.parent.verify_drive_mapping()?;
+    if source.parent_id != folder_id(&source.parent)? || &folder_id(dest)? != dest_id ||
+        !source.parent.same_volume(dest) {
+        return Err("The reviewed source folder or destination changed".into());
+    }
+    check_destination(&source.item, &source.path, dest, source.directory)?;
+
+    let mut limit = MAX_SUBTREE_ENTRIES;
+    let (_, current_path, current_revision) = open_item(&source.parent, name, true, source.directory, &mut limit)?;
+    if current_path != source.path || current_revision != source.revision {
+        return Err("The source changed since review".into());
+    }
+    let Some(output_name) = output_name(dest, name, source.directory, choice)? else { return Ok(MoveOutcome::Skipped); };
+    let output = dest.identity().join(&output_name);
+    paths::checked_path(dest.directory(), dest.identity())?;
+    paths::checked_path(source.parent.directory(), source.parent.identity())?;
+    let held = metadata_key(&source.item)?;
+    let current = open_beneath(source.parent.directory(), Path::new(name), libc::O_PATH, 0)?;
+    let checked = inspect(&current, &source.path, source.parent.volume_root(), source.directory)?;
+    if metadata_key(&current)? != held || checked.identity != source.revision.identity
+        || checked.change_time != source.revision.change_time || checked.last_write != source.revision.last_write
+        || checked.size != source.revision.size {
+        return Err("The source changed before the move".into());
+    }
+    // Linux has no rename-by-fd. Use the exact, held parents, recheck the leaf
+    // immediately above, forbid replacement, and verify the result by held ID.
+    permit.verify()?;
+    raw_move(source.parent.directory(), name, dest.directory(), &output_name)?;
+    let checked = open_beneath(dest.directory(), Path::new(&output_name), libc::O_PATH, 0)
+        .and_then(|file| inspect(&file, &output, dest.volume_root(), source.directory));
+    if !checked.is_ok_and(|revision| revision.identity == source.revision.identity) ||
+        paths::checked_path(&source.item, &output).is_err() ||
+        dest.verify_drive_mapping().is_err() {
+        return Ok(MoveOutcome::Uncertain(format!("The move could not be verified. Check {} and {}.",
+            source.path.display(), output.display())));
+    }
+    Ok(MoveOutcome::Verified { name: output_name, destination: output,
+        sync_warning: sync_move(&source.parent, dest.directory()).err() })
+}
+
 fn check_destination(source: &File, source_path: &Path, dest: &LocalFolder, directory: bool) -> Result<(), String> {
     dest.verify_drive_mapping()?;
     if directory {
         let key = metadata_key(source)?;
         for ancestor in dest.identity().ancestors().take(257) {
             if ancestor.starts_with(source_path) || metadata_key(&paths::directory(ancestor)?)? == key {
-                return Err("A folder cannot be copied into itself or a subfolder".into());
+                return Err("A folder cannot be placed inside itself or a subfolder".into());
             }
         }
     }
-    let name = file_name(source_path)?;
-    // Check through the held destination directory instead of its path alias.
-    match std::fs::symlink_metadata(descriptor(dest.directory()).join(name)) {
-        Ok(_) => Err("That name already exists. Nothing was replaced.".into()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(_) => Err("The destination could not be checked".into()),
-    }
+    Ok(())
 }
 
-pub(super) fn prepare(sources: &[PathBuf], destination: &Path) -> Result<PreparedDrop, String> {
+fn output_name(dest: &LocalFolder, name: &str, directory: bool, choice: ConflictChoice) -> Result<Option<String>, String> {
+    // Match the actual held directory's namespace, including dangling symlinks
+    // and names published by an earlier item in this batch.
+    let path = descriptor(dest.directory());
+    choose_name(name, directory, choice, |candidate| {
+        checked_name(candidate)?;
+        match std::fs::symlink_metadata(path.join(candidate)) {
+            Ok(_) => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(_) => Err("The destination could not be checked".into()),
+        }
+    })
+}
+
+pub(super) fn prepare(sources: &[PathBuf], destination: &Path, expected: Option<&[crate::file_clipboard_linux::Identity]>) -> Result<PreparedDrop, String> {
     let destination = local_scope(destination)?;
+    if expected.is_some_and(|items| items.len() != sources.len()) { return Err("The clipboard selection changed".into()); }
     if destination.identity().ancestors().take(257).count() > 256 { return Err("The destination path is too deeply nested".into()); }
     let mut budget = Budget::new();
     let mut seen = HashSet::new();
     let mut reviewed = Vec::new();
-    for path in sources {
+    for (index, path) in sources.iter().enumerate() {
         let label = path.file_name().and_then(|name| name.to_str()).unwrap_or("Unavailable item").to_owned();
         let source = (|| {
             if sources.iter().any(|other| other != path && path.starts_with(other)) {
@@ -113,12 +231,23 @@ pub(super) fn prepare(sources: &[PathBuf], destination: &Path) -> Result<Prepare
             let handle = open_source(path)?;
             paths::verify_write_directory(&handle, path)
                 .map_err(|_| "Choose sources on a supported local filesystem")?;
-            let directory = handle.metadata().map_err(|_| "The source is unavailable")?.is_dir();
+            let info = handle.metadata().map_err(|_| "The source is unavailable")?;
+            let directory = info.is_dir();
+            if let Some(expected) = expected.and_then(|items| items.get(index)) {
+                if (info.dev(), info.ino(), info.ctime(), info.ctime_nsec(), directory) !=
+                   (expected.device, expected.inode, expected.ctime, expected.ctime_nanos, expected.directory) {
+                    return Err("The clipboard item changed".into());
+                }
+            }
             let key = metadata_key(&handle)?;
-            if !seen.insert(key) { return Err("This item was dropped more than once".into()); }
+            if seen.contains(&key) { return Err("This item was dropped more than once".into()); }
             check_destination(&handle, path, &destination, directory)?;
             let mount = PathBuf::from(mount_id(&handle)?);
-            let tree = snapshot(&handle, path, &mount, 0, &mut budget)?;
+            let mut candidate_budget = budget;
+            let tree = snapshot(&handle, path, &mount, 0, &mut candidate_budget)?;
+            // A rejected tree must not consume the allowance of later items.
+            budget = candidate_budget;
+            seen.insert(key);
             Ok(Source { path: path.clone(), handle, mount, tree })
         })();
         reviewed.push((label, source));
@@ -145,15 +274,16 @@ fn transfer(input: &mut File, size: u64, mut consume: impl FnMut(&[u8]) -> io::R
     Ok(result)
 }
 
-fn stage_tree(node: &Node, input: &File, path: &Path, mount: &Path, out: &File, name: &str) -> Result<(), String> {
+fn stage_tree(node: &Node, input: &File, path: &Path, mount: &Path, out: &File, name: &str) -> Result<File, String> {
     if inspect(input, path, mount, node.directory)? != node.revision { return Err("The source changed since review".into()); }
-    if node.directory {
+    let output = if node.directory {
         let output_dir = create_batch_child(out, name, true)?;
         for child in &node.children {
             let fd = open_beneath(input, Path::new(&child.name), libc::O_PATH, 0)?;
-            stage_tree(child, &fd, &path.join(&child.name), mount, &output_dir, &child.name)?;
+            let _ = stage_tree(child, &fd, &path.join(&child.name), mount, &output_dir, &child.name)?;
         }
         output_dir.sync_all().map_err(|_| "Could not sync the staged folder")?;
+        output_dir
     } else {
         let mut source = File::open(descriptor(input)).map_err(|_| "Could not read the dropped file")?;
         let mut output = open_beneath(out, Path::new(name), libc::O_RDWR | libc::O_CREAT | libc::O_EXCL, 0o600)?;
@@ -163,9 +293,10 @@ fn stage_tree(node: &Node, input: &File, path: &Path, mount: &Path, out: &File, 
             return Err("The staged copy differs from the checked source".into());
         }
         output.sync_all().map_err(|_| "Could not sync the staged copy")?;
-    }
+        output
+    };
     if inspect(input, path, mount, node.directory)? != node.revision { return Err("The source changed during copy".into()); }
-    Ok(())
+    Ok(output)
 }
 
 fn new_stage_name() -> Result<String, String> {
@@ -175,7 +306,9 @@ fn new_stage_name() -> Result<String, String> {
     Ok(format!(".wanderer-drop-{}", random.iter().map(|byte| format!("{byte:02x}")).collect::<Vec<_>>().join("")))
 }
 
-fn copy_one(source: Source, dest: &LocalFolder) -> Result<Option<String>, String> {
+enum CopyOutcome { Skipped, Published { name: String, warning: Option<String> } }
+
+fn copy_one(source: Source, dest: &LocalFolder, choice: ConflictChoice) -> Result<CopyOutcome, String> {
     let dest_id = folder_id(dest)?;
     let current = open_source(&source.path)?;
     if snapshot(&current, &source.path, &source.mount, 0, &mut Budget::new())? != source.tree ||
@@ -183,18 +316,23 @@ fn copy_one(source: Source, dest: &LocalFolder) -> Result<Option<String>, String
         return Err("The source changed since review".into());
     }
     check_destination(&source.handle, &source.path, dest, source.tree.directory)?;
+    let Some(output_name) = output_name(dest, &source.tree.name, source.tree.directory, choice)? else {
+        return Ok(CopyOutcome::Skipped);
+    };
 
     let name = new_stage_name()?;
     let stage_path = dest.identity().join(&name);
     let stage = create_batch_child(dest.directory(), &name, true)
         .map_err(|error| format!("{error}. Check {}", stage_path.display()))?;
-    let staged = (|| -> Result<(u64, u64), String> {
+    let staged = (|| -> Result<File, String> {
         let stage_meta = stage.metadata().map_err(|_| "Could not check staging")?;
         if stage_meta.uid() != unsafe { libc::geteuid() } || stage_meta.mode() & 0o077 != 0 ||
             mount_id(&stage)? != mount_id(dest.directory())? || paths::checked_path(&stage, &stage_path)? != stage_path {
             return Err("Private staging could not be verified".into());
         }
-        stage_tree(&source.tree, &source.handle, &source.path, &source.mount, &stage, STAGED)?;
+        // Keep the descriptor created and written by stage_tree. Reopening
+        // the leaf later cannot establish that it is the same output.
+        let held = stage_tree(&source.tree, &source.handle, &source.path, &source.mount, &stage, STAGED)?;
         stage.sync_all().map_err(|_| "Could not sync staging")?;
         let current = open_source(&source.path)?;
         if snapshot(&current, &source.path, &source.mount, 0, &mut Budget::new())? != source.tree {
@@ -204,23 +342,31 @@ fn copy_one(source: Source, dest: &LocalFolder) -> Result<Option<String>, String
         if folder_id(dest)? != dest_id || paths::checked_path(&stage, &stage_path)? != stage_path {
             return Err("The destination changed during copy".into());
         }
-        let held = open_beneath(&stage, Path::new(STAGED), libc::O_PATH, 0)?;
-        if paths::checked_path(&held, &stage_path.join(STAGED))? != stage_path.join(STAGED) {
+        let current_stage = open_beneath(&stage, Path::new(STAGED), libc::O_PATH, 0)?;
+        let staged_path = stage_path.join(STAGED);
+        if paths::checked_path(&held, &staged_path)? != staged_path ||
+            metadata_key(&current_stage)? != metadata_key(&held)? {
             return Err("The staged copy could not be verified".into());
         }
-        let key = metadata_key(&held)?;
-        raw_move(&stage, STAGED, dest.directory(), &source.tree.name)?;
-        Ok(key)
+        // A concurrent occupant after the name check must never be replaced.
+        raw_move(&stage, STAGED, dest.directory(), &output_name)?;
+        Ok(held)
     })();
-    let expected = staged.map_err(|error|
+    let held = staged.map_err(|error|
         format!("{error}. Originals were not modified. Check private staging at {}", stage_path.display()))?;
 
-    let output = dest.identity().join(&source.tree.name);
-    let checked_output = open_beneath(dest.directory(), Path::new(&source.tree.name), libc::O_PATH, 0)
+    let output = dest.identity().join(&output_name);
+    let expected = metadata_key(&held);
+    let checked_output = open_beneath(dest.directory(), Path::new(&output_name), libc::O_PATH, 0)
         .and_then(|file| metadata_key(&file));
-    if !checked_output.is_ok_and(|key| key == expected) || dest.verify_drive_mapping().is_err() ||
-        dest.directory().sync_all().is_err() || stage.sync_all().is_err() {
-        return Ok(Some(format!("Copy was published. Check {} before retrying.", output.display())));
+    if !expected.ok().zip(checked_output.ok()).is_some_and(|(held, visible)| held == visible) ||
+        paths::checked_path(&held, &output).is_err() || dest.verify_drive_mapping().is_err() {
+        return Err(format!("Publication could not be verified. Check {} and {} before retrying.",
+            output.display(), stage_path.display()));
+    }
+    if dest.directory().sync_all().is_err() || stage.sync_all().is_err() {
+        return Ok(CopyOutcome::Published { name: output_name,
+            warning: Some(format!("Check {} before retrying.", output.display())) });
     }
 
     // Never recursively remove staging. Only unlink the checked, empty folder.
@@ -228,19 +374,94 @@ fn copy_one(source: Source, dest: &LocalFolder) -> Result<Option<String>, String
         if paths::checked_path(&stage, &stage_path).is_ok_and(|path| path == stage_path)
             && unsafe { libc::unlinkat(dest.directory().as_raw_fd(), leaf.as_ptr(), libc::AT_REMOVEDIR) } == 0 {
             let _ = dest.directory().sync_all();
-            return Ok(None);
+            return Ok(CopyOutcome::Published { name: output_name, warning: None });
         }
     }
-    Ok(Some(format!("Copied. Empty staging may remain at {}", stage_path.display())))
+    Ok(CopyOutcome::Published { name: output_name,
+        warning: Some(format!("Empty staging may remain at {}", stage_path.display())) })
 }
 
 #[derive(serde::Serialize)]
-pub(crate) struct CopyResult { name: String, ok: bool, message: String }
+pub(crate) struct CopyResult {
+    name: String,
+    ok: bool,
+    message: String,
+    skipped: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    destination_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    is_directory: Option<bool>,
+}
 
-pub(super) fn copy(drop: PreparedDrop) -> Vec<CopyResult> {
+impl CopyResult {
+    fn item(name: String, ok: bool, message: String) -> Self {
+        Self { name, ok, message, skipped: false, source_path: None, destination_path: None, is_directory: None }
+    }
+
+    fn skipped(name: String) -> Self {
+        Self { skipped: true, ..Self::item(name, false, "Skipped: name already exists.".into()) }
+    }
+}
+
+fn result_message(verb: &str, name: &str, output: &str, warning: Option<String>) -> String {
+    let status = if name == output { verb.to_owned() } else { format!("{verb} as {output}") };
+    match warning { Some(warning) => format!("{status} · {warning}"), None => status }
+}
+
+pub(super) fn copy(drop: PreparedDrop, choice: ConflictChoice, progress: &mut Progress) -> Vec<CopyResult> {
     let PreparedDrop { destination, sources } = drop;
-    sources.into_iter().map(|(name, source)| match source.and_then(|source| copy_one(source, &destination)) {
-        Ok(warning) => CopyResult { name, ok: true, message: warning.unwrap_or_else(|| "Copied".into()) },
-        Err(message) => CopyResult { name, ok: false, message },
+    let total = sources.len();
+    sources.into_iter().enumerate().map(|(index, (name, source))| {
+        progress.item(&name, index + 1, total);
+        match source.and_then(|source| copy_one(source, &destination, choice)) {
+            Ok(CopyOutcome::Skipped) => CopyResult::skipped(name),
+            Ok(CopyOutcome::Published { name: output, warning }) => {
+                let message = result_message("Copied", &name, &output, warning);
+                CopyResult::item(name, true, message)
+            }
+            Err(message) => CopyResult::item(name, false, message),
+        }
     }).collect()
+}
+
+pub(super) fn move_cut(cut: PreparedCut, permit: &CutPermit, choice: ConflictChoice, progress: &mut Progress) -> (Vec<CopyResult>, HashSet<String>) {
+    let PreparedCut { destination, destination_id, sources } = cut;
+    let mut completed = HashSet::new();
+    let mut stopped = false;
+    let total = sources.len();
+    let results = sources.into_iter().enumerate().map(|(index, (name, source))| {
+        if stopped { return CopyResult::item(name, false, "Move paused after an unverified result".into()); }
+        progress.item(&name, index + 1, total);
+        let source = match source {
+            Ok(source) => source,
+            Err(error) => return CopyResult::item(name, false, error),
+        };
+        match move_one(&source, &destination, &destination_id, permit, choice) {
+            Ok(MoveOutcome::Skipped) => CopyResult::skipped(name),
+            Ok(MoveOutcome::Verified { name: output, destination, sync_warning }) => {
+                let source_path = source.path.to_string_lossy().into_owned();
+                completed.insert(source_path.clone());
+                let message = result_message("Moved", &name, &output, sync_warning);
+                CopyResult {
+                    name, ok: true, message, skipped: false,
+                    source_path: Some(source_path), destination_path: Some(destination.to_string_lossy().into_owned()),
+                    is_directory: Some(source.directory),
+                }
+            }
+            Ok(MoveOutcome::Uncertain(message)) => {
+                stopped = true;
+                CopyResult::item(name, false, message)
+            }
+            Err(message) => CopyResult::item(name, false, message),
+        }
+    }).collect();
+    (results, completed)
+}
+
+pub(super) fn warn_clipboard_not_updated(results: &mut [CopyResult]) {
+    if let Some(last) = results.iter_mut().rfind(|result| result.ok) {
+        last.message.push_str(" · Cut the remaining items again before pasting.");
+    }
 }

@@ -2,7 +2,25 @@
 
 Before 1.0, GitHub releases are marked as prereleases.
 
-## [Unreleased]
+## [1.3.0]
+
+Source milestone on `dev`. No installers have been published for this version.
+
+- Browse neighboring images and text files from Quick Preview with the arrow keys or header controls, without closing the preview.
+
+- Open more documents and media with the system default app, or use Open With to choose an app for one file without changing its default.
+
+- Copy files and folders to and from the desktop clipboard on Windows and Linux. Cut and paste within Wanderer moves files and folders on the same drive after review, without overwriting. Use Move for transfers between drives; clipboard exchange with other apps remains copy-only.
+
+- See the current item during clipboard and drop transfers. Cross-drive Move distinguishes copying from verification.
+
+- Choose Skip or Keep both in the Paste and desktop-drop review. Keep both adds a numbered name without replacing the existing item.
+
+- Search file and folder names in the current folder and its subfolders without a system index.
+
+- Undo a verified move of one file to another folder on the same drive on Windows or Linux. Undo does not replace a file at the original location.
+
+- Organize and Merge show both reviewed locations when a move or undo cannot be verified, and distinguish untouched items from failed moves.
 
 ## [1.2.0]
 

@@ -37,6 +37,7 @@ impl LocalFolder {
     pub(crate) fn volume_root(&self) -> &Path { Path::new(&self.volume_path) }
     pub(crate) fn io_path(&self) -> PathBuf { self.volume_root().join(&self.relative) }
     pub(crate) fn directory(&self) -> &File { self._held.last().expect("local scope always keeps a volume handle") }
+    pub(crate) fn held_ancestors(&self) -> &[File] { &self._held }
     pub(crate) fn same_volume(&self, other: &Self) -> bool { self.volume_path.eq_ignore_ascii_case(&other.volume_path) }
 
     pub(crate) fn verify_drive_mapping(&self) -> Result<(), String> {

@@ -1,5 +1,25 @@
 # To be tested
 
+- On Windows and Linux, use Move on one regular file to a same-drive folder without changing its name. Right-click the file pane and choose Undo last move. Confirm Undo restores the file and tags; an edited destination or a new file at the old path must block restoration. Check that ordinary Move still works without Undo where a receipt cannot be prepared, and never retries after an unverified move.
+
+- Search subfolders: try mixed-case names and literal brackets in nested Windows and Linux folders, hidden entries with Show hidden on and off, unreadable branches, and a link to another drive. Confirm bounded searches show incomplete status, Show in folder selects a still-present match without opening it, and closed or stale searches do not change the active tab. Find in folder and indexed search stay separate.
+
+- Quick Preview navigation on Windows and Linux: open a PNG/JPEG or supported text file in a sorted, filtered folder containing a link, subfolder, and unsupported file. Use both header buttons and Left/Right; follow visible order, skip ineligible entries, and stop at either end. Hold a key and reverse direction while images load; only the final item should appear. Check a broken image reports an error without trapping navigation, then press Escape and verify focus and selection return to the original file or Quick Preview button.
+
+- Default apps and Open With on Windows and Linux: open MP4, MP3, DOCX, and a registered custom document; choose a second installed app once and confirm the default is unchanged. Try Unicode and spaced names, cancel the chooser, remove the file, and check a link or script is refused. On Windows verify the chooser can open volume-bound paths and local EXE still opens via Windows. ZIP double-click still opens Wanderer’s archive browser.
+
+- System Copy/Paste: exchange files, folders, and mixed selections with Explorer, Nautilus, Dolphin, and Thunar. Verify Ctrl+C/Ctrl+V and menus, text clipboard unaffected by Paste, invalid source identities rejected, no overwrite on collisions, and Cancel leaves originals unchanged. Pasting a foreign Cut copies rather than moves.
+
+- System Cut/Paste: use Ctrl+X/Ctrl+V and the menus for a file, a folder with tagged descendants, and a mixed selection on the same drive. Check Cancel, a taken name, clipboard replacement during review, replaced sources, and a partial move. Confirm the originals stay until approval, a completed cut clears only its own clipboard, and no destination is overwritten. Verify pasting onto another drive leaves the sources in place, and that Explorer/Nautilus/Dolphin/Thunar see Cut exports as copies.
+
+- Stable transfer review: review disposable selection A, then drop B before and after the review is ready, including an oversized B. A’s destination, items and conflict choice should stay fixed. Confirm only A transfers. After Cancel or dismissing an expired review, B can start a fresh review. Repeat with A from an owned Cut.
+
+- Linux staged copy: try a rejected folder followed by a valid item in the same selection. With disposable files, also check a taken target, interrupted writes, and a changed staging entry. A verified copy should publish only complete data; an uncertain outcome should identify where to check and leave originals in place.
+
+- Transfer conflicts: paste or drop duplicate file and folder names. Verify Skip is the default, Keep both chooses an unused numbered name, and a late collision does not overwrite anything. Repeat with owned Cut; tags should follow the actual new path and skipped originals should stay in place.
+
+- Transfer progress: paste or drop several disposable files and a large folder. Check the active item and count, that verification does not show a completed bar while still running, and that progress disappears on success, interruption, or error.
+
 - Drag out: drag beyond Wanderer’s window to Explorer on Windows or a desktop file manager on Linux. Check one file, a folder with nested content, a mixed selection, Unicode names, and a destination on another drive. Verify Copy only, source unchanged, and that the destination handles collisions. On Windows verify Explorer accepts volume-rooted paths and test a destination at the source drive root.
 - Drag handoff: verify ordinary internal Move still works. Leave the window and press Escape, release outside a valid target, or bring the native drag back into Wanderer. None should open an internal Move or an incoming-copy prompt. On Linux check native Wayland and X11/XWayland separately.
 

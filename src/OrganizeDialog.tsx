@@ -25,7 +25,7 @@ type BatchDestination = { id: string; kind: "new"; parentPath: string; name: str
   | { id: string; kind: "existing"; path: string };
 
 export type BatchRequest = {
-  mode: Exclude<Mode, "undo">;
+  mode: Exclude<Mode, "undo"> | "move";
   scopePath: string;
   selectedPaths: string[];
   destinations: BatchDestination[];
@@ -37,13 +37,13 @@ export type OperationResult = {
   sourcePath: string;
   destinationPath?: string | null;
   folder?: boolean;
-  status: "moved" | "skipped" | "failed";
+  status: "moved" | "skipped" | "notAttempted" | "failed" | "unverified";
   message?: string | null;
 };
 
 type FolderCleanup = { path: string; removed: boolean; message?: string | null };
 export type PreparedBatch = { planId: string; cleanupPaths?: string[] };
-export type BatchResult = { items: OperationResult[]; folderCleanup?: FolderCleanup[]; undoId: string | null; warning: string | null };
+export type BatchResult = { items: OperationResult[]; folderCleanup?: FolderCleanup[]; undoId: string | null; warning: string | null; moveNotStarted?: boolean };
 
 type Props = {
   mode: Mode;
@@ -316,13 +316,19 @@ export function OrganizeDialog({ mode, scopePath, selected, extensionChoices = [
     onCancel={event => { event.preventDefault(); if (!lock.current) onClose(); }}
     onKeyDown={event => event.stopPropagation()}>
     <header className="organize-heading"><h2 id={titleId} ref={heading} tabIndex={-1}>
-      {result ? showingUndo ? "Undo results" : "Move results" : mode === "undo" ? "Undo last batch" : review ? `Review ${name.toLowerCase()}` : name}
+      {result ? showingUndo ? "Undo results" : "Move results" : mode === "undo" ? "Undo last move" : review ? `Review ${name.toLowerCase()}` : name}
     </h2></header>
     {error && <p className="action-error organize-error" role="alert">{error}</p>}
     {result ? <>
       <div className="organize-content">
         <ul className="organize-list">{result.items.map((entry, index) => <li key={index}>
-          <PathLabel path={entry.sourcePath}/><strong className="organize-row-detail">{entry.status === "moved" ? showingUndo ? "Restored" : "Moved" : entry.message ?? (entry.status === "skipped" ? "Skipped" : "Failed")}</strong>
+          {entry.status === "unverified" && entry.destinationPath ? <div className="organize-path">
+            <small>From</small><PathLabel path={entry.sourcePath}/>
+            <small>Expected at</small><PathLabel path={entry.destinationPath}/>
+          </div> : <PathLabel path={entry.sourcePath}/>}
+          <strong className="organize-row-detail">{entry.status === "moved" ? showingUndo ? "Restored" : "Moved"
+            : entry.status === "notAttempted" ? "Not attempted" : entry.status === "unverified" ? "Location not verified"
+            : entry.message ?? (entry.status === "skipped" ? "Skipped" : "Failed")}</strong>
         </li>)}</ul>
         {Boolean(result.folderCleanup?.length) && <section className="organize-review-section">
           <h3>Source folders</h3>

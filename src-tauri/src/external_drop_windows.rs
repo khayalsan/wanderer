@@ -1,11 +1,12 @@
-//! Explorer drops are copy-only. Only a native window drop can offer source
-//! paths. All file I/O uses held local directories and new targets fail closed.
+//! Explorer drops and foreign Clipboard selections are copy-only. A
+//! verified Wanderer Cut can move through the same native review.
 use std::{
+    collections::HashSet,
     ffi::OsStr,
-    fs::File,
+    fs::{File, OpenOptions},
     io::{self, Read, Write},
-    mem::{offset_of, size_of},
-    os::windows::{fs::MetadataExt, io::{AsRawHandle, FromRawHandle}},
+    mem::{MaybeUninit, offset_of, size_of},
+    os::windows::{fs::{MetadataExt, OpenOptionsExt}, io::{AsRawHandle, FromRawHandle}},
     path::{Path, PathBuf},
     ptr::{null, null_mut},
     sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Mutex},
@@ -16,13 +17,19 @@ use tauri::{Emitter, Manager, State};
 use windows_sys::Win32::{
     Foundation::{CloseHandle, ERROR_HANDLE_EOF, ERROR_NO_MORE_FILES, HANDLE},
     Storage::FileSystem::{
-        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_ENCRYPTED, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
-        FILE_GENERIC_WRITE, FILE_ID_BOTH_DIR_INFO, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
-        FILE_READ_DATA, FILE_SHARE_READ, FILE_STREAM_INFO, FILE_TRAVERSE, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, FileStreamInfo,
+        DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_ENCRYPTED, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_WRITE, FILE_ID_INFO, FILE_ID_BOTH_DIR_INFO, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
+        FILE_READ_DATA, FILE_SHARE_READ, FILE_STREAM_INFO, FILE_TRAVERSE, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, FileIdInfo, FileStreamInfo,
         GetFileInformationByHandleEx, GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, VOLUME_NAME_GUID,
     },
 };
-use crate::workspace_paths_windows::{self, LocalFolder};
+use crate::{
+    clipboard_transfer_progress::Progress,
+    file_clipboard_windows::{self, NativeClipboard, Operation},
+    operation_windows_io::{file_name, folder_id, inspect, rename},
+    transfer_conflicts::{ConflictChoice, choose_name},
+    workspace_paths_windows::{self, LocalFolder},
+};
 
 const TOP_LIMIT: usize = 32;
 const ENTRY_LIMIT: usize = 8192;
@@ -41,8 +48,12 @@ struct DropReceipt {
     ticket: String,
     issued: Instant,
     paths: Vec<PathBuf>,
-    prepared: Option<PreparedDrop>,
+    clipboard: Option<(String, NativeClipboard)>,
+    preparing: bool,
+    prepared: Option<PreparedTransfer>,
 }
+
+enum PreparedTransfer { Copy(PreparedDrop), Cut(PreparedCut) }
 
 struct PreparedDrop {
     destination: LocalFolder,
@@ -57,12 +68,21 @@ struct Offer {
     ticket: String,
     names: Vec<String>,
     over_limit: bool,
+    clipboard_destination: Option<String>,
+    clipboard_move: bool,
 }
 #[derive(Serialize)]
 pub(crate) struct DropCopyResult {
     name: String,
     ok: bool,
+    skipped: bool,
     message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    destination_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    is_directory: Option<bool>,
 }
 
 pub(crate) fn record_event(window: &tauri::Window, event: &tauri::WindowEvent) {
@@ -73,16 +93,47 @@ pub(crate) fn record_event(window: &tauri::Window, event: &tauri::WindowEvent) {
         return;
     }
     let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event else { return; };
-    if paths.is_empty() || crate::external_drag_windows::active() || inbox.copying.load(Ordering::Acquire) { return; }
-    let over_limit = paths.len() > TOP_LIMIT;
+    if crate::external_drag_windows::active() { return; }
+    let _ = offer_copy(window, &inbox, paths.clone(), None);
+}
+
+fn offer_copy(window: &tauri::Window, inbox: &DropInbox, paths: Vec<PathBuf>, clipboard: Option<(String, NativeClipboard)>) -> Result<bool, String> {
+    if paths.is_empty() { return Ok(false); }
+    let over_limit = clipboard.is_none() && paths.len() > TOP_LIMIT;
     let ticket = (inbox.next.fetch_add(1, Ordering::Relaxed).wrapping_add(1)).to_string();
     let names = if over_limit { Vec::new() } else {
         paths.iter().map(|path| path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()).collect()
     };
-    if let Ok(mut pending) = inbox.pending.lock() {
-        *pending = (!over_limit).then(|| DropReceipt { ticket: ticket.clone(), issued: Instant::now(), paths: paths.clone(), prepared: None });
-    } else { return; }
-    let _ = window.emit_to("main", DROP_EVENT, Offer { ticket, names, over_limit });
+    let clipboard_destination = clipboard.as_ref().map(|(path, _)| path.clone());
+    let clipboard_move = clipboard.as_ref().is_some_and(|(_, source)| source.owned && source.operation == Operation::Cut);
+    {
+        let mut pending = inbox.pending.lock().map_err(|_| "Transfer review is unavailable")?;
+        if inbox.copying.load(Ordering::Acquire) || pending.as_ref().is_some_and(|receipt| receipt.issued.elapsed() < EXPIRES_AFTER) {
+            return Err("Finish or close the current transfer review first.".into());
+        }
+        *pending = Some(DropReceipt {
+            ticket: ticket.clone(), issued: Instant::now(), paths: if over_limit { Vec::new() } else { paths },
+            clipboard, preparing: false, prepared: None,
+        });
+    }
+    if window.emit_to("main", DROP_EVENT, Offer { ticket: ticket.clone(), names, over_limit, clipboard_destination, clipboard_move }).is_err() {
+        if let Ok(mut pending) = inbox.pending.lock() {
+            if pending.as_ref().is_some_and(|receipt| receipt.ticket == ticket) { pending.take(); }
+        }
+        return Err("Could not open the transfer review".into());
+    }
+    Ok(!over_limit)
+}
+
+#[tauri::command]
+pub(crate) async fn offer_clipboard_paste(window: tauri::Window, destination: String) -> Result<bool, String> {
+    if window.label() != "main" { return Err("Use the main window to paste files".into()); }
+    let source = tauri::async_runtime::spawn_blocking(crate::file_clipboard_windows::read_native)
+        .await.map_err(|_| "Paste was interrupted")??;
+    let Some(source) = source else { return Ok(false); };
+    let inbox = window.try_state::<DropInbox>().ok_or("Paste is unavailable")?;
+    let paths = source.entries.iter().map(|entry| PathBuf::from(&entry.dos_path)).collect();
+    offer_copy(&window, &inbox, paths, Some((destination, source)))
 }
 
 #[tauri::command]
@@ -103,15 +154,32 @@ pub(crate) async fn prepare_external_drop(
     destination: String,
 ) -> Result<(), String> {
     if window.label() != "main" { return Err("This drop belongs to the main window".into()); }
-    let paths = {
-        let pending = inbox.pending.lock().map_err(|_| "Drop is unavailable")?;
-        pending.as_ref().filter(|receipt| receipt.ticket == ticket && receipt.issued.elapsed() <= EXPIRES_AFTER)
-            .ok_or("Drop the items again.")?.paths.clone()
+    let (paths, clipboard) = {
+        let mut pending = inbox.pending.lock().map_err(|_| "Copy review is unavailable")?;
+        let receipt = pending.as_mut().filter(|receipt| receipt.ticket == ticket && receipt.issued.elapsed() < EXPIRES_AFTER &&
+            !receipt.paths.is_empty() && !receipt.preparing && receipt.prepared.is_none())
+            .ok_or("Review these items again.")?;
+        let clipboard = match &receipt.clipboard {
+            Some((folder, _)) if folder != &destination => return Err("The paste destination changed".into()),
+            Some((_, source)) => Some(source.clone()),
+            None => None,
+        };
+        receipt.preparing = true;
+        (receipt.paths.clone(), clipboard)
     };
-    let prepared = tauri::async_runtime::spawn_blocking(move || prepare_drop(&paths, Path::new(&destination)))
-        .await.map_err(|_| "Could not inspect the dropped items")??;
+    let prepared = tauri::async_runtime::spawn_blocking(move || {
+        if let Some(source) = clipboard {
+            if source.owned && source.operation == Operation::Cut {
+                return prepare_cut(Path::new(&destination), source).map(PreparedTransfer::Cut);
+            }
+            let identities = source.entries.into_iter().map(|entry| entry.identity).collect::<Vec<_>>();
+            prepare_drop(&paths, Path::new(&destination), Some(&identities)).map(PreparedTransfer::Copy)
+        } else {
+            prepare_drop(&paths, Path::new(&destination), None).map(PreparedTransfer::Copy)
+        }
+    }).await.map_err(|_| "Could not inspect these items")??;
     let mut pending = inbox.pending.lock().map_err(|_| "Drop is unavailable")?;
-    let receipt = pending.as_mut().filter(|receipt| receipt.ticket == ticket && receipt.issued.elapsed() <= EXPIRES_AFTER)
+    let receipt = pending.as_mut().filter(|receipt| receipt.ticket == ticket && receipt.issued.elapsed() < EXPIRES_AFTER)
         .ok_or("Drop the items again.")?;
     receipt.prepared = Some(prepared);
     Ok(())
@@ -122,6 +190,7 @@ pub(crate) async fn copy_external_drop(
     window: tauri::Window,
     inbox: State<'_, DropInbox>,
     ticket: String,
+    conflict: Option<ConflictChoice>,
 ) -> Result<Vec<DropCopyResult>, String> {
     if window.label() != "main" { return Err("This drop belongs to the main window".into()); }
     if inbox.copying.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
@@ -144,13 +213,18 @@ pub(crate) async fn copy_external_drop(
             return Err("Drop the items again.".into());
         }
         let receipt = pending.take().ok_or("Drop is unavailable")?;
-        if receipt.issued.elapsed() > EXPIRES_AFTER { return Err("This drop expired. Drop the items again.".into()); }
+        if receipt.issued.elapsed() >= EXPIRES_AFTER { return Err("This drop expired. Drop the items again.".into()); }
         receipt.prepared.ok_or("The drop destination is not ready")?
     };
+    let mut progress = Progress::new(window, ticket);
+    let conflict = conflict.unwrap_or(ConflictChoice::Skip);
     tauri::async_runtime::spawn_blocking(move || {
         let _slot = slot;
-        copy_drop(receipt)
-    }).await.map_err(|_| "Could not finish copying the dropped items".to_owned())?
+        match receipt {
+            PreparedTransfer::Copy(copy) => copy_drop(copy, conflict, &mut progress),
+            PreparedTransfer::Cut(cut) => move_cut(cut, conflict, &mut progress),
+        }
+    }).await.map_err(|_| "Could not finish transferring these items".to_owned())?
 }
 
 const SYNCHRONIZE: u32 = 0x0010_0000;
@@ -429,13 +503,18 @@ fn includes_path(parent: &Path, child: &Path) -> bool {
     parent.components().all(|part| child.next().is_some_and(|next| part.as_os_str().eq_ignore_ascii_case(next.as_os_str())))
 }
 
-fn prepare_source(path: &Path, destination: &LocalFolder) -> Result<PreparedSource, String> {
+fn prepare_source(path: &Path, destination: &LocalFolder, expected: Option<&crate::operation_journal::Identity>) -> Result<PreparedSource, String> {
     let name = plain_name(path.file_name().ok_or("Drop a file or folder, not a drive")?)?.to_owned();
     let parent = workspace_paths_windows::local_scope(path.parent().ok_or("Dropped item has no local parent")?)?;
     let source = open_child(parent.directory(), &name, None, false)?;
     parent.verify_drive_mapping()?;
     let named_streams = supports_named_streams(parent.directory())?;
-    if source.metadata().map_err(|_| "Dropped item is unavailable")?.is_dir() {
+    let directory = source.metadata().map_err(|_| "Source item is unavailable")?.is_dir();
+    if let Some(expected) = expected {
+        let revision = crate::operation_windows_io::inspect(&source, &parent.io_path().join(&name), parent.volume_root(), directory)?;
+        if !expected.same_object(&revision.identity) { return Err("The clipboard item changed".into()); }
+    }
+    if directory {
         // A second relative open provides the directory-listing access while
         // the first checked handle still prevents replacement.
         let folder = open_child(parent.directory(), &name, Some(true), false)?;
@@ -468,17 +547,31 @@ fn copy_plan(destination: &File, planned: Planned) -> Result<(), String> {
     Ok(())
 }
 
-fn prepare_drop(paths: &[PathBuf], destination: &Path) -> Result<PreparedDrop, String> {
+fn prepare_drop(paths: &[PathBuf], destination: &Path, expected: Option<&[crate::operation_journal::Identity]>) -> Result<PreparedDrop, String> {
     let destination = workspace_paths_windows::local_scope(destination)?;
-    let sources = paths.iter().map(|path| {
+    if expected.is_some_and(|items| items.len() != paths.len()) { return Err("The clipboard selection changed".into()); }
+    let sources = paths.iter().enumerate().map(|(index, path)| {
         let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
-        (name, prepare_source(path, &destination))
+        (name, prepare_source(path, &destination, expected.and_then(|items| items.get(index))))
     }).collect();
     destination.verify_drive_mapping()?;
     Ok(PreparedDrop { destination, sources })
 }
 
-fn copy_drop(prepared: PreparedDrop) -> Result<Vec<DropCopyResult>, String> {
+// The destination's checked volume and exact ancestry are held throughout.
+// A probe makes the UI choice only; FILE_CREATE or no-replace rename still
+// decides any collision that appears after the probe.
+fn occupied(destination: &LocalFolder, candidate: &str) -> Result<bool, String> {
+    let candidate = plain_name(OsStr::new(candidate))?;
+    match std::fs::symlink_metadata(destination.io_path().join(candidate)) {
+        // Existing links (including dangling links) count as taken.
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!("Could not check the destination ({error})")),
+    }
+}
+
+fn copy_drop(prepared: PreparedDrop, conflict: ConflictChoice, progress: &mut Progress) -> Result<Vec<DropCopyResult>, String> {
     let PreparedDrop { destination, sources } = prepared;
     destination.verify_drive_mapping()?;
     let mut results = Vec::with_capacity(sources.len());
@@ -491,12 +584,162 @@ fn copy_drop(prepared: PreparedDrop) -> Result<Vec<DropCopyResult>, String> {
         plans.push((name, planned));
     }
     destination.verify_drive_mapping()?;
-    for (name, plan) in plans {
-        let result = plan.and_then(|plan| copy_plan(destination.directory(), plan));
-        match result {
-            Ok(()) => results.push(DropCopyResult { name, ok: true, message: "Copied".into() }),
-            Err(message) => results.push(DropCopyResult { name, ok: false, message }),
-        }
+    let total = plans.len();
+    for (index, (name, plan)) in plans.into_iter().enumerate() {
+        progress.item(&name, index + 1, total);
+        let result = (|| -> Result<Option<String>, String> {
+            let mut plan = plan?;
+            destination.verify_drive_mapping()?;
+            let directory = matches!(&plan.payload, Payload::Folder(_));
+            let Some(target_name) = choose_name(&name, directory, conflict, |candidate| occupied(&destination, candidate))?
+                else { return Ok(None); };
+            plan.name = target_name.clone();
+            copy_plan(destination.directory(), plan)?;
+            Ok(Some(target_name))
+        })();
+        let (ok, skipped, message) = match result {
+            Ok(Some(target)) if target != name => (true, false, format!("Copied as {target}")),
+            Ok(Some(_)) => (true, false, "Copied".into()),
+            Ok(None) => (false, true, "Skipped: name already exists.".into()),
+            Err(message) => (false, false, message),
+        };
+        results.push(DropCopyResult { name, ok, skipped, message, source_path: None, destination_path: None, is_directory: None });
     }
     Ok(results)
+}
+
+struct PreparedCut {
+    clipboard: NativeClipboard,
+    destination: LocalFolder,
+    entries: Vec<CutEntry>,
+}
+
+struct CutEntry {
+    name: String,
+    origin: LocalFolder,
+    source: File,
+}
+
+fn folder_keys(folder: &LocalFolder) -> Result<HashSet<(u64, [u8; 16])>, String> {
+    folder.held_ancestors().iter().map(|ancestor| {
+        let mut info = MaybeUninit::<FILE_ID_INFO>::zeroed();
+        let ok = unsafe {
+            GetFileInformationByHandleEx(ancestor.as_raw_handle(), FileIdInfo,
+                info.as_mut_ptr().cast(), size_of::<FILE_ID_INFO>() as u32)
+        };
+        if ok == 0 { return Err("A containing folder cannot be verified".into()); }
+        let info = unsafe { info.assume_init() };
+        if info.FileId.Identifier == [0; 16] { return Err("A containing folder has no stable identity".into()); }
+        Ok((info.VolumeSerialNumber, info.FileId.Identifier))
+    }).collect()
+}
+
+fn prepare_cut(destination_path: &Path, clipboard: NativeClipboard) -> Result<PreparedCut, String> {
+    if !clipboard.owned || clipboard.operation != Operation::Cut || clipboard.entries.is_empty()
+        || clipboard.entries.len() > file_clipboard_windows::MAX_CUT_ITEMS {
+        return Err("Cut the items again".into());
+    }
+    let destination = workspace_paths_windows::local_scope_for_publication(destination_path, destination_path)?;
+    let destination_id = folder_id(&destination)?;
+    let destination_keys = folder_keys(&destination)?;
+    let folder_sources: HashSet<_> = clipboard.entries.iter().filter(|entry| entry.directory)
+        .map(|entry| (entry.identity.serial, entry.identity.file_id)).collect();
+    let mut entries = Vec::with_capacity(clipboard.entries.len());
+    let mut handles = 0usize;
+    for entry in &clipboard.entries {
+        let path = Path::new(&entry.dos_path);
+        let parent = path.parent().ok_or("Cut source folder is unavailable")?;
+        let name = file_name(path)?.to_owned();
+        handles += parent.components().count();
+        if handles > 4096 { return Err("Too many containing folders in this Cut selection".into()); }
+        let origin = workspace_paths_windows::local_scope_for_publication(parent, destination_path)?;
+        if !origin.same_volume(&destination) || !entry.identity.same_volume(&destination_id) {
+            return Err("Cut and paste works on the same drive. Use Move for another drive.".into());
+        }
+        if folder_id(&origin)?.same_object(&destination_id) {
+            return Err("Choose a different destination folder".into());
+        }
+        let key = (entry.identity.serial, entry.identity.file_id);
+        if entry.directory && destination_keys.contains(&key) {
+            return Err("A folder cannot move into itself or a folder inside it".into());
+        }
+        if !folder_keys(&origin)?.is_disjoint(&folder_sources) {
+            return Err("Cut either a folder or the items inside it, not both together".into());
+        }
+        let source_path = origin.io_path().join(&name);
+        if !source_path.as_os_str().eq_ignore_ascii_case(OsStr::new(&entry.native_path)) {
+            return Err("A cut item changed location. Cut it again.".into());
+        }
+        let source = OpenOptions::new().access_mode(DELETE | FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT
+                | if entry.directory { FILE_FLAG_BACKUP_SEMANTICS } else { 0 })
+            .open(&source_path).map_err(|error| format!("Could not open {name} for moving ({error})"))?;
+        let current = inspect(&source, &source_path, origin.volume_root(), entry.directory)?;
+        if !current.identity.same_object(&entry.identity) {
+            return Err(format!("{name} changed since Cut. Cut the items again."));
+        }
+        entries.push(CutEntry { name, origin, source });
+    }
+    destination.verify_drive_mapping()?;
+    Ok(PreparedCut { clipboard, destination, entries })
+}
+
+fn move_cut(prepared: PreparedCut, conflict: ConflictChoice, progress: &mut Progress) -> Result<Vec<DropCopyResult>, String> {
+    let PreparedCut { clipboard, destination, entries } = prepared;
+    // The dialog may have remained open while a volume was remapped or a
+    // source changed. Recheck every exact held source before mutating any.
+    destination.verify_drive_mapping()?;
+    for (input, slot) in clipboard.entries.iter().zip(&entries) {
+        slot.origin.verify_drive_mapping()?;
+        let native = slot.origin.io_path().join(&slot.name);
+        if !inspect(&slot.source, &native, slot.origin.volume_root(), input.directory)?.identity.same_object(&input.identity) {
+            return Err(format!("{} changed since Cut. Cut the items again.", slot.name));
+        }
+    }
+    let (mut rows, cleared) = file_clipboard_windows::commit_owned_cut(&clipboard, || {
+        let mut rows = Vec::with_capacity(entries.len());
+        for (index, (input, slot)) in clipboard.entries.iter().zip(&entries).enumerate() {
+            progress.item(&slot.name, index + 1, entries.len());
+            let result = (|| -> Result<Option<String>, String> {
+                slot.origin.verify_drive_mapping()?;
+                destination.verify_drive_mapping()?;
+                let Some(target_name) = choose_name(&slot.name, input.directory, conflict, |candidate| occupied(&destination, candidate))?
+                    else { return Ok(None); };
+                rename(&slot.source, destination.directory(), &target_name)?;
+                Ok(Some(target_name))
+            })();
+            let mut row = DropCopyResult {
+                name: slot.name.clone(), ok: matches!(&result, Ok(Some(_))), skipped: matches!(&result, Ok(None)), message: String::new(),
+                source_path: None, destination_path: None, is_directory: None,
+            };
+            match result {
+                Ok(Some(target_name)) => {
+                    row.message = if target_name == slot.name { "Moved".into() } else { format!("Moved as {target_name}") };
+                    let target = destination.io_path().join(&target_name);
+                    // A tag receipt requires identity at the actual new path.
+                    // The rename already succeeded even if this recheck fails.
+                    if destination.verify_drive_mapping().is_ok()
+                        && inspect(&slot.source, &target, destination.volume_root(), input.directory)
+                            .is_ok_and(|current| current.identity.same_object(&input.identity)) {
+                        row.source_path = Some(slot.origin.identity().join(&slot.name).to_string_lossy().into_owned());
+                        row.destination_path = Some(destination.identity().join(&target_name).to_string_lossy().into_owned());
+                        row.is_directory = Some(input.directory);
+                    }
+                }
+                Ok(None) => row.message = "Skipped: name already exists.".into(),
+                Err(message) => row.message = message,
+            }
+            rows.push(row);
+        }
+        let complete = rows.iter().all(|row| row.ok);
+        (rows, complete)
+    })?;
+    if !cleared && rows.iter().all(|row| row.ok) {
+        if let Some(last) = rows.last_mut() { last.message.push_str(". The Clipboard could not be cleared."); }
+    } else if rows.iter().any(|row| row.ok) {
+        if let Some(first_failure) = rows.iter_mut().find(|row| !row.ok) {
+            first_failure.message.push_str(" Cut the remaining items again to retry.");
+        }
+    }
+    Ok(rows)
 }

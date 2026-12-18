@@ -11,8 +11,12 @@ desktop drag-out. This roadmap tracks the next milestone, not shipped features.
    the same on Windows and Linux.
 3. **Transfers and split view.** Give transfers one predictable progress and
    conflict UI with Skip, Replace and Keep both. Keep replacement explicit and
-   recoverable. Add Undo for ordinary moves and deletes, then let users browse
-   two independent folders and transfer between them.
+   [recoverable](transfer-recovery.md). Add Undo for ordinary moves and deletes, then let users browse
+   two independent folders and transfer between them. Start with explicit
+   **Copy to Other Pane** and **Move to Other Pane** actions tied to the
+   destination pane’s committed folder. Native desktop drops in split view
+   must use the actual drop point, not the focused pane; keep them unavailable
+   there until both platforms can resolve the drop target.
 4. **Preview and search.** Extend Space previews to PDFs, media and more image
    types. Step through adjacent files without closing Preview. Add an explicit
    current-folder-and-subfolders search alongside indexed system search.
