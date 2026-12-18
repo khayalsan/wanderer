@@ -269,15 +269,16 @@ fn transfer(input: &mut File, size: u64, mut consume: impl FnMut(&[u8]) -> io::R
     Ok(result)
 }
 
-fn stage_tree(node: &Node, input: &File, path: &Path, mount: &Path, out: &File, name: &str) -> Result<(), String> {
+fn stage_tree(node: &Node, input: &File, path: &Path, mount: &Path, out: &File, name: &str) -> Result<File, String> {
     if inspect(input, path, mount, node.directory)? != node.revision { return Err("The source changed since review".into()); }
-    if node.directory {
+    let output = if node.directory {
         let output_dir = create_batch_child(out, name, true)?;
         for child in &node.children {
             let fd = open_beneath(input, Path::new(&child.name), libc::O_PATH, 0)?;
-            stage_tree(child, &fd, &path.join(&child.name), mount, &output_dir, &child.name)?;
+            let _ = stage_tree(child, &fd, &path.join(&child.name), mount, &output_dir, &child.name)?;
         }
         output_dir.sync_all().map_err(|_| "Could not sync the staged folder")?;
+        output_dir
     } else {
         let mut source = File::open(descriptor(input)).map_err(|_| "Could not read the dropped file")?;
         let mut output = open_beneath(out, Path::new(name), libc::O_RDWR | libc::O_CREAT | libc::O_EXCL, 0o600)?;
@@ -287,9 +288,10 @@ fn stage_tree(node: &Node, input: &File, path: &Path, mount: &Path, out: &File, 
             return Err("The staged copy differs from the checked source".into());
         }
         output.sync_all().map_err(|_| "Could not sync the staged copy")?;
-    }
+        output
+    };
     if inspect(input, path, mount, node.directory)? != node.revision { return Err("The source changed during copy".into()); }
-    Ok(())
+    Ok(output)
 }
 
 fn new_stage_name() -> Result<String, String> {
@@ -317,13 +319,15 @@ fn copy_one(source: Source, dest: &LocalFolder, choice: ConflictChoice) -> Resul
     let stage_path = dest.identity().join(&name);
     let stage = create_batch_child(dest.directory(), &name, true)
         .map_err(|error| format!("{error}. Check {}", stage_path.display()))?;
-    let staged = (|| -> Result<(u64, u64), String> {
+    let staged = (|| -> Result<File, String> {
         let stage_meta = stage.metadata().map_err(|_| "Could not check staging")?;
         if stage_meta.uid() != unsafe { libc::geteuid() } || stage_meta.mode() & 0o077 != 0 ||
             mount_id(&stage)? != mount_id(dest.directory())? || paths::checked_path(&stage, &stage_path)? != stage_path {
             return Err("Private staging could not be verified".into());
         }
-        stage_tree(&source.tree, &source.handle, &source.path, &source.mount, &stage, STAGED)?;
+        // Keep the descriptor created and written by stage_tree. Reopening
+        // the leaf later cannot establish that it is the same output.
+        let held = stage_tree(&source.tree, &source.handle, &source.path, &source.mount, &stage, STAGED)?;
         stage.sync_all().map_err(|_| "Could not sync staging")?;
         let current = open_source(&source.path)?;
         if snapshot(&current, &source.path, &source.mount, 0, &mut Budget::new())? != source.tree {
@@ -333,23 +337,29 @@ fn copy_one(source: Source, dest: &LocalFolder, choice: ConflictChoice) -> Resul
         if folder_id(dest)? != dest_id || paths::checked_path(&stage, &stage_path)? != stage_path {
             return Err("The destination changed during copy".into());
         }
-        let held = open_beneath(&stage, Path::new(STAGED), libc::O_PATH, 0)?;
-        if paths::checked_path(&held, &stage_path.join(STAGED))? != stage_path.join(STAGED) {
+        let current_stage = open_beneath(&stage, Path::new(STAGED), libc::O_PATH, 0)?;
+        let staged_path = stage_path.join(STAGED);
+        if paths::checked_path(&held, &staged_path)? != staged_path ||
+            metadata_key(&current_stage)? != metadata_key(&held)? {
             return Err("The staged copy could not be verified".into());
         }
-        let key = metadata_key(&held)?;
         // A concurrent occupant after the name check must never be replaced.
         raw_move(&stage, STAGED, dest.directory(), &output_name)?;
-        Ok(key)
+        Ok(held)
     })();
-    let expected = staged.map_err(|error|
+    let held = staged.map_err(|error|
         format!("{error}. Originals were not modified. Check private staging at {}", stage_path.display()))?;
 
     let output = dest.identity().join(&output_name);
+    let expected = metadata_key(&held);
     let checked_output = open_beneath(dest.directory(), Path::new(&output_name), libc::O_PATH, 0)
         .and_then(|file| metadata_key(&file));
-    if !checked_output.is_ok_and(|key| key == expected) || dest.verify_drive_mapping().is_err() ||
-        dest.directory().sync_all().is_err() || stage.sync_all().is_err() {
+    if !expected.ok().zip(checked_output.ok()).is_some_and(|(held, visible)| held == visible) ||
+        paths::checked_path(&held, &output).is_err() || dest.verify_drive_mapping().is_err() {
+        return Err(format!("Publication could not be verified. Check {} and {} before retrying.",
+            output.display(), stage_path.display()));
+    }
+    if dest.directory().sync_all().is_err() || stage.sync_all().is_err() {
         return Ok(CopyOutcome::Published { name: output_name,
             warning: Some(format!("Check {} before retrying.", output.display())) });
     }
