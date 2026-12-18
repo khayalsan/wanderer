@@ -41,6 +41,7 @@ struct DropReceipt {
     ticket: String,
     issued: Instant,
     paths: Vec<PathBuf>,
+    clipboard: Option<(String, Vec<crate::operation_journal::Identity>)>,
     prepared: Option<PreparedDrop>,
 }
 
@@ -57,6 +58,7 @@ struct Offer {
     ticket: String,
     names: Vec<String>,
     over_limit: bool,
+    clipboard_destination: Option<String>,
 }
 #[derive(Serialize)]
 pub(crate) struct DropCopyResult {
@@ -73,16 +75,34 @@ pub(crate) fn record_event(window: &tauri::Window, event: &tauri::WindowEvent) {
         return;
     }
     let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event else { return; };
-    if paths.is_empty() || crate::external_drag_windows::active() || inbox.copying.load(Ordering::Acquire) { return; }
-    let over_limit = paths.len() > TOP_LIMIT;
+    if crate::external_drag_windows::active() { return; }
+    let _ = offer_copy(window, &inbox, paths.clone(), None);
+}
+
+fn offer_copy(window: &tauri::Window, inbox: &DropInbox, paths: Vec<PathBuf>, clipboard: Option<(String, Vec<crate::operation_journal::Identity>)>) -> bool {
+    if paths.is_empty() || inbox.copying.load(Ordering::Acquire) { return false; }
+    let over_limit = clipboard.is_none() && paths.len() > TOP_LIMIT;
     let ticket = (inbox.next.fetch_add(1, Ordering::Relaxed).wrapping_add(1)).to_string();
     let names = if over_limit { Vec::new() } else {
         paths.iter().map(|path| path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()).collect()
     };
+    let clipboard_destination = clipboard.as_ref().map(|(path, _)| path.clone());
     if let Ok(mut pending) = inbox.pending.lock() {
-        *pending = (!over_limit).then(|| DropReceipt { ticket: ticket.clone(), issued: Instant::now(), paths: paths.clone(), prepared: None });
-    } else { return; }
-    let _ = window.emit_to("main", DROP_EVENT, Offer { ticket, names, over_limit });
+        *pending = (!over_limit).then(|| DropReceipt { ticket: ticket.clone(), issued: Instant::now(), paths, clipboard, prepared: None });
+    } else { return false; }
+    window.emit_to("main", DROP_EVENT, Offer { ticket, names, over_limit, clipboard_destination }).is_ok()
+}
+
+#[tauri::command]
+pub(crate) async fn offer_clipboard_paste(window: tauri::Window, destination: String) -> Result<bool, String> {
+    if window.label() != "main" { return Err("Use the main window to paste files".into()); }
+    let source = tauri::async_runtime::spawn_blocking(crate::file_clipboard_windows::read_native)
+        .await.map_err(|_| "Paste was interrupted")??;
+    let Some(source) = source else { return Ok(false); };
+    let inbox = window.try_state::<DropInbox>().ok_or("Paste is unavailable")?;
+    let (paths, identities) = source.entries.into_iter()
+        .map(|entry| (PathBuf::from(entry.dos_path), entry.identity)).unzip();
+    Ok(offer_copy(&window, &inbox, paths, Some((destination, identities))))
 }
 
 #[tauri::command]
@@ -103,12 +123,18 @@ pub(crate) async fn prepare_external_drop(
     destination: String,
 ) -> Result<(), String> {
     if window.label() != "main" { return Err("This drop belongs to the main window".into()); }
-    let paths = {
-        let pending = inbox.pending.lock().map_err(|_| "Drop is unavailable")?;
-        pending.as_ref().filter(|receipt| receipt.ticket == ticket && receipt.issued.elapsed() <= EXPIRES_AFTER)
-            .ok_or("Drop the items again.")?.paths.clone()
+    let (paths, identities) = {
+        let pending = inbox.pending.lock().map_err(|_| "Copy review is unavailable")?;
+        let receipt = pending.as_ref().filter(|receipt| receipt.ticket == ticket && receipt.issued.elapsed() <= EXPIRES_AFTER)
+            .ok_or("Review these items again.")?;
+        let identities = match &receipt.clipboard {
+            Some((folder, _)) if folder != &destination => return Err("The paste destination changed".into()),
+            Some((_, identities)) => Some(identities.clone()),
+            None => None,
+        };
+        (receipt.paths.clone(), identities)
     };
-    let prepared = tauri::async_runtime::spawn_blocking(move || prepare_drop(&paths, Path::new(&destination)))
+    let prepared = tauri::async_runtime::spawn_blocking(move || prepare_drop(&paths, Path::new(&destination), identities.as_deref()))
         .await.map_err(|_| "Could not inspect the dropped items")??;
     let mut pending = inbox.pending.lock().map_err(|_| "Drop is unavailable")?;
     let receipt = pending.as_mut().filter(|receipt| receipt.ticket == ticket && receipt.issued.elapsed() <= EXPIRES_AFTER)
@@ -429,13 +455,18 @@ fn includes_path(parent: &Path, child: &Path) -> bool {
     parent.components().all(|part| child.next().is_some_and(|next| part.as_os_str().eq_ignore_ascii_case(next.as_os_str())))
 }
 
-fn prepare_source(path: &Path, destination: &LocalFolder) -> Result<PreparedSource, String> {
+fn prepare_source(path: &Path, destination: &LocalFolder, expected: Option<&crate::operation_journal::Identity>) -> Result<PreparedSource, String> {
     let name = plain_name(path.file_name().ok_or("Drop a file or folder, not a drive")?)?.to_owned();
     let parent = workspace_paths_windows::local_scope(path.parent().ok_or("Dropped item has no local parent")?)?;
     let source = open_child(parent.directory(), &name, None, false)?;
     parent.verify_drive_mapping()?;
     let named_streams = supports_named_streams(parent.directory())?;
-    if source.metadata().map_err(|_| "Dropped item is unavailable")?.is_dir() {
+    let directory = source.metadata().map_err(|_| "Source item is unavailable")?.is_dir();
+    if let Some(expected) = expected {
+        let revision = crate::operation_windows_io::inspect(&source, &parent.io_path().join(&name), parent.volume_root(), directory)?;
+        if !expected.same_object(&revision.identity) { return Err("The clipboard item changed".into()); }
+    }
+    if directory {
         // A second relative open provides the directory-listing access while
         // the first checked handle still prevents replacement.
         let folder = open_child(parent.directory(), &name, Some(true), false)?;
@@ -468,11 +499,12 @@ fn copy_plan(destination: &File, planned: Planned) -> Result<(), String> {
     Ok(())
 }
 
-fn prepare_drop(paths: &[PathBuf], destination: &Path) -> Result<PreparedDrop, String> {
+fn prepare_drop(paths: &[PathBuf], destination: &Path, expected: Option<&[crate::operation_journal::Identity]>) -> Result<PreparedDrop, String> {
     let destination = workspace_paths_windows::local_scope(destination)?;
-    let sources = paths.iter().map(|path| {
+    if expected.is_some_and(|items| items.len() != paths.len()) { return Err("The clipboard selection changed".into()); }
+    let sources = paths.iter().enumerate().map(|(index, path)| {
         let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
-        (name, prepare_source(path, &destination))
+        (name, prepare_source(path, &destination, expected.and_then(|items| items.get(index))))
     }).collect();
     destination.verify_drive_mapping()?;
     Ok(PreparedDrop { destination, sources })
