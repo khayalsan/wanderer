@@ -4,6 +4,8 @@ Before 1.0, GitHub releases are marked as prereleases.
 
 ## [Unreleased]
 
+- Drag files and folders out of Wanderer into Explorer or a Linux file manager to copy them. Dragging within Wanderer still moves items.
+
 - Choose from six new themes: Catppuccin Latte, Frappé, Macchiato, Mocha, Nord, and Ember.
 
 - Open folders in Explorer on Windows or the system file manager on Linux from the folder or blank-space context menu.
