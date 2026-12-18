@@ -8,6 +8,8 @@ Before 1.0, GitHub releases are marked as prereleases.
 
 - Copy files and folders to and from the desktop clipboard on Windows and Linux. Cut and paste within Wanderer moves files and folders on the same drive after review, without overwriting. Use Move for transfers between drives; clipboard exchange with other apps remains copy-only.
 
+- See the current item during clipboard and drop transfers. Cross-drive Move distinguishes copying from verification.
+
 ## [1.2.0]
 
 Source milestone. No installers have been published for this version.

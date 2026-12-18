@@ -766,11 +766,11 @@ button:disabled { cursor: default; }
 .cross-move-path label { grid-column: 1 / -1; font-size: 12px; color: var(--muted); }
 .cross-move-path input { min-width: 0; margin: 0; }
 .cross-move-note { color: var(--muted); font-size: 12px; margin-block: 7px; }
-.cross-move-progress { display: grid; gap: 7px; margin-block: 7px; min-width: 0; }
-.cross-move-progress > div { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; }
-.cross-move-progress strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cross-move-progress span { flex: none; color: var(--muted); }
-.cross-move-progress progress { width: 100%; height: 7px; accent-color: var(--accent); }
+.transfer-progress { display: grid; gap: 7px; margin-block: 7px; min-width: 0; }
+.transfer-progress > div { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; }
+.transfer-progress strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.transfer-progress span { flex: none; color: var(--muted); }
+.transfer-progress progress { width: 100%; height: 7px; accent-color: var(--accent); }
 /* File operations share the same compact sheet, destination, and review treatment. */
 .action-dialog { width: min(500px, 100%); }
 .action-dialog, .zip-create-dialog, .zip-dialog { border-radius: 14px; }

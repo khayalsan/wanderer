@@ -1,6 +1,6 @@
 //! Prepare checked native drop/clipboard receipts. Copy never modifies a source.
 //! Only a still-owned clipboard Cut can authorize a same-mount rename.
-use crate::{editor_save_as::{open_beneath, open_home}, file_clipboard_linux::{CutPermit, Identity as ClipboardIdentity, MAX_CUT_ITEMS},
+use crate::{clipboard_transfer_progress::Progress, editor_save_as::{open_beneath, open_home}, file_clipboard_linux::{CutPermit, Identity as ClipboardIdentity, MAX_CUT_ITEMS},
     operation_journal::{Identity, Revision},
     operation_linux_io::{checked_children, create_batch_child, file_name, folder_id, inspect,
         local_scope, mount_id, open_item, raw_move, sync_move, LocalFolder, MAX_SUBTREE_ENTRIES},
@@ -362,20 +362,26 @@ impl CopyResult {
     }
 }
 
-pub(super) fn copy(drop: PreparedDrop) -> Vec<CopyResult> {
+pub(super) fn copy(drop: PreparedDrop, progress: &mut Progress) -> Vec<CopyResult> {
     let PreparedDrop { destination, sources } = drop;
-    sources.into_iter().map(|(name, source)| match source.and_then(|source| copy_one(source, &destination)) {
-        Ok(warning) => CopyResult::item(name, true, warning.unwrap_or_else(|| "Copied".into())),
-        Err(message) => CopyResult::item(name, false, message),
+    let total = sources.len();
+    sources.into_iter().enumerate().map(|(index, (name, source))| {
+        progress.item(&name, index + 1, total);
+        match source.and_then(|source| copy_one(source, &destination)) {
+            Ok(warning) => CopyResult::item(name, true, warning.unwrap_or_else(|| "Copied".into())),
+            Err(message) => CopyResult::item(name, false, message),
+        }
     }).collect()
 }
 
-pub(super) fn move_cut(cut: PreparedCut, permit: &CutPermit) -> (Vec<CopyResult>, HashSet<String>) {
+pub(super) fn move_cut(cut: PreparedCut, permit: &CutPermit, progress: &mut Progress) -> (Vec<CopyResult>, HashSet<String>) {
     let PreparedCut { destination, destination_id, sources } = cut;
     let mut completed = HashSet::new();
     let mut stopped = false;
-    let results = sources.into_iter().map(|(name, source)| {
+    let total = sources.len();
+    let results = sources.into_iter().enumerate().map(|(index, (name, source))| {
         if stopped { return CopyResult::item(name, false, "Move paused after an unverified result".into()); }
+        progress.item(&name, index + 1, total);
         let source = match source {
             Ok(source) => source,
             Err(error) => return CopyResult::item(name, false, error),
