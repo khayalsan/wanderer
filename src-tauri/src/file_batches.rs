@@ -402,6 +402,32 @@ fn destination_identity(folder: &LocalFolder, wanted: &Identity) -> Result<Ident
     Ok(actual)
 }
 
+#[cfg(target_os = "linux")]
+fn verify_published_entry(
+    parent: &std::fs::File, path: &Path, name: &str, expected_parent: &Identity,
+    expected_item: &Revision, directory: bool,
+) -> Result<(), String> {
+    let uncertain = || "A moved item could not be verified. Check both folders before trying again.".to_owned();
+    let volume = Path::new(&expected_parent.volume);
+    let visible_parent = crate::workspace_paths_linux::directory(path).map_err(|_| uncertain())?;
+    let held = inspect(parent, path, volume, true).map_err(|_| uncertain())?;
+    let visible = inspect(&visible_parent, path, volume, true).map_err(|_| uncertain())?;
+    if !held.identity.same_object(expected_parent) || !visible.identity.same_object(expected_parent) {
+        return Err(uncertain());
+    }
+    // Checking the original descriptor alone does not prove that the leaf
+    // visible through the reviewed destination parent is the same item.
+    let flags = if directory { libc::O_RDONLY | libc::O_DIRECTORY } else { libc::O_PATH };
+    let entry = crate::editor_save_as::open_beneath(&visible_parent, Path::new(name), flags, 0)
+        .map_err(|_| uncertain())?;
+    let observed = inspect(&entry, &path.join(name), volume, directory).map_err(|_| uncertain())?;
+    if !observed.identity.same_object(&expected_item.identity) || observed.size != expected_item.size
+        || observed.change_time != expected_item.change_time || observed.last_write != expected_item.last_write {
+        return Err(uncertain());
+    }
+    Ok(())
+}
+
 fn run_item(
     log: &mut Journal, index: u32, item: &Item, output: &Destination,
     created: &mut HashMap<PathBuf, Identity>,
@@ -489,6 +515,8 @@ fn run_item(
     if after.size != revision.size || after.last_write != revision.last_write {
         return Err("The item changed during the move. Check both locations before trying again.".into());
     }
+    #[cfg(target_os = "linux")]
+    verify_published_entry(destination.handle(), &destination.io_path(), name, &destination_parent, &after, directory)?;
     log.append(Event::Moved { index, destination: after })?;
     Ok(Ok(()))
 }
@@ -635,6 +663,8 @@ fn undo_item(log: &mut Journal, receipt: &crate::operation_journal::Receipt,
     if original.size != receipt.at_destination.size || original.last_write != receipt.at_destination.last_write {
         return Err("The item changed during Undo. Check both locations.".into());
     }
+    #[cfg(target_os = "linux")]
+    verify_published_entry(target.directory(), target.identity(), name, &folder_id(&target)?, &original, directory)?;
     log.append(Event::Undone { index, source: original })?;
     Ok(Ok(()))
 }
