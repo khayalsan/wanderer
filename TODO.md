@@ -11,7 +11,7 @@
 
 - Embedded terminal: end the old session, open a folder outside Home with spaces or Unicode, and check `Get-Location` or `pwd`. On Windows try a second drive. Switch tabs, then hide and reopen the terminal without changing its session or shell directory.
 
-- Linux cross-filesystem Move: verify bytes, permissions, group and modification time across two local mounts. Verify collisions and unsupported metadata keep the source, and inspect recovery after an interrupted or concurrently changed move. Try a bind mount, a remounted destination, a linked file, a folder, a mixed selection, and a file above 1 GiB. Confirm ordinary same-mount moves still use Rename.
+- Cross-drive Move on Windows and Linux: files above 1 GiB, folders, mixed selections, progress/Cancel, conflicting names, recovery, and tagged descendants. See the [native checklist](docs/cross-drive-move.md).
 
 - Linux Organize, Merge and Undo: review regular files and nested folders; use new and existing destinations; reject collisions, linked paths, different and bind-mounted filesystems, unsupported volumes, expired reviews, and replaced sources. Verify empty-source cleanup and restored mode/group; changed or occupied Undo destinations must be left untouched. Confirm interruption preserves files and the journal, and does not offer unverified Undo.
 
@@ -40,7 +40,7 @@
 
 - Linux indexed search: verify absent plocate, missing index, no matches, mixed-case names, literal wildcard syntax, inaccessible and stale index entries, 50-result cap, and Show in folder after a result has been renamed or replaced. Find in folder must still work without plocate.
 
-- Linux tags: use disposable ext4/XFS and Btrfs files and folders; verify mixed tagging, restart/remount persistence, folder moves with tagged descendants, similar path prefixes, Organize/Merge/Undo, and Details images. External moves, cross-filesystem moves, replacements, symlinks, hard links, Btrfs snapshots and unsupported mounts must not inherit the original tag or supply its thumbnail.
+- Linux tags: use disposable ext4/XFS and Btrfs files and folders; verify mixed tagging, restart/remount persistence, folder moves with tagged descendants, similar path prefixes, Organize/Merge/Undo, and Details images. External moves without a native identity match, replacements, symlinks, hard links, Btrfs snapshots and unsupported mounts must not inherit the original tag or supply its thumbnail.
 
 - Tagged items: right-click a row or press Shift+F10. Check arrow-key navigation, Escape, Show in folder, Find moved item, and Remove tag without deleting the file. Normal file menus should no longer show trailing ellipses.
 
@@ -54,7 +54,6 @@
 
 - Windows file Rename: retest the original error 87 case, a fresh file with a different name, a case-only rename, and a taken name. Verify bytes and tags stay with the renamed file. Confirm Move into another folder is unchanged.
 
-- Windows cross-drive Move: use a disposable file on two local NTFS drives, verify the destination bytes and recoverable original, and check conflicts and invalid destinations. See the [Windows checklist](docs/cross-drive-move.md).
 
 - Windows external tag relink: Explorer rename and same-volume move, unavailable/unsupported volume, recycle bin, duplicate or replaced old path, network/reparse paths, insufficient access, drive remapping, stale replies, and no cross-drive guess. After cross-drive Move, Find must not reattach to the verified recovery original; after restoration outside Recovery, Find should reattach. A similarly named ordinary folder must not block Find.
 
