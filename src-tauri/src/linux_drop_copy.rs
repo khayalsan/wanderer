@@ -351,7 +351,7 @@ fn copy_one(source: Source, dest: &LocalFolder, choice: ConflictChoice) -> Resul
     if !checked_output.is_ok_and(|key| key == expected) || dest.verify_drive_mapping().is_err() ||
         dest.directory().sync_all().is_err() || stage.sync_all().is_err() {
         return Ok(CopyOutcome::Published { name: output_name,
-            warning: Some(format!("Copy was published. Check {} before retrying.", output.display())) });
+            warning: Some(format!("Check {} before retrying.", output.display())) });
     }
 
     // Never recursively remove staging. Only unlink the checked, empty folder.
@@ -386,7 +386,7 @@ impl CopyResult {
     }
 
     fn skipped(name: String) -> Self {
-        Self { skipped: true, ..Self::item(name, false, "Name already exists".into()) }
+        Self { skipped: true, ..Self::item(name, false, "Skipped: name already exists.".into()) }
     }
 }
 

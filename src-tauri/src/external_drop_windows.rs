@@ -584,7 +584,7 @@ fn copy_drop(prepared: PreparedDrop, conflict: ConflictChoice, progress: &mut Pr
         let (ok, skipped, message) = match result {
             Ok(Some(target)) if target != name => (true, false, format!("Copied as {target}")),
             Ok(Some(_)) => (true, false, "Copied".into()),
-            Ok(None) => (false, true, "Skipped: that name already exists.".into()),
+            Ok(None) => (false, true, "Skipped: name already exists.".into()),
             Err(message) => (false, false, message),
         };
         results.push(DropCopyResult { name, ok, skipped, message, source_path: None, destination_path: None, is_directory: None });
@@ -710,7 +710,7 @@ fn move_cut(prepared: PreparedCut, conflict: ConflictChoice, progress: &mut Prog
                         row.is_directory = Some(input.directory);
                     }
                 }
-                Ok(None) => row.message = "Skipped: that name already exists.".into(),
+                Ok(None) => row.message = "Skipped: name already exists.".into(),
                 Err(message) => row.message = message,
             }
             rows.push(row);
