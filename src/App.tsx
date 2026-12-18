@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { demoFolder, demoPlaces, demoStart, type Entry, type Folder, type Place } from "./demo";
 import { defaultCustomColors, readAppearance, saveAppearance, type Theme } from "./appearance";
 import { customPalette } from "./customPalette";
@@ -20,7 +21,7 @@ import { SystemSearch, type SystemSearchHit } from "./SystemSearch";
 import { displayPath } from "./displayPath";
 import "./SystemSearch.css";
 import { RevealInFolderButton, TagBadges, TagEditor, TagFolder, TagsPane, tagPhoto, type TagResult } from "./TagsPane";
-import type { TagIdentity } from "./tagModel";
+import { newTagId, type TagIdentity, type TagRelocation } from "./tagModel";
 import { canTagSelection, useTags } from "./useTags";
 import { OrganizeDialog, type BatchRequest, type BatchResult, type CheckedOperationFolder, type PreparedBatch } from "./OrganizeDialog";
 import { SelectionTypes } from "./SelectionTypes";
@@ -43,7 +44,21 @@ type ActionDialog = { kind: ActionKind; item: Entry; items: Entry[]; name: strin
 type NewFolderDialog = { originTabId: TabId; parentPath: string; name: string; pending: boolean; error: string | null };
 type InternalDrag = { pointerId: number; tabId: TabId; folderPath: string; source: HTMLElement; items: Entry[]; x: number; y: number; active: boolean; targetPath: string | null };
 type FileMenu = { x: number; y: number; tabId: TabId; folderPath: string; folderSnapshot: Folder; revision: number; paths: string[]; items: Entry[]; scope: "item" | "canvas" };
-type CrossDriveOutcome = { status: "moved_recoverable" | "copied_source_retained" | "recovery_needs_review"; destinationPath: string; recoveryPath?: string | null; warning?: string | null };
+type CrossDriveOutcome = { status: "moved_recoverable" | "copied_source_retained" | "recovery_needs_review"; destinationPath: string; recoveryPath?: string | null; warning?: string | null; tagRelocations?: TagRelocation[] };
+type CrossDriveProgress = {
+  operationId: string;
+  phase: "copying" | "verifying" | "publishing";
+  bytesCopied: string;
+  bytesTotal: string;
+};
+type CrossDriveView = { name: string; index: number; total: number; progress?: CrossDriveProgress; stopping: boolean };
+function crossDrivePercent(progress?: CrossDriveProgress) {
+  if (!progress || progress.phase === "publishing") return undefined;
+  const total = Number(progress.bytesTotal);
+  const complete = Number(progress.bytesCopied);
+  return total > 0 && Number.isFinite(total) && Number.isFinite(complete) ? Math.min(100, Math.max(0, complete / total * 100)) : undefined;
+}
+type CrossDriveRun = { operationId: string | null; stopping: boolean; cancelSent: boolean };
 type BatchDialog = { mode: "organize" | "merge" | "undo"; tabId: TabId; folderPath: string; items: Entry[]; undoId?: string };
 type TagDialog = { tabId: TabId; folder: Folder; paths: string[]; label: string };
 const driveOf = (path: string) => (path.startsWith("\\\\?\\") ? path.slice(4) : path).slice(0, 2).toUpperCase();
@@ -317,6 +332,8 @@ function App() {
   const [editorSaveOriginalAvailable, setEditorSaveOriginalAvailable] = useState(false);
   const [fileActions, setFileActions] = useState<FileActionCapabilities>({ renameMove: false, trash: false, newFolder: false, copy: false });
   const [actionDialog, setActionDialog] = useState<ActionDialog | null>(null);
+  const [crossDriveView, setCrossDriveView] = useState<CrossDriveView | null>(null);
+  const crossDriveRun = useRef<CrossDriveRun | null>(null);
   const [newFolderDialog, setNewFolderDialog] = useState<NewFolderDialog | null>(null);
   const [batchDialog, setBatchDialog] = useState<BatchDialog | null>(null);
   const [tagDialog, setTagDialog] = useState<TagDialog | null>(null);
@@ -493,6 +510,7 @@ function App() {
     if (tagView && !activeTag) closeTagView(tagViewCurrent);
   }, [tagView, tagViewCurrent, activeTag, closeTagView]);
   const noteTaggedMove = tagLibrary.noteMove;
+  const { moveTagIdentities, noteCrossDriveTags } = tagLibrary;
   const beginTags = (origin: HTMLElement | null) => {
     if (!taggable || !folder || folderRef.current !== folder || tabWorkspaceRef.current.active !== tabWorkspace.active ||
       selectionRef.current.length !== selection.length || selection.some((path, index) => selectionRef.current[index] !== path)) return;
@@ -1354,7 +1372,7 @@ function App() {
     const id = ++actionBrowseRequestId.current;
     setActionDialog(current => current ? {
       ...current, browsing: true, error: null,
-      destinationDraft: windowsNative && current.kind === "move" ? path : undefined,
+      destinationDraft: (windowsNative || linuxNative) && current.kind === "move" ? path : undefined,
     } : null);
     void invoke<Folder>("list_folder", { path }).then(next => {
       if (id === actionBrowseRequestId.current) setActionDialog(current => current ? {
@@ -1363,7 +1381,7 @@ function App() {
     }).catch(cause => {
       if (id === actionBrowseRequestId.current) setActionDialog(current => current ? { ...current, browsing: false, error: String(cause) } : null);
     });
-  }, []);
+  }, [windowsNative, linuxNative]);
   const checkedMoveSource = linuxNative && actionDialog?.kind === "move" ? actionDialog.item.path : undefined;
   const checkedMoveTarget = linuxNative && actionDialog?.kind === "move" ? actionDialog.destination?.path : undefined;
   const [mountReview, setMountReview] = useState<{ source: string; target: string; cross?: boolean; error?: string } | null>(null);
@@ -1381,8 +1399,26 @@ function App() {
     });
     return () => { active = false; };
   }, [checkedMoveSource, checkedMoveTarget]);
+  function requestCrossDriveCancellation(run: CrossDriveRun) {
+    const id = run.operationId;
+    if (!id || run.cancelSent) return;
+    run.cancelSent = true;
+    void invoke<boolean>("cancel_cross_drive_move", { operationId: id }).then(accepted => {
+      // A request just before registration can miss; retry on the next progress event.
+      if (!accepted && run.operationId === id) run.cancelSent = false;
+    }).catch(() => {
+      if (run.operationId === id) run.cancelSent = false;
+    });
+  }
+  function stopCrossDrive() {
+    const run = crossDriveRun.current;
+    if (!run || run.stopping) return;
+    run.stopping = true;
+    setCrossDriveView(current => current && { ...current, stopping: true });
+    requestCrossDriveCancellation(run);
+  }
   const submitAction = useCallback(async () => {
-    if (!actionDialog || actionDialog.pending || actionDialog.browsing || actionDialog.destinationDraft !== undefined) return;
+    if (crossDriveRun.current || !actionDialog || actionDialog.pending || actionDialog.browsing || actionDialog.destinationDraft !== undefined) return;
     const originTabId = tabWorkspaceRef.current.active;
     const { kind, item, items, name, destination, trashReview } = actionDialog;
     if (kind === "trash" && windowsNative && !trashReview) return;
@@ -1400,18 +1436,60 @@ function App() {
     if (kind === "move" && linuxNative && currentMountReview?.cross === undefined) return;
     const crossDrive = kind === "move" && destination && (windowsNative
       ? driveOf(item.path) !== driveOf(destination.path) : currentMountReview?.cross === true);
-    if (crossDrive && (items.length !== 1 || item.kind !== "file")) return;
     setActionDialog(current => current ? { ...current, pending: true, error: null } : null);
     if (crossDrive && destination) {
+      const run: CrossDriveRun = { operationId: null, stopping: false, cancelSent: false };
+      crossDriveRun.current = run;
+      const results: ActionResult[] = [];
+      let unsubscribe: (() => void) | undefined;
+      setCrossDriveView({ name: item.name, index: 1, total: items.length, stopping: false });
       try {
-        const moved = await invoke<CrossDriveOutcome>("move_file_across_drives", { path: item.path, targetFolder: destination.path, name });
-        const detail = [moved.warning, `Destination: ${moved.destinationPath}`, moved.recoveryPath && `Recovery: ${moved.recoveryPath}`].filter(Boolean).join(" · ");
-        setActionDialog(current => current ? { ...current, pending: false, results: [{ name: item.name,
-          ok: moved.status === "moved_recoverable", message: detail }] } : null);
+        unsubscribe = await listen<CrossDriveProgress>("wanderer:cross-drive-move-progress", ({ payload }) => {
+          if (payload.operationId !== run.operationId) return;
+          setCrossDriveView(current => current && { ...current, progress: payload });
+          if (run.stopping && payload.phase !== "publishing") requestCrossDriveCancellation(run);
+        });
+        for (const [index, source] of items.entries()) {
+          if (run.stopping) {
+            results.push({ name: source.name, ok: false, message: "Not started" });
+            continue;
+          }
+          const operationId = newTagId();
+          run.operationId = operationId;
+          run.cancelSent = false;
+          setCrossDriveView({ name: source.name, index: index + 1, total: items.length, stopping: false });
+          try {
+            const tags = nativeTags ? moveTagIdentities(source.path, source.kind === "folder") : [];
+            const moved = await invoke<CrossDriveOutcome>(source.kind === "folder" ? "move_folder_across_drives" : "move_file_across_drives", {
+              path: source.path, targetFolder: destination.path, name: items.length > 1 ? source.name : name, operationId, tags,
+            });
+            let tagWarning: string | undefined;
+            if (moved.status === "moved_recoverable" && moved.tagRelocations?.length) {
+              try { await noteCrossDriveTags(moved.tagRelocations); }
+              catch { tagWarning = "Tags could not be saved"; }
+            }
+            const detail = [moved.warning, tagWarning, `Destination: ${displayPath(moved.destinationPath)}`,
+              moved.recoveryPath && `Recovery: ${displayPath(moved.recoveryPath)}`].filter(Boolean).join(" · ");
+            results.push({ name: source.name, ok: moved.status === "moved_recoverable", message: detail });
+          } catch (cause) {
+            results.push({ name: source.name, ok: false, message: String(cause) });
+          } finally {
+            run.operationId = null;
+          }
+        }
+        setActionDialog(current => current ? { ...current, pending: false, results } : null);
         const activeFolder = folderRef.current;
-        if (activeFolder && tabWorkspaceRef.current.active === originTabId) void navigateTab(originTabId, { mode: "refresh", path: activeFolder.path });
+        if (activeFolder && tabWorkspaceRef.current.active === originTabId) {
+          const retained = items.filter((_, index) => !results[index]?.ok).map(source => source.path);
+          selectPaths(retained, retained[0] || null, retained[0] || null);
+          void navigateTab(originTabId, { mode: "refresh", path: activeFolder.path });
+        }
       } catch (cause) {
         setActionDialog(current => current ? { ...current, pending: false, error: String(cause) } : null);
+      } finally {
+        unsubscribe?.();
+        crossDriveRun.current = null;
+        setCrossDriveView(null);
       }
       return;
     }
@@ -1499,7 +1577,7 @@ function App() {
         tabUiRef.current.set(originTabId, { selection: [], focusPath: null, anchor: null, query: saved?.query || "", scroll: saved?.scroll || 0, sort: saved?.sort || defaultSort });
       }
     }
-  }, [actionDialog, choose, closeAction, selectPaths, commitTabs, folderMoveAvailable, navigateTab, noteTaggedMove, currentMountReview]);
+  }, [actionDialog, choose, closeAction, selectPaths, commitTabs, folderMoveAvailable, navigateTab, noteTaggedMove, currentMountReview, moveTagIdentities, noteCrossDriveTags]);
 
   useEffect(() => {
     if (newFolderDialog) requestAnimationFrame(() => newFolderDialogRef.current?.querySelector<HTMLInputElement>(".action-input")?.focus());
@@ -1554,6 +1632,10 @@ function App() {
   useEffect(() => {
     if (actionDialog && actionDialog.kind !== "rename") requestAnimationFrame(() => (actionDialogRef.current?.querySelector<HTMLElement>(".action-initial-focus") || actionDialogRef.current?.querySelector<HTMLElement>("button"))?.focus());
   }, [actionDialog?.kind]);
+  const crossDriveActive = crossDriveView !== null;
+  useEffect(() => {
+    if (crossDriveActive) actionDialogRef.current?.querySelector<HTMLButtonElement>(".action-cancel")?.focus({ preventScroll: true });
+  }, [crossDriveActive]);
   useEffect(() => {
     if (actionDialog?.results && !actionDialog.pending) requestAnimationFrame(() => actionDialogRef.current?.querySelector<HTMLButtonElement>(".action-cancel")?.focus());
   }, [actionDialog?.results?.length, actionDialog?.pending]);
@@ -1779,7 +1861,6 @@ function App() {
   const awaitingMoveDestination = actionDialog?.destinationDraft !== undefined;
   const crossDriveMove = Boolean(!awaitingMoveDestination && actionDialog?.kind === "move" && actionDialog.destination && (windowsNative
     ? driveOf(actionDialog.item.path) !== driveOf(actionDialog.destination.path) : currentMountReview?.cross === true));
-  const crossDriveUnsupportedSelection = Boolean(crossDriveMove && (actionDialog?.items.length !== 1 || actionDialog?.item.kind !== "file"));
   const moveReview = !awaitingMoveDestination && actionDialog?.kind === "move" && actionDialog.destination?.path !== folder?.path ? actionDialog : null;
   const moveConflicts = moveReview ? moveReview.items.filter(item => destinationHasName(moveReview.destination, item.name)).length : 0;
   const moveNameEditor = moveReview !== null && moveReview.items.length === 1 && (moveConflicts > 0 || moveReview.name !== moveReview.item.name || reportedMoveCollision(moveReview.error));
@@ -2130,8 +2211,8 @@ function App() {
         if (event.shiftKey && document.activeElement === focusable[0]) { event.preventDefault(); focusable[focusable.length - 1].focus(); }
         else if (!event.shiftKey && document.activeElement === focusable[focusable.length - 1]) { event.preventDefault(); focusable[0].focus(); }
       }}>
-        <div className="action-heading"><div><h2 id="action-title">{actionDialog.results ? "Action results" : actionDialog.kind === "rename" ? "Rename file" : actionDialog.kind === "copy" ? "Copy file" : actionDialog.kind === "duplicate" ? "Duplicate file" : actionDialog.kind === "move" ? (actionDialog.item.kind === "folder" ? actionDialog.items.length > 1 ? "Move folders" : "Move folder" : actionDialog.items.length > 1 ? "Move files" : "Move file") : `Move to ${trashName}`}</h2></div><IconButton icon="close" label="Cancel file action" onClick={closeAction} disabled={actionDialog.pending}/></div>
-        <p id="action-description" className="action-description">{actionDialog.results ? `${actionDialog.results.filter(result => result.ok).length} of ${actionDialog.items.length} completed. Failed items remain selected.` : actionDialog.items.length > 1 ? actionDialog.kind === "trash" ? `Move ${actionDialog.items.length} items to the ${trashName}?` : `Choose a destination for ${actionDialog.items.length} ${actionDialog.item.kind === "folder" ? "folders" : "files"}. Conflicts stay at the source.` : actionDialog.kind === "copy" ? <>Choose a name and destination for <strong>{actionDialog.item.name}</strong>.</> : actionDialog.kind === "duplicate" ? <>Create a copy of <strong>{actionDialog.item.name}</strong> in this folder.</> : actionDialog.kind === "trash" ? <>Move <strong>{actionDialog.item.name}</strong> to the {trashName}?</> : <>Choose a new {actionDialog.kind === "rename" ? "name" : "folder"} for <strong>{actionDialog.item.name}</strong>.</>}</p>
+        <div className="action-heading"><div><h2 id="action-title">{actionDialog.results ? "Action results" : actionDialog.kind === "rename" ? "Rename file" : actionDialog.kind === "copy" ? "Copy file" : actionDialog.kind === "duplicate" ? "Duplicate file" : actionDialog.kind === "move" ? (actionDialog.items.length > 1 ? "Move items" : actionDialog.item.kind === "folder" ? "Move folder" : "Move file") : `Move to ${trashName}`}</h2></div><IconButton icon="close" label="Cancel file action" onClick={closeAction} disabled={actionDialog.pending}/></div>
+        <p id="action-description" className="action-description">{actionDialog.results ? `${actionDialog.results.filter(result => result.ok).length} of ${actionDialog.items.length} completed.` : actionDialog.items.length > 1 ? actionDialog.kind === "trash" ? `Move ${actionDialog.items.length} items to the ${trashName}?` : `Choose a destination for ${actionDialog.items.length} items. Conflicts stay at the source.` : actionDialog.kind === "copy" ? <>Choose a name and destination for <strong>{actionDialog.item.name}</strong>.</> : actionDialog.kind === "duplicate" ? <>Create a copy of <strong>{actionDialog.item.name}</strong> in this folder.</> : actionDialog.kind === "trash" ? <>Move <strong>{actionDialog.item.name}</strong> to the {trashName}?</> : <>Choose a new {actionDialog.kind === "rename" ? "name" : "folder"} for <strong>{actionDialog.item.name}</strong>.</>}</p>
         {actionDialog.kind === "trash" && !actionDialog.results && actionDialog.items.length > 1 &&
           <ul className="action-results" aria-label="Items to delete">{actionDialog.items.map((item, index) => {
             const check = actionDialog.trashReview?.[index];
@@ -2140,9 +2221,9 @@ function App() {
         {actionDialog.kind === "trash" && !actionDialog.results && actionDialog.items.length === 1 && typeof actionDialog.trashReview?.[0] === "string" &&
           <p className="action-error" role="alert">{actionDialog.trashReview[0]}</p>}
         {!actionDialog.results && (actionDialog.kind === "rename" || actionDialog.kind === "copy") && <label className="action-label">File name<input className="action-input action-initial-focus" value={actionDialog.name} disabled={actionDialog.pending} onChange={event => setActionDialog(current => current ? { ...current, name: event.target.value, error: null } : null)} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); void submitAction(); } }}/></label>}
-        {!actionDialog.results && windowsNative && actionDialog.kind === "move" && <div className="cross-move-path">
+        {!actionDialog.results && (windowsNative || linuxNative) && actionDialog.kind === "move" && <div className="cross-move-path">
           <label htmlFor="move-destination-path">Go to destination</label>
-          <input id="move-destination-path" className="action-input" placeholder={"D:\\Folder"}
+          <input id="move-destination-path" className="action-input" placeholder={windowsNative ? "D:\\Folder" : "/mnt/Drive/Folder"}
             value={moveDestinationText} onChange={event => {
               const destinationDraft = event.currentTarget.value;
               setActionDialog(current => current?.kind === "move" ? { ...current, destinationDraft, error: null } : current);
@@ -2158,10 +2239,16 @@ function App() {
         </div>}
         {!actionDialog.results && actionDialog.kind === "move" && !awaitingMoveDestination && currentMountReview?.error &&
           <p className="file-action-error" role="alert">{currentMountReview.error}</p>}
-        {!actionDialog.results && crossDriveMove && <p className="cross-move-note" role="status">
-          {crossDriveUnsupportedSelection ? "Choose one regular file to move between filesystems."
-            : "The copy is verified first. The original stays in a recovery folder on the source drive."}
+        {!actionDialog.results && crossDriveMove && !crossDriveView && <p className="cross-move-note">
+          Originals are kept in a recovery folder on the source drive after verification.
         </p>}
+        {crossDriveView && <div className="cross-move-progress">
+          <div role="status"><strong>{crossDriveView.name}</strong><span>{
+            crossDriveView.stopping ? "Stopping…" : crossDriveView.progress?.phase === "publishing" ? "Finishing" :
+              crossDriveView.progress?.phase === "verifying" ? "Verifying" : "Copying"
+          }{crossDriveView.total > 1 && ` · ${crossDriveView.index} of ${crossDriveView.total}`}</span></div>
+          <progress aria-label="Current item transfer" max={100} value={crossDrivePercent(crossDriveView.progress)} />
+        </div>}
         {!actionDialog.results && (actionDialog.kind === "move" || actionDialog.kind === "copy") && <div className="destination-picker"><div className="destination-heading"><span>{awaitingMoveDestination ? "Previous destination" : "Destination"}</span><button type="button" onClick={() => homePath && browseMoveFolder(homePath)} disabled={actionDialog.pending || actionDialog.browsing}>Home</button></div><div className="destination-path" title={actionDialog.destination ? displayPath(actionDialog.destination.path) : undefined}>{actionDialog.destination ? displayPath(actionDialog.destination.path) : "No folder selected"}</div>{awaitingMoveDestination && actionDialog.destination &&
           <button type="button" className="destination-row" onClick={() => browseMoveFolder(actionDialog.destination!.path)}
             disabled={actionDialog.pending || actionDialog.browsing}>Use previous folder</button>}<div className="destination-list">{actionDialog.destination?.parent && <button type="button" className="destination-row action-initial-focus" onClick={() => browseMoveFolder(actionDialog.destination!.parent!)} disabled={actionDialog.pending || actionDialog.browsing}><Icon name="up" size={16}/> Parent folder</button>}{actionDialog.destination?.entries.filter(entry => entry.kind === "folder").map(entry => <button type="button" className="destination-row" data-folder-name={entry.name} key={entry.path} onClick={() => browseMoveFolder(entry.path)} disabled={actionDialog.pending || actionDialog.browsing}><Icon name="folder" size={16}/><span>{entry.name}</span><Icon name="forward" size={13}/></button>)}{!actionDialog.destination?.entries.some(entry => entry.kind === "folder") && !actionDialog.destination?.parent && <p className="destination-empty">No folders here.</p>}</div></div>}
@@ -2172,7 +2259,9 @@ function App() {
         </label>}
         {!actionDialog.results && moveConflicts > 0 && actionDialog.items.length > 1 && <p className="action-description" role="status">{moveConflicts} {moveConflicts === 1 ? "name is" : "names are"} already taken in this folder. Those items will stay where they are.</p>}
         {actionDialog.results && <ul className="action-results" aria-live="polite">{actionDialog.results.map(result => <li key={result.name} className={result.ok ? "ok" : "failed"}><strong>{result.name}</strong><span>{result.message}</span></li>)}</ul>}{actionDialog.error && <p className="action-error" role="alert">{actionDialog.error}</p>}
-        <div className="action-footer"><button type="button" className={`action-cancel ${actionDialog.kind === "trash" ? "action-initial-focus" : ""}`} onClick={closeAction} disabled={actionDialog.pending}>{actionDialog.results ? "Done" : "Cancel"}</button>{!actionDialog.results && <button type="button" className={`action-submit ${actionDialog.kind === "trash" ? "action-submit-trash" : ""}`} onClick={() => void submitAction()} disabled={actionDialog.pending || actionDialog.browsing || (actionDialog.kind === "trash" && windowsNative && !actionDialog.trashReview?.some(check => typeof check !== "string")) || awaitingMoveDestination || crossDriveUnsupportedSelection || (actionDialog.kind === "move" && (checkingMoveMount || Boolean(currentMountReview?.error))) || (actionDialog.kind === "rename" && (!actionDialog.name.trim() || actionDialog.name === actionDialog.item.name)) || (actionDialog.kind === "move" && (!actionDialog.destination || actionDialog.destination.path === folder?.path || actionDialog.items.some(entry => entry.kind === "folder" && blockedFolderMove(entry.path, actionDialog.destination!.path)))) || (actionDialog.kind === "copy" && (!actionDialog.destination || !actionDialog.name.trim())) || (moveNameEditor && (moveNameTaken || !actionDialog.name.trim()))}>{actionDialog.pending ? "Working…" : actionDialog.kind === "rename" ? "Rename" : actionDialog.kind === "copy" ? "Copy here" : actionDialog.kind === "duplicate" ? "Duplicate" : actionDialog.kind === "move" ? (actionDialog.items.length > 1 ? actionDialog.items.every(item => item.kind === "folder") ? "Move non-conflicting folders" : actionDialog.items.every(item => item.kind === "file") ? "Move non-conflicting files" : "Move non-conflicting items" : moveNameEditor ? "Move with this name" : "Move here") : windowsNative && !actionDialog.trashReview ? "Checking…" : `Move to ${trashName}`}</button>}</div>
+        <div className="action-footer"><button type="button" className={`action-cancel ${actionDialog.kind === "trash" ? "action-initial-focus" : ""}`} onClick={crossDriveView ? stopCrossDrive : closeAction} disabled={crossDriveView
+          ? crossDriveView.stopping || (crossDriveView.index === crossDriveView.total && crossDriveView.progress?.phase === "publishing")
+          : actionDialog.pending}>{actionDialog.results ? "Done" : "Cancel"}</button>{!actionDialog.results && <button type="button" className={`action-submit ${actionDialog.kind === "trash" ? "action-submit-trash" : ""}`} onClick={() => void submitAction()} disabled={actionDialog.pending || actionDialog.browsing || (actionDialog.kind === "trash" && windowsNative && !actionDialog.trashReview?.some(check => typeof check !== "string")) || awaitingMoveDestination || (actionDialog.kind === "move" && (checkingMoveMount || Boolean(currentMountReview?.error))) || (actionDialog.kind === "rename" && (!actionDialog.name.trim() || actionDialog.name === actionDialog.item.name)) || (actionDialog.kind === "move" && (!actionDialog.destination || actionDialog.destination.path === folder?.path || actionDialog.items.some(entry => entry.kind === "folder" && blockedFolderMove(entry.path, actionDialog.destination!.path)))) || (actionDialog.kind === "copy" && (!actionDialog.destination || !actionDialog.name.trim())) || (moveNameEditor && (moveNameTaken || !actionDialog.name.trim()))}>{actionDialog.pending ? "Working…" : actionDialog.kind === "rename" ? "Rename" : actionDialog.kind === "copy" ? "Copy here" : actionDialog.kind === "duplicate" ? "Duplicate" : actionDialog.kind === "move" ? (actionDialog.items.length > 1 ? actionDialog.items.every(item => item.kind === "folder") ? "Move non-conflicting folders" : actionDialog.items.every(item => item.kind === "file") ? "Move non-conflicting files" : "Move non-conflicting items" : moveNameEditor ? "Move with this name" : "Move here") : windowsNative && !actionDialog.trashReview ? "Checking…" : `Move to ${trashName}`}</button>}</div>
       </section>
     </div>}
     {newFolderDialog && <div className="action-backdrop" onMouseDown={event => { if (event.target === event.currentTarget && !newFolderDialog.pending) closeNewFolder(); }}>
