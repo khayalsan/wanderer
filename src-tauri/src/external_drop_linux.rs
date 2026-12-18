@@ -1,7 +1,7 @@
 //! Linux GTK drop receipts. A renderer can review a native offer, but cannot
 //! submit source paths or choose move semantics. The native clipboard may
 //! authorize a move only for a still-owned, reviewed Cut offer.
-use crate::{file_clipboard_linux as clipboard, linux_drop_copy::{self as copy, CopyResult, PreparedCut, PreparedDrop}};
+use crate::{clipboard_transfer_progress::Progress, file_clipboard_linux as clipboard, linux_drop_copy::{self as copy, CopyResult, PreparedCut, PreparedDrop}};
 use gtk::{gdk::{Atom, DragAction, DragContext}, prelude::*, DestDefaults, TargetEntry, TargetFlags};
 use serde::Serialize;
 use std::{cell::RefCell, path::PathBuf, rc::Rc, sync::{Mutex, atomic::{AtomicBool, AtomicU64, Ordering}},
@@ -210,15 +210,16 @@ pub(crate) async fn copy_external_drop(window: tauri::Window, inbox: State<'_, D
         }
         pending.take().and_then(|receipt| receipt.prepared).ok_or("Drop the items again.")?
     };
+    let mut progress = Progress::new(window.clone(), ticket);
     match drop {
         Prepared::Copy(drop) => tauri::async_runtime::spawn_blocking(move || {
             let _slot = slot;
-            copy::copy(drop)
+            copy::copy(drop, &mut progress)
         }).await.map_err(|_| "Copy was interrupted. Check the destination before retrying.".into()),
         Prepared::Cut { sequence, items } => {
             let permit = clipboard::authorize_cut(&window, sequence).await?;
             let (slot, permit, mut results, completed) = tauri::async_runtime::spawn_blocking(move || {
-                let (results, completed) = copy::move_cut(items, &permit);
+                let (results, completed) = copy::move_cut(items, &permit, &mut progress);
                 (slot, permit, results, completed)
             }).await.map_err(|_| "Paste was interrupted. Check both locations before retrying.")?;
             let _slot = slot;
