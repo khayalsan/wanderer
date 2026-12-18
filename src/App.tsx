@@ -5,7 +5,7 @@ import { demoFolder, demoPlaces, demoStart, type Entry, type Folder, type Place 
 import { defaultCustomColors, readAppearance, saveAppearance, type Theme } from "./appearance";
 import { customPalette } from "./customPalette";
 import { CustomThemeSettings } from "./CustomThemeSettings";
-import { demoPreview, type PreviewResult } from "./preview";
+import { demoPreview, previewNeighbors, type PreviewResult } from "./preview";
 import { createWorkspace, restoreWorkspace, addTab, activateTab, closeTab, beginRead, finishRead, type Workspace, type TabId } from "./tabNavigation";
 import { maxSessionTabs, nearestSurvivingIndex, readSession, saveSession } from "./sessionRestore";
 import { defaultSort, nextSort, sortEntries, type SortKey, type SortOrder } from "./sortEntries";
@@ -61,6 +61,7 @@ function crossDrivePercent(progress?: CrossDriveProgress) {
 }
 type CrossDriveRun = { operationId: string | null; stopping: boolean; cancelSent: boolean };
 type BatchDialog = { mode: "organize" | "merge" | "undo"; tabId: TabId; folderPath: string; items: Entry[]; undoId?: string };
+type PreviewCursor = { item: Entry; tabId: TabId; folderPath: string | null };
 type TagDialog = { tabId: TabId; folder: Folder; paths: string[]; label: string };
 const driveOf = (path: string) => (path.startsWith("\\\\?\\") ? path.slice(4) : path).slice(0, 2).toUpperCase();
 const canMerge = (items: Entry[]) => items.length >= 2 && items.length <= 32 && items.some(item => item.kind === "folder") && items.every(item => item.kind !== "link");
@@ -188,6 +189,7 @@ const native = isTauri();
 const windowsNative = native && /\bWindows\b/i.test(navigator.userAgent);
 const linuxNative = native && /\bLinux\b/i.test(navigator.userAgent) && !/\bAndroid\b/i.test(navigator.userAgent);
 const nativeThumbnails = windowsNative || linuxNative;
+const previewMode = !native ? "demo" : nativeThumbnails ? "text-and-image" : "text";
 const nativeFileBatches = windowsNative || linuxNative;
 const nativeTags = windowsNative || linuxNative;
 const executableOpenTypes = new Set(["exe", "com", "dll", "scr", "pif", "lnk", "url", "appref-ms", "desktop", "appimage",
@@ -331,7 +333,7 @@ function App() {
   const [showHidden, setShowHidden] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [openError, setOpenError] = useState<string | null>(null);
-  const [quickPreview, setQuickPreview] = useState<{ item: Entry; result: PreviewResult | null; error: string | null } | null>(null);
+  const [quickPreview, setQuickPreview] = useState<(PreviewCursor & { result: PreviewResult | null; error: string | null }) | null>(null);
   const [zipItem, setZipItem] = useState<{ entry: Entry; extractAll: boolean } | null>(null);
   const [zipExtractAllAvailable, setZipExtractAllAvailable] = useState(false);
   const [zipCreate, setZipCreate] = useState<{ items: Entry[]; tabId: TabId; folderPath: string } | null>(null);
@@ -386,7 +388,9 @@ function App() {
   const selectedRef = useRef<string | null>(null);
   const selectionRef = useRef<string[]>([]);
   const anchorRef = useRef<string | null>(null);
-  const previewRequestId = useRef(0);
+  const previewCursorRef = useRef<PreviewCursor | null>(null);
+  const previewPendingRef = useRef<PreviewCursor | null>(null);
+  const previewReadingRef = useRef(false);
   const previewOpenerRef = useRef<HTMLElement | null>(null);
   const previewDialogRef = useRef<HTMLElement>(null);
   const zipOpenerRef = useRef<HTMLElement | null>(null);
@@ -1055,23 +1059,62 @@ function App() {
     } else choose(path);
   }, [visible, choose, selectPaths, selectionTypes, entryByPath]);
   const focusItem = useCallback((path: string) => { selectedRef.current = path; setFocusPath(path); }, []);
+  const previewContextCurrent = useCallback((cursor: PreviewCursor) =>
+    cursor.tabId === tabWorkspaceRef.current.active && cursor.folderPath === (folderRef.current?.path ?? null), []);
   const closePreview = useCallback(() => {
-    ++previewRequestId.current;
+    const origin = previewOpenerRef.current;
+    const cursor = previewCursorRef.current;
+    previewCursorRef.current = null;
+    previewPendingRef.current = null;
     setQuickPreview(null);
-    requestAnimationFrame(() => (previewOpenerRef.current?.isConnected ? previewOpenerRef.current : canvasRef.current)?.focus());
-  }, []);
+    requestAnimationFrame(() => {
+      if (previewCursorRef.current) return;
+      const target = cursor && previewContextCurrent(cursor) && origin?.isConnected && !origin.closest("[inert]")
+        ? origin : canvasRef.current;
+      target?.focus({ preventScroll: true });
+    });
+  }, [previewContextCurrent]);
+  const readPreview = useCallback(function readLatest() {
+    // When keys repeat faster than the disk can read, keep only the latest request.
+    const cursor = previewPendingRef.current;
+    if (!cursor || previewReadingRef.current) return;
+    previewPendingRef.current = null;
+    if (!previewContextCurrent(cursor)) return;
+    previewReadingRef.current = true;
+    const work = native ? invoke<PreviewResult>("preview_file", { path: cursor.item.path, includeImage: true })
+      : Promise.resolve(demoPreview(cursor.item));
+    const publish = (result: PreviewResult | null, error: string | null) => {
+      if (previewCursorRef.current === cursor && previewContextCurrent(cursor)) setQuickPreview({ ...cursor, result, error });
+    };
+    void work.then(result => publish(result, null), cause => publish(null, String(cause))).finally(() => {
+      previewReadingRef.current = false;
+      readLatest();
+    });
+  }, [previewContextCurrent]);
+  const queuePreview = useCallback((cursor: PreviewCursor) => {
+    previewCursorRef.current = cursor;
+    previewPendingRef.current = cursor;
+    setQuickPreview({ ...cursor, result: null, error: null });
+    readPreview();
+  }, [readPreview]);
   const showPreview = useCallback((item: Entry) => {
     if (item.kind !== "file") return;
     previewOpenerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : canvasRef.current;
-    const id = ++previewRequestId.current;
-    setQuickPreview({ item, result: null, error: null });
-    const work = native ? invoke<PreviewResult>("preview_file", { path: item.path, includeImage: true }) : Promise.resolve(demoPreview(item));
-    void work.then(result => {
-      if (id === previewRequestId.current) setQuickPreview(current => current ? { ...current, result } : null);
-    }).catch(cause => {
-      if (id === previewRequestId.current) setQuickPreview(current => current ? { ...current, error: String(cause) } : null);
-    });
-  }, []);
+    queuePreview({ item, tabId: tabWorkspaceRef.current.active, folderPath: folderRef.current?.path ?? null });
+  }, [queuePreview]);
+  const stepPreview = (direction: "previous" | "next") => {
+    const cursor = previewCursorRef.current;
+    if (!cursor || !previewContextCurrent(cursor)) return;
+    const item = previewNeighbors(visibleRef.current, cursor.item.path, previewMode)[direction];
+    if (item) queuePreview({ ...cursor, item });
+  };
+  const previewPath = quickPreview?.item.path;
+  const previewTab = quickPreview?.tabId;
+  const previewFolder = quickPreview?.folderPath;
+  const previewAdjacent = useMemo(() => previewPath && previewTab === tabWorkspace.active &&
+      previewFolder === (folder?.path ?? null)
+    ? previewNeighbors(visible, previewPath, previewMode) : null,
+    [previewPath, previewTab, previewFolder, tabWorkspace.active, folder?.path, visible]);
   const openFile = useCallback((item: Entry) => {
     if (item.kind !== "file") return;
     if (zipBrowseAvailable && item.name.toLowerCase().endsWith(".zip")) {
@@ -1662,8 +1705,15 @@ function App() {
   useEffect(() => {
     if (newFolderDialog) requestAnimationFrame(() => newFolderDialogRef.current?.querySelector<HTMLInputElement>(".action-input")?.focus());
   }, [Boolean(newFolderDialog)]);
-  useEffect(() => {
-    if (quickPreview) requestAnimationFrame(() => previewDialogRef.current?.querySelector<HTMLButtonElement>(".preview-close")?.focus());
+  useLayoutEffect(() => {
+    const cursor = previewCursorRef.current;
+    if (cursor && !previewContextCurrent(cursor)) closePreview();
+  }, [tabWorkspace.active, folder?.path, closePreview, previewContextCurrent]);
+  useLayoutEffect(() => {
+    if (previewCursorRef.current) previewDialogRef.current?.querySelector<HTMLButtonElement>(".preview-close")?.focus({ preventScroll: true });
+  }, [Boolean(quickPreview)]);
+  useLayoutEffect(() => {
+    previewDialogRef.current?.querySelector(".quick-preview-content")?.scrollTo(0, 0);
   }, [quickPreview?.item.path]);
   useEffect(() => {
     if (actionDialog?.kind !== "rename") return;
@@ -2302,14 +2352,29 @@ function App() {
     </div>}
     {quickPreview && <div className="quick-preview-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) closePreview(); }}>
       <section className="quick-preview-dialog" ref={previewDialogRef} role="dialog" aria-modal="true" aria-labelledby="quick-preview-title" aria-describedby="quick-preview-description" onKeyDown={event => {
+        if (event.key === "Escape") {
+          event.preventDefault(); event.stopPropagation(); closePreview(); return;
+        }
+        if (!event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey &&
+          (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+          event.preventDefault(); event.stopPropagation(); stepPreview(event.key === "ArrowLeft" ? "previous" : "next"); return;
+        }
         if (event.key !== "Tab") return;
         const focusable = Array.from(previewDialogRef.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") || []);
         if (!focusable.length) return;
         if (event.shiftKey && document.activeElement === focusable[0]) { event.preventDefault(); focusable[focusable.length - 1].focus(); }
         else if (!event.shiftKey && document.activeElement === focusable[focusable.length - 1]) { event.preventDefault(); focusable[0].focus(); }
       }}>
-        <div className="quick-preview-header"><div><span className="quick-preview-eyebrow">{native ? "QUICK PREVIEW" : "SYNTHETIC SAMPLE PREVIEW"}</span><h2 id="quick-preview-title">{quickPreview.item.name}</h2><p id="quick-preview-description">{typeLabel(quickPreview.item)} · {sizeLabel(quickPreview.item.size)}</p></div><IconButton icon="close" label="Close preview (Escape)" className="preview-close" onClick={closePreview}/></div>
-        <div className="quick-preview-content" aria-live="polite">{quickPreview.error ? <div className="quick-preview-state"><strong>Preview unavailable</strong><span>{quickPreview.error}</span></div> : !quickPreview.result ? <div className="quick-preview-state"><div className="loading-mark"/><span>Opening preview…</span></div> : quickPreview.result.status === "image" && quickPreview.result.dataUrl ? <div className="quick-preview-image"><img src={quickPreview.result.dataUrl} alt={quickPreview.item.name} draggable={false}/></div> : (quickPreview.result.status === "text" || quickPreview.result.status === "truncated") ? <>{quickPreview.result.status === "truncated" && <div className="quick-preview-limit" role="status">Showing the first 64 KB. The rest stays unopened.</div>}<pre className="quick-preview-text">{quickPreview.result.text || "This file is empty."}</pre></> : <div className="quick-preview-state"><Icon name={fileIcon(quickPreview.item)} size={36}/><strong>No preview available</strong></div>}</div>
+        <div className="quick-preview-header"><div><span className="quick-preview-eyebrow">{native ? "QUICK PREVIEW" : "SYNTHETIC SAMPLE PREVIEW"}</span><h2 id="quick-preview-title" aria-live="polite">{quickPreview.item.name}</h2><p id="quick-preview-description">{typeLabel(quickPreview.item)} · {sizeLabel(quickPreview.item.size)}</p></div>
+          <div className="quick-preview-controls">
+            {previewAdjacent && (previewAdjacent.previous || previewAdjacent.next) && <div role="group" aria-label="Browse previews" className="quick-preview-navigation">
+              <button type="button" className="icon-button" title="Previous preview (Left arrow)" aria-label="Previous preview" aria-keyshortcuts="ArrowLeft" aria-disabled={!previewAdjacent.previous} onClick={() => stepPreview("previous")}><Icon name="back"/></button>
+              <button type="button" className="icon-button" title="Next preview (Right arrow)" aria-label="Next preview" aria-keyshortcuts="ArrowRight" aria-disabled={!previewAdjacent.next} onClick={() => stepPreview("next")}><Icon name="forward"/></button>
+            </div>}
+            <IconButton icon="close" label="Close preview (Escape)" className="preview-close" onClick={closePreview}/>
+          </div>
+        </div>
+        <div className="quick-preview-content" aria-busy={!quickPreview.result && !quickPreview.error}>{quickPreview.error ? <div className="quick-preview-state" role="status"><strong>Preview unavailable</strong><span>{quickPreview.error}</span></div> : !quickPreview.result ? <div className="quick-preview-state"><div className="loading-mark"/><span>Opening preview…</span></div> : quickPreview.result.status === "image" && quickPreview.result.dataUrl ? <div className="quick-preview-image"><img src={quickPreview.result.dataUrl} alt={quickPreview.item.name} draggable={false}/></div> : (quickPreview.result.status === "text" || quickPreview.result.status === "truncated") ? <>{quickPreview.result.status === "truncated" && <div className="quick-preview-limit" role="status">Showing the first 64 KB. The rest stays unopened.</div>}<pre className="quick-preview-text">{quickPreview.result.text || "This file is empty."}</pre></> : <div className="quick-preview-state" role="status"><Icon name={fileIcon(quickPreview.item)} size={36}/><strong>No preview available</strong></div>}</div>
       </section>
     </div>}
     {actionDialog && !inlineRenaming && <div className="action-backdrop" onMouseDown={event => { if (event.target === event.currentTarget && !actionDialog.pending) closeAction(); }}>

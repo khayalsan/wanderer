@@ -4,6 +4,8 @@ Before 1.0, GitHub releases are marked as prereleases.
 
 ## [Unreleased]
 
+- Browse neighboring images and text files from Quick Preview with the arrow keys or header controls, without closing the preview.
+
 - Open more documents and media with the system default app, or use Open With to choose an app for one file without changing its default.
 
 - Copy files and folders to and from the desktop clipboard on Windows and Linux. Cut and paste within Wanderer moves files and folders on the same drive after review, without overwriting. Use Move for transfers between drives; clipboard exchange with other apps remains copy-only.

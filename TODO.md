@@ -1,5 +1,7 @@
 # To be tested
 
+- Quick Preview navigation on Windows and Linux: open a PNG/JPEG or supported text file in a sorted, filtered folder containing a link, subfolder, and unsupported file. Use both header buttons and Left/Right; follow visible order, skip ineligible entries, and stop at either end. Hold a key and reverse direction while images load; only the final item should appear. Check a broken image reports an error without trapping navigation, then press Escape and verify focus and selection return to the original file or Quick Preview button.
+
 - Default apps and Open With on Windows and Linux: open MP4, MP3, DOCX, and a registered custom document; choose a second installed app once and confirm the default is unchanged. Try Unicode and spaced names, cancel the chooser, remove the file, and check a link or script is refused. On Windows verify the chooser can open volume-bound paths and local EXE still opens via Windows. ZIP double-click still opens Wanderer’s archive browser.
 
 - System Copy/Paste: exchange files, folders, and mixed selections with Explorer, Nautilus, Dolphin, and Thunar. Verify Ctrl+C/Ctrl+V and menus, text clipboard unaffected by Paste, invalid source identities rejected, no overwrite on collisions, and Cancel leaves originals unchanged. Pasting a foreign Cut copies rather than moves.
