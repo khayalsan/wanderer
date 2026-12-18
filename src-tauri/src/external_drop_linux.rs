@@ -86,7 +86,7 @@ pub(crate) fn install(app: &tauri::App) -> tauri::Result<()> {
             let mut paths = Vec::new();
             let uris = data.uris();
             if uris.len() > LIMIT {
-                offer(&app, Vec::new(), true, None);
+                let _ = offer(&app, Vec::new(), true, None);
                 context.drag_finish(false, false, time);
                 return;
             }
@@ -103,7 +103,7 @@ pub(crate) fn install(app: &tauri::App) -> tauri::Result<()> {
                 }
                 paths.push(path);
             }
-            let accepted = !paths.is_empty() && offer(&app, paths, false, None);
+            let accepted = !paths.is_empty() && offer(&app, paths, false, None).unwrap_or(false);
             context.drag_finish(accepted, false, time);
         });
     })
@@ -115,19 +115,28 @@ fn eligible(context: &DragContext, uri: &Atom) -> bool {
         context.list_targets().iter().any(|target| target == uri)
 }
 
-fn offer(app: &tauri::AppHandle, paths: Vec<PathBuf>, over_limit: bool, clipboard: Option<ClipboardReceipt>) -> bool {
-    let Some(inbox) = app.try_state::<DropInbox>() else { return false; };
+fn offer(app: &tauri::AppHandle, paths: Vec<PathBuf>, over_limit: bool, clipboard: Option<ClipboardReceipt>) -> Result<bool, String> {
+    let inbox = app.try_state::<DropInbox>().ok_or("Transfer review is unavailable")?;
     let ticket = (inbox.next.fetch_add(1, Ordering::Relaxed).wrapping_add(1)).to_string();
     let names = paths.iter().map(|path| path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()).collect();
     let clipboard_destination = clipboard.as_ref().map(|receipt| receipt.destination.clone());
     let clipboard_move = clipboard.as_ref().is_some_and(|receipt| receipt.cut_sequence.is_some());
-    if let Ok(mut pending) = inbox.pending.lock() {
-        if inbox.copying.load(Ordering::Acquire) { return false; }
-        *pending = (!over_limit).then(|| Receipt {
-            ticket: ticket.clone(), issued: Instant::now(), paths, clipboard, preparing: false, prepared: None
+    {
+        let mut pending = inbox.pending.lock().map_err(|_| "Transfer review is unavailable")?;
+        if inbox.copying.load(Ordering::Acquire) || pending.as_ref().is_some_and(|receipt| receipt.issued.elapsed() < TTL) {
+            return Err("Finish or close the current transfer review first.".into());
+        }
+        *pending = Some(Receipt {
+            ticket: ticket.clone(), issued: Instant::now(), paths, clipboard, preparing: false, prepared: None,
         });
-    } else { return false; }
-    app.emit_to("main", "wanderer:external-drop", Offer { ticket, names, over_limit, clipboard_destination, clipboard_move }).is_ok()
+    }
+    if app.emit_to("main", "wanderer:external-drop", Offer { ticket: ticket.clone(), names, over_limit, clipboard_destination, clipboard_move }).is_err() {
+        if let Ok(mut pending) = inbox.pending.lock() {
+            if pending.as_ref().is_some_and(|receipt| receipt.ticket == ticket) { pending.take(); }
+        }
+        return Err("Could not open the transfer review".into());
+    }
+    Ok(!over_limit)
 }
 
 #[tauri::command]
@@ -139,8 +148,8 @@ pub(crate) async fn offer_clipboard_paste(window: tauri::Window, destination: St
         Some(source.sequence.as_deref().and_then(|seq| seq.parse().ok()).ok_or("The Cut selection expired")?)
     } else { None };
     let over_limit = false; // Clipboard parsing already constrains the payload.
-    Ok(offer(window.app_handle(), source.paths.into_iter().map(PathBuf::from).collect(), over_limit,
-        Some(ClipboardReceipt { destination, identities: source.identities, cut_sequence })))
+    offer(window.app_handle(), source.paths.into_iter().map(PathBuf::from).collect(), over_limit,
+        Some(ClipboardReceipt { destination, identities: source.identities, cut_sequence }))
 }
 
 pub(crate) fn close(window: &tauri::Window) {
@@ -164,7 +173,7 @@ pub(crate) async fn prepare_external_drop(window: tauri::Window, inbox: State<'_
     let (paths, identities, sequence) = {
         let mut pending = inbox.pending.lock().map_err(|_| "Copy review is unavailable")?;
         let receipt = pending.as_mut().filter(|receipt| receipt.ticket == ticket &&
-            receipt.issued.elapsed() <= TTL && !receipt.preparing && receipt.prepared.is_none())
+            receipt.issued.elapsed() < TTL && !receipt.paths.is_empty() && !receipt.preparing && receipt.prepared.is_none())
             .ok_or("Drop the items again.")?;
         let (identities, sequence) = match &receipt.clipboard {
             Some(clipboard) if clipboard.destination != destination => return Err("The paste destination changed".into()),
@@ -185,7 +194,7 @@ pub(crate) async fn prepare_external_drop(window: tauri::Window, inbox: State<'_
     })
         .await.map_err(|_| "Could not inspect the dropped items")??;
     let mut pending = inbox.pending.lock().map_err(|_| "Drop is unavailable")?;
-    let receipt = pending.as_mut().filter(|receipt| receipt.ticket == ticket && receipt.issued.elapsed() <= TTL)
+    let receipt = pending.as_mut().filter(|receipt| receipt.ticket == ticket && receipt.issued.elapsed() < TTL)
         .ok_or("Drop the items again.")?;
     receipt.prepared = Some(prepared);
     Ok(())
@@ -207,7 +216,7 @@ pub(crate) async fn copy_external_drop(window: tauri::Window, inbox: State<'_, D
     let drop = {
         let mut pending = inbox.pending.lock().map_err(|_| "Drop is unavailable")?;
         if !pending.as_ref().is_some_and(|receipt| receipt.ticket == ticket &&
-            receipt.issued.elapsed() <= TTL && receipt.prepared.is_some()) {
+            receipt.issued.elapsed() < TTL && receipt.prepared.is_some()) {
             return Err("The reviewed drop expired. Drop the items again.".into());
         }
         pending.take().and_then(|receipt| receipt.prepared).ok_or("Drop the items again.")?

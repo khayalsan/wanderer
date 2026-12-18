@@ -30,6 +30,7 @@ export function ExternalDropDialog(props: Props) {
   const [prepared, setPrepared] = useState(false);
   const [conflict, setConflict] = useState<ConflictChoice>("skip");
   const activeTicket = useRef<string | null>(null);
+  const openTicket = useRef<string | null>(null);
   const dialog = useRef<HTMLElement>(null);
   const first = useRef<HTMLButtonElement>(null);
   const opener = useRef<HTMLElement | null>(null);
@@ -40,7 +41,13 @@ export function ExternalDropDialog(props: Props) {
   useEffect(() => {
     let active = true;
     const subscription = listen<Offer>("wanderer:external-drop", event => {
-      if (!active || busy.current) return;
+      if (!active) return;
+      const { ticket, over_limit } = event.payload;
+      if (openTicket.current === ticket) return;
+      if (openTicket.current || busy.current) {
+        void invoke("discard_external_drop", { ticket }).catch(() => {});
+        return;
+      }
       const { folder, blocked, outboundActive, onOpenChange } = latest.current;
       if (!folder || blocked || outboundActive() ||
           (event.payload.clipboard_destination && event.payload.clipboard_destination !== folder.path)) {
@@ -48,7 +55,7 @@ export function ExternalDropDialog(props: Props) {
         return;
       }
       if (!dialog.current) opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      const { ticket, over_limit } = event.payload;
+      openTicket.current = ticket;
       activeTicket.current = ticket;
       setResults(null);
       setError(null);
@@ -92,6 +99,7 @@ export function ExternalDropDialog(props: Props) {
     if (busy.current) return;
     void invoke("discard_external_drop", { ticket: review.ticket }).catch(() => {});
     activeTicket.current = null;
+    openTicket.current = null;
     setReview(null);
     props.onOpenChange(false);
     const restore = opener.current;

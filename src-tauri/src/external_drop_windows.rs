@@ -49,6 +49,7 @@ struct DropReceipt {
     issued: Instant,
     paths: Vec<PathBuf>,
     clipboard: Option<(String, NativeClipboard)>,
+    preparing: bool,
     prepared: Option<PreparedTransfer>,
 }
 
@@ -96,8 +97,8 @@ pub(crate) fn record_event(window: &tauri::Window, event: &tauri::WindowEvent) {
     let _ = offer_copy(window, &inbox, paths.clone(), None);
 }
 
-fn offer_copy(window: &tauri::Window, inbox: &DropInbox, paths: Vec<PathBuf>, clipboard: Option<(String, NativeClipboard)>) -> bool {
-    if paths.is_empty() || inbox.copying.load(Ordering::Acquire) { return false; }
+fn offer_copy(window: &tauri::Window, inbox: &DropInbox, paths: Vec<PathBuf>, clipboard: Option<(String, NativeClipboard)>) -> Result<bool, String> {
+    if paths.is_empty() { return Ok(false); }
     let over_limit = clipboard.is_none() && paths.len() > TOP_LIMIT;
     let ticket = (inbox.next.fetch_add(1, Ordering::Relaxed).wrapping_add(1)).to_string();
     let names = if over_limit { Vec::new() } else {
@@ -105,10 +106,23 @@ fn offer_copy(window: &tauri::Window, inbox: &DropInbox, paths: Vec<PathBuf>, cl
     };
     let clipboard_destination = clipboard.as_ref().map(|(path, _)| path.clone());
     let clipboard_move = clipboard.as_ref().is_some_and(|(_, source)| source.owned && source.operation == Operation::Cut);
-    if let Ok(mut pending) = inbox.pending.lock() {
-        *pending = (!over_limit).then(|| DropReceipt { ticket: ticket.clone(), issued: Instant::now(), paths, clipboard, prepared: None });
-    } else { return false; }
-    window.emit_to("main", DROP_EVENT, Offer { ticket, names, over_limit, clipboard_destination, clipboard_move }).is_ok()
+    {
+        let mut pending = inbox.pending.lock().map_err(|_| "Transfer review is unavailable")?;
+        if inbox.copying.load(Ordering::Acquire) || pending.as_ref().is_some_and(|receipt| receipt.issued.elapsed() < EXPIRES_AFTER) {
+            return Err("Finish or close the current transfer review first.".into());
+        }
+        *pending = Some(DropReceipt {
+            ticket: ticket.clone(), issued: Instant::now(), paths: if over_limit { Vec::new() } else { paths },
+            clipboard, preparing: false, prepared: None,
+        });
+    }
+    if window.emit_to("main", DROP_EVENT, Offer { ticket: ticket.clone(), names, over_limit, clipboard_destination, clipboard_move }).is_err() {
+        if let Ok(mut pending) = inbox.pending.lock() {
+            if pending.as_ref().is_some_and(|receipt| receipt.ticket == ticket) { pending.take(); }
+        }
+        return Err("Could not open the transfer review".into());
+    }
+    Ok(!over_limit)
 }
 
 #[tauri::command]
@@ -119,7 +133,7 @@ pub(crate) async fn offer_clipboard_paste(window: tauri::Window, destination: St
     let Some(source) = source else { return Ok(false); };
     let inbox = window.try_state::<DropInbox>().ok_or("Paste is unavailable")?;
     let paths = source.entries.iter().map(|entry| PathBuf::from(&entry.dos_path)).collect();
-    Ok(offer_copy(&window, &inbox, paths, Some((destination, source))))
+    offer_copy(&window, &inbox, paths, Some((destination, source)))
 }
 
 #[tauri::command]
@@ -141,14 +155,16 @@ pub(crate) async fn prepare_external_drop(
 ) -> Result<(), String> {
     if window.label() != "main" { return Err("This drop belongs to the main window".into()); }
     let (paths, clipboard) = {
-        let pending = inbox.pending.lock().map_err(|_| "Copy review is unavailable")?;
-        let receipt = pending.as_ref().filter(|receipt| receipt.ticket == ticket && receipt.issued.elapsed() <= EXPIRES_AFTER)
+        let mut pending = inbox.pending.lock().map_err(|_| "Copy review is unavailable")?;
+        let receipt = pending.as_mut().filter(|receipt| receipt.ticket == ticket && receipt.issued.elapsed() < EXPIRES_AFTER &&
+            !receipt.paths.is_empty() && !receipt.preparing && receipt.prepared.is_none())
             .ok_or("Review these items again.")?;
         let clipboard = match &receipt.clipboard {
             Some((folder, _)) if folder != &destination => return Err("The paste destination changed".into()),
             Some((_, source)) => Some(source.clone()),
             None => None,
         };
+        receipt.preparing = true;
         (receipt.paths.clone(), clipboard)
     };
     let prepared = tauri::async_runtime::spawn_blocking(move || {
@@ -163,7 +179,7 @@ pub(crate) async fn prepare_external_drop(
         }
     }).await.map_err(|_| "Could not inspect these items")??;
     let mut pending = inbox.pending.lock().map_err(|_| "Drop is unavailable")?;
-    let receipt = pending.as_mut().filter(|receipt| receipt.ticket == ticket && receipt.issued.elapsed() <= EXPIRES_AFTER)
+    let receipt = pending.as_mut().filter(|receipt| receipt.ticket == ticket && receipt.issued.elapsed() < EXPIRES_AFTER)
         .ok_or("Drop the items again.")?;
     receipt.prepared = Some(prepared);
     Ok(())
@@ -197,7 +213,7 @@ pub(crate) async fn copy_external_drop(
             return Err("Drop the items again.".into());
         }
         let receipt = pending.take().ok_or("Drop is unavailable")?;
-        if receipt.issued.elapsed() > EXPIRES_AFTER { return Err("This drop expired. Drop the items again.".into()); }
+        if receipt.issued.elapsed() >= EXPIRES_AFTER { return Err("This drop expired. Drop the items again.".into()); }
         receipt.prepared.ok_or("The drop destination is not ready")?
     };
     let mut progress = Progress::new(window, ticket);
