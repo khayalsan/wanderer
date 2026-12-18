@@ -13,6 +13,8 @@ use std::{
     mem::{offset_of, size_of},
     os::windows::{fs::{MetadataExt, OpenOptionsExt}, io::AsRawHandle},
     path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant},
 };
 use windows_sys::Win32::{
     Foundation::ERROR_NO_MORE_FILES,
@@ -27,6 +29,23 @@ use windows_sys::Win32::{
 // Match the checked folder resolver's normal component limit so every
 // returned parent is within the range that list_folder can reopen.
 const MAX_COMPONENTS: usize = 256;
+const MAX_RELATIVE_DEPTH: usize = 64;
+const TRAVERSAL_LIMIT: Duration = Duration::from_secs(3);
+static SEARCH_RUNNING: AtomicBool = AtomicBool::new(false);
+
+struct SearchSlot;
+
+impl SearchSlot {
+    fn claim() -> Result<Self, String> {
+        SEARCH_RUNNING.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map(|_| Self).map_err(|_| "Another folder search is still running".into())
+    }
+}
+impl Drop for SearchSlot {
+    fn drop(&mut self) { SEARCH_RUNNING.store(false, Ordering::Release); }
+}
+
+fn expired(started: Instant) -> bool { started.elapsed() >= TRAVERSAL_LIMIT }
 
 fn open_checked(path: &Path, directory: bool, list: bool, path_buffer: &mut [u16]) -> Result<File, ()> {
     let file = OpenOptions::new()
@@ -57,11 +76,12 @@ fn u32_at(bytes: &[u8], offset: usize) -> Option<u32> {
 
 // Read one native batch at a time, not an unbounded directory listing. The
 // eight-byte aligned buffer and offset checks are required by FILE_FULL_DIR_INFO.
-fn entries(file: &File, mut visit: impl FnMut(&[u8], u32) -> bool) -> Result<(), ()> {
+fn entries(file: &File, started: Instant, mut visit: impl FnMut(&[u8], u32) -> bool) -> Result<(), ()> {
     let mut buffer = vec![0u64; 2048];
     let buffer_bytes = buffer.len() * size_of::<u64>();
     let mut first = true;
     loop {
+        if expired(started) { return Err(()); }
         buffer.fill(0);
         let class = if first { FileFullDirectoryRestartInfo } else { FileFullDirectoryInfo };
         first = false;
@@ -93,6 +113,7 @@ fn entries(file: &File, mut visit: impl FnMut(&[u8], u32) -> bool) -> Result<(),
 
 struct Search<'a> {
     query: &'a str,
+    started: Instant,
     show_hidden: bool,
     visited: usize,
     result: SearchResult,
@@ -101,8 +122,13 @@ struct Search<'a> {
 }
 
 impl Search<'_> {
-    fn walk(&mut self, file: &File, native: &Path, display: &Path, depth: usize) {
-        let scanned = entries(file, |name, attributes| {
+    fn walk(&mut self, file: &File, native: &Path, display: &Path, depth: usize, relative_depth: usize) -> Result<(), ()> {
+        let scanned = entries(file, self.started, |name, attributes| {
+            if expired(self.started) {
+                self.result.incomplete = true;
+                self.stopped = true;
+                return false;
+            }
             // Dot and dot-dot are native directory records, not descendants.
             if matches!(name, [b'.', 0] | [b'.', 0, b'.', 0]) { return true; }
             if self.visited == MAX_VISITED {
@@ -131,7 +157,7 @@ impl Search<'_> {
             if !directory && !matched { return true; }
             let child = native.join(&name);
             let display_child = display.join(&name);
-            if directory && depth == MAX_COMPONENTS {
+            if directory && (depth == MAX_COMPONENTS || relative_depth == MAX_RELATIVE_DEPTH) {
                 self.result.incomplete = true;
                 return true;
             }
@@ -158,13 +184,22 @@ impl Search<'_> {
             }
             if directory {
                 match opened {
-                    Ok(opened) => self.walk(&opened, &child, &display_child, depth + 1),
+                    Ok(opened) => {
+                        if self.walk(&opened, &child, &display_child, depth + 1, relative_depth + 1).is_err() {
+                            self.result.incomplete = true;
+                        }
+                    }
                     Err(()) => self.result.incomplete = true,
                 }
             }
             !self.stopped
         });
-        if scanned.is_err() { self.result.incomplete = true; }
+        if scanned.is_err() && expired(self.started) {
+            self.result.incomplete = true;
+            self.stopped = true;
+            return Ok(());
+        }
+        scanned
     }
 }
 
@@ -174,18 +209,21 @@ fn search(folder: &Path, query: &str, show_hidden: bool) -> Result<SearchResult,
     let display = root.identity();
     let depth = display.components().filter(|part| matches!(part, std::path::Component::Normal(_))).count();
     let query = query.to_lowercase();
+    let mut path_buffer = vec![0u16; 32_768];
+    let file = open_checked(&native, true, true, &mut path_buffer)
+        .map_err(|_| "This folder could not be opened for search")?;
     let mut search = Search {
         query: &query,
+        started: Instant::now(),
         show_hidden,
         visited: 0,
         result: SearchResult { hits: Vec::new(), incomplete: false },
         stopped: false,
-        path_buffer: vec![0u16; 32_768],
+        path_buffer,
     };
-    match open_checked(&native, true, true, &mut search.path_buffer) {
-        Ok(file) => search.walk(&file, &native, display, depth),
-        Err(()) => search.result.incomplete = true,
-    }
+    search.walk(&file, &native, display, depth, 0)
+        .map_err(|_| "This folder could not be searched")?;
+    search.result.hits.sort_by_cached_key(|hit| (hit.name.to_lowercase(), hit.path.clone()));
     // The path presented to React must never refer to a reassigned drive.
     root.verify_drive_mapping()?;
     Ok(search.result)
@@ -194,9 +232,17 @@ fn search(folder: &Path, query: &str, show_hidden: bool) -> Result<SearchResult,
 #[tauri::command]
 pub(crate) async fn search_folder_tree(window: tauri::Window, folder: String, query: String, show_hidden: Option<bool>) -> Result<SearchResult, String> {
     if window.label() != "main" { return Err("Use the main window to search folders".into()); }
-    if query.is_empty() || query.encode_utf16().take(256).count() > 255 || query.contains('\0') {
-        return Err("Enter a filename search of up to 255 characters".into());
+    let query = query.trim();
+    if !(2..=128).contains(&query.encode_utf16().take(129).count()) || query.chars().any(char::is_control) {
+        return Err("Enter 2–128 characters to search filenames".into());
     }
-    tauri::async_runtime::spawn_blocking(move || search(Path::new(&folder), &query, show_hidden.unwrap_or(false)))
+    let query = query.to_owned();
+    let slot = SearchSlot::claim()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        // A dropped command future cannot release a slot while its worker is
+        // still scanning. The slot is owned by the work, not the caller.
+        let _slot = slot;
+        search(Path::new(&folder), &query, show_hidden.unwrap_or(false))
+    })
         .await.map_err(|_| "Folder search was interrupted".to_owned())?
 }
