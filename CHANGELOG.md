@@ -4,44 +4,24 @@ Before 1.0, GitHub releases are marked as prereleases.
 
 ## [Unreleased]
 
-- Drag files and folders out of Wanderer into Explorer or a Linux file manager to copy them. Dragging within Wanderer still moves items.
+## [1.2.0]
 
-- Choose from six new themes: Catppuccin Latte, Frappé, Macchiato, Mocha, Nord, and Ember.
+Source milestone. No installers have been published for this version.
 
-- Open folders in Explorer on Windows or the system file manager on Linux from the folder or blank-space context menu.
-- On Windows, opening a local EXE uses the Windows shell. Supported documents still open in their default app.
+- Move files and folders between supported drives on Windows and Linux, including mixed selections and files over 1 GiB. Review progress, cancel before publication, and keep the original in recovery on the source drive. Verified moves carry tags.
+- Drag files and folders to a desktop file manager to copy them. Moving items within Wanderer is unchanged.
+- Browse drives and folders outside Home on Linux, and use supported file actions, text editing, and ZIP operations there.
+- On Linux, use image thumbnails and previews, indexed search, desktop drops, Organize, Merge, and Undo. Trash outside Home is available on the Home Trash filesystem.
+- Search results show PNG and JPEG thumbnails. New terminal sessions open in the current folder, and the folder menu can open Explorer or the Linux file manager.
+- Restore clickable Windows drive breadcrumbs, open local executables through Windows, and choose Catppuccin, Nord, or Ember themes.
 
-- Indexed search results show PNG and JPEG thumbnails when thumbnails are enabled in Settings.
-
-- New embedded terminal sessions start in the current folder. Hiding a running terminal keeps its session and working directory.
-
-- Move files and folders between supported drives on Windows and Linux, including mixed selections and files above 1 GiB. Moves show progress and can stop before publication. Verified moves retain tags and keep the original in recovery on the source drive.
-
-- On Linux, review and organize files or merge folders on a supported local mount without overwriting. Undo verified moves during the same session.
-
-- On Linux, save edits back to eligible text files. Stale edits are refused before saving, and an entry displaced by a concurrent change during publication is kept for recovery.
-
-- On Linux, move items outside Home to recoverable Trash when they share the Home Trash filesystem. Otherwise leave the original in place.
-
-- On Linux, preview and open files, open the desktop terminal, save a new text copy, and use ZIP actions outside Home. ZIP writes still require a supported destination.
-
-- On Linux, create folders, rename, move on the same filesystem, copy, and duplicate outside Home on supported local filesystems. Existing items are never replaced.
-
-- On Linux, browse outside Home from the path bar, Tree, or File System entry in Places. Places also lists detected mounted drives when the app starts.
-
-- On Linux, extract an entire ZIP into a new folder, beside the archive or in another folder inside Home. Existing files and folders are not replaced.
-
-- On Linux, drag folders or mixed file and folder selections to move them within the same filesystem.
-
-- On Linux, open a folder in the desktop terminal from the context menu.
-
-- On Linux, see PNG and JPEG thumbnails in the list and grid, larger previews in Details, and open the photo in Quick Preview.
+## [1.1.0] - 2026-12-07
 
 - Merge removes checked source folders emptied by successful moves. Undo recreates them at their original paths without replacing a folder that has appeared there.
 
 - Delete files, folders, or a mixed selection from the context menu, Details, or the Delete key. Items move to the Windows Recycle Bin or Linux Trash, with no permanent-delete fallback.
 
-- File-action dialogs use shorter path labels, clearer destinations, and grouped batch review and results.
+- File-action dialogs use shorter path labels, clearer destinations, and grouped batch review and results. Details hides Edit text for known binary formats.
 
 - Use Find in folder next to the file toolbar controls. On Windows, Search this PC searches indexed file and folder names across local locations.
 
@@ -57,7 +37,7 @@ Before 1.0, GitHub releases are marked as prereleases.
 
 - On Windows, organize files by extension or merge files and nested folders from selected folders. Review conflicts before moving, and undo eligible moves from the latest batch during the same session.
 
-- On Windows, apply tags to files, folders, or mixed selections from the context menu or Details. Details shows applied tags as badges. Pick a tag to browse its items with thumbnails and Details, then use Show in folder to jump to an item’s location. Tags follow items and tagged descendants of folders moved or renamed in Wanderer when their identities still match.
+- On Windows, apply tags to files, folders, or mixed selections from the context menu or Details. Details shows applied tags as badges. Pick a tag to browse its items with thumbnails and Details, then use the right arrow or the item’s context menu to jump to its location. Tags follow items and tagged descendants of folders moved or renamed in Wanderer when their identities still match.
 
 - Resize and rearrange Places, Tree, Details, and Terminal in either appearance mode. Islands adds space between the panes without changing their layout. Drag a pane out to preview its real split and size before dropping.
 
