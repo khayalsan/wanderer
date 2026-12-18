@@ -939,6 +939,15 @@ async fn copy_selection_to_clipboard(window: tauri::Window, paths: Vec<String>) 
     return file_clipboard_linux::file_clipboard_publish(window, paths, file_clipboard_linux::Operation::Copy).await;
 }
 
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+#[tauri::command]
+async fn cut_selection_to_clipboard(window: tauri::Window, paths: Vec<String>) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    return file_clipboard_windows::file_clipboard_publish(window, paths, file_clipboard_windows::Operation::Cut).await;
+    #[cfg(target_os = "linux")]
+    return file_clipboard_linux::file_clipboard_publish(window, paths, file_clipboard_linux::Operation::Cut).await;
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();
@@ -979,7 +988,7 @@ pub fn run() {
         capture_tag_item, check_tag_items, reveal_tag_item, relink_tag_item,
         file_batches::prepare_file_batch, file_batches::execute_file_batch, file_batches::undo_file_batch,
         open_file_with, external_drag_windows::start_external_drag,
-        copy_selection_to_clipboard, external_drop_windows::offer_clipboard_paste,
+        copy_selection_to_clipboard, cut_selection_to_clipboard, external_drop_windows::offer_clipboard_paste,
         external_drop_windows::prepare_external_drop, external_drop_windows::copy_external_drop, external_drop_windows::discard_external_drop,
         selected_roots::choose_read_root, selected_roots::list_selected_folder,
         open_wsl_setup_guide, open_update_release, terminal_windows::terminal_start, terminal_windows::terminal_input, terminal_windows::terminal_resize,
@@ -995,7 +1004,7 @@ pub fn run() {
         capture_tag_item, check_tag_items, reveal_tag_item, relink_tag_item,
         file_batches::prepare_file_batch, file_batches::execute_file_batch, file_batches::undo_file_batch,
         open_file_with, external_drag_windows::start_external_drag,
-        copy_selection_to_clipboard, external_drop_windows::offer_clipboard_paste,
+        copy_selection_to_clipboard, cut_selection_to_clipboard, external_drop_windows::offer_clipboard_paste,
         external_drop_windows::prepare_external_drop, external_drop_windows::copy_external_drop, external_drop_windows::discard_external_drop,
         selected_roots::choose_read_root, selected_roots::list_selected_folder, selected_roots::release_read_root, open_update_release,
     ]);
@@ -1004,7 +1013,7 @@ pub fn run() {
         thumbnail_file,
         capture_tag_item, check_tag_items, reveal_tag_item, search_system_files, reveal_system_search_item,
         desktop_open_linux::open_file_with, native_drag_out_linux::start_external_drag,
-        copy_selection_to_clipboard, external_drop_linux::offer_clipboard_paste,
+        copy_selection_to_clipboard, cut_selection_to_clipboard, external_drop_linux::offer_clipboard_paste,
         external_drop_linux::prepare_external_drop, external_drop_linux::copy_external_drop, external_drop_linux::discard_external_drop,
         operation_linux_io::linux_batch_destination, linux_move_mounts_differ, move_file_across_drives, move_folder_across_drives, cross_drive_progress::cancel_cross_drive_move,
         file_batches::prepare_file_batch, file_batches::execute_file_batch, file_batches::undo_file_batch,

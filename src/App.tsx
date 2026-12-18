@@ -1265,28 +1265,30 @@ function App() {
     void invoke<void>(command, { path }).catch(reason => onError(String(reason)));
   };
   const desktopClipboard = windowsNative || linuxNative;
-  const runClipboardAction = (operation: "copy" | "paste", items: Entry[] = []) => {
+  const runClipboardAction = (operation: "cut" | "copy" | "paste", items: Entry[] = []) => {
     if (!desktopClipboard || clipboardBusy.current || externalDropOpen || actionDialog || tagDialog || batchDialog) return;
     const origin = folderRef.current?.path;
-    if (!origin || (operation === "copy" && !canTrash(items))) return;
+    if (!origin || (operation !== "paste" && !canTrash(items))) return;
     const tabId = tabWorkspaceRef.current.active;
     clipboardBusy.current = true;
     setClipboardStatus(null);
     setExternalOpenError(null);
     const current = () => tabWorkspaceRef.current.active === tabId && folderRef.current?.path === origin;
-    const request = operation === "copy"
-      ? invoke<void>("copy_selection_to_clipboard", { paths: items.map(item => item.path) })
-      : invoke<boolean>("offer_clipboard_paste", { destination: origin });
+    const request = operation === "paste"
+      ? invoke<boolean>("offer_clipboard_paste", { destination: origin })
+      : invoke<void>(operation === "cut" ? "cut_selection_to_clipboard" : "copy_selection_to_clipboard",
+          { paths: items.map(item => item.path) });
     void request.then(result => {
       if (!current()) return;
-      if (operation === "copy") setClipboardStatus(items.length === 1 ? "Item copied to clipboard" : `${items.length} items copied to clipboard`);
+      if (operation === "cut") setClipboardStatus(items.length === 1 ? "Item ready to move" : `${items.length} items ready to move`);
+      else if (operation === "copy") setClipboardStatus(items.length === 1 ? "Item copied to clipboard" : `${items.length} items copied to clipboard`);
       else if (result === false) setClipboardStatus("No files or folders to paste");
     }).catch(cause => {
       if (current()) setExternalOpenError(String(cause));
     }).finally(() => { clipboardBusy.current = false; });
   };
   useEffect(() => { setClipboardStatus(null); }, [tabWorkspace.active, folder?.path]);
-  const activateFileMenu = (action: "open" | "open-with" | "preview" | "rename" | "move" | "trash" | "copy" | "copy-clipboard" | "paste" | "duplicate" | "pin" | "unpin" | "refresh" | "new-folder" | "terminal" | "file-manager" | "compress" | "extract-all" | "organize" | "merge" | "undo-batch" | "tags") => {
+  const activateFileMenu = (action: "open" | "open-with" | "preview" | "rename" | "move" | "trash" | "copy" | "cut-clipboard" | "copy-clipboard" | "paste" | "duplicate" | "pin" | "unpin" | "refresh" | "new-folder" | "terminal" | "file-manager" | "compress" | "extract-all" | "organize" | "merge" | "undo-batch" | "tags") => {
     const current = fileMenu;
     if (!current || current.tabId !== tabWorkspaceRef.current.active || current.revision !== sessionRevisionRef.current || current.folderSnapshot !== folderRef.current || current.folderSnapshot !== folder) { closeFileMenu(); return; }
     if (current.scope === "canvas") {
@@ -1315,7 +1317,8 @@ function App() {
     const origin = fileMenuOpenerRef.current?.isConnected ? fileMenuOpenerRef.current : canvasRef.current;
     setFileMenu(null);
     const first = live[0];
-    if (action === "copy-clipboard") runClipboardAction("copy", live);
+    if (action === "cut-clipboard") runClipboardAction("cut", live);
+    else if (action === "copy-clipboard") runClipboardAction("copy", live);
     else if (action === "tags") { beginTags(origin); }
     else if (action === "merge" && nativeFileBatches && fileActions.renameMove && canMerge(live)) {
       batchOpenerRef.current = origin;
@@ -1863,9 +1866,12 @@ function App() {
     if (event.target instanceof HTMLInputElement || event.nativeEvent.isComposing) return;
     if (desktopClipboard && !event.shiftKey && !event.altKey && (event.ctrlKey || event.metaKey)) {
       switch (event.key.toLowerCase()) {
+        case "x":
         case "c":
           if (canTrash(selectedEntries)) {
-            event.preventDefault(); if (!event.repeat) runClipboardAction("copy", selectedEntries); return;
+            event.preventDefault();
+            if (!event.repeat) runClipboardAction(event.key.toLowerCase() === "x" ? "cut" : "copy", selectedEntries);
+            return;
           }
           break;
         case "v":
@@ -2232,16 +2238,28 @@ function App() {
         <button type="button" role="menuitem" onClick={() => activateFileMenu("tags")}>Tags</button>}
       {nativeFileBatches && fileActions.renameMove && fileMenu.scope === "item" && canMerge(fileMenu.items) &&
         <button type="button" role="menuitem" onClick={() => activateFileMenu("merge")}>Merge</button>}
-      {fileMenu.scope === "item" && desktopClipboard && canTrash(fileMenu.items) && <button type="button" role="menuitem" onClick={() => activateFileMenu("copy-clipboard")}>Copy<span className="file-context-hint" aria-hidden="true">Ctrl+C</span></button>}
+      {fileMenu.scope === "item" && desktopClipboard && canTrash(fileMenu.items) && <>
+        <button type="button" role="menuitem" onClick={() => activateFileMenu("cut-clipboard")}>Cut<span className="file-context-hint" aria-hidden="true">Ctrl+X</span></button>
+        <button type="button" role="menuitem" onClick={() => activateFileMenu("copy-clipboard")}>Copy<span className="file-context-hint" aria-hidden="true">Ctrl+C</span></button>
+      </>}
       {fileMenu.scope === "item" && fileMenu.items.length === 1 && fileMenu.items[0].kind === "file" && fileActions.copy && <><div className="file-context-rule" role="separator"/><button type="button" role="menuitem" onClick={() => activateFileMenu("copy")}>Copy to Folder</button><button type="button" role="menuitem" onClick={() => activateFileMenu("duplicate")}>Duplicate</button></>}
       {fileMenu.scope === "item" && canTrash(fileMenu.items) && fileActions.trash && <button type="button" role="menuitem" className="file-context-danger" onClick={() => activateFileMenu("trash")}>Delete</button>}
-      {(fileMenu.items.some(item => item.kind === "link") || fileMenu.items.length > 1 && fileMenu.items.some(item => item.kind !== "file") && !(nativeTags && canTagSelection(fileMenu.items) || nativeFileBatches && fileActions.renameMove && canMerge(fileMenu.items))) && <><div className="file-context-empty">No actions for this selection</div><button type="button" role="menuitem" onClick={() => closeFileMenu()}>Close menu</button></>}
+      {(fileMenu.items.some(item => item.kind === "link") || fileMenu.items.length > 1 && fileMenu.items.some(item => item.kind !== "file") && !(desktopClipboard && canTrash(fileMenu.items) || nativeTags && canTagSelection(fileMenu.items) || nativeFileBatches && fileActions.renameMove && canMerge(fileMenu.items))) && <><div className="file-context-empty">No actions for this selection</div><button type="button" role="menuitem" onClick={() => closeFileMenu()}>Close menu</button></>}
     </div>}
     {(windowsNative || linuxNative) && <ExternalDropDialog folder={folder}
       outboundActive={() => externalDragRunning.current}
       blocked={Boolean(systemSearchOpen || activeTag || settingsOpen || quickPreview || zipItem || zipCreate || editorItem || actionDialog || newFolderDialog || batchDialog || tagDialog || pathEditing || pathPending || fileMenu || dragRef.current || marqueeBusyRef.current || dockBusyRef.current)}
       onOpenChange={setExternalDropOpen}
-      onCopied={path => { if (folderRef.current?.path === path) void navigateTab(tabWorkspaceRef.current.active, { mode: "refresh", path }); }}/>}
+      onTransferred={(path, results) => {
+        if (nativeTags) {
+          const moves = results.flatMap(result =>
+            result.ok && result.source_path && result.destination_path && typeof result.is_directory === "boolean"
+              ? [{ source: result.source_path, destination: result.destination_path, folder: result.is_directory }]
+              : []);
+          if (moves.length) void tagLibrary.noteMoves(moves).catch(() => {});
+        }
+        if (folderRef.current?.path === path) void navigateTab(tabWorkspaceRef.current.active, { mode: "refresh", path });
+      }}/>}
     {settingsOpen && <div className="settings-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) closeSettings(); }}>
       <section className="settings-dialog" ref={settingsDialogRef} role="dialog" aria-modal="true" aria-labelledby="settings-title" onKeyDown={onSettingsKeyDown}>
         <div className="settings-header"><h2 id="settings-title">{native ? "Settings" : "Appearance"}</h2><IconButton icon="close" label="Close settings" onClick={closeSettings}/></div>
