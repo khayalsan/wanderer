@@ -100,7 +100,8 @@ pub(crate) fn install(app: &tauri::App) -> tauri::Result<()> {
 }
 
 fn eligible(context: &DragContext, uri: &Atom) -> bool {
-    context.actions().contains(DragAction::COPY) && context.drag_get_source_widget().is_none() &&
+    !crate::native_drag_out_linux::active() && context.actions().contains(DragAction::COPY) &&
+        context.drag_get_source_widget().is_none() &&
         context.list_targets().iter().any(|target| target == uri)
 }
 

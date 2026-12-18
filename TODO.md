@@ -1,5 +1,8 @@
 # To be tested
 
+- Drag out: drag beyond Wanderer’s window to Explorer on Windows or a desktop file manager on Linux. Check one file, a folder with nested content, a mixed selection, Unicode names, and a destination on another drive. Verify Copy only, source unchanged, and that the destination handles collisions. On Windows verify Explorer accepts volume-rooted paths and test a destination at the source drive root.
+- Drag handoff: verify ordinary internal Move still works. Leave the window and press Escape, release outside a valid target, or bring the native drag back into Wanderer. None should open an internal Move or an incoming-copy prompt. On Linux check native Wayland and X11/XWayland separately.
+
 - Windows breadcrumbs: open Home and a nested folder on another local drive. Check clickable ancestors, clean drive labels, Path editing, and tab switches without stale breadcrumbs.
 
 - Theme presets: switch among Catppuccin Latte, Frappé, Macchiato, Mocha, Nord and Ember with Islands on and off. Check selection, menus, terminal colors, keyboard focus, and persistence after relaunch on Windows and Linux. Confirm Custom colors and System behavior are unchanged.

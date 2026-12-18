@@ -388,6 +388,7 @@ function App() {
   const actionOpenerRef = useRef<HTMLElement | null>(null);
   const actionBrowseRequestId = useRef(0);
   const dragRef = useRef<InternalDrag | null>(null);
+  const externalDragRunning = useRef(false);
   const [fileMenu, setFileMenu] = useState<FileMenu | null>(null);
   const fileMenuRef = useRef<HTMLDivElement>(null);
   const fileMenuOpenerRef = useRef<HTMLElement | null>(null);
@@ -1306,7 +1307,7 @@ function App() {
   useEffect(() => { cancelInternalDrag(); }, [tabWorkspace.active, folder?.path, cancelInternalDrag]);
   const beginInternalDrag = (event: React.PointerEvent<HTMLButtonElement>, item: Entry) => {
     const canDrag = item.kind === "file" ? fileActions.renameMove : item.kind === "folder" && folderMoveAvailable;
-    if (!native || !canDrag || event.button !== 0 || event.pointerType === "touch" || settingsOpen || quickPreview || actionDialog || !folderRef.current) return;
+    if (!native || !canDrag || externalDragRunning.current || !event.isPrimary || event.button !== 0 || event.pointerType === "touch" || settingsOpen || quickPreview || actionDialog || !folderRef.current) return;
     const items = selectionRef.current.includes(item.path)
       ? selectionRef.current.map(path => folderRef.current?.entries.find(entry => entry.path === path)).filter((entry): entry is Entry => Boolean(entry))
       : [item];
@@ -1336,11 +1337,31 @@ function App() {
   const moveInternalDrag = (event: React.PointerEvent<HTMLDivElement>) => {
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
-    if (drag.tabId !== tabWorkspaceRef.current.active || drag.folderPath !== folderRef.current?.path) { cancelInternalDrag(); return; }
+    if (!(event.buttons & 1) || drag.tabId !== tabWorkspaceRef.current.active || drag.folderPath !== folderRef.current?.path) { cancelInternalDrag(); return; }
     if (!drag.active && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 7) return;
     if (!drag.active && !selectionRef.current.includes(drag.items[0].path)) choose(drag.items[0].path);
     if (!drag.active) drag.source.setPointerCapture(drag.pointerId);
     drag.active = true;
+    const outsideWindow = event.clientX < 0 || event.clientY < 0 ||
+      event.clientX >= window.innerWidth || event.clientY >= window.innerHeight;
+    if (outsideWindow && (windowsNative || linuxNative) && event.pointerType === "mouse") {
+      // Once handed off, even a cancelled native drag must never become
+      // an internal Move when the pointer returns to Wanderer.
+      externalDragRunning.current = true;
+      suppressDragClickRef.current = true;
+      event.preventDefault();
+      cancelInternalDrag();
+      if (!drag.items.every(item => folderRef.current?.entries.some(current => current.path === item.path && current.kind === item.kind))) {
+        externalDragRunning.current = false;
+        setExternalOpenError("The selection changed. Try dragging again.");
+        return;
+      }
+      setExternalOpenError(null);
+      void invoke("start_external_drag", { paths: drag.items.map(item => item.path) }).catch(cause => {
+        if (drag.tabId === tabWorkspaceRef.current.active && drag.folderPath === folderRef.current?.path) setExternalOpenError(String(cause));
+      }).finally(() => { externalDragRunning.current = false; });
+      return;
+    }
     const target = moveDropTarget(event.clientX, event.clientY, drag);
     drag.targetPath = target?.path || null;
     setDragFeedback({ x: Math.max(8, Math.min(event.clientX + 14, window.innerWidth - 288)), y: Math.max(8, Math.min(event.clientY + 18, window.innerHeight - 72)), count: drag.items.length, name: drag.items[0].name, icon: fileIcon(drag.items[0]), targetPath: drag.targetPath, targetName: target?.name || null });
@@ -1881,7 +1902,7 @@ function App() {
   const shown = virtualized ? visible.slice(virtualWindow.first, virtualWindow.last) : visible;
   const fileRows = shown.map((item, offset) => {
     const index = virtualized ? virtualWindow.first + offset : offset;
-    return <FileItem key={item.path} item={item} thumbnail={thumbnails.get(item.path)} index={index} total={visible.length} view={view} selected={(marquee.frame?.paths ?? selectedSet).has(item.path)} dropTarget={dragFeedback?.targetPath === item.path} locked={Boolean(inlineRenaming)} renaming={Boolean(inlineRenaming && actionDialog?.item.path === item.path)} onDragStart={beginInternalDrag} onSuppressClick={event => { if (suppressDragClickRef.current) { event.preventDefault(); event.stopPropagation(); suppressDragClickRef.current = false; } }} onMenu={onFileContextMenu} focused={focusPath === item.path || (!focusPath && index === 0)} onFocus={focusItem} onSelect={selectAt} onOpen={open}/>;
+    return <FileItem key={item.path} item={item} thumbnail={thumbnails.get(item.path)} index={index} total={visible.length} view={view} selected={(marquee.frame?.paths ?? selectedSet).has(item.path)} dropTarget={dragFeedback?.targetPath === item.path} locked={Boolean(inlineRenaming)} renaming={Boolean(inlineRenaming && actionDialog?.item.path === item.path)} onDragStart={beginInternalDrag} onSuppressClick={event => { if (event.detail > 0 && suppressDragClickRef.current) { event.preventDefault(); event.stopPropagation(); suppressDragClickRef.current = false; } }} onMenu={onFileContextMenu} focused={focusPath === item.path || (!focusPath && index === 0)} onFocus={focusItem} onSelect={selectAt} onOpen={open}/>;
   });
   const revealTaggedItem = async (tagId: string, referenceId: string) => {
     const from = tabWorkspaceRef.current.active;
@@ -2075,8 +2096,8 @@ function App() {
           onRemoveReference={tagLibrary.removeReference} onDeleteTag={tagLibrary.delete}/>}
         <div className="normal-file-view" data-covered={Boolean(activeTag)} inert={Boolean(activeTag)} aria-hidden={activeTag ? true : undefined}>
         <div className="content-header" inert={inlineRenaming}><h1 className="sr-only">{folder?.name || "Your files"}</h1>{!native && <span className="content-kicker">SAMPLE FILES</span>}<div className="content-actions"><div className="folder-search"><Icon name="search" size={16}/><input ref={searchRef} value={query} onChange={event => { setQuery(event.target.value); choose(""); }} placeholder="Find in folder" aria-label="Find in this folder"/>{query && <button className="clear-search" aria-label="Clear search" onClick={() => setQuery("")}><Icon name="close" size={13}/></button>}</div><SelectionTypes choices={extensionChoices} selected={selectionTypes} onChange={setSelectionTypes}/>{fileActions.newFolder && <button type="button" className="new-folder-button" onClick={beginNewFolder} title="New folder (Ctrl or Command+Shift+N)"><Icon name="folder" size={15}/>New folder</button>}<div className="sort-controls"><label className="sort-select"><span>Sort</span><select aria-label="Sort files by" value={sort.key} onChange={event => { const key = event.target.value as SortKey; if (key !== sortRef.current.key) chooseSort(key); }}><option value="name">Name</option><option value="modified">Modified</option><option value="size">Size</option><option value="kind">Kind</option></select></label><IconButton icon={sort.direction === "ascending" ? "up" : "down"} label={`Sort ${sort.direction === "ascending" ? "descending" : "ascending"}`} onClick={() => chooseSort(sort.key)}/></div><IconButton icon={showHidden ? "eye" : "eyeOff"} label={showHidden ? "Hide hidden files" : "Show hidden files"} pressed={showHidden} onClick={() => setShowHidden(value => !value)}/></div></div>
-        <div className="file-canvas" ref={canvasRef} id={activeTag ? undefined : `folder-panel-${tabWorkspace.active}`} role="tabpanel" aria-labelledby={`folder-tab-${tabWorkspace.active}`} tabIndex={inlineRenaming ? -1 : 0} onKeyDown={onCanvasKey} onContextMenu={event => { if (event.target instanceof Element && event.target.closest("button, input, .inline-rename-layer")) return; event.preventDefault(); openCanvasMenu(event.clientX, event.clientY, event.currentTarget); }} onScroll={event => { onCanvasScroll(event); if (fileMenu) closeFileMenu(); }} onPointerDown={event => {
-          if (dragRef.current) return;
+        <div className="file-canvas" ref={canvasRef} id={activeTag ? undefined : `folder-panel-${tabWorkspace.active}`} role="tabpanel" aria-labelledby={`folder-tab-${tabWorkspace.active}`} tabIndex={inlineRenaming ? -1 : 0} onKeyDown={onCanvasKey} onContextMenu={event => { if (event.target instanceof Element && event.target.closest("button, input, .inline-rename-layer")) return; event.preventDefault(); openCanvasMenu(event.clientX, event.clientY, event.currentTarget); }} onScroll={event => { onCanvasScroll(event); if (fileMenu) closeFileMenu(); }} onPointerDownCapture={() => { if (!externalDragRunning.current) suppressDragClickRef.current = false; }} onPointerDown={event => {
+          if (dragRef.current || externalDragRunning.current) return;
           marquee.start(event);
         }} onPointerMove={event => { if (!marquee.move(event)) moveInternalDrag(event); }}
         onPointerUp={event => { if (!marquee.end(event)) endInternalDrag(event); }}
@@ -2149,6 +2170,7 @@ function App() {
       {(fileMenu.items.some(item => item.kind === "link") || fileMenu.items.length > 1 && fileMenu.items.some(item => item.kind !== "file") && !(nativeTags && canTagSelection(fileMenu.items) || nativeFileBatches && fileActions.renameMove && canMerge(fileMenu.items))) && <><div className="file-context-empty">No actions for this selection</div><button type="button" role="menuitem" onClick={() => closeFileMenu()}>Close menu</button></>}
     </div>}
     {(windowsNative || linuxNative) && <ExternalDropDialog folder={folder}
+      outboundActive={() => externalDragRunning.current}
       blocked={Boolean(systemSearchOpen || activeTag || settingsOpen || quickPreview || zipItem || zipCreate || editorItem || actionDialog || newFolderDialog || batchDialog || tagDialog || pathEditing || pathPending || fileMenu || dragRef.current || marqueeBusyRef.current || dockBusyRef.current)}
       onOpenChange={setExternalDropOpen}
       onCopied={path => { if (folderRef.current?.path === path) void navigateTab(tabWorkspaceRef.current.active, { mode: "refresh", path }); }}/>}

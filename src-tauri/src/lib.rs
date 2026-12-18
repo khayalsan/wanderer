@@ -57,6 +57,10 @@ mod tag_relink_windows;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 mod cross_drive_progress;
 #[cfg(target_os = "windows")]
+mod external_drag_windows;
+#[cfg(target_os = "linux")]
+mod native_drag_out_linux;
+#[cfg(target_os = "windows")]
 mod cross_drive_move_windows;
 #[cfg(target_os = "linux")]
 mod cross_drive_move_linux;
@@ -925,7 +929,11 @@ pub fn run() {
     #[cfg(target_os = "linux")]
     let builder = builder.manage(terminal::TerminalState::default())
         .manage(external_drop_linux::DropInbox::default())
-        .setup(|app| { external_drop_linux::install(app)?; Ok(()) })
+        .setup(|app| {
+            external_drop_linux::install(app)?;
+            native_drag_out_linux::install(app)?;
+            Ok(())
+        })
         .manage(file_batches::BatchState::default())
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
@@ -954,6 +962,7 @@ pub fn run() {
         move_file_across_drives, move_folder_across_drives, cross_drive_progress::cancel_cross_drive_move,
         capture_tag_item, check_tag_items, reveal_tag_item, relink_tag_item,
         file_batches::prepare_file_batch, file_batches::execute_file_batch, file_batches::undo_file_batch,
+        external_drag_windows::start_external_drag,
         external_drop_windows::prepare_external_drop, external_drop_windows::copy_external_drop, external_drop_windows::discard_external_drop,
         selected_roots::choose_read_root, selected_roots::list_selected_folder,
         open_wsl_setup_guide, open_update_release, terminal_windows::terminal_start, terminal_windows::terminal_input, terminal_windows::terminal_resize,
@@ -968,6 +977,7 @@ pub fn run() {
         move_file_across_drives, move_folder_across_drives, cross_drive_progress::cancel_cross_drive_move,
         capture_tag_item, check_tag_items, reveal_tag_item, relink_tag_item,
         file_batches::prepare_file_batch, file_batches::execute_file_batch, file_batches::undo_file_batch,
+        external_drag_windows::start_external_drag,
         external_drop_windows::prepare_external_drop, external_drop_windows::copy_external_drop, external_drop_windows::discard_external_drop,
         selected_roots::choose_read_root, selected_roots::list_selected_folder, selected_roots::release_read_root, open_update_release,
     ]);
@@ -975,6 +985,7 @@ pub fn run() {
     let builder = builder.invoke_handler(tauri::generate_handler![
         thumbnail_file,
         capture_tag_item, check_tag_items, reveal_tag_item, search_system_files, reveal_system_search_item,
+        native_drag_out_linux::start_external_drag,
         external_drop_linux::prepare_external_drop, external_drop_linux::copy_external_drop, external_drop_linux::discard_external_drop,
         operation_linux_io::linux_batch_destination, linux_move_mounts_differ, move_file_across_drives, move_folder_across_drives, cross_drive_progress::cancel_cross_drive_move,
         file_batches::prepare_file_batch, file_batches::execute_file_batch, file_batches::undo_file_batch,
