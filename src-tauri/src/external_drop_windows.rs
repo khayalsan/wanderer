@@ -73,7 +73,7 @@ pub(crate) fn record_event(window: &tauri::Window, event: &tauri::WindowEvent) {
         return;
     }
     let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event else { return; };
-    if paths.is_empty() || inbox.copying.load(Ordering::Acquire) { return; }
+    if paths.is_empty() || crate::external_drag_windows::active() || inbox.copying.load(Ordering::Acquire) { return; }
     let over_limit = paths.len() > TOP_LIMIT;
     let ticket = (inbox.next.fetch_add(1, Ordering::Relaxed).wrapping_add(1)).to_string();
     let names = if over_limit { Vec::new() } else {

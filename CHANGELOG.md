@@ -4,6 +4,17 @@ Before 1.0, GitHub releases are marked as prereleases.
 
 ## [Unreleased]
 
+## [1.2.0]
+
+Source milestone. No installers have been published for this version.
+
+- Move files and folders between supported drives on Windows and Linux, including mixed selections and files over 1 GiB. Review progress, cancel before publication, and keep the original in recovery on the source drive. Verified moves carry tags.
+- Drag files and folders to a desktop file manager to copy them. Moving items within Wanderer is unchanged.
+- Browse drives and folders outside Home on Linux, and use supported file actions, text editing, and ZIP operations there.
+- On Linux, use image thumbnails and previews, indexed search, desktop drops, Organize, Merge, and Undo. Trash outside Home is available on the Home Trash filesystem.
+- Search results show PNG and JPEG thumbnails. New terminal sessions open in the current folder, and the folder menu can open Explorer or the Linux file manager.
+- Restore clickable Windows drive breadcrumbs, open local executables through Windows, and choose Catppuccin, Nord, or Ember themes.
+
 ## [1.1.0] - 2026-12-07
 
 - Merge removes checked source folders emptied by successful moves. Undo recreates them at their original paths without replacing a folder that has appeared there.

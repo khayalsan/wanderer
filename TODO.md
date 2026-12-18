@@ -1,6 +1,49 @@
 # To be tested
 
+- Drag out: drag beyond Wanderer’s window to Explorer on Windows or a desktop file manager on Linux. Check one file, a folder with nested content, a mixed selection, Unicode names, and a destination on another drive. Verify Copy only, source unchanged, and that the destination handles collisions. On Windows verify Explorer accepts volume-rooted paths and test a destination at the source drive root.
+- Drag handoff: verify ordinary internal Move still works. Leave the window and press Escape, release outside a valid target, or bring the native drag back into Wanderer. None should open an internal Move or an incoming-copy prompt. On Linux check native Wayland and X11/XWayland separately.
+
+- Windows breadcrumbs: open Home and a nested folder on another local drive. Check clickable ancestors, clean drive labels, Path editing, and tab switches without stale breadcrumbs.
+
+- Theme presets: switch among Catppuccin Latte, Frappé, Macchiato, Mocha, Nord and Ember with Islands on and off. Check selection, menus, terminal colors, keyboard focus, and persistence after relaunch on Windows and Linux. Confirm Custom colors and System behavior are unchanged.
+
+- System file manager: open a folder from its row and the current folder from blank space, on Windows and Linux. Check paths with spaces or Unicode and verify links and missing folders are refused.
+- Windows Open: double-click a known local EXE and open a supported document with its associated app; check Enter, list/grid, and a normal ZIP. Confirm a missing or invalid EXE reports an error and shortcuts or scripts do not use the EXE path.
+
+- Indexed search thumbnails: search for PNG/JPEG on Windows and Linux, scroll results, toggle thumbnails in Settings, and confirm unsupported or stale hits show a file icon.
+
+- Embedded terminal: end the old session, open a folder outside Home with spaces or Unicode, and check `Get-Location` or `pwd`. On Windows try a second drive. Switch tabs, then hide and reopen the terminal without changing its session or shell directory.
+
+- Cross-drive Move on Windows and Linux: files above 1 GiB, folders, mixed selections, progress/Cancel, conflicting names, recovery, and tagged descendants. See the [native checklist](docs/cross-drive-move.md).
+
+- Linux Organize, Merge and Undo: review regular files and nested folders; use new and existing destinations; reject collisions, linked paths, different and bind-mounted filesystems, unsupported volumes, expired reviews, and replaced sources. Verify empty-source cleanup and restored mode/group; changed or occupied Undo destinations must be left untouched. Confirm interruption preserves files and the journal, and does not offer unverified Undo.
+
+- Linux original-file Save: ordinary text inside and outside Home, preserve BOM/CRLF and mode, save twice, then try stale content, external replacement, hard links, ACLs/xattrs, read-only paths, unsupported filesystem, and interrupted publication. If a concurrent replacement is detected after exchange, verify the displaced copy is reachable at the reported recovery path.
+
+- Linux outside-Home browsing: File System, removable mounts, path bar, parent navigation, Tree, Pins, and tab restore. Check a denied folder and a symlink separately.
+- Linux outside-Home writes: New Folder, Rename, same-filesystem file and mixed-folder Move, Copy, and Duplicate. Check conflicts, denied folders, symlink ancestry, and an unsupported filesystem.
+- Linux outside-Home Trash: move a disposable file on the Home filesystem to Trash and restore it. On another mount without a safe Trash destination, confirm the file stays put.
+- Linux outside Home: text and image previews, default-app open, desktop terminal, Save As, ZIP browsing, Compress, Extract As, and Extract All. Check access errors, collisions, symlinks, and removable media.
+
+- Linux Extract All: ZIP context menu and browser, nested folders and empty directories, exact contents, alternate destination, existing output name, stale/replaced ZIP, malformed late member, oversized ZIP, and linked destination. Confirm no output on preflight failures and no overwrite on interruption.
+
+- Linux drag-to-Move: nonempty folder, mixed items, list/grid and Places/Tree destinations, cancel, collisions, symlink/descendant refusal, and a different mount. Verify no item is overwritten.
+
+- Linux Open in Terminal: folder row and blank space, correct working directory with spaces and Unicode, desktop default via xdg-terminal-exec, installed fallback, and no launcher present.
+
+- Linux pane resize: sweep dividers over rows and headings, resize the compact terminal, release or cancel, and confirm text colors stay steady and terminal size settles without losing input or scrollback.
+
+- Linux thumbnails: portrait and EXIF-rotated photos in list and grid, crisp Details, Settings switch, sparse and large folders, and rapid tab switches.
+
+- Linux Quick Preview: open small PNG/JPEG files (including uppercase extensions); reject oversized, malformed, animated PNG and symlinks; preview an ordinary PNG outside Home. Check regular text previews and Windows image previews remain unchanged.
+
 - Details: PNG, JPEG and other known binary files should not show Edit text. TXT, SVG and extensionless text still can be edited; preview and file actions still work. Check action labels have no trailing ellipses for single or mixed selections.
+
+- Linux file-manager drops: on X11 and Wayland, use disposable files and nested folders from Nautilus, Dolphin or Thunar. Test Cancel, copy-only modifiers, duplicates, already-taken names, stale review, linked items, nested mounts, and dropping a folder into itself (including aliases). Confirm no originals change, files match, blocked views refuse drops, limits and per-item failures display correctly, and an interrupted copy never publishes partial data. Check regular Wanderer drag and WebView navigation remain unchanged.
+
+- Linux indexed search: verify absent plocate, missing index, no matches, mixed-case names, literal wildcard syntax, inaccessible and stale index entries, 50-result cap, and Show in folder after a result has been renamed or replaced. Find in folder must still work without plocate.
+
+- Linux tags: use disposable ext4/XFS and Btrfs files and folders; verify mixed tagging, restart/remount persistence, folder moves with tagged descendants, similar path prefixes, Organize/Merge/Undo, and Details images. External moves without a native identity match, replacements, symlinks, hard links, Btrfs snapshots and unsupported mounts must not inherit the original tag or supply its thumbnail.
 
 - Tagged items: right-click a row or press Shift+F10. Check arrow-key navigation, Escape, Show in folder, Find moved item, and Remove tag without deleting the file. Normal file menus should no longer show trailing ellipses.
 
@@ -14,7 +57,6 @@
 
 - Windows file Rename: retest the original error 87 case, a fresh file with a different name, a case-only rename, and a taken name. Verify bytes and tags stay with the renamed file. Confirm Move into another folder is unchanged.
 
-- Windows cross-drive Move: use a disposable file on two local NTFS drives, verify the destination bytes and recoverable original, and check conflicts and invalid destinations. See the [Windows checklist](docs/cross-drive-move.md).
 
 - Windows external tag relink: Explorer rename and same-volume move, unavailable/unsupported volume, recycle bin, duplicate or replaced old path, network/reparse paths, insufficient access, drive remapping, stale replies, and no cross-drive guess. After cross-drive Move, Find must not reattach to the verified recovery original; after restoration outside Recovery, Find should reattach. A similarly named ordinary folder must not block Find.
 
@@ -84,7 +126,7 @@
 - Windows PowerShell dock in the installed build: no shell picker or repeated header path, short prompt unchanged, failures still visible, Git lookup with and without Git installed, Home paths with spaces or non-ASCII, no profile, input/output, resize, close/reopen, and process cleanup.
 - Terminal controls on Windows and Linux: hide and restore with the same shell and scrollback, clear display without restarting, end and reopen a fresh session, and check keyboard focus and resizing after restoring.
 - Windows Terminal settings: keyboard focus, Microsoft’s WSL guide opening in the browser, and no silent installation or change to the dock shell.
-- Windows folder terminal in the installed build: exact synthetic cwd, junction/alias/network rejection, rename and reparse races through process creation, locked-folder failure, focus and launch errors; Linux external terminal remains unavailable.
+- Windows folder terminal in the installed build: exact synthetic cwd, junction/alias/network rejection, rename and reparse races through process creation, locked-folder failure, focus and launch errors.
 - ZIP writes: retest Windows Compress and single-member Extract As after the sharing fix, beside the archive and into another folder, with a taken output name. Verify native compile, exact bytes/CRC, malformed/oversized archives, links/junctions, concurrent collisions, staging cleanup, Linux stale listing, Windows stale revision, Explorer visibility and installed UI. Windows Extract All: nested classic ZIP, new folder/no-overwrite, filename limits, late CRC failure before writes, stale revision and partial output disclosure.
 - Windows editor original Save: Windows dev compile, successful save and Ctrl+S, outside-edit and replaced-file refusal, verified recovery copy, failed-write rollback/readback, locked and linked files, CRLF/BOM preservation. Linux original Save remains unavailable.
 - Reopen a kept text draft: unchanged original allows Save; an outside edit while closed allows Save As only and leaves the newer original intact. Re-keeping a conflicted draft must not restore original Save. If an oversized replacement prevents editing, copy the draft from the read-only view and verify both Save options stay unavailable.

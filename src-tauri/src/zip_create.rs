@@ -40,7 +40,8 @@ pub fn create(home: &Path, paths: &[String], archive_name: &str) -> Result<PathB
         let name = relative.file_name().and_then(|part| part.to_str()).ok_or("Invalid file name")?;
         if name.contains('/') || safe_member(name.as_bytes(), false)? != name || !names.insert(name.to_lowercase()) { return Err("Source file names collide or are unsafe".into()); }
         if name.eq_ignore_ascii_case(archive_name) { return Err("An archive cannot include itself".into()); }
-        let mut source = open_beneath(&home_handle, relative, libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW)?;
+        let source = if home == Path::new("/") { crate::workspace_paths_linux::regular_file(requested)? }
+            else { open_beneath(&home_handle, relative, libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW)? };
         let metadata = source.metadata().map_err(|_| "Source is unavailable")?;
         if !metadata.is_file() || metadata.len() > MAX_EACH { return Err("Choose regular files up to 16 MB each".into()); }
         let mut bytes = Vec::with_capacity(metadata.len() as usize);
@@ -51,12 +52,18 @@ pub fn create(home: &Path, paths: &[String], archive_name: &str) -> Result<PathB
     }
     let folder = parent.ok_or("Choose regular files")?;
     let directory = open_beneath(&home_handle, if folder.as_os_str().is_empty() { Path::new(".") } else { &folder }, libc::O_RDONLY | libc::O_DIRECTORY)?;
+    let parent_path = home.join(&folder);
+    if home == Path::new("/") {
+        crate::workspace_paths_linux::checked_path(&directory, &parent_path)?;
+        crate::workspace_paths_linux::verify_write_directory(&directory, &parent_path)?;
+    }
     // O_TMPFILE leaves no visible partial archive and has no unsafe path cleanup.
     let dot = CString::new(".").unwrap();
     let fd = unsafe { libc::openat(directory.as_raw_fd(), dot.as_ptr(), libc::O_TMPFILE | libc::O_RDWR | libc::O_CLOEXEC, 0o600) };
     if fd < 0 { return Err("This folder does not support private ZIP staging".into()); }
     let mut stage = unsafe { File::from_raw_fd(fd) };
     write_zip(&mut stage, inputs)?;
+    if home == Path::new("/") { crate::workspace_paths_linux::checked_path(&directory, &parent_path)?; }
     let empty = CString::new("").unwrap();
     let name = CString::new(archive_name).map_err(|_| "Invalid archive name")?;
     let mut linked = unsafe { libc::linkat(stage.as_raw_fd(), empty.as_ptr(), directory.as_raw_fd(), name.as_ptr(), libc::AT_EMPTY_PATH) };

@@ -24,6 +24,10 @@ pub fn extract_as(home: &Path, archive_path: &Path, member_name: &str, output_na
     let home_directory = unsafe { File::from_raw_fd(fd) };
     let relative = if relative.as_os_str().is_empty() { Path::new(".") } else { relative };
     let directory = open_beneath(&home_directory, relative, libc::O_RDONLY | libc::O_DIRECTORY)?;
+    if home == Path::new("/") {
+        crate::workspace_paths_linux::checked_path(&directory, destination)?;
+        crate::workspace_paths_linux::verify_write_directory(&directory, destination)?;
+    }
     let identity = directory.metadata().map_err(|_| "Destination folder is unavailable")?;
     let recheck_destination = || -> Result<(), String> {
         // Publish with the original dirfd, not this later path. This probe

@@ -36,7 +36,7 @@ type TagsPaneProps = {
 
 type TagFolderActions = {
   onOpenReference: (tagId: string, referenceId: string) => Promise<void>;
-  onFindMoved: (tagId: string, referenceId: string) => Promise<void>;
+  onFindMoved?: (tagId: string, referenceId: string) => Promise<void>;
   onRemoveReference: (tagId: string, referenceId: string) => Promise<void>;
   onDeleteTag: (tagId: string) => Promise<void>;
 };
@@ -211,7 +211,7 @@ export function TagFolder({ tag, results, panelId, tabLabel, selectedId, photos,
   }
 
   async function findMoved(item: TagResult, opener: HTMLElement) {
-    if (opening || item.available) return;
+    if (opening || item.available || !onFindMoved) return;
     setOpening(item.referenceId);
     setError("");
     pendingFocus.current = { id: item.referenceId, opener };
@@ -276,7 +276,7 @@ export function TagFolder({ tag, results, panelId, tabLabel, selectedId, photos,
       </div>}
       {item.available && selectedId === item.referenceId && <RevealInFolderButton name={item.name}
         disabled={opening !== null} onClick={() => void open(item)}/>}
-      {!item.available && <button type="button" className="tag-tool" title="Look up by file ID on the same drive"
+      {!item.available && onFindMoved && <button type="button" className="tag-tool" title="Look up by file ID on the same drive"
         aria-label={`Find moved ${item.name}`} disabled={opening !== null}
         onClick={event => void findMoved(item, event.currentTarget)}>Find</button>}
       <button type="button" className="tag-tool" title="Remove tag from this item" aria-label={"Remove " + tag.name + " from " + item.name}
@@ -303,8 +303,8 @@ export function TagFolder({ tag, results, panelId, tabLabel, selectedId, photos,
         <div className="file-context-label" title={contextItem.name}>{contextItem.name}</div>
         {contextItem.available ?
           <button type="button" role="menuitem" tabIndex={-1} onClick={() => { closeContext(); void open(contextItem); }}>Show in folder</button> :
-          <button type="button" role="menuitem" tabIndex={-1} onClick={() => { closeContext(); void findMoved(contextItem, context.opener); }}>Find moved item</button>}
-        <div className="file-context-rule" role="separator"/>
+          onFindMoved && <button type="button" role="menuitem" tabIndex={-1} onClick={() => { closeContext(); void findMoved(contextItem, context.opener); }}>Find moved item</button>}
+        {(contextItem.available || onFindMoved) && <div className="file-context-rule" role="separator"/>}
         <button type="button" role="menuitem" tabIndex={-1} onClick={() => {
           closeContext();
           void onRemoveReference(tag.id, contextItem.referenceId).catch(() => setError("Could not remove the tag from this item."));

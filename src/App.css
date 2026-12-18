@@ -688,6 +688,10 @@ button:disabled { cursor: default; }
 .app-shell:not(.islands)[data-split-docks="true"] .split-dock-frame .inspector { box-shadow: none; }
 .app-shell:not(.islands)[data-split-docks="true"] :is(.sidebar, .inspector, .tree-island, .terminal-dock) { border: 0; }
 .app-shell[data-split-docks="true"] .split-dock-frame[data-resizing="true"] [data-dock] { transition: none; }
+/* Keep moving panes from picking up transient hover styles under the divider. */
+.split-dock-frame[data-linux-resizing="true"] [data-dock],
+.split-dock-frame[data-linux-resizing="true"] [data-dock] * { pointer-events: none; }
+
 /* Hidden panes stay mounted, but have no rendered box to transition from.
    On reveal, use the final split rectangle and animate opacity only. */
 .app-shell[data-split-docks="true"] .split-dock-frame [data-dock-shown="false"] { display: none; }
@@ -762,6 +766,11 @@ button:disabled { cursor: default; }
 .cross-move-path label { grid-column: 1 / -1; font-size: 12px; color: var(--muted); }
 .cross-move-path input { min-width: 0; margin: 0; }
 .cross-move-note { color: var(--muted); font-size: 12px; margin-block: 7px; }
+.cross-move-progress { display: grid; gap: 7px; margin-block: 7px; min-width: 0; }
+.cross-move-progress > div { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; }
+.cross-move-progress strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cross-move-progress span { flex: none; color: var(--muted); }
+.cross-move-progress progress { width: 100%; height: 7px; accent-color: var(--accent); }
 /* File operations share the same compact sheet, destination, and review treatment. */
 .action-dialog { width: min(500px, 100%); }
 .action-dialog, .zip-create-dialog, .zip-dialog { border-radius: 14px; }
