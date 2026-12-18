@@ -1,3 +1,4 @@
+import { PopupBackdrop } from "./PopupBackdrop";
 import { displayPath } from "./displayPath";
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -18,7 +19,7 @@ export function ZipCreateDialog({ items, onClose }: { items: Entry[]; onClose: (
     catch (reason) { setError(String(reason)); }
     finally { setPending(false); }
   };
-  return <div className="zip-backdrop" onMouseDown={event => { if (event.target === event.currentTarget && !pending) onClose(created); }}>
+  return <PopupBackdrop className="zip-backdrop" panel={dialog} dismiss={() => { if (!pending) onClose(created); }}>
     <section className="zip-create-dialog" ref={dialog} role="dialog" aria-modal="true" aria-labelledby="zip-create-title" onKeyDown={event => {
       if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); if (!pending) onClose(created); }
       if (event.key !== "Tab") return;
@@ -31,5 +32,5 @@ export function ZipCreateDialog({ items, onClose }: { items: Entry[]; onClose: (
       {created ? <p role="status">Created {displayPath(created)}</p> : <form onSubmit={event => { event.preventDefault(); void submit(); }}><label>Archive name<input ref={nameInput} value={name} onChange={event => { setName(event.target.value); setError(null); }} disabled={pending} /></label>{error && <p role="alert">{error}</p>}<div className="zip-create-actions"><button type="button" onClick={() => onClose(null)} disabled={pending}>Cancel</button><button type="submit" disabled={pending || !name.trim()}>{pending ? "Creating…" : "Create ZIP"}</button></div></form>}
       {created && <div className="zip-create-actions"><button type="button" onClick={() => onClose(created)}>Done</button></div>}
     </section>
-  </div>;
+  </PopupBackdrop>;
 }

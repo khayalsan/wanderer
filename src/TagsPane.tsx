@@ -1,3 +1,4 @@
+import { useBackdropDismiss } from "./PopupBackdrop";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 import { maxTags, validTagName, type Tag, type TagIdentity } from "./tagModel";
@@ -380,7 +381,8 @@ export function TagEditor({ tags, target, selectionLabel, selectionError, onSetT
   }
   const clean = validTagName(name);
   const close = () => { if (!busy.current) onClose(); };
-  return <dialog className="tag-editor" ref={dialog} aria-labelledby={heading} aria-describedby={subtitle}
+  const backdrop = useBackdropDismiss(dialog, close);
+  return <dialog {...backdrop} className="tag-editor" ref={dialog} aria-labelledby={heading} aria-describedby={subtitle}
     onCancel={event => { event.preventDefault(); close(); }}>
     <header className="tag-editor-header">
       <div><h2 id={heading}>Tags</h2><p id={subtitle} title={selectionLabel}>{selectionLabel}</p></div>

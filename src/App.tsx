@@ -1,3 +1,4 @@
+import { PopupBackdrop } from "./PopupBackdrop";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -2444,7 +2445,7 @@ function App() {
         }
         if (folderRef.current?.path === path) void navigateTab(tabWorkspaceRef.current.active, { mode: "refresh", path });
       }}/>}
-    {settingsOpen && <div className="settings-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) closeSettings(); }}>
+    {settingsOpen && <PopupBackdrop className="settings-backdrop" panel={settingsDialogRef} dismiss={closeSettings}>
       <section className="settings-dialog" ref={settingsDialogRef} role="dialog" aria-modal="true" aria-labelledby="settings-title" onKeyDown={onSettingsKeyDown}>
         <div className="settings-header"><h2 id="settings-title">{native ? "Settings" : "Appearance"}</h2><IconButton icon="close" label="Close settings" onClick={closeSettings}/></div>
         <fieldset className="theme-fieldset"><legend>Theme</legend><div className="theme-options">
@@ -2482,8 +2483,8 @@ function App() {
           <UpdateSettings/>
         </>}
       </section>
-    </div>}
-    {quickPreview && <div className="quick-preview-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) closePreview(); }}>
+    </PopupBackdrop>}
+    {quickPreview && <PopupBackdrop className="quick-preview-backdrop" panel={previewDialogRef} dismiss={closePreview}>
       <section className="quick-preview-dialog" ref={previewDialogRef} role="dialog" aria-modal="true" aria-labelledby="quick-preview-title" aria-describedby="quick-preview-description" onKeyDown={event => {
         if (event.key === "Escape") {
           event.preventDefault(); event.stopPropagation(); closePreview(); return;
@@ -2509,8 +2510,8 @@ function App() {
         </div>
         <div className="quick-preview-content" aria-busy={!quickPreview.result && !quickPreview.error}>{quickPreview.error ? <div className="quick-preview-state" role="status"><strong>Preview unavailable</strong><span>{quickPreview.error}</span></div> : !quickPreview.result ? <div className="quick-preview-state"><div className="loading-mark"/><span>Opening preview…</span></div> : quickPreview.result.status === "image" && quickPreview.result.dataUrl ? <div className="quick-preview-image"><img src={quickPreview.result.dataUrl} alt={quickPreview.item.name} draggable={false}/></div> : (quickPreview.result.status === "text" || quickPreview.result.status === "truncated") ? <>{quickPreview.result.status === "truncated" && <div className="quick-preview-limit" role="status">Showing the first 64 KB. The rest stays unopened.</div>}<pre className="quick-preview-text">{quickPreview.result.text || "This file is empty."}</pre></> : <div className="quick-preview-state" role="status"><Icon name={fileIcon(quickPreview.item)} size={36}/><strong>No preview available</strong></div>}</div>
       </section>
-    </div>}
-    {actionDialog && !inlineRenaming && <div className="action-backdrop" onMouseDown={event => { if (event.target === event.currentTarget && !actionDialog.pending) closeAction(); }}>
+    </PopupBackdrop>}
+    {actionDialog && !inlineRenaming && <PopupBackdrop className="action-backdrop" panel={actionDialogRef} dismiss={() => { if (!actionDialog.pending) closeAction(); }}>
       <section className="action-dialog" ref={actionDialogRef} role="dialog" aria-modal="true" aria-labelledby="action-title" aria-describedby="action-description" onKeyDown={event => {
         if (event.key !== "Tab") return;
         const focusable = Array.from(actionDialogRef.current?.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled)") || []);
@@ -2567,8 +2568,8 @@ function App() {
           ? crossDriveView.stopping || (crossDriveView.index === crossDriveView.total && crossDriveView.progress?.phase === "publishing")
           : actionDialog.pending}>{actionDialog.results ? "Done" : "Cancel"}</button>{!actionDialog.results && <button type="button" className={`action-submit ${actionDialog.kind === "trash" ? "action-submit-trash" : ""}`} onClick={() => void submitAction()} disabled={actionDialog.pending || actionDialog.browsing || (actionDialog.kind === "trash" && windowsNative && !actionDialog.trashReview?.some(check => typeof check !== "string")) || awaitingMoveDestination || (actionDialog.kind === "move" && (checkingMoveMount || Boolean(currentMountReview?.error))) || (actionDialog.kind === "rename" && (!actionDialog.name.trim() || actionDialog.name === actionDialog.item.name)) || (actionDialog.kind === "move" && (!actionDialog.destination || actionDialog.destination.path === folder?.path || actionDialog.items.some(entry => entry.kind === "folder" && blockedFolderMove(entry.path, actionDialog.destination!.path)))) || (actionDialog.kind === "copy" && (!actionDialog.destination || !actionDialog.name.trim())) || (moveNameEditor && (moveNameTaken || !actionDialog.name.trim()))}>{actionDialog.pending ? "Working…" : actionDialog.kind === "rename" ? "Rename" : actionDialog.kind === "copy" ? "Copy here" : actionDialog.kind === "duplicate" ? "Duplicate" : actionDialog.kind === "move" ? (actionDialog.items.length > 1 ? actionDialog.items.every(item => item.kind === "folder") ? "Move non-conflicting folders" : actionDialog.items.every(item => item.kind === "file") ? "Move non-conflicting files" : "Move non-conflicting items" : moveNameEditor ? "Move with this name" : "Move here") : windowsNative && !actionDialog.trashReview ? "Checking…" : `Move to ${trashName}`}</button>}</div>
       </section>
-    </div>}
-    {newFolderDialog && <div className="action-backdrop" onMouseDown={event => { if (event.target === event.currentTarget && !newFolderDialog.pending) closeNewFolder(); }}>
+    </PopupBackdrop>}
+    {newFolderDialog && <PopupBackdrop className="action-backdrop" panel={newFolderDialogRef} dismiss={() => { if (!newFolderDialog.pending) closeNewFolder(); }}>
       <section className="action-dialog" ref={newFolderDialogRef} role="dialog" aria-modal="true" aria-labelledby="new-folder-title" aria-describedby="new-folder-description" onKeyDown={event => {
         if (event.key !== "Tab") return;
         const focusable = Array.from(newFolderDialogRef.current?.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled)") || []);
@@ -2582,7 +2583,7 @@ function App() {
         {newFolderDialog.error && <p className="action-error" role="alert">{newFolderDialog.error}</p>}
         <div className="action-footer"><button type="button" className="action-cancel" onClick={closeNewFolder} disabled={newFolderDialog.pending}>Cancel</button><button type="button" className="action-submit" onClick={() => void submitNewFolder()} disabled={newFolderDialog.pending || !newFolderDialog.name.trim()}>{newFolderDialog.pending ? "Creating…" : "Create folder"}</button></div>
       </section>
-    </div>}
+    </PopupBackdrop>}
   </div>;
 }
 export default App;

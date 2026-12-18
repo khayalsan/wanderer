@@ -1,3 +1,4 @@
+import { useBackdropDismiss } from "./PopupBackdrop";
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { TagIdentity } from "./tagModel";
@@ -121,7 +122,8 @@ export function SystemSearch({ linux, thumbnailsEnabled, onClose, onReveal }: {
     }
   }
 
-  return <dialog className="system-search" ref={panel} aria-labelledby={title} aria-describedby={source}
+  const backdrop = useBackdropDismiss(panel, () => { if (status !== "opening") onClose(); });
+  return <dialog {...backdrop} className="system-search" ref={panel} aria-labelledby={title} aria-describedby={source}
     onCancel={event => { event.preventDefault(); onClose(); }}>
     <header className="system-search-header">
       <div><h2 id={title}>{linux ? "Search indexed files" : "Search this PC"}</h2><p id={source}>{linux ? "File and folder names in the plocate index" : "File and folder names in the Windows Search index"}</p></div>
