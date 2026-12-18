@@ -36,7 +36,7 @@ static ACTIVE: Mutex<Option<Arc<Active>>> = Mutex::new(None);
 pub(super) struct Transfer {
     window: Window,
     active: Arc<Active>,
-    sent: Mutex<Option<(Instant, Phase)>>,
+    sent: Mutex<Option<(Instant, Phase, u64, u64)>>,
 }
 
 pub(super) fn start(window: Window, operation_id: Option<String>) -> Result<Transfer, String> {
@@ -79,10 +79,16 @@ impl Transfer {
         let Some(id) = self.active.operation_id.as_deref() else { return; };
         let Ok(mut last) = self.sent.lock() else { return; };
         let now = Instant::now();
-        if last.as_ref().is_some_and(|(when, old_phase)| *old_phase == phase &&
-            now.duration_since(*when) < Duration::from_millis(80) && bytes_copied != bytes_total)
-        { return; }
-        *last = Some((now, phase));
+        if let Some((when, old_phase, old_bytes, old_total)) = *last {
+            if old_phase == phase && old_total == bytes_total {
+                if old_bytes == bytes_copied ||
+                    (bytes_copied != bytes_total && now.duration_since(when) < Duration::from_millis(80))
+                { return; }
+            }
+        }
+        // Verification can call this once per chunk without advancing the
+        // copy counter. Send the phase transition once, not an event per read.
+        *last = Some((now, phase, bytes_copied, bytes_total));
         drop(last);
         let _ = self.window.emit_to("main", EVENT, Progress {
             operation_id: id, phase, bytes_copied: bytes_copied.to_string(),
