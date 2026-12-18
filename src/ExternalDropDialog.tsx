@@ -7,9 +7,10 @@ import { listen } from "@tauri-apps/api/event";
 type FolderSummary = { path: string; name: string };
 type Offer = { ticket: string; names: string[]; over_limit: boolean; clipboard_destination?: string | null; clipboard_move?: boolean };
 type Review = Offer & { destination: FolderSummary };
+type ConflictChoice = "skip" | "keepBoth";
 type ItemProgress = { ticket: string; name: string; index: number; total: number };
 type Result = {
-  name: string; ok: boolean; message: string;
+  name: string; ok: boolean; message: string; skipped?: boolean;
   source_path?: string | null; destination_path?: string | null; is_directory?: boolean | null;
 };
 type Props = {
@@ -27,6 +28,7 @@ export function ExternalDropDialog(props: Props) {
   const [transferring, setTransferring] = useState(false);
   const [progress, setProgress] = useState<ItemProgress | null>(null);
   const [prepared, setPrepared] = useState(false);
+  const [conflict, setConflict] = useState<ConflictChoice>("skip");
   const activeTicket = useRef<string | null>(null);
   const dialog = useRef<HTMLElement>(null);
   const first = useRef<HTMLButtonElement>(null);
@@ -51,6 +53,7 @@ export function ExternalDropDialog(props: Props) {
       setResults(null);
       setError(null);
       setPrepared(false);
+      setConflict("skip");
       setReview({ ...event.payload, destination: { path: folder.path, name: folder.name } });
       onOpenChange(true);
       if (!over_limit) {
@@ -106,7 +109,7 @@ export function ExternalDropDialog(props: Props) {
       unlisten = await listen<ItemProgress>("wanderer:clipboard-transfer-progress", ({ payload }) => {
         if (busy.current && payload.ticket === review.ticket) setProgress(payload);
       }).catch(() => undefined);
-      const outcome = await invoke<Result[]>("copy_external_drop", { ticket: review.ticket });
+      const outcome = await invoke<Result[]>("copy_external_drop", { ticket: review.ticket, conflict });
       setResults(outcome);
       activeTicket.current = null;
       latest.current.onTransferred(review.destination.path, outcome);
@@ -126,15 +129,15 @@ export function ExternalDropDialog(props: Props) {
       onKeyDown={event => {
         if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(); }
         if (event.key !== "Tab") return;
-        const buttons = Array.from(dialog.current?.querySelectorAll<HTMLButtonElement>("button:enabled") ?? []);
-        if (!buttons.length) { event.preventDefault(); return; }
-        const firstButton = buttons[0];
-        const lastButton = buttons[buttons.length - 1];
+        const controls = Array.from(dialog.current?.querySelectorAll<HTMLElement>("button:enabled, select:enabled") ?? []);
+        if (!controls.length) { event.preventDefault(); return; }
+        const firstControl = controls[0];
+        const lastControl = controls[controls.length - 1];
         const target = document.activeElement;
-        if (event.shiftKey && (target === firstButton || target === dialog.current)) {
-          event.preventDefault(); lastButton.focus();
-        } else if (!event.shiftKey && target === lastButton) {
-          event.preventDefault(); firstButton.focus();
+        if (event.shiftKey && (target === firstControl || target === dialog.current)) {
+          event.preventDefault(); lastControl.focus();
+        } else if (!event.shiftKey && target === lastControl) {
+          event.preventDefault(); firstControl.focus();
         }
       }}>
       <div className="action-heading"><h2 id="external-drop-title">{moving ? "Move cut items" : review.clipboard_destination ? "Paste files and folders" : "Copy dropped items"}</h2></div>
@@ -147,13 +150,21 @@ export function ExternalDropDialog(props: Props) {
       {!review.over_limit && !finished && <ul className="action-results external-drop-list" aria-label={moving ? "Items to move" : "Items to copy"}>
         {review.names.map((name, index) => <li key={index}><strong>{name}</strong></li>)}
       </ul>}
+      {!review.over_limit && !finished && <label className="transfer-conflict">
+        <span>When a name is taken</span>
+        <select className="action-input" value={conflict} disabled={transferring || destinationChanged}
+          onChange={event => setConflict(event.currentTarget.value === "keepBoth" ? "keepBoth" : "skip")}>
+          <option value="skip">Skip</option>
+          <option value="keepBoth">Keep both</option>
+        </select>
+      </label>}
       {!prepared && !review.over_limit && !finished && <p className="action-description" role="status">Checking items…</p>}
       {transferring && <TransferProgress stage={moving ? "Moving" : "Copying"}
         item={progress?.name ?? review.names[0] ?? review.destination.name}
         index={progress?.index ?? 1} total={progress?.total ?? review.names.length}/>}
       {error && <p className="action-error" role="alert">{error}</p>}
       {results && <ul className="action-results external-drop-list" aria-live="polite" aria-label={moving ? "Move results" : "Copy results"}>
-        {results.map((result, index) => <li key={index} className={result.ok ? "ok" : "failed"}>
+        {results.map((result, index) => <li key={index} className={result.skipped ? "skipped" : result.ok ? "ok" : "failed"}>
           <strong>{result.name}</strong><span>{result.message}</span>
         </li>)}
       </ul>}
