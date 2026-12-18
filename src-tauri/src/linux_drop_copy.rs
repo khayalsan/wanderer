@@ -16,6 +16,7 @@ const BYTE_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
 const DEPTH_LIMIT: usize = 24;
 const STAGED: &str = "copy";
 
+#[derive(Clone, Copy)]
 struct Budget { entries: usize, bytes: u64 }
 impl Budget {
     fn new() -> Self { Self { entries: ENTRY_LIMIT, bytes: BYTE_LIMIT } }
@@ -239,10 +240,14 @@ pub(super) fn prepare(sources: &[PathBuf], destination: &Path, expected: Option<
                 }
             }
             let key = metadata_key(&handle)?;
-            if !seen.insert(key) { return Err("This item was dropped more than once".into()); }
+            if seen.contains(&key) { return Err("This item was dropped more than once".into()); }
             check_destination(&handle, path, &destination, directory)?;
             let mount = PathBuf::from(mount_id(&handle)?);
-            let tree = snapshot(&handle, path, &mount, 0, &mut budget)?;
+            let mut candidate_budget = budget;
+            let tree = snapshot(&handle, path, &mount, 0, &mut candidate_budget)?;
+            // A rejected tree must not consume the allowance of later items.
+            budget = candidate_budget;
+            seen.insert(key);
             Ok(Source { path: path.clone(), handle, mount, tree })
         })();
         reviewed.push((label, source));
