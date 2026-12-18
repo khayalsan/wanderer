@@ -11,7 +11,7 @@ desktop drag-out. This roadmap tracks the next milestone, not shipped features.
    the same on Windows and Linux.
 3. **Transfers and split view.** Give transfers one predictable progress and
    conflict UI with Skip, Replace and Keep both. Keep replacement explicit and
-   recoverable. Add Undo for ordinary moves and deletes, then let users browse
+   [recoverable](transfer-recovery.md). Add Undo for ordinary moves and deletes, then let users browse
    two independent folders and transfer between them. Start with explicit
    **Copy to Other Pane** and **Move to Other Pane** actions tied to the
    destination pane’s committed folder. Native desktop drops in split view
