@@ -10,6 +10,8 @@ Before 1.0, GitHub releases are marked as prereleases.
 
 - See the current item during clipboard and drop transfers. Cross-drive Move distinguishes copying from verification.
 
+- Choose Skip or Keep both in the Paste and desktop-drop review. Keep both adds a numbered name without replacing the existing item.
+
 ## [1.2.0]
 
 Source milestone. No installers have been published for this version.
