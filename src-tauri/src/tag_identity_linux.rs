@@ -71,7 +71,7 @@ fn durable_keys(file: &File) -> Result<(String, String), String> {
 #[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64", target_arch = "arm", target_arch = "riscv64")))]
 fn durable_keys(_: &File) -> Result<(String, String), String> { Err(UNSUPPORTED.into()) }
 
-fn inspect(file: &File, path: &Path) -> Result<TagIdentity, String> {
+pub(super) fn inspect(file: &File, path: &Path) -> Result<TagIdentity, String> {
     let metadata = file.metadata().map_err(|_| UNAVAILABLE)?;
     if !metadata.is_dir() && !(metadata.is_file() && metadata.nlink() == 1) {
         return Err("Links and special files cannot be tagged".into());
