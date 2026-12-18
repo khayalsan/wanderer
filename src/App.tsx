@@ -16,6 +16,7 @@ import { ZipCreateDialog } from "./ZipCreateDialog";
 import { TextEditor, type KeptEditorDraft } from "./TextEditor";
 import { TerminalDock } from "./TerminalPanel";
 import { ExternalDropDialog } from "./ExternalDropDialog";
+import { SideFolderPane } from "./SideFolderPane";
 import { TransferProgress } from "./TransferProgress";
 import { UpdateSettings } from "./UpdateSettings";
 import { SystemSearch, type SystemSearchHit } from "./SystemSearch";
@@ -38,7 +39,7 @@ import { themePresets } from "./themePresets";
 import "./App.css";
 import "./ThemePresets.css";
 
-type IconName = "sidebar" | "back" | "forward" | "down" | "up" | "pin" | "search" | "list" | "grid" | "tree" | "info" | "settings" | "terminal" | "folder" | "file" | "image" | "video" | "audio" | "tag" | "pdf" | "code" | "archive" | "home" | "documents" | "downloads" | "close" | "eye" | "eyeOff" | "link";
+type IconName = "sidebar" | "split-folders" | "back" | "forward" | "down" | "up" | "pin" | "search" | "list" | "grid" | "tree" | "info" | "settings" | "terminal" | "folder" | "file" | "image" | "video" | "audio" | "tag" | "pdf" | "code" | "archive" | "home" | "documents" | "downloads" | "close" | "eye" | "eyeOff" | "link";
 type ActionKind = "rename" | "move" | "trash" | "copy" | "duplicate";
 type FileActionCapabilities = { renameMove: boolean; trash: boolean; newFolder: boolean; copy: boolean };
 type ActionResult = { name: string; ok: boolean; message: string };
@@ -87,6 +88,7 @@ function blockedFolderMove(source: string, destination: string) {
 type TabUi = { selection: string[]; focusPath: string | null; anchor: string | null; query: string; scroll: number; sort: SortOrder };
 const paths: Record<IconName, React.ReactNode> = {
   sidebar: <><rect x="2.5" y="3" width="19" height="18" rx="2.5"/><path d="M8.5 3v18"/></>,
+  "split-folders": <><rect x="2.5" y="4" width="19" height="16" rx="2.5"/><path d="M12 4v16M6 9h2m8 0h2"/></>,
   back: <path d="m14.5 5-7 7 7 7"/>, forward: <path d="m9.5 5 7 7-7 7"/>,
   down: <path d="m6 9 6 6 6-6"/>, up: <path d="m6 15 6-6 6 6"/>,
   pin: <><path d="m8 3 8 0-1 5 3 3v2H6v-2l3-3-1-5ZM12 13v8"/></>,
@@ -289,6 +291,12 @@ function App() {
   const [pathError, setPathError] = useState<string | null>(null);
   const [pathPending, setPathPending] = useState(false);
   const [folder, setFolder] = useState<Folder | null>(null);
+  const [otherFolder, setOtherFolder] = useState<string | null>(null);
+  const splitFolderButton = useRef<HTMLButtonElement>(null);
+  function closeOtherFolder() {
+    setOtherFolder(null);
+    requestAnimationFrame(() => splitFolderButton.current?.focus({ preventScroll: true }));
+  }
   const [tabWorkspace, setTabWorkspace] = useState<Workspace<Folder>>(createWorkspace);
   useEffect(() => { setExternalOpenError(null); }, [tabWorkspace.active, folder?.path]);
   const tabWorkspaceRef = useRef(tabWorkspace);
@@ -1920,7 +1928,7 @@ function App() {
   };
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (systemSearchOpen || externalDropOpen || batchDialog || tagDialog || document.activeElement?.closest("#terminal-dock")) return;
+      if (systemSearchOpen || externalDropOpen || batchDialog || tagDialog || document.activeElement?.closest("#terminal-dock, #other-folder-pane")) return;
       if (editorItem) return;
       if (zipCreate) return;
       if (zipItem) { if (event.key === "Escape") { event.preventDefault(); setZipItem(null); requestAnimationFrame(() => (zipOpenerRef.current?.isConnected ? zipOpenerRef.current : canvasRef.current)?.focus()); } return; }
@@ -2254,6 +2262,13 @@ function App() {
           onClick={() => { closePath(false); setSystemSearchOpen(true); }}><Icon name="search" size={16}/><span>{linuxNative ? "Search indexed files" : "Search this PC"}</span></button>}
         <span className="toolbar-divider optional"/>
         {!activeTag && <div className="view-switch" aria-label="View mode"><IconButton icon="list" label={`List view (${keyModifier}1)`} pressed={view === "list"} onClick={() => setView("list")}/><IconButton icon="grid" label={`Grid view (${keyModifier}2)`} pressed={view === "grid"} onClick={() => setView("grid")}/></div>}
+        {!activeTag && <IconButton icon="split-folders" buttonRef={splitFolderButton} label={otherFolder ? "Close split view" : "Open split view"}
+          pressed={Boolean(otherFolder)} disabled={!folder} onClick={() => {
+            if (otherFolder) { closeOtherFolder(); return; }
+            if (!folder) return;
+            const other = tabWorkspace.tabs.find(tab => tab.id !== tabWorkspace.active && tab.folder?.path !== folder.path && tab.folder);
+            setOtherFolder(other?.folder?.path ?? folder.path);
+          }}/>}
         <IconButton icon="info" buttonRef={inspectorToggleRef} label={`${inspectorOpen ? "Hide" : "Show"} details (${keyModifier}I)`} pressed={inspectorOpen} onClick={toggleInspector}/>
         {terminalAvailable && <IconButton icon="terminal" buttonRef={terminalButtonRef} label="Terminal (Ctrl+`)" pressed={terminalOpen} onClick={() => terminalOpen ? hideTerminal() : setTerminalState("open")} className="terminal-toggle"/>}
         <button type="button" className="settings-button" ref={settingsButtonRef} aria-haspopup="dialog" aria-expanded={settingsOpen} aria-label={`Settings (${shortcut})`} title={`Settings (${shortcut})`} onClick={() => setSettingsOpen(true)}><Icon name="settings" size={17}/><span>Settings</span></button>
@@ -2327,6 +2342,7 @@ function App() {
           results={tagResults} selectedId={tagPicked} photos={thumbnails} onSelect={pickTaggedItem} onVisible={onTagVisible}
           onOpenReference={revealTaggedItem} onFindMoved={tagLibrary.findMoved}
           onRemoveReference={tagLibrary.removeReference} onDeleteTag={tagLibrary.delete}/>}
+        <div className={`folder-composition${otherFolder && !activeTag ? " is-split" : ""}`}>
         <div className="normal-file-view" data-covered={Boolean(activeTag)} inert={Boolean(activeTag)} aria-hidden={activeTag ? true : undefined}>
         <div className="content-header" inert={inlineRenaming}><h1 className="sr-only">{folder?.name || "Your files"}</h1>{!native && <span className="content-kicker">SAMPLE FILES</span>}<div className="content-actions"><div className="folder-search"><Icon name="search" size={16}/><input ref={searchRef} value={query} onChange={event => { setQuery(event.target.value); choose(""); }} placeholder="Find in folder" aria-label="Find in this folder"/>{query && <button className="clear-search" aria-label="Clear search" onClick={() => setQuery("")}><Icon name="close" size={13}/></button>}</div>{nativeFileManager && folder && <button type="button" className="system-search-toggle" ref={subfolderSearchButton}
           title="Search this folder and its subfolders" aria-label="Search subfolders" onClick={openSubfolderSearch}><Icon name="search" size={15}/><span>Search subfolders</span></button>}<SelectionTypes choices={extensionChoices} selected={selectionTypes} onChange={setSelectionTypes}/>{fileActions.newFolder && <button type="button" className="new-folder-button" onClick={beginNewFolder} title="New folder (Ctrl or Command+Shift+N)"><Icon name="folder" size={15}/>New folder</button>}<div className="sort-controls"><label className="sort-select"><span>Sort</span><select aria-label="Sort files by" value={sort.key} onChange={event => { const key = event.target.value as SortKey; if (key !== sortRef.current.key) chooseSort(key); }}><option value="name">Name</option><option value="modified">Modified</option><option value="size">Size</option><option value="kind">Kind</option></select></label><IconButton icon={sort.direction === "ascending" ? "up" : "down"} label={`Sort ${sort.direction === "ascending" ? "descending" : "ascending"}`} onClick={() => chooseSort(sort.key)}/></div><IconButton icon={showHidden ? "eye" : "eyeOff"} label={showHidden ? "Hide hidden files" : "Show hidden files"} pressed={showHidden} onClick={() => setShowHidden(value => !value)}/></div></div>
@@ -2344,6 +2360,9 @@ function App() {
         </div>
         <div className="statusbar"><span role={pinError || externalOpenError || (!inspectorOpen && openError) ? "alert" : clipboardStatus ? "status" : undefined}>{externalOpenError || (!inspectorOpen && openError) || pinError || clipboardStatus || (selection.length ? `${selection.length} selected · ${status}` : status)}</span></div>
         <div className="sr-only" role="status" aria-atomic="true">{folderAnnouncement}</div><div className="sr-only" role="status" aria-atomic="true">{dragFeedback?.targetPath ? `Release to review moving ${dragFeedback.count} ${dragFeedback.icon === "folder" ? dragFeedback.count === 1 ? "folder" : "folders" : dragFeedback.count === 1 ? "file" : "files"} to ${dragFeedback.targetName}` : ""}</div>
+        </div>
+        {otherFolder && <SideFolderPane start={otherFolder} native={native} hidden={Boolean(activeTag)} showHidden={showHidden}
+          resolve={resolveLocation} onClose={closeOtherFolder} icon={(name, size) => <Icon name={name} size={size}/>}/>}
         </div>
       </main>
       <aside className="inspector" {...dockProps("details")} ref={inspectorRef} aria-label="Details" aria-hidden={!inspectorOpen} inert={!inspectorOpen || inlineRenaming}><div className="inspector-inner"><div className="inspector-top"><span>Details</span><div className="dock-heading-actions">{dockHandle("details")}<IconButton icon="close" label="Close details" onClick={toggleInspector}/></div></div>{activeTag ? <><InspectorTagSelection item={selectedTagItem} tag={activeTag.name}
@@ -2411,6 +2430,7 @@ function App() {
       {(fileMenu.items.some(item => item.kind === "link") || fileMenu.items.length > 1 && fileMenu.items.some(item => item.kind !== "file") && !(desktopClipboard && canTrash(fileMenu.items) || nativeTags && canTagSelection(fileMenu.items) || nativeFileBatches && fileActions.renameMove && canMerge(fileMenu.items))) && <><div className="file-context-empty">No actions for this selection</div><button type="button" role="menuitem" onClick={() => closeFileMenu()}>Close menu</button></>}
     </div>}
     {(windowsNative || linuxNative) && <ExternalDropDialog folder={folder}
+      blockDesktopDrop={Boolean(otherFolder)}
       outboundActive={() => externalDragRunning.current}
       blocked={Boolean(systemSearchOpen || activeTag || settingsOpen || quickPreview || zipItem || zipCreate || editorItem || actionDialog || newFolderDialog || batchDialog || tagDialog || pathEditing || pathPending || fileMenu || dragRef.current || marqueeBusyRef.current || dockBusyRef.current)}
       onOpenChange={setExternalDropOpen}
