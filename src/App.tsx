@@ -1652,9 +1652,71 @@ function App() {
     let resultingPath: string | null = null;
     try {
       if (kind === "rename") resultingPath = await invoke<string>("rename_file", { path: item.path, newName: name });
-      else if (kind === "move") resultingPath = await invoke<string>(item.kind === "folder" ? "move_folder" : "move_file", {
-        path: item.path, targetFolder: destination?.path, newName: name === item.name ? undefined : name,
-      });
+      else if (kind === "move") {
+        const sourceFolder = folderRef.current?.path;
+        let reviewedMove = false;
+        if (nativeFileBatches && item.kind === "file" && name === item.name && sourceFolder && destination) {
+          const request: BatchRequest = {
+            mode: "move", scopePath: sourceFolder, selectedPaths: [],
+            destinations: [{ kind: "existing", id: "move", path: destination.path }],
+            moves: [{ sourcePath: item.path, destinationId: "move", directory: false }],
+          };
+          // The prepare command only reads the source and destination. Existing
+          // Move remains available when the volume cannot provide an Undo receipt.
+          const plan = await invoke<PreparedBatch>("prepare_file_batch", { request }).catch(() => null);
+          if (tabWorkspaceRef.current.active !== originTabId || folderRef.current?.path !== sourceFolder) {
+            throw new Error("The current folder changed. Review the move again.");
+          }
+          if (plan) {
+            let batch: BatchResult;
+            try {
+              batch = await invoke<BatchResult>("execute_file_batch", { planId: plan.planId });
+            } catch {
+              setBatchUndoId(null);
+              setActionDialog(current => current ? { ...current, pending: false, results: [{
+                name: item.name, ok: false,
+                message: `Move not verified. Check ${displayPath(sourceFolder)} and ${displayPath(destination.path)}.`,
+              }] } : null);
+              void navigateTab(originTabId, { mode: "refresh", path: sourceFolder });
+              return;
+            }
+            if (!batch.moveNotStarted) {
+              reviewedMove = true;
+              setBatchUndoId(batch.undoId);
+              const entry = batch.items[0];
+              if (entry?.status !== "moved" || !entry.destinationPath) {
+                if (!entry || entry.status === "unverified" || entry.status === "moved") {
+                  setActionDialog(current => current ? { ...current, pending: false, results: [{
+                    name: item.name, ok: false,
+                    message: `Location not verified. From: ${displayPath(entry?.sourcePath ?? item.path)} · Expected at: ${displayPath(entry?.destinationPath ?? destination.path)}`,
+                  }], error: batch.warning } : null);
+                  void navigateTab(originTabId, { mode: "refresh", path: sourceFolder });
+                  return;
+                }
+                throw new Error(entry?.message ?? batch.warning ?? "The move did not complete.");
+              }
+              resultingPath = entry.destinationPath;
+              if (batch.warning) {
+                if (nativeTags) {
+                  const tracking = noteTaggedMove(item.path, resultingPath, false);
+                  try { if (linuxNative) await tracking; } catch { /* The confirmed move still stands. */ }
+                }
+                setActionDialog(current => current ? { ...current, pending: false, results: [{
+                  name: item.name, ok: true, message: "Moved. Undo isn’t available.",
+                }], error: batch.warning } : null);
+                void navigateTab(originTabId, { mode: "refresh", path: sourceFolder });
+                return;
+              }
+            }
+          }
+        }
+        if (!reviewedMove) {
+          resultingPath = await invoke<string>(item.kind === "folder" ? "move_folder" : "move_file", {
+            path: item.path, targetFolder: destination?.path, newName: name === item.name ? undefined : name,
+          });
+          setBatchUndoId(null);
+        }
+      }
       else if (kind === "copy") resultingPath = await invoke<string>("copy_file", { path: item.path, targetFolder: destination?.path, newName: name });
       else if (kind === "duplicate") resultingPath = await invoke<string>("duplicate_file", { path: item.path });
       else await putInTrash(item, 0);
@@ -2334,7 +2396,7 @@ function App() {
       {nativeFileBatches && fileActions.renameMove && fileMenu.scope === "canvas" && <>
         <div className="file-context-rule" role="separator"/>
         <button type="button" role="menuitem" onClick={() => activateFileMenu("organize")}>Organize</button>
-        {batchUndoId && <button type="button" role="menuitem" onClick={() => activateFileMenu("undo-batch")}>Undo last batch</button>}
+        {batchUndoId && <button type="button" role="menuitem" onClick={() => activateFileMenu("undo-batch")}>Undo last move</button>}
       </>}
       {nativeTags && fileMenu.scope === "item" && canTagSelection(fileMenu.items) &&
         <button type="button" role="menuitem" onClick={() => activateFileMenu("tags")}>Tags</button>}

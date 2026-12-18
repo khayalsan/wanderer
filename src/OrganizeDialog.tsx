@@ -25,7 +25,7 @@ type BatchDestination = { id: string; kind: "new"; parentPath: string; name: str
   | { id: string; kind: "existing"; path: string };
 
 export type BatchRequest = {
-  mode: Exclude<Mode, "undo">;
+  mode: Exclude<Mode, "undo"> | "move";
   scopePath: string;
   selectedPaths: string[];
   destinations: BatchDestination[];
@@ -43,7 +43,7 @@ export type OperationResult = {
 
 type FolderCleanup = { path: string; removed: boolean; message?: string | null };
 export type PreparedBatch = { planId: string; cleanupPaths?: string[] };
-export type BatchResult = { items: OperationResult[]; folderCleanup?: FolderCleanup[]; undoId: string | null; warning: string | null };
+export type BatchResult = { items: OperationResult[]; folderCleanup?: FolderCleanup[]; undoId: string | null; warning: string | null; moveNotStarted?: boolean };
 
 type Props = {
   mode: Mode;
@@ -316,7 +316,7 @@ export function OrganizeDialog({ mode, scopePath, selected, extensionChoices = [
     onCancel={event => { event.preventDefault(); if (!lock.current) onClose(); }}
     onKeyDown={event => event.stopPropagation()}>
     <header className="organize-heading"><h2 id={titleId} ref={heading} tabIndex={-1}>
-      {result ? showingUndo ? "Undo results" : "Move results" : mode === "undo" ? "Undo last batch" : review ? `Review ${name.toLowerCase()}` : name}
+      {result ? showingUndo ? "Undo results" : "Move results" : mode === "undo" ? "Undo last move" : review ? `Review ${name.toLowerCase()}` : name}
     </h2></header>
     {error && <p className="action-error organize-error" role="alert">{error}</p>}
     {result ? <>
