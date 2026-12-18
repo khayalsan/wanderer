@@ -10,6 +10,7 @@ type Result = { name: string; ok: boolean; message: string };
 type Props = {
   folder: FolderSummary | null;
   blocked: boolean;
+  outboundActive: () => boolean;
   onOpenChange: (open: boolean) => void;
   onCopied: (path: string) => void;
 };
@@ -32,8 +33,8 @@ export function ExternalDropDialog(props: Props) {
     let active = true;
     const subscription = listen<Offer>("wanderer:external-drop", event => {
       if (!active || busy.current) return;
-      const { folder, blocked, onOpenChange } = latest.current;
-      if (!folder || blocked) {
+      const { folder, blocked, outboundActive, onOpenChange } = latest.current;
+      if (!folder || blocked || outboundActive()) {
         void invoke("discard_external_drop", { ticket: event.payload.ticket }).catch(() => {});
         return;
       }
