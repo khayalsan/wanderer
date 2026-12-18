@@ -666,7 +666,7 @@ fn move_cut(prepared: PreparedCut) -> Result<Vec<DropCopyResult>, String> {
                     if destination.verify_drive_mapping().is_ok()
                         && inspect(&slot.source, &target, destination.volume_root(), input.directory)
                             .is_ok_and(|current| current.identity.same_object(&input.identity)) {
-                        row.source_path = Some(input.dos_path.clone());
+                        row.source_path = Some(slot.origin.identity().join(&slot.name).to_string_lossy().into_owned());
                         row.destination_path = Some(destination.identity().join(&slot.name).to_string_lossy().into_owned());
                         row.is_directory = Some(input.directory);
                     }
