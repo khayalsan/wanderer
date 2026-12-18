@@ -16,6 +16,7 @@ import { ZipCreateDialog } from "./ZipCreateDialog";
 import { TextEditor, type KeptEditorDraft } from "./TextEditor";
 import { TerminalDock } from "./TerminalPanel";
 import { ExternalDropDialog } from "./ExternalDropDialog";
+import { TransferProgress } from "./TransferProgress";
 import { UpdateSettings } from "./UpdateSettings";
 import { SystemSearch, type SystemSearchHit } from "./SystemSearch";
 import { displayPath } from "./displayPath";
@@ -53,7 +54,7 @@ type CrossDriveProgress = {
 };
 type CrossDriveView = { name: string; index: number; total: number; progress?: CrossDriveProgress; stopping: boolean };
 function crossDrivePercent(progress?: CrossDriveProgress) {
-  if (!progress || progress.phase === "publishing") return undefined;
+  if (progress?.phase !== "copying") return undefined;
   const total = Number(progress.bytesTotal);
   const complete = Number(progress.bytesCopied);
   return total > 0 && Number.isFinite(total) && Number.isFinite(complete) ? Math.min(100, Math.max(0, complete / total * 100)) : undefined;
@@ -2350,13 +2351,10 @@ function App() {
         {!actionDialog.results && crossDriveMove && !crossDriveView && <p className="cross-move-note">
           Originals are kept in a recovery folder on the source drive after verification.
         </p>}
-        {crossDriveView && <div className="cross-move-progress">
-          <div role="status"><strong>{crossDriveView.name}</strong><span>{
-            crossDriveView.stopping ? "Stopping…" : crossDriveView.progress?.phase === "publishing" ? "Finishing" :
-              crossDriveView.progress?.phase === "verifying" ? "Verifying" : "Copying"
-          }{crossDriveView.total > 1 && ` · ${crossDriveView.index} of ${crossDriveView.total}`}</span></div>
-          <progress aria-label="Current item transfer" max={100} value={crossDrivePercent(crossDriveView.progress)} />
-        </div>}
+        {crossDriveView && <TransferProgress item={crossDriveView.name} index={crossDriveView.index} total={crossDriveView.total}
+          stage={crossDriveView.stopping ? "Stopping" : crossDriveView.progress?.phase === "publishing" ? "Finishing" :
+            crossDriveView.progress?.phase === "verifying" ? "Verifying" : "Copying"}
+          percent={crossDriveView.stopping ? undefined : crossDrivePercent(crossDriveView.progress)}/>}
         {!actionDialog.results && (actionDialog.kind === "move" || actionDialog.kind === "copy") && <div className="destination-picker"><div className="destination-heading"><span>{awaitingMoveDestination ? "Previous destination" : "Destination"}</span><button type="button" onClick={() => homePath && browseMoveFolder(homePath)} disabled={actionDialog.pending || actionDialog.browsing}>Home</button></div><div className="destination-path" title={actionDialog.destination ? displayPath(actionDialog.destination.path) : undefined}>{actionDialog.destination ? displayPath(actionDialog.destination.path) : "No folder selected"}</div>{awaitingMoveDestination && actionDialog.destination &&
           <button type="button" className="destination-row" onClick={() => browseMoveFolder(actionDialog.destination!.path)}
             disabled={actionDialog.pending || actionDialog.browsing}>Use previous folder</button>}<div className="destination-list">{actionDialog.destination?.parent && <button type="button" className="destination-row action-initial-focus" onClick={() => browseMoveFolder(actionDialog.destination!.parent!)} disabled={actionDialog.pending || actionDialog.browsing}><Icon name="up" size={16}/> Parent folder</button>}{actionDialog.destination?.entries.filter(entry => entry.kind === "folder").map(entry => <button type="button" className="destination-row" data-folder-name={entry.name} key={entry.path} onClick={() => browseMoveFolder(entry.path)} disabled={actionDialog.pending || actionDialog.browsing}><Icon name="folder" size={16}/><span>{entry.name}</span><Icon name="forward" size={13}/></button>)}{!actionDialog.destination?.entries.some(entry => entry.kind === "folder") && !actionDialog.destination?.parent && <p className="destination-empty">No folders here.</p>}</div></div>}
