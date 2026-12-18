@@ -1,4 +1,6 @@
-export const themes = ["system", "light", "dark", "linen", "lagoon", "custom"] as const;
+import { themePresets } from "./themePresets";
+
+export const themes = ["system", "light", "dark", "linen", "lagoon", ...themePresets.map(preset => preset.id), "custom"] as const;
 export type Theme = (typeof themes)[number];
 export type CustomColors = { workspace: string; panels: string; text: string; accent: string };
 export type Appearance = { theme: Theme; islands: boolean; thumbnails: boolean; custom: CustomColors };

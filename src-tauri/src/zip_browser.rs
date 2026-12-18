@@ -36,6 +36,10 @@ pub(crate) fn safe_member(raw: &[u8], directory: bool) -> Result<String, String>
 
 fn parse(file: &mut File, name: String) -> Result<ParsedZip, String> {
     let length = file.metadata().map_err(|_| "Archive is unavailable")?.len();
+    parse_reader(file, name, length)
+}
+
+pub(crate) fn parse_reader(file: &mut (impl Read + Seek), name: String, length: u64) -> Result<ParsedZip, String> {
     if length < 22 { return Err("This is not a ZIP archive".into()); }
     let tail_len = length.min(22 + 65_535) as usize;
     let tail_start = length - tail_len as u64;
@@ -117,6 +121,9 @@ fn parse(file: &mut File, name: String) -> Result<ParsedZip, String> {
 
 #[cfg(target_os = "linux")]
 fn open_home_file(home: &Path, requested: &Path, _deny_write: bool) -> Result<(File, Vec<File>), String> {
+    if home == Path::new("/") {
+        return crate::workspace_paths_linux::regular_file(requested).map(|file| (file, Vec::new()));
+    }
     use std::{ffi::CString, os::{fd::{AsRawFd, FromRawFd}, unix::ffi::OsStrExt}};
     let relative = requested.strip_prefix(home).map_err(|_| "Archive must be in Home")?;
     let parts: Vec<_> = relative.components().collect();
@@ -217,7 +224,9 @@ pub fn browse(home: &Path, requested: &Path) -> Result<ZipListing, String> {
         parsed.listing.revision = after;
         return Ok(parsed.listing);
     }
-    #[cfg(not(all(target_os = "windows", feature = "dev-zip-writes")))]
+    #[cfg(all(target_os = "linux", feature = "dev-zip-writes"))]
+    { crate::zip_extract_all_linux::browse(home, requested) }
+    #[cfg(not(all(feature = "dev-zip-writes", any(target_os = "linux", target_os = "windows"))))]
     { opened(home, requested).map(|(_, _, parsed)| parsed.listing) }
 }
 
