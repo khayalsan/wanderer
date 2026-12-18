@@ -1,3 +1,4 @@
+import { useBackdropDismiss } from "./PopupBackdrop";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { displayPath } from "./displayPath";
@@ -64,7 +65,8 @@ export function SubfolderSearch({ folder, showHidden, onClose, onReveal }: {
     }
   }
 
-  return <dialog className="system-search" ref={panel} aria-labelledby={title} aria-describedby={`${scope} ${scopeLimit}`}
+  const backdrop = useBackdropDismiss(panel, () => { if (status !== "showing") onClose(); });
+  return <dialog {...backdrop} className="system-search" ref={panel} aria-labelledby={title} aria-describedby={`${scope} ${scopeLimit}`}
     onCancel={event => { event.preventDefault(); onClose(); }}>
     <header className="system-search-header">
       <div>

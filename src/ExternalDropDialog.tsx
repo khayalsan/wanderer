@@ -1,3 +1,4 @@
+import { PopupBackdrop } from "./PopupBackdrop";
 import { displayPath } from "./displayPath";
 import { TransferProgress } from "./TransferProgress";
 import { useEffect, useRef, useState } from "react";
@@ -133,7 +134,7 @@ export function ExternalDropDialog(props: Props) {
   };
   const finished = Boolean(results || error);
 
-  return <div className="action-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) close(); }}>
+  return <PopupBackdrop className="action-backdrop" panel={dialog} dismiss={close}>
     <section className="action-dialog" ref={dialog} tabIndex={-1} role="dialog" aria-modal="true"
       aria-labelledby="external-drop-title" aria-describedby="external-drop-destination" aria-busy={transferring}
       onKeyDown={event => {
@@ -183,5 +184,5 @@ export function ExternalDropDialog(props: Props) {
         {!finished && !review.over_limit && <button type="button" className="action-submit" disabled={transferring || !prepared || destinationChanged} onClick={() => void transfer()}>{moving ? "Move here" : "Copy here"}</button>}
       </div>
     </section>
-  </div>;
+  </PopupBackdrop>;
 }

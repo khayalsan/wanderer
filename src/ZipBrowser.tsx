@@ -1,3 +1,4 @@
+import { PopupBackdrop } from "./PopupBackdrop";
 import { displayPath } from "./displayPath";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -102,7 +103,7 @@ export function ZipBrowser({ item, startWithExtractAll = false, onClose }: { ite
     setExtract(null); setExtractAll(false); setDestinationBrowse(null); setExtractError(null);
   };
 
-  return <div className="zip-backdrop" onMouseDown={event => { if (event.target === event.currentTarget && !extracting) onClose(); }}>
+  return <PopupBackdrop className="zip-backdrop" panel={panel} dismiss={() => { if (!extracting) onClose(); }}>
     <section className="zip-dialog" ref={panel} role="dialog" aria-modal="true" aria-labelledby="zip-title" onKeyDown={event => {
       if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); if (destinationBrowse !== null) closeDestination(); else if ((extract || extractAll) && !extracting) cancelExtract(); else if (!extracting) onClose(); }
       if (event.key !== "Tab") return;
@@ -158,5 +159,5 @@ export function ZipBrowser({ item, startWithExtractAll = false, onClose }: { ite
       {canExtract && listing && !extractionReady && <div className="zip-foot">This ZIP exceeds the 64 MiB extraction limit.</div>}
       {canExtractAll && extractionReady && listing && !listing.revision && <div className="zip-foot">Extract All is limited to ZIPs up to 64 MiB. You can still extract individual files.</div>}
     </section>
-  </div>;
+  </PopupBackdrop>;
 }
