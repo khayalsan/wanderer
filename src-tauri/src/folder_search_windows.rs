@@ -1,0 +1,202 @@
+//! Bounded filename search under one checked Windows folder. Neither files
+//! nor directory links are followed; matching leaves are opened for metadata
+//! only and all ancestors stay held while their children are examined.
+
+use crate::{
+    editor_save_as_windows::same_bound_volume_path,
+    folder_search::{MAX_HITS, MAX_VISITED, SearchHit, SearchResult},
+    workspace_paths_windows::{check_component, local_scope},
+};
+use std::{
+    fs::{File, OpenOptions},
+    io,
+    mem::{offset_of, size_of},
+    os::windows::{fs::{MetadataExt, OpenOptionsExt}, io::AsRawHandle},
+    path::Path,
+};
+use windows_sys::Win32::{
+    Foundation::ERROR_NO_MORE_FILES,
+    Storage::FileSystem::{
+        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_FULL_DIR_INFO, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FileFullDirectoryInfo, FileFullDirectoryRestartInfo,
+        GetFileInformationByHandleEx, GetFinalPathNameByHandleW, VOLUME_NAME_GUID,
+    },
+};
+
+// Match the checked folder resolver's normal component limit so every
+// returned parent is within the range that list_folder can reopen.
+const MAX_COMPONENTS: usize = 256;
+
+fn open_checked(path: &Path, directory: bool, list: bool, path_buffer: &mut [u16]) -> Result<File, ()> {
+    let file = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES | if list { FILE_LIST_DIRECTORY | FILE_TRAVERSE } else { 0 })
+        // Do not block writers, but pin this entry against replacement while
+        // using it as a checked ancestor or constructing a hit.
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | if directory { FILE_FLAG_BACKUP_SEMANTICS } else { 0 })
+        .open(path).map_err(|_| ())?;
+    let attributes = file.metadata().map_err(|_| ())?.file_attributes();
+    if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || (attributes & FILE_ATTRIBUTE_DIRECTORY != 0) != directory {
+        return Err(());
+    }
+    let count = unsafe {
+        GetFinalPathNameByHandleW(file.as_raw_handle(), path_buffer.as_mut_ptr(),
+            path_buffer.len() as u32, VOLUME_NAME_GUID)
+    } as usize;
+    if count == 0 || count >= path_buffer.len() || !same_bound_volume_path(&path_buffer[..count], path) {
+        return Err(());
+    }
+    Ok(file)
+}
+
+fn u32_at(bytes: &[u8], offset: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(bytes.get(offset..offset + 4)?.try_into().ok()?))
+}
+
+// Read one native batch at a time, not an unbounded directory listing. The
+// eight-byte aligned buffer and offset checks are required by FILE_FULL_DIR_INFO.
+fn entries(file: &File, mut visit: impl FnMut(&[u8], u32) -> bool) -> Result<(), ()> {
+    let mut buffer = vec![0u64; 2048];
+    let buffer_bytes = buffer.len() * size_of::<u64>();
+    let mut first = true;
+    loop {
+        buffer.fill(0);
+        let class = if first { FileFullDirectoryRestartInfo } else { FileFullDirectoryInfo };
+        first = false;
+        let status = unsafe {
+            GetFileInformationByHandleEx(file.as_raw_handle(), class, buffer.as_mut_ptr().cast(), buffer_bytes as u32)
+        };
+        if status == 0 {
+            return if io::Error::last_os_error().raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) { Ok(()) } else { Err(()) };
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), buffer_bytes) };
+        let mut offset = 0usize;
+        loop {
+            let row = bytes.get(offset..).ok_or(())?;
+            let next = u32_at(row, offset_of!(FILE_FULL_DIR_INFO, NextEntryOffset)).ok_or(())? as usize;
+            let size = u32_at(row, offset_of!(FILE_FULL_DIR_INFO, FileNameLength)).ok_or(())? as usize;
+            let attributes = u32_at(row, offset_of!(FILE_FULL_DIR_INFO, FileAttributes)).ok_or(())?;
+            let name_offset = offset_of!(FILE_FULL_DIR_INFO, FileName);
+            if size == 0 || size > 510 || size % 2 != 0
+                || (next != 0 && (next % 8 != 0 || next < name_offset + size || next >= row.len())) {
+                return Err(());
+            }
+            let name = row.get(name_offset..name_offset + size).ok_or(())?;
+            if !visit(name, attributes) { return Ok(()); }
+            if next == 0 { break; }
+            offset = offset.checked_add(next).ok_or(())?;
+        }
+    }
+}
+
+struct Search<'a> {
+    query: &'a str,
+    show_hidden: bool,
+    visited: usize,
+    result: SearchResult,
+    stopped: bool,
+    path_buffer: Vec<u16>,
+}
+
+impl Search<'_> {
+    fn walk(&mut self, file: &File, native: &Path, display: &Path, depth: usize) {
+        let scanned = entries(file, |name, attributes| {
+            // Dot and dot-dot are native directory records, not descendants.
+            if matches!(name, [b'.', 0] | [b'.', 0, b'.', 0]) { return true; }
+            if self.visited == MAX_VISITED {
+                self.result.incomplete = true;
+                self.stopped = true;
+                return false;
+            }
+            self.visited += 1;
+            // Junctions, mounted folders, symlinks and other reparse-backed
+            // items are outside this search by design, not missing results.
+            if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+                || (!self.show_hidden && attributes & FILE_ATTRIBUTE_HIDDEN != 0) { return true; }
+            let name: Vec<_> = name.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
+            let Ok(name) = String::from_utf16(&name) else {
+                self.result.incomplete = true;
+                return true;
+            };
+            // Keep visibility consistent with the ordinary folder listing.
+            if !self.show_hidden && name.starts_with('.') { return true; }
+            if check_component(&name).is_err() {
+                self.result.incomplete = true;
+                return true;
+            }
+            let directory = attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
+            let matched = name.to_lowercase().contains(self.query);
+            if !directory && !matched { return true; }
+            let child = native.join(&name);
+            let display_child = display.join(&name);
+            if directory && depth == MAX_COMPONENTS {
+                self.result.incomplete = true;
+                return true;
+            }
+            let opened = open_checked(&child, directory, directory, &mut self.path_buffer);
+            if matched {
+                // A folder can be reportable by its metadata even if Windows
+                // denies the directory-listing access needed for recursion.
+                let verified = opened.is_ok() || (directory &&
+                    open_checked(&child, true, false, &mut self.path_buffer).is_ok());
+                if !verified {
+                    self.result.incomplete = true;
+                } else if let (Some(path), Some(parent)) = (display_child.to_str(), display.to_str()) {
+                    if !self.result.hits.iter().any(|hit| hit.path == path) {
+                        if self.result.hits.len() == MAX_HITS {
+                            self.result.incomplete = true;
+                            self.stopped = true;
+                            return false;
+                        }
+                        self.result.hits.push(SearchHit { name, path: path.into(), parent: parent.into(), directory });
+                    }
+                } else {
+                    self.result.incomplete = true;
+                }
+            }
+            if directory {
+                match opened {
+                    Ok(opened) => self.walk(&opened, &child, &display_child, depth + 1),
+                    Err(()) => self.result.incomplete = true,
+                }
+            }
+            !self.stopped
+        });
+        if scanned.is_err() { self.result.incomplete = true; }
+    }
+}
+
+fn search(folder: &Path, query: &str, show_hidden: bool) -> Result<SearchResult, String> {
+    let root = local_scope(folder)?;
+    let native = root.io_path();
+    let display = root.identity();
+    let depth = display.components().filter(|part| matches!(part, std::path::Component::Normal(_))).count();
+    let query = query.to_lowercase();
+    let mut search = Search {
+        query: &query,
+        show_hidden,
+        visited: 0,
+        result: SearchResult { hits: Vec::new(), incomplete: false },
+        stopped: false,
+        path_buffer: vec![0u16; 32_768],
+    };
+    match open_checked(&native, true, true, &mut search.path_buffer) {
+        Ok(file) => search.walk(&file, &native, display, depth),
+        Err(()) => search.result.incomplete = true,
+    }
+    // The path presented to React must never refer to a reassigned drive.
+    root.verify_drive_mapping()?;
+    Ok(search.result)
+}
+
+#[tauri::command]
+pub(crate) async fn search_folder_tree(window: tauri::Window, folder: String, query: String, show_hidden: Option<bool>) -> Result<SearchResult, String> {
+    if window.label() != "main" { return Err("Use the main window to search folders".into()); }
+    if query.is_empty() || query.encode_utf16().take(256).count() > 255 || query.contains('\0') {
+        return Err("Enter a filename search of up to 255 characters".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || search(Path::new(&folder), &query, show_hidden.unwrap_or(false)))
+        .await.map_err(|_| "Folder search was interrupted".to_owned())?
+}
