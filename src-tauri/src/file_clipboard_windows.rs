@@ -25,7 +25,7 @@ use windows::{
             DataExchange::{CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardOwner,
                 GetClipboardSequenceNumber, IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData},
             Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock},
-            Ole::{CF_HDROP, DROPEFFECT_COPY, DROPEFFECT_MOVE},
+            Ole::{CF_HDROP, DROPEFFECT_COPY},
         },
         UI::Shell::DROPFILES,
     },
@@ -35,6 +35,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 
 const MAX_ITEMS: usize = 1024;
+pub(crate) const MAX_CUT_ITEMS: usize = 128;
 const MAX_PATH_UNITS: usize = 32_766;
 const MAX_BYTES: usize = 1024 * 1024;
 const MAX_ANCESTOR_HANDLES: usize = 4096;
@@ -44,14 +45,9 @@ static OWNED: Mutex<Option<Owned>> = Mutex::new(None);
 #[serde(rename_all = "camelCase")]
 pub(crate) enum Operation { Copy, Cut }
 
-impl Operation {
-    fn effect(self) -> u32 {
-        match self {
-            Self::Copy => DROPEFFECT_COPY.0,
-            Self::Cut => DROPEFFECT_MOVE.0,
-        }
-    }
-}
+// The system list interoperates as Copy. The app keeps Cut intent in
+// the verified, process-owned snapshot; another app receives no move hint.
+const SYSTEM_EFFECT: u32 = DROPEFFECT_COPY.0;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Entry {
@@ -69,6 +65,7 @@ struct Owned {
     entries: Vec<Entry>,
 }
 
+#[derive(Clone)]
 pub(crate) struct NativeClipboard {
     pub(crate) sequence: u32,
     pub(crate) operation: Operation,
@@ -203,7 +200,7 @@ fn encode(entries: &[Entry]) -> Vec<u8> {
 
 fn publish(owner: isize, prepared: Prepared, operation: Operation) -> Result<(), String> {
     let files = Memory::new(&encode(&prepared.entries))?;
-    let effect = Memory::new(&operation.effect().to_le_bytes())?;
+    let effect = Memory::new(&SYSTEM_EFFECT.to_le_bytes())?;
     let effect_format = preferred_drop_effect()?;
     let _clipboard = Clipboard::open(Some(HWND(owner as *mut _)))?;
     for parent in prepared.parents.values() { parent.verify_drive_mapping()?; }
@@ -219,8 +216,12 @@ fn publish(owner: isize, prepared: Prepared, operation: Operation) -> Result<(),
         return Err(reason);
     }
     let sequence = unsafe { GetClipboardSequenceNumber() };
-    if let Ok(mut owned) = OWNED.lock() {
-        *owned = (sequence != 0).then_some(Owned { hwnd: owner, sequence, operation, entries: prepared.entries });
+    let actual_owner = unsafe { GetClipboardOwner() }.map(|owner| owner.0 as isize).unwrap_or(0);
+    let mut owned = OWNED.lock().map_err(|_| "Clipboard ownership is unavailable")?;
+    let verified = sequence != 0 && actual_owner == owner;
+    *owned = verified.then_some(Owned { hwnd: owner, sequence, operation, entries: prepared.entries });
+    if operation == Operation::Cut && !verified {
+        return Err("Windows could not verify this Cut. These items are available to copy only.".into());
     }
     Ok(())
 }
@@ -290,7 +291,11 @@ fn decode(bytes: &[u8]) -> Result<Vec<String>, String> {
 }
 
 fn snapshot() -> Result<Option<(u32, isize, Vec<String>, Option<u32>)>, String> {
-    let _clipboard = Clipboard::open(None)?;
+    let clipboard = Clipboard::open(None)?;
+    locked_snapshot(&clipboard)
+}
+
+fn locked_snapshot(_clipboard: &Clipboard) -> Result<Option<(u32, isize, Vec<String>, Option<u32>)>, String> {
     let format = u32::from(CF_HDROP.0);
     if unsafe { IsClipboardFormatAvailable(format) }.is_err() { return Ok(None); }
     let effect_format = preferred_drop_effect()?;
@@ -306,13 +311,13 @@ fn snapshot() -> Result<Option<(u32, isize, Vec<String>, Option<u32>)>, String> 
 }
 
 /// Read a snapshot only after an explicit Paste; do not erase the Clipboard.
-/// A future authenticated Cut Paste must recheck sequence and exact source
-/// identities against held handles before moving anything.
+/// Cut Paste rechecks the sequence and exact source identities against
+/// held handles before moving anything.
 pub(crate) fn read_native() -> Result<Option<NativeClipboard>, String> {
     let Some((sequence, hwnd, native_paths, effect)) = snapshot()? else { return Ok(None); };
     let owned = OWNED.lock().ok().and_then(|current| {
         current.as_ref().filter(|owned| owned.sequence == sequence && owned.hwnd == hwnd
-            && effect == Some(owned.operation.effect())
+            && effect == Some(SYSTEM_EFFECT)
             && owned.entries.iter().map(|entry| &entry.native_path).eq(native_paths.iter())).cloned()
     });
     let (selection, operation, was_owned) = if let Some(owned) = owned {
@@ -333,12 +338,52 @@ pub(crate) fn read_native() -> Result<Option<NativeClipboard>, String> {
     Ok(Some(NativeClipboard { sequence, operation, owned: was_owned, entries: selection.entries }))
 }
 
+/// A Cut is app-local. Lock and recheck the exact system payload, sequence,
+/// native owner and in-process offer for the short no-copy commit. Another
+/// process cannot replace the clipboard during the commit or final clear.
+pub(crate) fn commit_owned_cut<T>(source: &NativeClipboard, commit: impl FnOnce() -> (T, bool))
+    -> Result<(T, bool), String> {
+    let stale = "Clipboard changed. Cut the items again.";
+    if !source.owned || source.operation != Operation::Cut || source.entries.is_empty() {
+        return Err(stale.into());
+    }
+    let clipboard = Clipboard::open(None)?;
+    // Verify the owner and sequence before requesting formats, so a stale
+    // review never reads a foreign clipboard during confirmation.
+    let initial_sequence = unsafe { GetClipboardSequenceNumber() };
+    let initial_owner = unsafe { GetClipboardOwner() }.map(|owner| owner.0 as isize).unwrap_or(0);
+    let matches = |sequence, hwnd| OWNED.lock().ok().is_some_and(|state| {
+        state.as_ref().is_some_and(|owned| owned.sequence == sequence && owned.hwnd == hwnd
+            && owned.operation == Operation::Cut && owned.entries == source.entries)
+    });
+    if source.sequence != initial_sequence || !matches(initial_sequence, initial_owner) { return Err(stale.into()); }
+    let (sequence, hwnd, paths, effect) = locked_snapshot(&clipboard)?.ok_or(stale)?;
+    if sequence != source.sequence || hwnd != initial_owner || effect != Some(SYSTEM_EFFECT)
+        || !source.entries.iter().map(|entry| &entry.native_path).eq(paths.iter())
+        || !matches(sequence, hwnd) { return Err(stale.into()); }
+
+    let (result, complete) = commit();
+    if !complete { return Ok((result, false)); }
+    // Never erase an unrelated or newer clipboard, including one installed
+    // by the owner while resolving delayed formats.
+    if unsafe { GetClipboardSequenceNumber() } != sequence
+        || !unsafe { GetClipboardOwner() }.is_ok_and(|owner| owner.0 as isize == hwnd)
+        || !matches(sequence, hwnd)
+        || unsafe { EmptyClipboard() }.is_err() {
+        return Ok((result, false));
+    }
+    if let Ok(mut owned) = OWNED.lock() {
+        if owned.as_ref().is_some_and(|item| item.sequence == sequence && item.hwnd == hwnd) { *owned = None; }
+    }
+    Ok((result, true))
+}
+
 #[tauri::command]
 pub(crate) async fn file_clipboard_publish(window: tauri::Window, paths: Vec<String>, operation: Operation) -> Result<(), String> {
-    if window.label() != "main" { return Err("Use the main window to copy files".into()); }
-    // Enable Cut only with a reviewed native Paste transaction. A successful
-    // Copy can never publish a move hint, even if the renderer asks.
-    if operation == Operation::Cut { return Err("Cut is not available yet".into()); }
+    if window.label() != "main" { return Err("Use the main window to copy or cut files".into()); }
+    if operation == Operation::Cut && paths.len() > MAX_CUT_ITEMS {
+        return Err(format!("Cut up to {MAX_CUT_ITEMS} items at a time"));
+    }
     let owner = window.hwnd().map_err(|_| "The Clipboard window is unavailable")?.0 as isize;
     let prepared = tauri::async_runtime::spawn_blocking(move || prepare(&paths))
         .await.map_err(|_| "Could not prepare the Clipboard selection")??;
