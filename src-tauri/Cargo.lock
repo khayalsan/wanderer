@@ -4009,6 +4009,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-opener",
+ "tokio",
  "trash",
  "windows",
  "windows-core",

@@ -273,6 +273,8 @@ function App() {
   const [pins, setPins] = useState<Pin[]>([]);
   const [pinError, setPinError] = useState<string | null>(null);
   const [externalOpenError, setExternalOpenError] = useState<string | null>(null);
+  const [clipboardStatus, setClipboardStatus] = useState<string | null>(null);
+  const clipboardBusy = useRef(false);
   const [externalTerminalAvailable, setExternalTerminalAvailable] = useState(false);
   const [folderMoveAvailable, setFolderMoveAvailable] = useState(false);
   const [pathEditing, setPathEditing] = useState(false);
@@ -1262,11 +1264,34 @@ function App() {
     const command = action === "terminal" ? "open_folder_in_terminal" : "open_folder_in_file_manager";
     void invoke<void>(command, { path }).catch(reason => onError(String(reason)));
   };
-  const activateFileMenu = (action: "open" | "open-with" | "preview" | "rename" | "move" | "trash" | "copy" | "duplicate" | "pin" | "unpin" | "refresh" | "new-folder" | "terminal" | "file-manager" | "compress" | "extract-all" | "organize" | "merge" | "undo-batch" | "tags") => {
+  const desktopClipboard = windowsNative || linuxNative;
+  const runClipboardAction = (operation: "copy" | "paste", items: Entry[] = []) => {
+    if (!desktopClipboard || clipboardBusy.current || externalDropOpen || actionDialog || tagDialog || batchDialog) return;
+    const origin = folderRef.current?.path;
+    if (!origin || (operation === "copy" && !canTrash(items))) return;
+    const tabId = tabWorkspaceRef.current.active;
+    clipboardBusy.current = true;
+    setClipboardStatus(null);
+    setExternalOpenError(null);
+    const current = () => tabWorkspaceRef.current.active === tabId && folderRef.current?.path === origin;
+    const request = operation === "copy"
+      ? invoke<void>("copy_selection_to_clipboard", { paths: items.map(item => item.path) })
+      : invoke<boolean>("offer_clipboard_paste", { destination: origin });
+    void request.then(result => {
+      if (!current()) return;
+      if (operation === "copy") setClipboardStatus(items.length === 1 ? "Item copied to clipboard" : `${items.length} items copied to clipboard`);
+      else if (result === false) setClipboardStatus("No files or folders to paste");
+    }).catch(cause => {
+      if (current()) setExternalOpenError(String(cause));
+    }).finally(() => { clipboardBusy.current = false; });
+  };
+  useEffect(() => { setClipboardStatus(null); }, [tabWorkspace.active, folder?.path]);
+  const activateFileMenu = (action: "open" | "open-with" | "preview" | "rename" | "move" | "trash" | "copy" | "copy-clipboard" | "paste" | "duplicate" | "pin" | "unpin" | "refresh" | "new-folder" | "terminal" | "file-manager" | "compress" | "extract-all" | "organize" | "merge" | "undo-batch" | "tags") => {
     const current = fileMenu;
     if (!current || current.tabId !== tabWorkspaceRef.current.active || current.revision !== sessionRevisionRef.current || current.folderSnapshot !== folderRef.current || current.folderSnapshot !== folder) { closeFileMenu(); return; }
     if (current.scope === "canvas") {
       setFileMenu(null);
+      if (action === "paste") { runClipboardAction("paste"); return; }
       if (nativeFileBatches && fileActions.renameMove && (action === "organize" || action === "undo-batch" && batchUndoId)) {
         batchOpenerRef.current = fileMenuOpenerRef.current;
         setBatchDialog({ mode: action === "organize" ? "organize" : "undo", tabId: current.tabId, folderPath: current.folderPath, items: [], undoId: batchUndoId ?? undefined });
@@ -1290,7 +1315,8 @@ function App() {
     const origin = fileMenuOpenerRef.current?.isConnected ? fileMenuOpenerRef.current : canvasRef.current;
     setFileMenu(null);
     const first = live[0];
-    if (action === "tags") { beginTags(origin); }
+    if (action === "copy-clipboard") runClipboardAction("copy", live);
+    else if (action === "tags") { beginTags(origin); }
     else if (action === "merge" && nativeFileBatches && fileActions.renameMove && canMerge(live)) {
       batchOpenerRef.current = origin;
       setBatchDialog({ mode: "merge", tabId: current.tabId, folderPath: current.folderPath, items: live });
@@ -1834,7 +1860,18 @@ function App() {
     setCanvasMetrics(current => current.scroll === scroll ? current : { ...current, scroll });
   };
   const onCanvasKey = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    if (event.target instanceof HTMLInputElement) return;
+    if (event.target instanceof HTMLInputElement || event.nativeEvent.isComposing) return;
+    if (desktopClipboard && !event.shiftKey && !event.altKey && (event.ctrlKey || event.metaKey)) {
+      switch (event.key.toLowerCase()) {
+        case "c":
+          if (canTrash(selectedEntries)) {
+            event.preventDefault(); if (!event.repeat) runClipboardAction("copy", selectedEntries); return;
+          }
+          break;
+        case "v":
+          event.preventDefault(); if (!event.repeat) runClipboardAction("paste"); return;
+      }
+    }
     if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
       const item = visible.find(entry => entry.path === selectedRef.current);
       event.preventDefault();
@@ -2137,14 +2174,14 @@ function App() {
           {marquee.frame && <div className="marquee-selection" style={marquee.frame.rect} aria-hidden="true"/>}
           {inlineRenaming && <div className="inline-rename-layer" ref={renameLayerRef} onContextMenu={event => event.stopPropagation()}><input ref={renameInputRef} className="inline-rename-input" aria-label={`Rename ${actionDialog?.item.name || "file"}`} aria-invalid={Boolean(actionDialog?.error)} aria-describedby={actionDialog?.error ? "inline-rename-error" : undefined} value={actionDialog?.name || ""} readOnly={actionDialog?.pending} onChange={event => setActionDialog(current => current?.kind === "rename" ? { ...current, name: event.target.value, error: null } : current)} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); void submitAction(); } else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); if (!actionDialog?.pending) closeAction(); } }} onBlur={() => { if (!actionDialog?.pending) closeAction(); }}/>{actionDialog?.error && <span className="inline-rename-error" id="inline-rename-error" role="alert">{actionDialog.error}</span>}</div>}
         </div>
-        <div className="statusbar"><span role={pinError || externalOpenError || (!inspectorOpen && openError) ? "alert" : undefined}>{externalOpenError || (!inspectorOpen && openError) || pinError || (selection.length ? `${selection.length} selected · ${status}` : status)}</span></div>
+        <div className="statusbar"><span role={pinError || externalOpenError || (!inspectorOpen && openError) ? "alert" : clipboardStatus ? "status" : undefined}>{externalOpenError || (!inspectorOpen && openError) || pinError || clipboardStatus || (selection.length ? `${selection.length} selected · ${status}` : status)}</span></div>
         <div className="sr-only" role="status" aria-atomic="true">{folderAnnouncement}</div><div className="sr-only" role="status" aria-atomic="true">{dragFeedback?.targetPath ? `Release to review moving ${dragFeedback.count} ${dragFeedback.icon === "folder" ? dragFeedback.count === 1 ? "folder" : "folders" : dragFeedback.count === 1 ? "file" : "files"} to ${dragFeedback.targetName}` : ""}</div>
         </div>
       </main>
       <aside className="inspector" {...dockProps("details")} ref={inspectorRef} aria-label="Details" aria-hidden={!inspectorOpen} inert={!inspectorOpen || inlineRenaming}><div className="inspector-inner"><div className="inspector-top"><span>Details</span><div className="dock-heading-actions">{dockHandle("details")}<IconButton icon="close" label="Close details" onClick={toggleInspector}/></div></div>{activeTag ? <><InspectorTagSelection item={selectedTagItem} tag={activeTag.name}
           thumbnail={selectedTagItem ? detailImage ?? thumbnails.get(selectedTagItem.identity.path) : undefined}
           pending={tagDetailsOpening} error={tagDetailsError?.id === selectedTagItem?.referenceId ? tagDetailsError?.message : undefined}
-          onReveal={() => void showTaggedFromDetails()}/></> : selection.length > 1 ? <div className="multi-details"><div className="multi-symbol"><Icon name="file" size={36}/></div><h2>{selection.length} items selected</h2>{detailsTags}{batchEligible && fileActions.renameMove && <button type="button" className="file-action primary" onClick={() => beginBatchAction("move")}>Move {selection.length} files</button>}{selectedEntries.length === selection.length && canTrash(selectedEntries) && fileActions.trash && <button type="button" className="file-action trash-action" onClick={() => beginBatchAction("trash")}>Delete {selection.length} items</button>}<p className="inspector-foot">Shift selects a range. Ctrl or Command toggles an item.</p></div> : selectedEntry ? <><InspectorVisual key={selectedEntry.path} item={selectedEntry} thumbnail={showThumbnails ? detailImage ?? thumbnails.get(selectedEntry.path) : undefined}/><h2 title={selectedEntry.name}>{selectedEntry.name}</h2><div className="inspector-subtitle">{typeLabel(selectedEntry)}</div>{detailsTags}{selectedEntry.kind === "file" && <div className="file-actions"><button type="button" className="file-action primary" onClick={() => showPreview(selectedEntry)}>Quick Preview <span>Space</span></button>{offersTextEditor(selectedEntry) && <button type="button" className="file-action" onClick={() => { editorOpenerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : canvasRef.current; setEditorItem(selectedEntry); }}>Edit text</button>}{native && <button type="button" className="file-action" onClick={() => openFile(selectedEntry)}>{zipBrowseAvailable && selectedEntry.name.toLowerCase().endsWith(".zip") ? "Browse ZIP" : "Open with default app"}</button>}{offersAppChooser(selectedEntry) && <button type="button" className="file-action" onClick={() => openWith(selectedEntry)}>Open With</button>}{fileActions.renameMove && <div className="file-action-pair"><button type="button" className="file-action" onClick={() => beginAction("rename", selectedEntry)}>Rename</button><button type="button" className="file-action" onClick={() => beginAction("move", selectedEntry)}>Move</button></div>}{fileActions.copy && <div className="file-action-pair"><button type="button" className="file-action" onClick={() => beginAction("copy", selectedEntry)}>Copy</button><button type="button" className="file-action" onClick={() => beginAction("duplicate", selectedEntry)}>Duplicate</button></div>}{openError && <p className="file-action-error" role="alert">{openError}</p>}</div>}{fileActions.trash && canTrash([selectedEntry]) && <div className="file-actions"><button type="button" className="file-action trash-action" onClick={() => beginAction("trash", selectedEntry)}>Delete</button></div>}<div className="metadata"><div><span>Kind</span><strong>{typeLabel(selectedEntry)}</strong></div><div><span>Size</span><strong>{sizeLabel(selectedEntry.size)}</strong></div><div><span>Modified</span><strong>{dateLabel(selectedEntry.modified)}</strong></div><div><span>Location</span><strong title={folder ? displayPath(folder.path) : undefined}>{folder?.name}</strong></div></div></> : <div className="inspector-empty"><div className="empty-symbol"><Icon name="info" size={28}/></div><h2>Nothing selected</h2><p>Choose a file or folder to see its details here.</p></div>}</div></aside>
+          onReveal={() => void showTaggedFromDetails()}/></> : selection.length > 1 ? <div className="multi-details"><div className="multi-symbol"><Icon name="file" size={36}/></div><h2>{selection.length} items selected</h2>{detailsTags}{batchEligible && fileActions.renameMove && <button type="button" className="file-action primary" onClick={() => beginBatchAction("move")}>Move {selection.length} files</button>}{selectedEntries.length === selection.length && canTrash(selectedEntries) && fileActions.trash && <button type="button" className="file-action trash-action" onClick={() => beginBatchAction("trash")}>Delete {selection.length} items</button>}<p className="inspector-foot">Shift selects a range. Ctrl or Command toggles an item.</p></div> : selectedEntry ? <><InspectorVisual key={selectedEntry.path} item={selectedEntry} thumbnail={showThumbnails ? detailImage ?? thumbnails.get(selectedEntry.path) : undefined}/><h2 title={selectedEntry.name}>{selectedEntry.name}</h2><div className="inspector-subtitle">{typeLabel(selectedEntry)}</div>{detailsTags}{selectedEntry.kind === "file" && <div className="file-actions"><button type="button" className="file-action primary" onClick={() => showPreview(selectedEntry)}>Quick Preview <span>Space</span></button>{offersTextEditor(selectedEntry) && <button type="button" className="file-action" onClick={() => { editorOpenerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : canvasRef.current; setEditorItem(selectedEntry); }}>Edit text</button>}{native && <button type="button" className="file-action" onClick={() => openFile(selectedEntry)}>{zipBrowseAvailable && selectedEntry.name.toLowerCase().endsWith(".zip") ? "Browse ZIP" : "Open with default app"}</button>}{offersAppChooser(selectedEntry) && <button type="button" className="file-action" onClick={() => openWith(selectedEntry)}>Open With</button>}{fileActions.renameMove && <div className="file-action-pair"><button type="button" className="file-action" onClick={() => beginAction("rename", selectedEntry)}>Rename</button><button type="button" className="file-action" onClick={() => beginAction("move", selectedEntry)}>Move</button></div>}{fileActions.copy && <div className="file-action-pair"><button type="button" className="file-action" onClick={() => beginAction("copy", selectedEntry)}>Copy to Folder</button><button type="button" className="file-action" onClick={() => beginAction("duplicate", selectedEntry)}>Duplicate</button></div>}{openError && <p className="file-action-error" role="alert">{openError}</p>}</div>}{fileActions.trash && canTrash([selectedEntry]) && <div className="file-actions"><button type="button" className="file-action trash-action" onClick={() => beginAction("trash", selectedEntry)}>Delete</button></div>}<div className="metadata"><div><span>Kind</span><strong>{typeLabel(selectedEntry)}</strong></div><div><span>Size</span><strong>{sizeLabel(selectedEntry.size)}</strong></div><div><span>Modified</span><strong>{dateLabel(selectedEntry.modified)}</strong></div><div><span>Location</span><strong title={folder ? displayPath(folder.path) : undefined}>{folder?.name}</strong></div></div></> : <div className="inspector-empty"><div className="empty-symbol"><Icon name="info" size={28}/></div><h2>Nothing selected</h2><p>Choose a file or folder to see its details here.</p></div>}</div></aside>
     </div>
     {terminalAvailable && <TerminalDock linux={linuxNative} folderPath={committedPath} dividerResizing={dockResizing} placement={dockProps("terminal")} handle={dockHandle("terminal")} visible={terminalOpen} sessionOpen={terminalState !== "closed"} onHide={hideTerminal} onEnd={endTerminal} palette={terminalPalette} inactive={externalDropOpen || settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(zipCreate) || Boolean(editorItem) || Boolean(actionDialog) || Boolean(newFolderDialog)}/>}
     {splitDocks && !settingsOpen && !quickPreview && !zipItem && !zipCreate && !editorItem && !actionDialog && !newFolderDialog && !batchDialog && !externalDropOpen &&
@@ -2176,7 +2213,7 @@ function App() {
       items[next]?.focus();
     }}>
       <div className="file-context-label" title={fileMenu.scope === "item" && fileMenu.items.length === 1 ? fileMenu.items[0].name : undefined}>{fileMenu.scope === "canvas" ? folder?.name || "Current folder" : fileMenu.items.length > 1 ? `${fileMenu.items.length} selected` : fileMenu.items[0].name}</div>
-      {fileMenu.scope === "canvas" && <>{fileActions.newFolder && <button type="button" role="menuitem" onClick={() => activateFileMenu("new-folder")}>New folder</button>}<button type="button" role="menuitem" onClick={() => activateFileMenu("refresh")}>Refresh folder</button>{externalTerminalAvailable && native && <button type="button" role="menuitem" onClick={() => activateFileMenu("terminal")}>Open in Terminal</button>}{nativeFileManager && <button type="button" role="menuitem" onClick={() => activateFileMenu("file-manager")}>{fileManagerLabel}</button>}{location?.path === fileMenu.folderPath && <><div className="file-context-rule" role="separator"/><button type="button" role="menuitem" disabled={!pins.some(pin => pin.path === fileMenu.folderPath) && pins.length >= maxPins} onClick={() => activateFileMenu(pins.some(pin => pin.path === fileMenu.folderPath) ? "unpin" : "pin")}>{pins.some(pin => pin.path === fileMenu.folderPath) ? "Unpin folder" : "Pin folder"}</button></>}</>}
+      {fileMenu.scope === "canvas" && <>{desktopClipboard && <button type="button" role="menuitem" onClick={() => activateFileMenu("paste")}>Paste<span className="file-context-hint" aria-hidden="true">Ctrl+V</span></button>}{fileActions.newFolder && <button type="button" role="menuitem" onClick={() => activateFileMenu("new-folder")}>New folder</button>}<button type="button" role="menuitem" onClick={() => activateFileMenu("refresh")}>Refresh folder</button>{externalTerminalAvailable && native && <button type="button" role="menuitem" onClick={() => activateFileMenu("terminal")}>Open in Terminal</button>}{nativeFileManager && <button type="button" role="menuitem" onClick={() => activateFileMenu("file-manager")}>{fileManagerLabel}</button>}{location?.path === fileMenu.folderPath && <><div className="file-context-rule" role="separator"/><button type="button" role="menuitem" disabled={!pins.some(pin => pin.path === fileMenu.folderPath) && pins.length >= maxPins} onClick={() => activateFileMenu(pins.some(pin => pin.path === fileMenu.folderPath) ? "unpin" : "pin")}>{pins.some(pin => pin.path === fileMenu.folderPath) ? "Unpin folder" : "Pin folder"}</button></>}</>}
       {fileMenu.scope === "item" && fileMenu.items.length === 1 && fileMenu.items[0].kind !== "link" && <button type="button" role="menuitem" onClick={() => activateFileMenu("open")}>{fileMenu.items[0].kind === "folder" ? "Open folder" : native ? zipBrowseAvailable && fileMenu.items[0].name.toLowerCase().endsWith(".zip") ? "Browse ZIP" : "Open with default app" : "Open sample preview"}<span className="file-context-hint" aria-hidden="true">Enter</span></button>}
       {fileMenu.scope === "item" && fileMenu.items.length === 1 && offersAppChooser(fileMenu.items[0]) && <button type="button" role="menuitem" onClick={() => activateFileMenu("open-with")}>Open With</button>}
       {fileMenu.scope === "item" && zipExtractAllAvailable && fileMenu.items.length === 1 && fileMenu.items[0].kind === "file" && fileMenu.items[0].name.toLowerCase().endsWith(".zip") && <button type="button" role="menuitem" onClick={() => activateFileMenu("extract-all")}>Extract All</button>}
@@ -2195,7 +2232,8 @@ function App() {
         <button type="button" role="menuitem" onClick={() => activateFileMenu("tags")}>Tags</button>}
       {nativeFileBatches && fileActions.renameMove && fileMenu.scope === "item" && canMerge(fileMenu.items) &&
         <button type="button" role="menuitem" onClick={() => activateFileMenu("merge")}>Merge</button>}
-      {fileMenu.scope === "item" && fileMenu.items.length === 1 && fileMenu.items[0].kind === "file" && fileActions.copy && <><div className="file-context-rule" role="separator"/><button type="button" role="menuitem" onClick={() => activateFileMenu("copy")}>Copy</button><button type="button" role="menuitem" onClick={() => activateFileMenu("duplicate")}>Duplicate</button></>}
+      {fileMenu.scope === "item" && desktopClipboard && canTrash(fileMenu.items) && <button type="button" role="menuitem" onClick={() => activateFileMenu("copy-clipboard")}>Copy<span className="file-context-hint" aria-hidden="true">Ctrl+C</span></button>}
+      {fileMenu.scope === "item" && fileMenu.items.length === 1 && fileMenu.items[0].kind === "file" && fileActions.copy && <><div className="file-context-rule" role="separator"/><button type="button" role="menuitem" onClick={() => activateFileMenu("copy")}>Copy to Folder</button><button type="button" role="menuitem" onClick={() => activateFileMenu("duplicate")}>Duplicate</button></>}
       {fileMenu.scope === "item" && canTrash(fileMenu.items) && fileActions.trash && <button type="button" role="menuitem" className="file-context-danger" onClick={() => activateFileMenu("trash")}>Delete</button>}
       {(fileMenu.items.some(item => item.kind === "link") || fileMenu.items.length > 1 && fileMenu.items.some(item => item.kind !== "file") && !(nativeTags && canTagSelection(fileMenu.items) || nativeFileBatches && fileActions.renameMove && canMerge(fileMenu.items))) && <><div className="file-context-empty">No actions for this selection</div><button type="button" role="menuitem" onClick={() => closeFileMenu()}>Close menu</button></>}
     </div>}

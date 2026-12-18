@@ -98,13 +98,14 @@ fn check_destination(source: &File, source_path: &Path, dest: &LocalFolder, dire
     }
 }
 
-pub(super) fn prepare(sources: &[PathBuf], destination: &Path) -> Result<PreparedDrop, String> {
+pub(super) fn prepare(sources: &[PathBuf], destination: &Path, expected: Option<&[crate::file_clipboard_linux::Identity]>) -> Result<PreparedDrop, String> {
     let destination = local_scope(destination)?;
+    if expected.is_some_and(|items| items.len() != sources.len()) { return Err("The clipboard selection changed".into()); }
     if destination.identity().ancestors().take(257).count() > 256 { return Err("The destination path is too deeply nested".into()); }
     let mut budget = Budget::new();
     let mut seen = HashSet::new();
     let mut reviewed = Vec::new();
-    for path in sources {
+    for (index, path) in sources.iter().enumerate() {
         let label = path.file_name().and_then(|name| name.to_str()).unwrap_or("Unavailable item").to_owned();
         let source = (|| {
             if sources.iter().any(|other| other != path && path.starts_with(other)) {
@@ -113,7 +114,14 @@ pub(super) fn prepare(sources: &[PathBuf], destination: &Path) -> Result<Prepare
             let handle = open_source(path)?;
             paths::verify_write_directory(&handle, path)
                 .map_err(|_| "Choose sources on a supported local filesystem")?;
-            let directory = handle.metadata().map_err(|_| "The source is unavailable")?.is_dir();
+            let info = handle.metadata().map_err(|_| "The source is unavailable")?;
+            let directory = info.is_dir();
+            if let Some(expected) = expected.and_then(|items| items.get(index)) {
+                if (info.dev(), info.ino(), info.ctime(), info.ctime_nsec(), directory) !=
+                   (expected.device, expected.inode, expected.ctime, expected.ctime_nanos, expected.directory) {
+                    return Err("The clipboard item changed".into());
+                }
+            }
             let key = metadata_key(&handle)?;
             if !seen.insert(key) { return Err("This item was dropped more than once".into()); }
             check_destination(&handle, path, &destination, directory)?;
