@@ -147,9 +147,12 @@ impl BatchResult {
             Ok(()) => ("moved", None),
             Err(message) => ("failed", Some(message)),
         };
+        self.record(path, if status == "moved" { destination } else { None }, folder, status, message);
+    }
+    fn record(&mut self, path: &Path, destination: Option<PathBuf>, folder: bool, status: &'static str, message: Option<String>) {
         self.items.push(ItemResult {
             source_path: path.to_string_lossy().into_owned(),
-            destination_path: if status == "moved" { destination.map(|path| path.to_string_lossy().into_owned()) } else { None },
+            destination_path: destination.map(|path| path.to_string_lossy().into_owned()),
             folder, status, message,
         });
     }
@@ -563,10 +566,9 @@ pub(crate) async fn execute_file_batch(window: Window, plan_id: String) -> Resul
                 Ok(disposition) => result.add(&item.source, item.source.file_name().map(|name| output.path.join(name)), item.revision.fingerprint.is_some(), disposition),
                 Err(reason) => {
                     result.warning = Some(reason);
-                    result.items.push(ItemResult {
-                        source_path: item.source.to_string_lossy().into_owned(), destination_path: None, folder: item.revision.fingerprint.is_some(),
-                        status: "failed", message: Some("Check the source and destination before retrying".into()),
-                    });
+                    // The move may have changed the filesystem before failing verification.
+                    result.record(&item.source, item.source.file_name().map(|name| output.path.join(name)),
+                        item.revision.fingerprint.is_some(), "unverified", None);
                     break;
                 }
             }
@@ -574,9 +576,7 @@ pub(crate) async fn execute_file_batch(window: Window, plan_id: String) -> Resul
         }
         if result.items.len() < plan.items.len() {
             for item in &plan.items[result.items.len()..] {
-                result.items.push(ItemResult {
-                    source_path: item.source.to_string_lossy().into_owned(), destination_path: None, folder: item.revision.fingerprint.is_some(), status: "skipped", message: None,
-                });
+                result.record(&item.source, None, item.revision.fingerprint.is_some(), "notAttempted", None);
             }
         }
         if result.warning.is_none() {
@@ -681,15 +681,23 @@ pub(crate) async fn undo_file_batch(window: Window, undo_id: String) -> Result<B
         let mut undo = batches.last.take().ok_or("Undo is unavailable")?;
         let receipts = undo.log.receipts()?.to_vec();
         let mut result = BatchResult::new();
-        for receipt in receipts.iter().rev().filter(|receipt| !receipt.undone) {
+        let mut remaining = receipts.iter().rev().filter(|receipt| !receipt.undone);
+        for receipt in remaining.by_ref() {
             let path = Path::new(&receipt.planned.destination_display);
+            let expected = PathBuf::from(receipt.planned.source_display.as_str());
+            let folder = receipt.at_destination.fingerprint.is_some();
             match undo_item(&mut undo.log, receipt, &mut undo.removed_sources) {
-                Ok(disposition) => result.add(path, Some(PathBuf::from(receipt.planned.source_display.as_str())), receipt.at_destination.fingerprint.is_some(), disposition),
+                Ok(disposition) => result.add(path, Some(expected), folder, disposition),
                 Err(reason) => {
                     result.warning = Some(reason);
+                    result.record(path, Some(expected), folder, "unverified", None);
                     break;
                 }
             }
+        }
+        for receipt in remaining {
+            result.record(Path::new(&receipt.planned.destination_display), None,
+                receipt.at_destination.fingerprint.is_some(), "notAttempted", None);
         }
         if result.warning.is_none() && undo.log.receipts()?.iter().any(|receipt| !receipt.undone) {
             result.undo_id = Some(undo.id.clone());
