@@ -1,0 +1,292 @@
+/* Shared appearance layers. Theme palettes still own the semantic colors;
+   these tokens describe where and how each surface is used. */
+.app-shell {
+  --visual-chassis: color-mix(in srgb, var(--backdrop) 93%, var(--canvas));
+  --visual-worktop: var(--canvas);
+  --visual-inset: color-mix(in srgb, var(--preview) 78%, var(--canvas));
+  --visual-float: color-mix(in srgb, var(--control) 64%, var(--canvas));
+  --visual-sheet: color-mix(in srgb, var(--toolbar) 40%, var(--canvas));
+  --visual-seam: color-mix(in srgb, var(--line) 82%, transparent);
+  --visual-glint: color-mix(in srgb, white 13%, transparent);
+  --visual-wash: color-mix(in srgb, var(--accent) 7%, transparent);
+  --visual-selection-edge: color-mix(in srgb, var(--accent) 46%, var(--accent-soft));
+  --visual-shadow-tone: color-mix(in srgb, var(--backdrop) 46%, #020710);
+  --visual-shadow-low: 0 1px 2px color-mix(in srgb, var(--visual-shadow-tone) 17%, transparent);
+  --visual-shadow-pane: 0 4px 14px color-mix(in srgb, var(--visual-shadow-tone) 18%, transparent);
+  --visual-shadow-float: 0 3px 8px color-mix(in srgb, var(--visual-shadow-tone) 17%, transparent),
+    0 14px 36px color-mix(in srgb, var(--visual-shadow-tone) 35%, transparent);
+  --visual-shadow-sheet: 0 5px 16px color-mix(in srgb, var(--visual-shadow-tone) 23%, transparent),
+    0 22px 64px color-mix(in srgb, var(--visual-shadow-tone) 48%, transparent);
+  --visual-highlight: inset 0 1px var(--visual-glint);
+  --visual-radius-control: 8px;
+  --visual-radius-pane: 15px;
+  --visual-radius-sheet: 18px;
+  --visual-gap: 8px;
+  --visual-title: 20px;
+  --visual-label: 11px;
+  --visual-body: 13px;
+  --visual-quick: 105ms;
+  --visual-state: 155ms;
+  --visual-arrive: 215ms;
+  --visual-dock: 240ms;
+  --visual-ease: cubic-bezier(.22, .72, .26, 1);
+  --visual-settle: cubic-bezier(.19, .88, .31, 1);
+  background: var(--visual-chassis);
+}
+
+/* The highlight belongs to the frame, not to the scrollable file list. */
+.app-shell .toolbar {
+  background: linear-gradient(110deg, var(--visual-wash), transparent 56%),
+    linear-gradient(180deg, var(--toolbar), var(--visual-chassis));
+  border-bottom-color: var(--visual-seam);
+}
+.app-shell .tab-strip { background: var(--visual-chassis); border-bottom-color: var(--visual-seam); }
+.app-shell .tab-shell {
+  position: relative;
+  border-radius: 9px 9px 0 0;
+  transition: background-color var(--visual-state) var(--visual-ease), color var(--visual-state) var(--visual-ease);
+}
+.app-shell .tab-shell.active {
+  background: linear-gradient(180deg, var(--toolbar), var(--visual-worktop));
+  box-shadow: inset 0 1px var(--visual-glint), inset 1px 0 var(--visual-seam), inset -1px 0 var(--visual-seam);
+}
+.app-shell .tab-shell.active::before {
+  content: "";
+  position: absolute;
+  inset: 1px 13px auto;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent);
+  opacity: .68;
+  pointer-events: none;
+}
+.app-shell .tab-shell > [role="tab"] { font-weight: 570; }
+.app-shell .tab-shell.active > [role="tab"] { font-weight: 680; }
+.app-shell .crumb.current { font-weight: 680; }
+.app-shell .view-switch {
+  background: var(--visual-inset);
+  box-shadow: inset 0 0 0 1px var(--visual-seam);
+}
+.app-shell .view-switch .icon-button[aria-pressed="true"] {
+  box-shadow: var(--visual-highlight), var(--visual-shadow-low);
+}
+
+/* Workspace depth remains visible when Islands is off (no new gaps). */
+.app-shell .main-pane { background: var(--visual-worktop); }
+.app-shell .sidebar, .app-shell .tree-island {
+  background: linear-gradient(160deg, var(--visual-wash), transparent 190px), var(--sidebar);
+}
+.app-shell .inspector {
+  background: linear-gradient(180deg, var(--visual-wash), transparent 155px), var(--inspector);
+}
+.app-shell .terminal-dock { background: var(--visual-inset); }
+.app-shell .terminal-heading {
+  background: var(--visual-sheet);
+  border-bottom-color: var(--visual-seam);
+}
+.app-shell .terminal-screen { box-shadow: inset 0 1px 3px color-mix(in srgb, var(--visual-shadow-tone) 16%, transparent); }
+.app-shell.islands :is(.sidebar, .main-pane, .inspector, .tree-island, .terminal-dock) {
+  border-radius: var(--visual-radius-pane);
+  box-shadow: var(--visual-highlight), var(--visual-shadow-pane);
+}
+.app-shell.islands :is(.sidebar, .main-pane, .inspector, .tree-island) {
+  outline: 1px solid var(--visual-seam);
+  outline-offset: -1px;
+}
+.app-shell:not(.islands)[data-split-docks="true"] :is(.sidebar, .inspector, .tree-island) {
+  box-shadow: inset 0 0 0 1px var(--visual-seam);
+}
+.app-shell :is(.sidebar-heading, .inspector-top) {
+  color: var(--muted);
+  font-weight: 680;
+}
+.app-shell .sidebar-heading { letter-spacing: .085em; }
+.app-shell .sidebar-rule { opacity: .62; }
+.app-shell .inspector-top {
+  margin-bottom: 17px;
+  padding-bottom: 7px;
+  border-bottom: 1px solid var(--visual-seam);
+}
+.app-shell .inspector h2 { font-size: 17px; font-weight: 670; letter-spacing: -.024em; }
+.app-shell .preview-symbol {
+  background: radial-gradient(ellipse at 45% 12%, var(--visual-wash), transparent 72%), var(--visual-inset);
+  box-shadow: inset 0 0 0 1px var(--visual-seam);
+}
+.app-shell .metadata { margin-top: 21px; padding-top: 6px; }
+.app-shell .metadata div { margin-block: 11px; font-variant-numeric: tabular-nums; }
+.app-shell .statusbar {
+  background: var(--visual-sheet);
+  border-top-color: var(--visual-seam);
+  font-weight: 520;
+  letter-spacing: .014em;
+}
+
+/* Preserve virtual row and thumbnail sizes and avoid per-row filters or shadows. */
+.app-shell .file-name { font-weight: 590; }
+.app-shell :is(.file-date, .file-size, .file-columns) { font-variant-numeric: tabular-nums; }
+.app-shell .file-columns {
+  color: var(--muted);
+  border-color: var(--visual-seam);
+  font-size: var(--visual-label);
+  font-weight: 650;
+}
+.app-shell :is(.file-item, .place, .tree-row, .tag-row) {
+  transition: background-color var(--visual-state) var(--visual-ease),
+    color var(--visual-quick) var(--visual-ease), transform var(--visual-quick) var(--visual-ease);
+}
+.app-shell :is(.file-item.selected, .place.active, .tree-row[aria-current="location"], .tag-row[aria-current="true"], .tag-row[aria-pressed="true"]) {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  box-shadow: inset 2px 0 var(--visual-selection-edge);
+}
+.app-shell .file-items.grid .file-item.selected {
+  box-shadow: inset 0 0 0 1px var(--visual-selection-edge), var(--visual-highlight);
+}
+.app-shell .file-item.drop-target,
+.app-shell .place.drop-target,
+.app-shell .tree-row.drop-target { box-shadow: inset 0 0 0 2px var(--focus); }
+.app-shell .inspector .file-actions { gap: var(--visual-gap); }
+
+.app-shell :is(.new-folder-button, .selection-types-trigger, .sort-select, .folder-search,
+  .system-search-toggle, .file-action, .action-cancel, .action-submit,
+  .action-input, .system-search-form input, .terminal-control, .icon-button, .settings-button) {
+  border-radius: var(--visual-radius-control);
+  transition: background-color var(--visual-state) var(--visual-ease), color var(--visual-state) var(--visual-ease),
+    border-color var(--visual-state) var(--visual-ease), transform var(--visual-quick) var(--visual-ease);
+}
+.app-shell :is(.new-folder-button, .selection-types-trigger, .sort-select, .file-action, .action-cancel) {
+  box-shadow: var(--visual-highlight), var(--visual-shadow-low);
+}
+.app-shell :is(.folder-search, .system-search-toggle, .action-input, .system-search-form input, .editor-dialog textarea) {
+  background: var(--visual-inset);
+  box-shadow: inset 0 1px 2px color-mix(in srgb, var(--visual-shadow-tone) 14%, transparent);
+}
+.app-shell :is(.action-submit:not(.action-submit-trash), .file-action.primary, .new-folder-button) {
+  background-color: var(--accent-soft);
+  background-image: linear-gradient(180deg, var(--visual-wash), transparent);
+  color: var(--accent-ink);
+  border-color: var(--visual-selection-edge);
+  box-shadow: var(--visual-highlight), var(--visual-shadow-low);
+  font-weight: 680;
+}
+.app-shell :is(.action-submit:not(.action-submit-trash), .file-action.primary, .new-folder-button):hover:not(:disabled) {
+  background-color: var(--control-pressed);
+  filter: none;
+}
+.app-shell :is(.action-submit, .action-cancel, .file-action, .new-folder-button, .selection-types-trigger):active:not(:disabled) {
+  transform: translateY(1px);
+}
+.app-shell .islands-setting input:focus-visible + .switch-track {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  box-shadow: none;
+  background: var(--switch-bg);
+}
+.app-shell .islands-setting input:checked + .switch-track { background: var(--accent); }
+.app-shell .islands-setting input:checked + .switch-track span { background: var(--canvas); }
+.app-shell .switch-track { transition-duration: var(--visual-state); transition-timing-function: var(--visual-ease); }
+.app-shell .switch-track span { transition-duration: var(--visual-arrive); transition-timing-function: var(--visual-settle); }
+
+.app-shell :is(.file-context-menu, .selection-types-panel, .path-suggestions, .path-entry-error) {
+  background: var(--visual-float);
+  border-color: var(--visual-seam);
+  border-radius: 11px;
+  box-shadow: var(--visual-highlight), var(--visual-shadow-float);
+  animation: workspace-menu-enter var(--visual-state) var(--visual-settle) both;
+}
+.app-shell :is(.settings-dialog, .quick-preview-dialog, .action-dialog, .organize-dialog,
+  .system-search, .tag-editor, .zip-dialog, .zip-create-dialog, .editor-dialog, .selected-root-dialog) {
+  background: linear-gradient(155deg, var(--visual-wash), transparent 55%), var(--visual-sheet);
+  border: 1px solid var(--visual-seam);
+  border-radius: var(--visual-radius-sheet);
+  box-shadow: var(--visual-highlight), var(--visual-shadow-sheet);
+  color: var(--ink);
+}
+.app-shell :is(.settings-header, .action-heading, .organize-heading, .system-search-header,
+  .quick-preview-header, .editor-header, .zip-heading, .zip-create-dialog) h2 {
+  font-size: var(--visual-title);
+  font-weight: 680;
+  line-height: 1.2;
+  letter-spacing: -.027em;
+}
+.app-shell :is(.quick-preview-content, .destination-picker, .action-destination-summary, .organize-rule, .editor-save-as) {
+  background-color: var(--visual-inset);
+  box-shadow: inset 0 0 0 1px var(--visual-seam);
+}
+.app-shell :is(.organize-footer, .action-footer, .zip-foot) { border-color: var(--visual-seam); }
+.app-shell :is(.settings-dialog, .quick-preview-dialog, .action-dialog, .zip-dialog, .zip-create-dialog, .editor-dialog, .selected-root-dialog),
+.app-shell :is(.organize-dialog, .system-search, .tag-editor)[open] {
+  animation: workspace-sheet-enter var(--visual-arrive) var(--visual-settle) both;
+}
+.app-shell :is(.organize-dialog, .system-search, .tag-editor)::backdrop,
+.app-shell :is(.settings-backdrop, .quick-preview-backdrop, .action-backdrop, .editor-backdrop, .zip-backdrop, .selected-root-backdrop) {
+  background: var(--scrim);
+}
+@keyframes workspace-menu-enter {
+  from { opacity: 0; translate: 0 -2px; }
+  to { opacity: 1; translate: 0 0; }
+}
+@keyframes workspace-sheet-enter {
+  from { opacity: 0; translate: 0 7px; scale: .99; }
+  to { opacity: 1; translate: 0 0; scale: 1; }
+}
+
+/* Physical dock movement keeps the existing geometry; do not animate drag or resize updates. */
+.app-shell[data-split-docks="true"] .split-dock-frame:not([data-resizing="true"]) [data-dock] {
+  transition-timing-function: var(--visual-settle);
+  transition-duration: var(--visual-dock), var(--visual-dock), var(--visual-dock), var(--visual-dock), var(--visual-state);
+}
+.app-shell[data-split-docks="true"] .split-dock-frame [data-dock-shown="true"]:not([data-dock="files"]) {
+  animation-duration: var(--visual-state);
+  animation-timing-function: var(--visual-ease);
+}
+
+.app-shell :is(button, input, select, textarea, summary):focus-visible:not(:disabled),
+.app-shell .theme-option:has(input:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.app-shell :is(.file-item, .tree-row):focus-visible:not(.drop-target) {
+  outline: none;
+  box-shadow: inset 3px 0 var(--focus);
+}
+@media (max-width: 740px) {
+  .app-shell { --visual-title: 18px; --visual-radius-pane: 12px; }
+  .app-shell .inspector-top { margin-bottom: 12px; }
+}
+@media (prefers-contrast: more) {
+  .app-shell { --visual-seam: var(--subtle); --visual-selection-edge: var(--focus); }
+  .app-shell :is(.file-item, .tree-row):focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .app-shell :is(.organize-dialog, .system-search, .tag-editor)::backdrop,
+  .app-shell :is(.settings-backdrop, .quick-preview-backdrop, .action-backdrop, .editor-backdrop, .zip-backdrop, .selected-root-backdrop) {
+    background: var(--backdrop);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .app-shell, .app-shell *, .app-shell *::before, .app-shell *::after, .app-shell dialog::backdrop {
+    animation: none !important;
+    transition-duration: .01ms !important;
+  }
+  .app-shell :is(.action-submit, .action-cancel, .file-action, .new-folder-button, .selection-types-trigger):active:not(:disabled) {
+    transform: none;
+  }
+}
+@media (forced-colors: active) {
+  .app-shell :is(.file-item.selected, .tree-row[aria-current="location"], .place.active, .tab-shell.active) {
+    box-shadow: none;
+    outline: 1px solid Highlight;
+    outline-offset: -1px;
+  }
+  .app-shell :is(.file-item, .tree-row, button, input, select, textarea, summary):focus-visible,
+  .app-shell .islands-setting input:focus-visible + .switch-track {
+    outline: 2px solid Highlight !important;
+    outline-offset: -2px;
+  }
+}
+
+/* Keep room around the workspace toolbar without touching virtual row sizing. */
+@media (min-width: 741px) {
+  .app-shell .content-header { padding-block: 15px 12px; }
+  .app-shell .content-actions { column-gap: 7px; }
+}
