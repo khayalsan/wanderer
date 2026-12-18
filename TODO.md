@@ -2,6 +2,8 @@
 
 - Default apps and Open With on Windows and Linux: open MP4, MP3, DOCX, and a registered custom document; choose a second installed app once and confirm the default is unchanged. Try Unicode and spaced names, cancel the chooser, remove the file, and check a link or script is refused. On Windows verify the chooser can open volume-bound paths and local EXE still opens via Windows. ZIP double-click still opens Wanderer’s archive browser.
 
+- System Copy/Paste: exchange files, folders, and mixed selections with Explorer, Nautilus, Dolphin, and Thunar. Verify Ctrl+C/Ctrl+V and menus, text clipboard unaffected by Paste, invalid source identities rejected, no overwrite on collisions, and Cancel leaves originals unchanged. A foreign Cut is treated as Copy until native Cut/Paste is ready.
+
 - Drag out: drag beyond Wanderer’s window to Explorer on Windows or a desktop file manager on Linux. Check one file, a folder with nested content, a mixed selection, Unicode names, and a destination on another drive. Verify Copy only, source unchanged, and that the destination handles collisions. On Windows verify Explorer accepts volume-rooted paths and test a destination at the source drive root.
 - Drag handoff: verify ordinary internal Move still works. Leave the window and press Escape, release outside a valid target, or bring the native drag back into Wanderer. None should open an internal Move or an incoming-copy prompt. On Linux check native Wayland and X11/XWayland separately.
 
