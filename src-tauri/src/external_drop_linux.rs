@@ -1,6 +1,7 @@
 //! Linux GTK drop receipts. A renderer can review a native offer, but cannot
-//! submit source paths. Only the native text/uri-list signal produces offers.
-use crate::linux_drop_copy::{self as copy, CopyResult, PreparedDrop};
+//! submit source paths or choose move semantics. The native clipboard may
+//! authorize a move only for a still-owned, reviewed Cut offer.
+use crate::{file_clipboard_linux as clipboard, linux_drop_copy::{self as copy, CopyResult, PreparedCut, PreparedDrop}};
 use gtk::{gdk::{Atom, DragAction, DragContext}, prelude::*, DestDefaults, TargetEntry, TargetFlags};
 use serde::Serialize;
 use std::{cell::RefCell, path::PathBuf, rc::Rc, sync::{Mutex, atomic::{AtomicBool, AtomicU64, Ordering}},
@@ -24,13 +25,19 @@ struct Receipt {
     ticket: String,
     issued: Instant,
     paths: Vec<PathBuf>,
-    clipboard: Option<(String, Vec<crate::file_clipboard_linux::Identity>)>,
+    clipboard: Option<ClipboardReceipt>,
     preparing: bool,
-    prepared: Option<PreparedDrop>,
+    prepared: Option<Prepared>,
 }
 
+struct ClipboardReceipt { destination: String, identities: Vec<clipboard::Identity>, cut_sequence: Option<u64> }
+enum Prepared { Copy(PreparedDrop), Cut { sequence: u64, items: PreparedCut } }
+
 #[derive(Clone, Serialize)]
-struct Offer { ticket: String, names: Vec<String>, over_limit: bool, clipboard_destination: Option<String> }
+struct Offer {
+    ticket: String, names: Vec<String>, over_limit: bool,
+    clipboard_destination: Option<String>, clipboard_move: bool,
+}
 
 pub(crate) fn install(app: &tauri::App) -> tauri::Result<()> {
     let window = app.get_webview_window("main").ok_or(tauri::Error::WindowNotFound)?;
@@ -106,27 +113,32 @@ fn eligible(context: &DragContext, uri: &Atom) -> bool {
         context.list_targets().iter().any(|target| target == uri)
 }
 
-fn offer(app: &tauri::AppHandle, paths: Vec<PathBuf>, over_limit: bool, clipboard: Option<(String, Vec<crate::file_clipboard_linux::Identity>)>) -> bool {
+fn offer(app: &tauri::AppHandle, paths: Vec<PathBuf>, over_limit: bool, clipboard: Option<ClipboardReceipt>) -> bool {
     let Some(inbox) = app.try_state::<DropInbox>() else { return false; };
     let ticket = (inbox.next.fetch_add(1, Ordering::Relaxed).wrapping_add(1)).to_string();
     let names = paths.iter().map(|path| path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()).collect();
-    let clipboard_destination = clipboard.as_ref().map(|(path, _)| path.clone());
+    let clipboard_destination = clipboard.as_ref().map(|receipt| receipt.destination.clone());
+    let clipboard_move = clipboard.as_ref().is_some_and(|receipt| receipt.cut_sequence.is_some());
     if let Ok(mut pending) = inbox.pending.lock() {
         if inbox.copying.load(Ordering::Acquire) { return false; }
         *pending = (!over_limit).then(|| Receipt {
             ticket: ticket.clone(), issued: Instant::now(), paths, clipboard, preparing: false, prepared: None
         });
     } else { return false; }
-    app.emit_to("main", "wanderer:external-drop", Offer { ticket, names, over_limit, clipboard_destination }).is_ok()
+    app.emit_to("main", "wanderer:external-drop", Offer { ticket, names, over_limit, clipboard_destination, clipboard_move }).is_ok()
 }
 
 #[tauri::command]
 pub(crate) async fn offer_clipboard_paste(window: tauri::Window, destination: String) -> Result<bool, String> {
     if window.label() != "main" { return Err("Use the main window to paste files".into()); }
-    let source = crate::file_clipboard_linux::file_clipboard_read(window.clone()).await?;
+    let source = clipboard::file_clipboard_read(window.clone()).await?;
     let Some(source) = source else { return Ok(false); };
+    let cut_sequence = if source.owned && source.operation == clipboard::Operation::Cut {
+        Some(source.sequence.as_deref().and_then(|seq| seq.parse().ok()).ok_or("The Cut selection expired")?)
+    } else { None };
     let over_limit = false; // Clipboard parsing already constrains the payload.
-    Ok(offer(window.app_handle(), source.paths.into_iter().map(PathBuf::from).collect(), over_limit, Some((destination, source.identities))))
+    Ok(offer(window.app_handle(), source.paths.into_iter().map(PathBuf::from).collect(), over_limit,
+        Some(ClipboardReceipt { destination, identities: source.identities, cut_sequence })))
 }
 
 pub(crate) fn close(window: &tauri::Window) {
@@ -147,20 +159,28 @@ pub(crate) fn discard_external_drop(window: tauri::Window, inbox: State<'_, Drop
 #[tauri::command]
 pub(crate) async fn prepare_external_drop(window: tauri::Window, inbox: State<'_, DropInbox>, ticket: String, destination: String) -> Result<(), String> {
     if window.label() != "main" { return Err("This drop belongs to the main window".into()); }
-    let (paths, identities) = {
+    let (paths, identities, sequence) = {
         let mut pending = inbox.pending.lock().map_err(|_| "Copy review is unavailable")?;
         let receipt = pending.as_mut().filter(|receipt| receipt.ticket == ticket &&
             receipt.issued.elapsed() <= TTL && !receipt.preparing && receipt.prepared.is_none())
             .ok_or("Drop the items again.")?;
-        let identities = match &receipt.clipboard {
-            Some((folder, _)) if folder != &destination => return Err("The paste destination changed".into()),
-            Some((_, identities)) => Some(identities.clone()),
-            None => None,
+        let (identities, sequence) = match &receipt.clipboard {
+            Some(clipboard) if clipboard.destination != destination => return Err("The paste destination changed".into()),
+            Some(clipboard) => (Some(clipboard.identities.clone()), clipboard.cut_sequence),
+            None => (None, None),
         };
         receipt.preparing = true;
-        (receipt.paths.clone(), identities)
+        (receipt.paths.clone(), identities, sequence)
     };
-    let prepared = tauri::async_runtime::spawn_blocking(move || copy::prepare(&paths, &PathBuf::from(destination), identities.as_deref()))
+    let prepared = tauri::async_runtime::spawn_blocking(move || {
+        let destination = PathBuf::from(destination);
+        match sequence {
+            Some(sequence) => copy::prepare_cut(&paths, &destination,
+                identities.as_deref().ok_or("The reviewed cut items are unavailable")?)
+                .map(|items| Prepared::Cut { sequence, items }),
+            None => copy::prepare(&paths, &destination, identities.as_deref()).map(Prepared::Copy),
+        }
+    })
         .await.map_err(|_| "Could not inspect the dropped items")??;
     let mut pending = inbox.pending.lock().map_err(|_| "Drop is unavailable")?;
     let receipt = pending.as_mut().filter(|receipt| receipt.ticket == ticket && receipt.issued.elapsed() <= TTL)
@@ -173,7 +193,7 @@ pub(crate) async fn prepare_external_drop(window: tauri::Window, inbox: State<'_
 pub(crate) async fn copy_external_drop(window: tauri::Window, inbox: State<'_, DropInbox>, ticket: String) -> Result<Vec<CopyResult>, String> {
     if window.label() != "main" { return Err("This drop belongs to the main window".into()); }
     if inbox.copying.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
-        return Err("Another copy is in progress".into());
+        return Err("Another paste or copy is in progress".into());
     }
     struct CopySlot(tauri::AppHandle);
     impl Drop for CopySlot {
@@ -190,6 +210,22 @@ pub(crate) async fn copy_external_drop(window: tauri::Window, inbox: State<'_, D
         }
         pending.take().and_then(|receipt| receipt.prepared).ok_or("Drop the items again.")?
     };
-    tauri::async_runtime::spawn_blocking(move || { let _slot = slot; copy::copy(drop) })
-        .await.map_err(|_| "Copy was interrupted. Check the destination before retrying.".into())
+    match drop {
+        Prepared::Copy(drop) => tauri::async_runtime::spawn_blocking(move || {
+            let _slot = slot;
+            copy::copy(drop)
+        }).await.map_err(|_| "Copy was interrupted. Check the destination before retrying.".into()),
+        Prepared::Cut { sequence, items } => {
+            let permit = clipboard::authorize_cut(&window, sequence).await?;
+            let (slot, permit, mut results, completed) = tauri::async_runtime::spawn_blocking(move || {
+                let (results, completed) = copy::move_cut(items, &permit);
+                (slot, permit, results, completed)
+            }).await.map_err(|_| "Paste was interrupted. Check both locations before retrying.")?;
+            let _slot = slot;
+            if permit.finish(window, completed).await.is_err() {
+                copy::warn_clipboard_not_updated(&mut results);
+            }
+            Ok(results)
+        }
+    }
 }

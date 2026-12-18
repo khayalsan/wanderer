@@ -1,8 +1,9 @@
-//! Prepare a bounded copy from native drop paths, then publish each checked
-//! tree independently. Sources are never renamed, opened for writing or deleted.
-use crate::{editor_save_as::{open_beneath, open_home}, operation_journal::Revision,
+//! Prepare checked native drop/clipboard receipts. Copy never modifies a source.
+//! Only a still-owned clipboard Cut can authorize a same-mount rename.
+use crate::{editor_save_as::{open_beneath, open_home}, file_clipboard_linux::{CutPermit, Identity as ClipboardIdentity, MAX_CUT_ITEMS},
+    operation_journal::{Identity, Revision},
     operation_linux_io::{checked_children, create_batch_child, file_name, folder_id, inspect,
-        local_scope, mount_id, raw_move, LocalFolder},
+        local_scope, mount_id, open_item, raw_move, sync_move, LocalFolder, MAX_SUBTREE_ENTRIES},
     workspace_paths_linux as paths};
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, ffi::CString, fs::File, io::{self, Read, Seek, Write},
@@ -37,6 +38,21 @@ struct Source {
 pub(super) struct PreparedDrop {
     destination: LocalFolder,
     sources: Vec<(String, Result<Source, String>)>,
+}
+
+struct MoveSource {
+    parent: LocalFolder,
+    parent_id: Identity,
+    item: File,
+    path: PathBuf,
+    revision: Revision,
+    directory: bool,
+}
+
+pub(super) struct PreparedCut {
+    destination: LocalFolder,
+    destination_id: Identity,
+    sources: Vec<(String, Result<MoveSource, String>)>,
 }
 
 fn descriptor(file: &File) -> PathBuf { PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd())) }
@@ -79,13 +95,98 @@ fn hidden_staging(name: &str) -> bool {
         .iter().any(|kind| name[".wanderer-".len()..].starts_with(*kind))
 }
 
+pub(super) fn prepare_cut(sources: &[PathBuf], destination: &Path, expected: &[ClipboardIdentity]) -> Result<PreparedCut, String> {
+    if sources.is_empty() || sources.len() > MAX_CUT_ITEMS {
+        return Err(format!("Paste up to {MAX_CUT_ITEMS} cut items at a time"));
+    }
+    if sources.len() != expected.len() { return Err("The clipboard selection changed".into()); }
+    let destination = local_scope(destination)?;
+    if destination.identity().ancestors().take(257).count() > 256 { return Err("The destination path is too deeply nested".into()); }
+    let destination_id = folder_id(&destination)?;
+    let mut seen = HashSet::new();
+    let mut reviewed = Vec::with_capacity(sources.len());
+    for (path, expected) in sources.iter().zip(expected) {
+        let label = path.file_name().and_then(|name| name.to_str()).unwrap_or("Unavailable item").to_owned();
+        let source = (|| {
+            if path.ancestors().filter_map(Path::file_name).filter_map(|name| name.to_str()).any(hidden_staging) {
+                return Err("Wanderer recovery and staging items cannot be pasted".into());
+            }
+            if sources.iter().any(|other| other != path && path.starts_with(other)) {
+                return Err("This item is already inside another selected folder".into());
+            }
+            let parent = local_scope(path.parent().ok_or("The source folder is unavailable")?)?;
+            if !parent.same_volume(&destination) {
+                return Err("Cut and paste requires the same mount. Use Move for another drive.".into());
+            }
+            let parent_id = folder_id(&parent)?;
+            if parent_id == destination_id { return Err("The item is already in this folder".into()); }
+            let name = file_name(path)?;
+            let mut limit = MAX_SUBTREE_ENTRIES;
+            let (item, actual_path, revision) = open_item(&parent, name, true, expected.directory, &mut limit)?;
+            let meta = item.metadata().map_err(|_| "The source is unavailable")?;
+            if &actual_path != path || (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec(), meta.is_dir()) !=
+               (expected.device, expected.inode, expected.ctime, expected.ctime_nanos, expected.directory) {
+                return Err("The clipboard item changed".into());
+            }
+            if !seen.insert(metadata_key(&item)?) { return Err("The clipboard contains the same item more than once".into()); }
+            check_destination(&item, path, &destination, expected.directory)?;
+            Ok(MoveSource { parent, parent_id, item, path: path.clone(), revision, directory: expected.directory })
+        })();
+        reviewed.push((label, source));
+    }
+    Ok(PreparedCut { destination, destination_id, sources: reviewed })
+}
+
+enum MoveOutcome { Verified { destination: PathBuf, sync_warning: Option<String> }, Uncertain(String) }
+
+fn move_one(source: &MoveSource, dest: &LocalFolder, dest_id: &Identity, permit: &CutPermit) -> Result<MoveOutcome, String> {
+    permit.verify()?;
+    let name = file_name(&source.path)?;
+    let output = dest.identity().join(name);
+    source.parent.verify_drive_mapping()?;
+    if source.parent_id != folder_id(&source.parent)? || &folder_id(dest)? != dest_id ||
+        !source.parent.same_volume(dest) {
+        return Err("The reviewed source folder or destination changed".into());
+    }
+    check_destination(&source.item, &source.path, dest, source.directory)?;
+
+    let mut limit = MAX_SUBTREE_ENTRIES;
+    let (_, current_path, current_revision) = open_item(&source.parent, name, true, source.directory, &mut limit)?;
+    if current_path != source.path || current_revision != source.revision {
+        return Err("The source changed since review".into());
+    }
+    paths::checked_path(dest.directory(), dest.identity())?;
+    paths::checked_path(source.parent.directory(), source.parent.identity())?;
+    let held = metadata_key(&source.item)?;
+    let current = open_beneath(source.parent.directory(), Path::new(name), libc::O_PATH, 0)?;
+    let checked = inspect(&current, &source.path, source.parent.volume_root(), source.directory)?;
+    if metadata_key(&current)? != held || checked.identity != source.revision.identity
+        || checked.change_time != source.revision.change_time || checked.last_write != source.revision.last_write
+        || checked.size != source.revision.size {
+        return Err("The source changed before the move".into());
+    }
+    // Linux has no rename-by-fd. Use the exact, held parents, recheck the leaf
+    // immediately above, forbid replacement, and verify the result by held ID.
+    permit.verify()?;
+    raw_move(source.parent.directory(), name, dest.directory(), name)?;
+    let checked = open_beneath(dest.directory(), Path::new(name), libc::O_PATH, 0)
+        .and_then(|file| inspect(&file, &output, dest.volume_root(), source.directory));
+    if !checked.is_ok_and(|revision| revision.identity == source.revision.identity) ||
+        paths::checked_path(&source.item, &output).is_err() ||
+        dest.verify_drive_mapping().is_err() {
+        return Ok(MoveOutcome::Uncertain(format!("The move could not be verified. Check {} and {}.",
+            source.path.display(), output.display())));
+    }
+    Ok(MoveOutcome::Verified { destination: output, sync_warning: sync_move(&source.parent, dest.directory()).err() })
+}
+
 fn check_destination(source: &File, source_path: &Path, dest: &LocalFolder, directory: bool) -> Result<(), String> {
     dest.verify_drive_mapping()?;
     if directory {
         let key = metadata_key(source)?;
         for ancestor in dest.identity().ancestors().take(257) {
             if ancestor.starts_with(source_path) || metadata_key(&paths::directory(ancestor)?)? == key {
-                return Err("A folder cannot be copied into itself or a subfolder".into());
+                return Err("A folder cannot be placed inside itself or a subfolder".into());
             }
         }
     }
@@ -243,12 +344,64 @@ fn copy_one(source: Source, dest: &LocalFolder) -> Result<Option<String>, String
 }
 
 #[derive(serde::Serialize)]
-pub(crate) struct CopyResult { name: String, ok: bool, message: String }
+pub(crate) struct CopyResult {
+    name: String,
+    ok: bool,
+    message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    destination_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    is_directory: Option<bool>,
+}
+
+impl CopyResult {
+    fn item(name: String, ok: bool, message: String) -> Self {
+        Self { name, ok, message, source_path: None, destination_path: None, is_directory: None }
+    }
+}
 
 pub(super) fn copy(drop: PreparedDrop) -> Vec<CopyResult> {
     let PreparedDrop { destination, sources } = drop;
     sources.into_iter().map(|(name, source)| match source.and_then(|source| copy_one(source, &destination)) {
-        Ok(warning) => CopyResult { name, ok: true, message: warning.unwrap_or_else(|| "Copied".into()) },
-        Err(message) => CopyResult { name, ok: false, message },
+        Ok(warning) => CopyResult::item(name, true, warning.unwrap_or_else(|| "Copied".into())),
+        Err(message) => CopyResult::item(name, false, message),
     }).collect()
+}
+
+pub(super) fn move_cut(cut: PreparedCut, permit: &CutPermit) -> (Vec<CopyResult>, HashSet<String>) {
+    let PreparedCut { destination, destination_id, sources } = cut;
+    let mut completed = HashSet::new();
+    let mut stopped = false;
+    let results = sources.into_iter().map(|(name, source)| {
+        if stopped { return CopyResult::item(name, false, "Move paused after an unverified result".into()); }
+        let source = match source {
+            Ok(source) => source,
+            Err(error) => return CopyResult::item(name, false, error),
+        };
+        match move_one(&source, &destination, &destination_id, permit) {
+            Ok(MoveOutcome::Verified { destination, sync_warning }) => {
+                let source_path = source.path.to_string_lossy().into_owned();
+                completed.insert(source_path.clone());
+                CopyResult {
+                    name, ok: true, message: sync_warning.unwrap_or_else(|| "Moved".into()),
+                    source_path: Some(source_path), destination_path: Some(destination.to_string_lossy().into_owned()),
+                    is_directory: Some(source.directory),
+                }
+            }
+            Ok(MoveOutcome::Uncertain(message)) => {
+                stopped = true;
+                CopyResult::item(name, false, message)
+            }
+            Err(message) => CopyResult::item(name, false, message),
+        }
+    }).collect();
+    (results, completed)
+}
+
+pub(super) fn warn_clipboard_not_updated(results: &mut [CopyResult]) {
+    if let Some(last) = results.iter_mut().rfind(|result| result.ok) {
+        last.message.push_str(" · Cut the remaining items again before pasting.");
+    }
 }

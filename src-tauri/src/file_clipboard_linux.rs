@@ -22,6 +22,7 @@ const URIS: u32 = 1;
 const GNOME: u32 = 2;
 const KDE: u32 = 3;
 const MAX_ITEMS: usize = 1024;
+pub(super) const MAX_CUT_ITEMS: usize = 128;
 const MAX_PATH: usize = 4096;
 const MAX_BYTES: usize = 1024 * 1024;
 const WAIT: Duration = Duration::from_secs(4);
@@ -55,10 +56,17 @@ pub(crate) struct Identity {
     pub(crate) directory: bool,
 }
 
-struct Item { path: String, relative: CString, identity: Identity }
+struct Item {
+    path: String,
+    relative: CString,
+    identity: Identity,
+    // Prevent inode reuse while an owned Cut is offered or reviewed.
+    cut_handle: Option<File>,
+}
 struct Offer {
     owner_sequence: u64,
     operation: Operation,
+    live: AtomicBool,
     root: File,
     items: Vec<Item>,
     uri_list: Vec<u8>,
@@ -69,6 +77,7 @@ thread_local! {
     // Never export this process-private owner or infer provenance from a MIME
     // supplied by another process. GTK drops the offer on loss of ownership.
     static GTK_OWNER: glib::Object = glib::Object::new::<glib::Object>();
+    static GDK_OWNER: RefCell<Option<gtk::gdk::Window>> = const { RefCell::new(None) };
     static OWNED: RefCell<Option<Arc<Offer>>> = const { RefCell::new(None) };
 }
 static NEXT_SEQUENCE: AtomicU64 = AtomicU64::new(1);
@@ -110,48 +119,61 @@ fn identity(file: &File, path: &Path) -> Result<Identity, String> {
     })
 }
 
-fn inspect(root: &File, path: &Path) -> Result<Identity, String> {
+fn checked_handle(root: &File, path: &Path) -> Result<File, String> {
     let relative = path.strip_prefix("/").map_err(|_| UNSUPPORTED)?;
     let file = open_beneath(root, relative, libc::O_PATH, 0)?;
     // The same ordinary local filesystem allowlist as checked workspace I/O.
     // This is a read-only check; the descriptor never requests write access.
     workspace_paths_linux::verify_write_directory(&file, path).map_err(|_| UNSUPPORTED)?;
-    identity(&file, path)
+    Ok(file)
+}
+
+fn inspect(root: &File, path: &Path) -> Result<Identity, String> {
+    identity(&checked_handle(root, path)?, path)
 }
 
 fn prepare(paths: Vec<String>, operation: Operation) -> Result<Arc<Offer>, String> {
-    if paths.is_empty() || paths.len() > MAX_ITEMS {
-        return Err(format!("Choose between 1 and {MAX_ITEMS} clipboard items"));
+    let limit = if operation == Operation::Cut { MAX_CUT_ITEMS } else { MAX_ITEMS };
+    if paths.is_empty() || paths.len() > limit {
+        return Err(format!("Choose between 1 and {limit} clipboard items"));
     }
     let root = open_home(Path::new("/"))?;
     let mut seen = HashSet::new();
     let mut items = Vec::with_capacity(paths.len());
     let mut uri_list = Vec::new();
-    let mut gnome_list = match operation { Operation::Copy => b"copy".to_vec(), Operation::Cut => b"cut".to_vec() };
+    // Other apps may copy this selection, but only an internal authenticated
+    // Cut may enter Wanderer's reviewed Move flow.
+    let mut gnome_list = b"copy".to_vec();
     for text in paths {
         let path = canonical_path(&text)?;
         if !seen.insert(text.clone()) { return Err("Duplicate clipboard item".into()); }
-        let uri = glib::filename_to_uri(path, None).map_err(|_| UNSUPPORTED)?;
+        let uri = glib::filename_to_uri(path, None).map_err(|_| UNSUPPORTED)?.to_string();
         if uri_list.len() + uri.len() + 2 > MAX_BYTES || gnome_list.len() + uri.len() + 1 > MAX_BYTES {
             return Err("Choose a smaller clipboard selection".into());
         }
-        let identity = inspect(&root, path)?;
+        let file = checked_handle(&root, path)?;
+        let identity = identity(&file, path)?;
         let relative = CString::new(path.strip_prefix("/").map_err(|_| UNSUPPORTED)?.as_os_str().as_bytes())
             .map_err(|_| UNSUPPORTED)?;
         uri_list.extend_from_slice(uri.as_bytes());
         uri_list.extend_from_slice(b"\r\n");
         gnome_list.push(b'\n');
         gnome_list.extend_from_slice(uri.as_bytes());
-        items.push(Item { path: text, relative, identity });
+        items.push(Item { path: text, relative, identity, cut_handle: (operation == Operation::Cut).then_some(file) });
     }
     Ok(Arc::new(Offer {
-        owner_sequence: NEXT_SEQUENCE.fetch_add(1, Ordering::Relaxed), operation, root, items, uri_list, gnome_list,
+        owner_sequence: NEXT_SEQUENCE.fetch_add(1, Ordering::Relaxed), operation,
+        live: AtomicBool::new(true), root, items, uri_list, gnome_list,
     }))
 }
 
 impl Offer {
     fn current(&self) -> bool {
-        self.items.iter().all(|item| inspect(&self.root, Path::new(&item.path)).is_ok_and(|id| id == item.identity))
+        self.items.iter().all(|item| {
+            let path = Path::new(&item.path);
+            item.cut_handle.as_ref().is_none_or(|file| identity(file, path).is_ok_and(|id| id == item.identity))
+                && inspect(&self.root, path).is_ok_and(|id| id == item.identity)
+        })
     }
 
     fn cached_current(&self) -> bool {
@@ -178,10 +200,16 @@ fn clipboard() -> Result<Clipboard, String> {
     Display::default().as_ref().and_then(Clipboard::default).ok_or_else(|| UNAVAILABLE.into())
 }
 
+fn native_owner(clipboard: &Clipboard) -> Option<gtk::gdk::Window> {
+    gtk::gdk::selection_owner_get_for_display(&clipboard.display()?, &clipboard.selection()?)
+}
+
 fn owned(clipboard: &Clipboard) -> Option<Arc<Offer>> {
     GTK_OWNER.with(|ours| {
         if clipboard.owner().as_ref() != Some(ours) { return None; }
-        OWNED.with_borrow(|offer| offer.clone())
+        let native = native_owner(clipboard)?;
+        if !GDK_OWNER.with_borrow(|current| current.as_ref() == Some(&native)) { return None; }
+        OWNED.with_borrow(|offer| offer.as_ref().filter(|offer| offer.live.load(Ordering::Acquire)).cloned())
     })
 }
 
@@ -202,13 +230,21 @@ fn set_clipboard(offer: Arc<Offer>) -> Result<(), String> {
             Some(supply), Some(clear_offer), owner.as_ptr())
     });
     if set == 0 { return Err(UNAVAILABLE.into()); }
-    OWNED.with_borrow_mut(|current| *current = Some(offer));
+    GDK_OWNER.with_borrow_mut(|current| *current = native_owner(&clipboard));
+    OWNED.with_borrow_mut(|current| {
+        if let Some(previous) = current.replace(offer) { previous.live.store(false, Ordering::Release); }
+    });
     Ok(())
 }
 
 unsafe extern "C" fn clear_offer(_: *mut ffi::GtkClipboard, _: *mut c_void) {
+    let _ = GDK_OWNER.try_with(|slot| {
+        if let Ok(mut owner) = slot.try_borrow_mut() { owner.take(); }
+    });
     let _ = OWNED.try_with(|slot| {
-        if let Ok(mut offer) = slot.try_borrow_mut() { offer.take(); }
+        if let Ok(mut offer) = slot.try_borrow_mut() {
+            if let Some(previous) = offer.take() { previous.live.store(false, Ordering::Release); }
+        }
     });
 }
 
@@ -220,7 +256,7 @@ unsafe extern "C" fn supply(_: *mut ffi::GtkClipboard, data: *mut ffi::GtkSelect
         let bytes = match info {
             URIS => offer.uri_list.as_slice(),
             GNOME => offer.gnome_list.as_slice(),
-            KDE => if offer.operation == Operation::Cut { b"1" } else { b"0" },
+            KDE => b"0",
             _ => return,
         };
         // GTK passes a borrowed selection. gtk_selection_data_set copies bytes
@@ -228,6 +264,53 @@ unsafe extern "C" fn supply(_: *mut ffi::GtkClipboard, data: *mut ffi::GtkSelect
         unsafe { ffi::gtk_selection_data_set(data, ffi::gtk_selection_data_get_target(data),
             8, bytes.as_ptr(), bytes.len() as i32); }
     });
+}
+
+/// A one-operation permit obtained only from the current GTK clipboard
+/// owner. Unregistered; no renderer can create one from clipboard formats.
+pub(super) struct CutPermit(Arc<Offer>);
+
+impl CutPermit {
+    pub(super) fn verify(&self) -> Result<(), String> {
+        if !self.0.live.load(Ordering::Acquire) { return Err(CHANGED.into()); }
+        Ok(())
+    }
+
+    pub(super) async fn finish(self, window: tauri::Window, completed: HashSet<String>) -> Result<(), String> {
+        if completed.is_empty() { return Ok(()); }
+        if self.0.items.iter().any(|item| !completed.contains(&item.path)) {
+            return Err("Cut the remaining items again.".into());
+        }
+        let (tx, rx) = oneshot::channel();
+        window.run_on_main_thread(move || {
+            if tx.is_closed() { return; }
+            let result = (|| -> Result<(), String> {
+                let clipboard = clipboard()?;
+                if !owned(&clipboard).is_some_and(|offer| Arc::ptr_eq(&offer, &self.0)) { return Ok(()); }
+                // Retire only our data provider's payload. Do not reset the
+                // desktop selection itself because its native owner can
+                // change independently while this function is executing.
+                OWNED.with_borrow_mut(|offer| {
+                    self.0.live.store(false, Ordering::Release);
+                    offer.take();
+                });
+                Ok(())
+            })();
+            let _ = tx.send(result);
+        }).map_err(|_| UNAVAILABLE)?;
+        receive(rx).await?
+    }
+}
+
+pub(super) async fn authorize_cut(window: &tauri::Window, sequence: u64) -> Result<CutPermit, String> {
+    let (tx, rx) = oneshot::channel();
+    window.run_on_main_thread(move || {
+        let permit = clipboard().ok().and_then(|clipboard| owned(&clipboard))
+            .filter(|offer| offer.operation == Operation::Cut && offer.owner_sequence == sequence)
+            .map(CutPermit).ok_or_else(|| CHANGED.into());
+        let _ = tx.send(permit);
+    }).map_err(|_| UNAVAILABLE)?;
+    receive(rx).await?
 }
 
 enum Payload { Internal(Arc<Offer>), External { bytes: Vec<u8>, gnome: bool } }
@@ -305,6 +388,9 @@ async fn receive<T>(rx: oneshot::Receiver<T>) -> Result<T, String> {
 
 pub(crate) async fn file_clipboard_publish(window: tauri::Window, paths: Vec<String>, operation: Operation) -> Result<(), String> {
     if window.label() != "main" { return Err(UNAVAILABLE.into()); }
+    if operation == Operation::Cut && !cfg!(feature = "dev-file-writes") {
+        return Err("Cut is unavailable in this build".into());
+    }
     let slot = Arc::new(RequestSlot::begin(&PUBLISHING)?);
     let worker = slot.clone();
     let offer = tauri::async_runtime::spawn_blocking(move || { let _slot = worker; prepare(paths, operation) })
