@@ -31,7 +31,7 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
-enum Mode { Organize, Merge }
+enum Mode { Organize, Merge, Move }
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase", deny_unknown_fields)]
@@ -97,6 +97,7 @@ struct Plan {
     outputs: HashMap<String, Destination>,
     items: Vec<Item>,
     merge_sources: Vec<MergeSource>,
+    ordinary_move: bool,
 }
 
 struct Undo {
@@ -139,9 +140,10 @@ pub(crate) struct BatchResult {
     folder_cleanup: Vec<FolderCleanup>,
     undo_id: Option<String>,
     warning: Option<String>,
+    move_not_started: bool,
 }
 impl BatchResult {
-    fn new() -> Self { Self { items: Vec::new(), folder_cleanup: Vec::new(), undo_id: None, warning: None } }
+    fn new() -> Self { Self { items: Vec::new(), folder_cleanup: Vec::new(), undo_id: None, warning: None, move_not_started: false } }
     fn add(&mut self, path: &Path, destination: Option<PathBuf>, folder: bool, disposition: Result<(), String>) {
         let (status, message) = match disposition {
             Ok(()) => ("moved", None),
@@ -186,6 +188,12 @@ fn prepare(request: BatchRequest) -> Result<Plan, String> {
     if !(1..=MAX_MOVES).contains(&request.moves.len()) || request.selected_paths.len() > MAX_MOVES
         || !(1..=MAX_DESTINATIONS).contains(&request.destinations.len()) {
         return Err("Review up to 256 items and 32 destinations at a time".into());
+    }
+    let ordinary_move = matches!(request.mode, Mode::Move);
+    if ordinary_move && (request.moves.len() != 1 || request.moves[0].directory
+        || !request.selected_paths.is_empty() || request.destinations.len() != 1
+        || !matches!(&request.destinations[0], Output::Existing { .. })) {
+        return Err("Choose one file and an existing destination folder".into());
     }
     let scope = local_scope(checked_path(&request.scope_path)?)?;
     let scope_path = scope.identity();
@@ -233,13 +241,14 @@ fn prepare(request: BatchRequest) -> Result<Plan, String> {
         let source = checked_path(&movement.source_path)?;
         let parent_path = source.parent().ok_or("Source folder is unavailable")?;
         let source_in_scope = match request.mode {
-            Mode::Organize => parent_path == scope_path,
+            Mode::Organize | Mode::Move => parent_path == scope_path,
             Mode::Merge => (parent_path == scope_path && selected.contains(source))
                 || (parent_path.parent() == Some(scope_path) && selected.contains(parent_path)),
         };
         let may_move_directory = match request.mode {
             Mode::Organize => movement.destination_id == "others",
             Mode::Merge => parent_path != scope_path,
+            Mode::Move => false,
         };
         if !source_in_scope || !sources.insert(source.to_owned()) || movement.directory && !may_move_directory {
             return Err("A source is outside the reviewed selection or appears twice".into());
@@ -275,7 +284,7 @@ fn prepare(request: BatchRequest) -> Result<Plan, String> {
         review_merge_sources(&scope, &items, &outputs)?
     } else { Vec::new() };
     scope.verify_drive_mapping()?;
-    Ok(Plan { id: id()?, issued: Instant::now(), outputs, items, merge_sources })
+    Ok(Plan { id: id()?, issued: Instant::now(), outputs, items, merge_sources, ordinary_move })
 }
 
 fn review_merge_sources(
@@ -553,8 +562,17 @@ pub(crate) async fn execute_file_batch(window: Window, plan_id: String) -> Resul
             return Err("This review expired. Review the moves again.".into());
         }
         let plan = batches.pending.take().ok_or("The review is unavailable")?;
-        let mut log = create_log(&window, &plan)?;
         let mut result = BatchResult::new();
+        let mut log = match create_log(&window, &plan) {
+            Ok(log) => log,
+            Err(_) if plan.ordinary_move => {
+                // No source or destination was changed. The ordinary Move can
+                // still run without Undo if the receipt file cannot be opened.
+                result.move_not_started = true;
+                return Ok(result);
+            }
+            Err(reason) => return Err(reason),
+        };
         let mut created = HashMap::new();
         // Journal intent indices are contiguous, regardless of how many items
         // are refused before the point where an intent can be emitted.

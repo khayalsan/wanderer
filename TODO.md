@@ -1,5 +1,7 @@
 # To be tested
 
+- On Windows and Linux, use Move on one regular file to a same-drive folder without changing its name. Right-click the file pane and choose Undo last move. Confirm Undo restores the file and tags; an edited destination or a new file at the old path must block restoration. Check that ordinary Move still works without Undo where a receipt cannot be prepared, and never retries after an unverified move.
+
 - Search subfolders: try mixed-case names and literal brackets in nested Windows and Linux folders, hidden entries with Show hidden on and off, unreadable branches, and a link to another drive. Confirm bounded searches show incomplete status, Show in folder selects a still-present match without opening it, and closed or stale searches do not change the active tab. Find in folder and indexed search stay separate.
 
 - Quick Preview navigation on Windows and Linux: open a PNG/JPEG or supported text file in a sorted, filtered folder containing a link, subfolder, and unsupported file. Use both header buttons and Left/Right; follow visible order, skip ineligible entries, and stop at either end. Hold a key and reverse direction while images load; only the final item should appear. Check a broken image reports an error without trapping navigation, then press Escape and verify focus and selection return to the original file or Quick Preview button.
