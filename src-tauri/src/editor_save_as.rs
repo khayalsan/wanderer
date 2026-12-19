@@ -32,19 +32,29 @@ pub(crate) fn open_home(home: &Path) -> Result<File, String> {
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 
-fn new_name(name: &str) -> Result<(), String> {
-    if name.is_empty() || name.len() > 200 || !name.ends_with(".txt") || name.starts_with('.')
+fn new_name(name: &str, png: bool) -> Result<(), String> {
+    let suffix_matches = if png { name.to_ascii_lowercase().ends_with(".png") } else { name.ends_with(".txt") };
+    if name.is_empty() || name.len() > 200 || !suffix_matches || name.starts_with('.')
         || name.ends_with(' ') || name.chars().any(char::is_control)
         || name.chars().any(|c| "\\/:*?\"<>|".contains(c))
         || !matches!(Path::new(name).components().next(), Some(Component::Normal(_)))
         || Path::new(name).components().count() != 1
-    { return Err("Choose a single .txt file name".into()); }
+    { return Err(if png { "Choose a single .png file name" } else { "Choose a single .txt file name" }.into()); }
     Ok(())
 }
 
 pub fn save_as(home: &Path, source: &Path, target_name: &str, text: &str) -> Result<String, String> {
     if text.len() > MAX_BYTES { return Err("Text exceeds the 64 KB Save As limit".into()); }
-    new_name(target_name)?;
+    new_name(target_name, false)?;
+    save_copy(home, source, target_name, text.as_bytes())
+}
+
+pub(crate) fn save_image_copy(home: &Path, source: &Path, target_name: &str, png: &[u8]) -> Result<String, String> {
+    new_name(target_name, true)?;
+    save_copy(home, source, target_name, png)
+}
+
+fn save_copy(home: &Path, source: &Path, target_name: &str, bytes: &[u8]) -> Result<String, String> {
     if home == Path::new("/") {
         let _source = crate::workspace_paths_linux::regular_file(source)?;
         let parent = source.parent().ok_or("Source folder is unavailable")?;
@@ -57,11 +67,11 @@ pub fn save_as(home: &Path, source: &Path, target_name: &str, text: &str) -> Res
         if fd < 0 {
             return Err(if std::io::Error::last_os_error().kind() == std::io::ErrorKind::AlreadyExists {
                 "A file with that name already exists".into()
-            } else { "The new text file could not be created".into() });
+            } else { "The new file could not be created".into() });
         }
         let mut created = unsafe { File::from_raw_fd(fd) };
         let target = parent.join(target_name);
-        if created.write_all(text.as_bytes()).and_then(|_| created.sync_all()).is_err() {
+        if created.write_all(bytes).and_then(|_| created.sync_all()).is_err() {
             return Err(format!("Write incomplete; a partial file may remain at {}", target.display()));
         }
         return Ok(target.to_string_lossy().into_owned());
@@ -72,13 +82,13 @@ pub fn save_as(home: &Path, source: &Path, target_name: &str, text: &str) -> Res
     let home_handle = open_home(home)?;
     // Validate that the editor's original still identifies a regular file.
     let source_file = open_beneath(&home_handle, relative, libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK, 0)?;
-    if !source_file.metadata().map_err(|_| "Source is unavailable")?.is_file() { return Err("Choose a regular text file".into()); }
+    if !source_file.metadata().map_err(|_| "Source is unavailable")?.is_file() { return Err("Choose a regular file".into()); }
     let parent = relative.parent().ok_or("Source folder is unavailable")?;
     let target_relative = parent.join(target_name);
     let target = source.parent().ok_or("Source folder is unavailable")?.join(target_name);
     // This syscall is the no-follow, beneath-Home and no-overwrite authority.
     let mut created = open_beneath(&home_handle, &target_relative, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW, 0o600)?;
-    if created.write_all(text.as_bytes()).and_then(|_| created.sync_all()).is_err() {
+    if created.write_all(bytes).and_then(|_| created.sync_all()).is_err() {
         return Err(format!("Write incomplete; a partial file may remain at {}", target.display()));
     }
     Ok(target.to_string_lossy().into_owned())
