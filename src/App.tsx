@@ -2362,7 +2362,7 @@ function App() {
         <div className="statusbar"><span role={pinError || externalOpenError || (!inspectorOpen && openError) ? "alert" : clipboardStatus ? "status" : undefined}>{externalOpenError || (!inspectorOpen && openError) || pinError || clipboardStatus || (selection.length ? `${selection.length} selected · ${status}` : status)}</span></div>
         <div className="sr-only" role="status" aria-atomic="true">{folderAnnouncement}</div><div className="sr-only" role="status" aria-atomic="true">{dragFeedback?.targetPath ? `Release to review moving ${dragFeedback.count} ${dragFeedback.icon === "folder" ? dragFeedback.count === 1 ? "folder" : "folders" : dragFeedback.count === 1 ? "file" : "files"} to ${dragFeedback.targetName}` : ""}</div>
         </div>
-        {otherFolder && <SideFolderPane start={otherFolder} native={native} hidden={Boolean(activeTag)} showHidden={showHidden}
+        {otherFolder && <SideFolderPane start={otherFolder} primaryPath={folder?.path ?? null} native={native} hidden={Boolean(activeTag)} showHidden={showHidden}
           resolve={resolveLocation} onClose={closeOtherFolder} icon={(name, size) => <Icon name={name} size={size}/>}/>}
         </div>
       </main>

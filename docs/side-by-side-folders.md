@@ -19,6 +19,11 @@ uses its existing reviewed destination.
   folder, selection and history stay in place.
 - Enter a path, go Back/Forward/Up, filter each pane independently, and move
   focus through a long list without selecting or scrolling the other pane.
+- Open folders A and B in separate tabs, make inactive B unavailable, and
+  open Split View from A. Check that B’s path remains visible, Retry retries
+  that path, and Use current folder loads A on the right without changing the
+  left tab. If A also becomes unavailable, confirm Retry still works after
+  reconnecting. Earlier reads must not replace the recovered folder.
 - Try a rapid navigation followed by closing split view. Late results should
   not change the active tab or a reopened pane.
 - Resize with Details and Terminal open. Check the stacked layout, zoom,

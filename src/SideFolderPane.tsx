@@ -12,6 +12,7 @@ type Intent = { mode: "push" | "refresh"; path: string } | { mode: "back" | "for
 type GlyphName = "back" | "forward" | "up" | "close" | "folder" | "file" | "link";
 type Props = {
   start: string;
+  primaryPath: string | null;
   native: boolean;
   hidden: boolean;
   showHidden: boolean;
@@ -23,7 +24,7 @@ type Props = {
 const rowHeight = 36;
 const overscan = 10;
 
-export function SideFolderPane({ start, native, hidden, showHidden, resolve, onClose, icon }: Props) {
+export function SideFolderPane({ start, primaryPath, native, hidden, showHidden, resolve, onClose, icon }: Props) {
   const prefix = useId();
   const [workspace, setWorkspace] = useState(createWorkspace<Folder>);
   const latest = useRef(workspace);
@@ -31,13 +32,15 @@ export function SideFolderPane({ start, native, hidden, showHidden, resolve, onC
   const folder = tab.folder;
   const [query, setQuery] = useState("");
   const [selection, setSelection] = useState<string | null>(null);
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useState(() => displayPath(start));
+  const [initialTarget, setInitialTarget] = useState(start);
   const [message, setMessage] = useState("");
   const [resolving, setResolving] = useState(false);
   const pathTicket = useRef(0);
   const alive = useRef(false);
   const list = useRef<HTMLDivElement>(null);
   const pathInput = useRef<HTMLInputElement>(null);
+  const recoveryButton = useRef<HTMLButtonElement>(null);
   const [viewport, setViewport] = useState({ top: 0, height: 0 });
 
   function commit(next: typeof workspace) {
@@ -51,6 +54,10 @@ export function SideFolderPane({ start, native, hidden, showHidden, resolve, onC
     setMessage("");
     const [started, token] = beginRead(latest.current, 1, intent);
     if (!token) return;
+    if (!started.tabs[0].folder) {
+      setInitialTarget(token.target);
+      setDraft(displayPath(token.target));
+    }
     commit(started);
     try {
       const result = native ? await invoke<Folder>("list_folder", { path: token.target }) : demoFolder(token.target);
@@ -139,8 +146,18 @@ export function SideFolderPane({ start, native, hidden, showHidden, resolve, onC
     else if (top + rowHeight > view.scrollTop + view.clientHeight) view.scrollTop = top + rowHeight - view.clientHeight;
   }
 
+  function recover(path: string) {
+    pathInput.current?.focus({ preventScroll: true });
+    void navigate({ mode: "push", path });
+  }
+
   const parent = folder?.parent;
   const waiting = Boolean(tab.pending || resolving);
+  const canRecover = !folder && Boolean(tab.error) && !waiting;
+  const canUsePrimary = Boolean(primaryPath && primaryPath !== initialTarget);
+  useEffect(() => {
+    if (canRecover && document.activeElement === pathInput.current) recoveryButton.current?.focus();
+  }, [canRecover]);
   return <section id="other-folder-pane" className="side-folder-pane" aria-label="Other folder" hidden={hidden}
     onDragOver={event => { event.preventDefault(); event.dataTransfer.dropEffect = "none"; }}
     onDrop={event => { event.preventDefault(); event.stopPropagation(); }}>
@@ -153,7 +170,7 @@ export function SideFolderPane({ start, native, hidden, showHidden, resolve, onC
         onClick={() => { if (parent) void navigate({ mode: "push", path: parent }); }}>{icon("up", 16)}</button>
       <form className="side-folder-path" onSubmit={event => { event.preventDefault(); void submitPath(); }}>
         <input ref={pathInput} aria-label="Other folder path" value={draft} spellCheck={false} autoComplete="off"
-          readOnly={waiting} onChange={event => setDraft(event.currentTarget.value)} title={folder ? displayPath(folder.path) : undefined}
+          readOnly={waiting || !folder} onChange={event => setDraft(event.currentTarget.value)} title={folder ? displayPath(folder.path) : draft}
           onKeyDown={event => {
             if (event.key === "Escape" && folder && !waiting) { event.preventDefault(); setDraft(displayPath(folder.path)); }
           }}/>
@@ -166,6 +183,12 @@ export function SideFolderPane({ start, native, hidden, showHidden, resolve, onC
         onChange={event => { setQuery(event.currentTarget.value); setSelection(null); if (list.current) list.current.scrollTop = 0; }}/>
     </div>
     {(message || tab.error) && <p className="side-folder-message" role="alert">{message || tab.error}</p>}
+    {canRecover && <div className="side-folder-recovery">
+      {canUsePrimary && <button ref={recoveryButton} type="button" className="new-folder-button"
+        onClick={() => { if (primaryPath) recover(primaryPath); }}>Use current folder</button>}
+      <button ref={canUsePrimary ? undefined : recoveryButton} type="button" className="new-folder-button"
+        onClick={() => recover(initialTarget)}>Retry</button>
+    </div>}
     <div ref={list} className="side-folder-list" role="listbox" aria-label="Files and folders in other pane" tabIndex={0}
       aria-activedescendant={activeElement} aria-busy={waiting} onScroll={event => {
         const view = event.currentTarget; setViewport({ top: view.scrollTop, height: view.clientHeight });
@@ -201,7 +224,7 @@ export function SideFolderPane({ start, native, hidden, showHidden, resolve, onC
           </div>)}
         </div>
       </div>
-      {!entries.length && <p className="side-folder-empty">{waiting ? "Opening folder" : folder ? query ? "No matching files" : "This folder is empty" : "Folder unavailable"}</p>}
+      {!entries.length && !canRecover && <p className="side-folder-empty">{waiting ? "Opening folder" : folder ? query ? "No matching files" : "This folder is empty" : "Folder unavailable"}</p>}
     </div>
     <footer className="statusbar" role="status">{`${entries.length} ${entries.length === 1 ? "item" : "items"}`}</footer>
   </section>;
