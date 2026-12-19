@@ -119,6 +119,15 @@
   font-weight: 520;
   letter-spacing: .014em;
 }
+.app-shell .side-folder-controls {
+  background: linear-gradient(180deg, var(--visual-wash), transparent), var(--visual-sheet);
+  border-bottom-color: var(--visual-seam);
+}
+.app-shell :is(.side-folder-path input, .side-folder-heading input) {
+  background: var(--visual-inset);
+  border-color: var(--visual-seam);
+  border-radius: var(--visual-radius-control);
+}
 
 /* Preserve virtual row and thumbnail sizes and avoid per-row filters or shadows. */
 .app-shell .file-name { font-weight: 590; }
@@ -129,11 +138,11 @@
   font-size: var(--visual-label);
   font-weight: 650;
 }
-.app-shell :is(.file-item, .place, .tree-row, .tag-row) {
+.app-shell :is(.file-item, .place, .tree-row, .tag-row, .side-folder-row) {
   transition: background-color var(--visual-state) var(--visual-ease),
     color var(--visual-quick) var(--visual-ease), transform var(--visual-quick) var(--visual-ease);
 }
-.app-shell :is(.file-item.selected, .place.active, .tree-row[aria-current="location"], .tag-row[aria-current="true"], .tag-row[aria-pressed="true"]) {
+.app-shell :is(.file-item.selected, .place.active, .tree-row[aria-current="location"], .tag-row[aria-current="true"], .tag-row[aria-pressed="true"], .side-folder-row[aria-selected="true"]) {
   background: var(--accent-soft);
   color: var(--accent-ink);
   box-shadow: inset 2px 0 var(--visual-selection-edge);
@@ -273,7 +282,7 @@
   }
 }
 @media (forced-colors: active) {
-  .app-shell :is(.file-item.selected, .tree-row[aria-current="location"], .place.active, .tab-shell.active) {
+  .app-shell :is(.file-item.selected, .tree-row[aria-current="location"], .place.active, .tab-shell.active, .side-folder-row[aria-selected="true"]) {
     box-shadow: none;
     outline: 1px solid Highlight;
     outline-offset: -1px;
