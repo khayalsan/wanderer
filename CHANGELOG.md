@@ -7,6 +7,7 @@ Before 1.0, GitHub releases are marked as prereleases.
 - Give Wanderer a more layered workspace, with clearer active tabs and selections, refined panels and dialogs, and motion that respects system preferences.
 - Dismiss a popup by clicking the backdrop. Clicks near the popup edge do not close it, and unsaved edits still ask before closing.
 - Browse two folders together. Resize the split or dock the second folder on any available edge, with a preview before you drop it.
+- Copy files and folders between split panes, or move them within the same drive or mount. Review the destination and choose Skip or Keep both for conflicting names.
 
 ## [1.3.0]
 

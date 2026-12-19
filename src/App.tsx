@@ -17,6 +17,7 @@ import { ZipCreateDialog } from "./ZipCreateDialog";
 import { TextEditor, type KeptEditorDraft } from "./TextEditor";
 import { TerminalDock } from "./TerminalPanel";
 import { ExternalDropDialog } from "./ExternalDropDialog";
+import { PaneTransferControls, type PaneTransferMode, type TransferPane } from "./PaneTransferControls";
 import { SideFolderPane } from "./SideFolderPane";
 import { FolderSplitLayout } from "./FolderSplitLayout";
 import { TransferProgress } from "./TransferProgress";
@@ -296,9 +297,13 @@ function App() {
   const [folder, setFolder] = useState<Folder | null>(null);
   const [otherFolder, setOtherFolder] = useState<string | null>(null);
   const [splitLayoutReset, setSplitLayoutReset] = useState(0);
+  const [otherTransferPane, setOtherTransferPane] = useState<TransferPane | null>(null);
+  const [refreshOtherPane, setRefreshOtherPane] = useState(0);
+  const paneOfferBusy = useRef(false);
   const splitFolderButton = useRef<HTMLButtonElement>(null);
   function closeOtherFolder() {
     setOtherFolder(null);
+    setOtherTransferPane(null);
     requestAnimationFrame(() => splitFolderButton.current?.focus({ preventScroll: true }));
   }
   const [tabWorkspace, setTabWorkspace] = useState<Workspace<Folder>>(createWorkspace);
@@ -2142,6 +2147,27 @@ function App() {
   const crumbs = location?.ancestors ?? [];
   const loading = Boolean(activeTab.pending && activeTab.pending.mode !== "refresh");
   const status = loading ? "Loading folder…" : error ? error : query ? `${visible.length} of ${folder?.entries.filter(item => showHidden || !item.hidden).length || 0} items` : `${visible.length} ${visible.length === 1 ? "item" : "items"}`;
+  const primaryTransferPane = otherFolder && !activeTag && !loading && !error && folder && folder.path === committedPath ? folder : null;
+  const transferBlocked = Boolean(systemSearchOpen || activeTag || settingsOpen || quickPreview || zipItem || zipCreate ||
+    editorItem || actionDialog || newFolderDialog || batchDialog || tagDialog || pathEditing || pathPending ||
+    fileMenu || dragRef.current || marqueeBusyRef.current || dockBusyRef.current);
+  const paneTransfersAvailable = desktopClipboard && fileActions.copy && fileActions.renameMove;
+  const primaryCanTransfer = primaryTransferPane && otherTransferPane && primaryTransferPane.path !== otherTransferPane.path
+    && selectedEntries.length > 0 && selectedEntries.length === selection.length && selectedEntries.every(entry => entry.kind !== "link");
+  function offerPaneTransfer(mode: PaneTransferMode, source: TransferPane, destination: TransferPane | null, items: Entry[]) {
+    if (!paneTransfersAvailable || transferBlocked || externalDropOpen || paneOfferBusy.current || clipboardBusy.current
+      || interactionBusyRef.current || dragRef.current || marqueeBusyRef.current || dockBusyRef.current
+      || externalDragRunning.current || !destination || source.path === destination.path || !items.length || items.some(item => item.kind === "link")) return;
+    // The native offer binds both reviewed paths; no use of the OS clipboard
+    // or implicit current folder. The modal also verifies both pane paths.
+    paneOfferBusy.current = true;
+    setClipboardStatus(null);
+    void invoke<boolean>("offer_pane_transfer", {
+      source: source.path, destination: destination.path, paths: items.map(item => item.path), moving: mode === "move",
+    }).then(offered => { if (!offered) setClipboardStatus("No items to transfer"); })
+      .catch(reason => setClipboardStatus(String(reason)))
+      .finally(() => { paneOfferBusy.current = false; });
+  }
   const folderAnnouncement = loading ? "Opening folder" : error ? `Unable to open folder: ${error}` : query ? `${visible.length} matching ${visible.length === 1 ? "item" : "items"} in ${folder?.name || "Files"}` : `${folder?.name || "Files"}: ${status}`;
   const keyModifier = navigator.platform.toLowerCase().includes("mac") ? "⌘" : "Ctrl+";
   const shown = virtualized ? visible.slice(virtualWindow.first, virtualWindow.last) : visible;
@@ -2350,6 +2376,10 @@ function App() {
         <div className="normal-file-view" data-covered={Boolean(activeTag)} inert={Boolean(activeTag)} aria-hidden={activeTag ? true : undefined}>
         <div className="content-header" inert={inlineRenaming}><h1 className="sr-only">{folder?.name || "Your files"}</h1>{!native && <span className="content-kicker">SAMPLE FILES</span>}<div className="content-actions"><div className="folder-search"><Icon name="search" size={16}/><input ref={searchRef} value={query} onChange={event => { setQuery(event.target.value); choose(""); }} placeholder="Find in folder" aria-label="Find in this folder"/>{query && <button className="clear-search" aria-label="Clear search" onClick={() => setQuery("")}><Icon name="close" size={13}/></button>}</div>{nativeFileManager && folder && <button type="button" className="system-search-toggle" ref={subfolderSearchButton}
           title="Search this folder and its subfolders" aria-label="Search subfolders" onClick={openSubfolderSearch}><Icon name="search" size={15}/><span>Search subfolders</span></button>}<SelectionTypes choices={extensionChoices} selected={selectionTypes} onChange={setSelectionTypes}/>{fileActions.newFolder && <button type="button" className="new-folder-button" onClick={beginNewFolder} title="New folder (Ctrl or Command+Shift+N)"><Icon name="folder" size={15}/>New folder</button>}<div className="sort-controls"><label className="sort-select"><span>Sort</span><select aria-label="Sort files by" value={sort.key} onChange={event => { const key = event.target.value as SortKey; if (key !== sortRef.current.key) chooseSort(key); }}><option value="name">Name</option><option value="modified">Modified</option><option value="size">Size</option><option value="kind">Kind</option></select></label><IconButton icon={sort.direction === "ascending" ? "up" : "down"} label={`Sort ${sort.direction === "ascending" ? "descending" : "ascending"}`} onClick={() => chooseSort(sort.key)}/></div><IconButton icon={showHidden ? "eye" : "eyeOff"} label={showHidden ? "Hide hidden files" : "Show hidden files"} pressed={showHidden} onClick={() => setShowHidden(value => !value)}/></div></div>
+        {paneTransfersAvailable && otherFolder && !activeTag && <PaneTransferControls destination={otherTransferPane}
+          disabled={transferBlocked || externalDropOpen || !primaryCanTransfer} onTransfer={mode => {
+            if (primaryCanTransfer) offerPaneTransfer(mode, primaryTransferPane, otherTransferPane, selectedEntries);
+          }}/>}
         <div className="file-canvas" ref={canvasRef} id={activeTag ? undefined : `folder-panel-${tabWorkspace.active}`} role="tabpanel" aria-labelledby={`folder-tab-${tabWorkspace.active}`} tabIndex={inlineRenaming ? -1 : 0} onKeyDown={onCanvasKey} onContextMenu={event => { if (event.target instanceof Element && event.target.closest("button, input, .inline-rename-layer")) return; event.preventDefault(); openCanvasMenu(event.clientX, event.clientY, event.currentTarget); }} onScroll={event => { onCanvasScroll(event); if (fileMenu) closeFileMenu(); }} onPointerDownCapture={() => { if (!externalDragRunning.current) suppressDragClickRef.current = false; }} onPointerDown={event => {
           if (dragRef.current || externalDragRunning.current) return;
           marquee.start(event);
@@ -2366,6 +2396,9 @@ function App() {
         <div className="sr-only" role="status" aria-atomic="true">{folderAnnouncement}</div><div className="sr-only" role="status" aria-atomic="true">{dragFeedback?.targetPath ? `Release to review moving ${dragFeedback.count} ${dragFeedback.icon === "folder" ? dragFeedback.count === 1 ? "folder" : "folders" : dragFeedback.count === 1 ? "file" : "files"} to ${dragFeedback.targetName}` : ""}</div>
         </div>
         {otherFolder && <SideFolderPane start={otherFolder} primaryPath={folder?.path ?? null} native={native} hidden={Boolean(activeTag)} showHidden={showHidden}
+          transferEnabled={paneTransfersAvailable} transferBlocked={transferBlocked || externalDropOpen}
+          transferDestination={primaryTransferPane} refreshVersion={refreshOtherPane} onTransferPaneChange={setOtherTransferPane}
+          onTransfer={(mode, source, items) => offerPaneTransfer(mode, source, primaryTransferPane, items)}
           resolve={resolveLocation} onClose={closeOtherFolder} icon={(name, size) => <Icon name={name} size={size}/>}/>}
         </FolderSplitLayout>
       </main>
@@ -2434,11 +2467,12 @@ function App() {
       {(fileMenu.items.some(item => item.kind === "link") || fileMenu.items.length > 1 && fileMenu.items.some(item => item.kind !== "file") && !(desktopClipboard && canTrash(fileMenu.items) || nativeTags && canTagSelection(fileMenu.items) || nativeFileBatches && fileActions.renameMove && canMerge(fileMenu.items))) && <><div className="file-context-empty">No actions for this selection</div><button type="button" role="menuitem" onClick={() => closeFileMenu()}>Close menu</button></>}
     </div>}
     {(windowsNative || linuxNative) && <ExternalDropDialog folder={folder}
-      blockDesktopDrop={Boolean(otherFolder)}
+      blockDesktopDrop={Boolean(otherFolder)} primaryPane={primaryTransferPane} otherPane={otherFolder ? otherTransferPane : null}
       outboundActive={() => externalDragRunning.current}
-      blocked={Boolean(systemSearchOpen || activeTag || settingsOpen || quickPreview || zipItem || zipCreate || editorItem || actionDialog || newFolderDialog || batchDialog || tagDialog || pathEditing || pathPending || fileMenu || dragRef.current || marqueeBusyRef.current || dockBusyRef.current)}
+      blocked={transferBlocked}
+      paneGestureActive={() => Boolean(dragRef.current || marqueeBusyRef.current || dockBusyRef.current || externalDragRunning.current)}
       onOpenChange={setExternalDropOpen}
-      onTransferred={(path, results) => {
+      onTransferred={(path, results, source) => {
         if (nativeTags) {
           const moves = results.flatMap(result =>
             result.ok && result.source_path && result.destination_path && typeof result.is_directory === "boolean"
@@ -2446,7 +2480,16 @@ function App() {
               : []);
           if (moves.length) void tagLibrary.noteMoves(moves).catch(() => {});
         }
-        if (folderRef.current?.path === path) void navigateTab(tabWorkspaceRef.current.active, { mode: "refresh", path });
+        const primaryPath = folderRef.current?.path;
+        if (primaryPath && (primaryPath === path || primaryPath === source)) {
+          const tab = tabWorkspaceRef.current.tabs.find(tab => tab.id === tabWorkspaceRef.current.active);
+          if (!tab?.pending || tab.pending.mode === "refresh") {
+            void navigateTab(tabWorkspaceRef.current.active, { mode: "refresh", path: primaryPath });
+          }
+        }
+        if (otherTransferPane && (otherTransferPane.path === path || otherTransferPane.path === source)) {
+          setRefreshOtherPane(version => version + 1);
+        }
       }}/>}
     {settingsOpen && <PopupBackdrop className="settings-backdrop" panel={settingsDialogRef} dismiss={closeSettings}>
       <section className="settings-dialog" ref={settingsDialogRef} role="dialog" aria-modal="true" aria-labelledby="settings-title" onKeyDown={onSettingsKeyDown}>
