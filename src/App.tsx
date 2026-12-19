@@ -18,6 +18,7 @@ import { TextEditor, type KeptEditorDraft } from "./TextEditor";
 import { TerminalDock } from "./TerminalPanel";
 import { ExternalDropDialog } from "./ExternalDropDialog";
 import { SideFolderPane } from "./SideFolderPane";
+import { FolderSplitLayout } from "./FolderSplitLayout";
 import { TransferProgress } from "./TransferProgress";
 import { UpdateSettings } from "./UpdateSettings";
 import { SystemSearch, type SystemSearchHit } from "./SystemSearch";
@@ -32,7 +33,7 @@ import { SelectionTypes } from "./SelectionTypes";
 import { useMarquee } from "./useMarquee";
 import { isThumbnailCandidate, thumbnailPaths, useFileThumbnails } from "./useFileThumbnails";
 import { DockHandle, DockTargets, type DockTarget } from "./DockHandle";
-import { defaultDockLayout, dockGeometry, dockIds, isDefaultDockLayout, readDockLayout, resizeDock, saveDockLayout, type DockId, type DockLeaf, type DockPlacement, type DockRect } from "./dockLayout";
+import { defaultDockLayout, dockGeometry, dockIds, readDockLayout, resizeDock, saveDockLayout, type DockId, type DockLeaf, type DockPlacement, type DockRect } from "./dockLayout";
 import { DockDivider } from "./DockDivider";
 import { containsDockPoint, createDockTargetStore, dockTargetAt, planDockDrag, sameDockPlacement } from "./dockTargets";
 import { matchesSelectionTypes, selectionExtension } from "./selectionScope";
@@ -294,6 +295,7 @@ function App() {
   const [pathPending, setPathPending] = useState(false);
   const [folder, setFolder] = useState<Folder | null>(null);
   const [otherFolder, setOtherFolder] = useState<string | null>(null);
+  const [splitLayoutReset, setSplitLayoutReset] = useState(0);
   const splitFolderButton = useRef<HTMLButtonElement>(null);
   function closeOtherFolder() {
     setOtherFolder(null);
@@ -1930,7 +1932,7 @@ function App() {
   };
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (systemSearchOpen || externalDropOpen || batchDialog || tagDialog || document.activeElement?.closest("#terminal-dock, #other-folder-pane")) return;
+      if (systemSearchOpen || externalDropOpen || batchDialog || tagDialog || document.activeElement?.closest("#terminal-dock, #other-folder-pane, .folder-composition > .dock-divider, .dock-placement-menu")) return;
       if (editorItem) return;
       if (zipCreate) return;
       if (zipItem) { if (event.key === "Escape") { event.preventDefault(); setZipItem(null); requestAnimationFrame(() => (zipOpenerRef.current?.isConnected ? zipOpenerRef.current : canvasRef.current)?.focus()); } return; }
@@ -2344,7 +2346,7 @@ function App() {
           results={tagResults} selectedId={tagPicked} photos={thumbnails} onSelect={pickTaggedItem} onVisible={onTagVisible}
           onOpenReference={revealTaggedItem} onFindMoved={tagLibrary.findMoved}
           onRemoveReference={tagLibrary.removeReference} onDeleteTag={tagLibrary.delete}/>}
-        <div className={`folder-composition${otherFolder && !activeTag ? " is-split" : ""}`}>
+        <FolderSplitLayout split={Boolean(otherFolder && !activeTag)} resetVersion={splitLayoutReset}>
         <div className="normal-file-view" data-covered={Boolean(activeTag)} inert={Boolean(activeTag)} aria-hidden={activeTag ? true : undefined}>
         <div className="content-header" inert={inlineRenaming}><h1 className="sr-only">{folder?.name || "Your files"}</h1>{!native && <span className="content-kicker">SAMPLE FILES</span>}<div className="content-actions"><div className="folder-search"><Icon name="search" size={16}/><input ref={searchRef} value={query} onChange={event => { setQuery(event.target.value); choose(""); }} placeholder="Find in folder" aria-label="Find in this folder"/>{query && <button className="clear-search" aria-label="Clear search" onClick={() => setQuery("")}><Icon name="close" size={13}/></button>}</div>{nativeFileManager && folder && <button type="button" className="system-search-toggle" ref={subfolderSearchButton}
           title="Search this folder and its subfolders" aria-label="Search subfolders" onClick={openSubfolderSearch}><Icon name="search" size={15}/><span>Search subfolders</span></button>}<SelectionTypes choices={extensionChoices} selected={selectionTypes} onChange={setSelectionTypes}/>{fileActions.newFolder && <button type="button" className="new-folder-button" onClick={beginNewFolder} title="New folder (Ctrl or Command+Shift+N)"><Icon name="folder" size={15}/>New folder</button>}<div className="sort-controls"><label className="sort-select"><span>Sort</span><select aria-label="Sort files by" value={sort.key} onChange={event => { const key = event.target.value as SortKey; if (key !== sortRef.current.key) chooseSort(key); }}><option value="name">Name</option><option value="modified">Modified</option><option value="size">Size</option><option value="kind">Kind</option></select></label><IconButton icon={sort.direction === "ascending" ? "up" : "down"} label={`Sort ${sort.direction === "ascending" ? "descending" : "ascending"}`} onClick={() => chooseSort(sort.key)}/></div><IconButton icon={showHidden ? "eye" : "eyeOff"} label={showHidden ? "Hide hidden files" : "Show hidden files"} pressed={showHidden} onClick={() => setShowHidden(value => !value)}/></div></div>
@@ -2365,7 +2367,7 @@ function App() {
         </div>
         {otherFolder && <SideFolderPane start={otherFolder} primaryPath={folder?.path ?? null} native={native} hidden={Boolean(activeTag)} showHidden={showHidden}
           resolve={resolveLocation} onClose={closeOtherFolder} icon={(name, size) => <Icon name={name} size={size}/>}/>}
-        </div>
+        </FolderSplitLayout>
       </main>
       <aside className="inspector" {...dockProps("details")} ref={inspectorRef} aria-label="Details" aria-hidden={!inspectorOpen} inert={!inspectorOpen || inlineRenaming}><div className="inspector-inner"><div className="inspector-top"><span>Details</span><div className="dock-heading-actions">{dockHandle("details")}<IconButton icon="close" label="Close details" onClick={toggleInspector}/></div></div>{activeTag ? <><InspectorTagSelection item={selectedTagItem} tag={activeTag.name}
           thumbnail={selectedTagItem ? detailImage ?? thumbnails.get(selectedTagItem.identity.path) : undefined}
@@ -2463,8 +2465,8 @@ function App() {
         <label className="islands-setting"><span className="islands-copy"><strong>Islands</strong><span>Separated panels</span></span><input type="checkbox" role="switch" checked={appearance.islands} onChange={event => setAppearance(current => ({ ...current, islands: event.target.checked }))}/><span className="switch-track" aria-hidden="true"><span/></span></label>
         <div className="settings-rule"/>
         {nativeThumbnails && <label className="islands-setting"><span className="islands-copy"><strong>Thumbnails</strong><span>PNG and JPEG previews</span></span><input type="checkbox" role="switch" checked={appearance.thumbnails} onChange={event => setAppearance(current => ({ ...current, thumbnails: event.target.checked }))}/><span className="switch-track" aria-hidden="true"><span/></span></label>}
-        <div className="terminal-setting"><h3>Dock layout</h3><button type="button" disabled={isDefaultDockLayout(dockLayout)}
-          onClick={() => { updateDockTarget(null); setDockLayout(defaultDockLayout()); }}>Reset layout</button></div>
+        <div className="terminal-setting"><h3>Dock layout</h3><button type="button"
+          onClick={() => { updateDockTarget(null); setDockLayout(defaultDockLayout()); setSplitLayoutReset(version => version + 1); }}>Reset layout</button></div>
         {windowsNative && terminalAvailable && <>
           <div className="settings-rule"/>
           <section aria-labelledby="terminal-settings-title">

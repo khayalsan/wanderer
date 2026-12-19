@@ -1,17 +1,5 @@
-/* The two folders share the file dock, not either pane's navigation state. */
-.main-pane:has(.folder-composition.is-split) { container-type: inline-size; }
-.folder-composition { display: contents; }
-.folder-composition.is-split {
-  flex: 1; min-height: 0; display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-.folder-composition.is-split > .normal-file-view {
-  display: flex; flex-direction: column; min-width: 0; min-height: 0;
-  container-type: inline-size;
-}
 .side-folder-pane {
   display: flex; flex-direction: column; min-width: 0; min-height: 0;
-  border-inline-start: 1px solid var(--control-border);
   background: var(--canvas); color: var(--ink);
 }
 .side-folder-pane[hidden] { display: none; }
@@ -53,12 +41,6 @@
   .app-shell .folder-composition.is-split .file-columns { grid-template-columns: minmax(0, 1fr) 52px; }
   .app-shell .folder-composition.is-split :is(.file-date, .file-disclosure, .sort-column:nth-child(2)) { display: none; }
   .app-shell .folder-composition.is-split .file-canvas { padding-inline: 8px; }
-}
-@container (max-width: 475px) {
-  .folder-composition.is-split {
-    grid-template-columns: minmax(0, 1fr); grid-template-rows: repeat(2, minmax(0, 1fr));
-  }
-  .side-folder-pane { border-inline-start: 0; border-top: 1px solid var(--control-border); }
 }
 @media (forced-colors: active) {
   .side-folder-row[aria-selected="true"] { outline: 1px solid Highlight; outline-offset: -1px; }

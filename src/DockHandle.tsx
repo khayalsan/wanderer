@@ -1,9 +1,13 @@
-import { useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent } from "react";
+import { useId, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent } from "react";
+import { createPortal } from "react-dom";
 import { dockLabels, type DockId, type DockPlacement, type DockRect } from "./dockLayout";
 import "./DockHandle.css";
 
-export type DockTarget = {
-  panel: DockId;
+type HandleId = DockId | "other-folder";
+const handleLabel = (id: HandleId) => id === "other-folder" ? "other folder" : dockLabels[id];
+
+export type DockTarget<Id extends HandleId = DockId> = {
+  panel: Id;
   x: number;
   y: number;
   origin?: DockRect;
@@ -13,21 +17,24 @@ export type DockTarget = {
 type PlacementOption = { placement: DockPlacement; label: string };
 type Drag = { pointer: number; x: number; y: number; moved: boolean; origin?: DockRect };
 
-export function DockHandle({ id, placements, getOrigin, resolve, onTarget, onMove }: {
-  id: DockId;
+export function DockHandle<Id extends HandleId>({ id, overlayHost, placements, getOrigin, resolve, onTarget, onMove }: {
+  id: Id;
+  overlayHost?: Element | null;
   placements: readonly PlacementOption[];
   getOrigin: () => DockRect | undefined;
-  resolve: (x: number, y: number) => DockTarget["snap"];
-  onTarget: (target: DockTarget | null) => void;
+  resolve: (x: number, y: number) => DockTarget<Id>["snap"];
+  onTarget: (target: DockTarget<Id> | null) => void;
   onMove: (placement: DockPlacement) => void;
 }) {
   const button = useRef<HTMLButtonElement>(null);
   const drag = useRef<Drag | null>(null);
+  const menuNode = useRef<HTMLDivElement>(null);
   const suppressClick = useRef(false);
   const callbacks = useRef({ resolve, onTarget, onMove });
   callbacks.current = { resolve, onTarget, onMove };
   const [menu, setMenu] = useState<{ left: number; top: number; maxHeight: number } | null>(null);
-  const label = `Move ${dockLabels[id]}`;
+  const menuId = useId();
+  const label = `Move ${handleLabel(id)}`;
 
   const finish = (event: PointerEvent<HTMLButtonElement>, commit: boolean) => {
     const current = drag.current;
@@ -68,13 +75,26 @@ export function DockHandle({ id, placements, getOrigin, resolve, onTarget, onMov
     };
   }, []);
 
+  useLayoutEffect(() => {
+    if (menu && overlayHost) menuNode.current?.querySelector("button")?.focus({ preventScroll: true });
+  }, [menu, overlayHost]);
+
+  const menuContent = menu && <div ref={menuNode} className="dock-placement-menu" id={menuId} role="group" aria-label={label}
+    style={{ left: menu.left, top: menu.top, maxHeight: menu.maxHeight }}>
+    {placements.map(({ placement, label: optionLabel }, index) => <button key={`${placement.target}-${placement.edge}-${index}`}
+      type="button" onClick={() => {
+        callbacks.current.onMove(placement);
+        setMenu(null);
+        button.current?.focus({ preventScroll: true });
+      }}>{optionLabel}</button>)}
+  </div>;
   return <div className="dock-handle-wrap" onBlur={event => {
-    if (!event.currentTarget.contains(event.relatedTarget)) setMenu(null);
+    if (!event.currentTarget.contains(event.relatedTarget) && !menuNode.current?.contains(event.relatedTarget)) setMenu(null);
   }} onKeyDown={event => {
     if (event.key === "Escape" && menu) { event.preventDefault(); event.stopPropagation(); setMenu(null); button.current?.focus(); }
   }}>
     <button type="button" className="dock-handle" ref={button} title={label} aria-label={label}
-      aria-expanded={Boolean(menu)} aria-controls={menu ? `dock-menu-${id}` : undefined}
+      aria-expanded={Boolean(menu)} aria-controls={menu ? menuId : undefined}
       onPointerDown={event => {
         if (event.button !== 0 || !event.isPrimary || drag.current) return;
         suppressClick.current = false;
@@ -108,19 +128,11 @@ export function DockHandle({ id, placements, getOrigin, resolve, onTarget, onMov
         {[4, 8, 12].flatMap(y => [6, 10].map(x => <circle key={`${x}-${y}`} cx={x} cy={y} r="1"/>))}
       </svg>
     </button>
-    {menu && <div className="dock-placement-menu" id={`dock-menu-${id}`} role="group" aria-label={label}
-      style={{ left: menu.left, top: menu.top, maxHeight: menu.maxHeight }}>
-      {placements.map(({ placement, label: optionLabel }, index) => <button key={`${placement.target}-${placement.edge}-${index}`}
-        type="button" onClick={() => {
-          callbacks.current.onMove(placement);
-          setMenu(null);
-          button.current?.focus({ preventScroll: true });
-        }}>{optionLabel}</button>)}
-    </div>}
+    {overlayHost && menuContent ? createPortal(menuContent, overlayHost) : menuContent}
   </div>;
 }
 
-export function DockTargets({ target }: { target: DockTarget }) {
+export function DockTargets<Id extends HandleId>({ target }: { target: DockTarget<Id> }) {
   const rect = target.snap?.rect;
   const smallWidth = 116;
   const smallHeight = 38;
@@ -138,6 +150,6 @@ export function DockTargets({ target }: { target: DockTarget }) {
       width: rect?.width ?? smallWidth, height: rect?.height ?? smallHeight,
       "--dock-lift-x": `${origin?.dx ?? 0}px`, "--dock-lift-y": `${origin?.dy ?? 0}px`,
       "--dock-lift-width": origin?.sx ?? 1, "--dock-lift-height": origin?.sy ?? 1,
-    } as CSSProperties}><span>{dockLabels[target.panel]}</span></div>
+    } as CSSProperties}><span>{target.panel === "other-folder" ? "Other folder" : handleLabel(target.panel)}</span></div>
   </div>;
 }
