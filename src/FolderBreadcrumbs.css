@@ -1,0 +1,25 @@
+.crumb-wrap > .crumb { min-width: 0; }
+.crumb-arrow {
+  display: inline-grid; place-items: center; flex: none; width: 23px; height: 28px;
+  border: 0; padding: 0; border-radius: 6px; background: transparent; color: var(--subtle);
+}
+.crumb-arrow:hover, .crumb-arrow[aria-expanded="true"] { background: var(--control-hover); color: var(--ink); }
+.crumb-arrow svg { transition: transform var(--visual-state, 155ms) var(--visual-ease, ease-out); }
+.crumb-arrow[aria-expanded="true"] svg { transform: rotate(90deg); }
+
+.crumb-folder-menu {
+  position: fixed; z-index: 35; width: min(260px, calc(100vw - 16px)); min-height: 34px;
+  overflow: auto; overscroll-behavior: contain; scrollbar-color: var(--subtle) transparent; padding: 5px;
+  border: 1px solid var(--control-border); border-radius: var(--visual-radius-control, 8px);
+  background: var(--visual-float, var(--control)); color: var(--ink); box-shadow: var(--visual-shadow-float);
+}
+.crumb-folder-menu button {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 30px;
+  padding: 4px 8px; border: 0; border-radius: 6px;
+  background: transparent; color: var(--ink); text-align: left; font: inherit; font-size: 12px;
+}
+.crumb-folder-menu button:hover, .crumb-folder-menu button[aria-current] { background: var(--accent-soft); color: var(--accent-ink); }
+.crumb-folder-menu button svg { flex: none; }
+.crumb-folder-menu button span { min-width: 0; overflow-wrap: anywhere; }
+.crumb-folder-menu p { margin: 0; padding: 5px 8px; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+@media (prefers-reduced-motion: reduce) { .crumb-arrow svg { transition: none; } }
