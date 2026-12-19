@@ -39,6 +39,7 @@ import { matchesSelectionTypes, selectionExtension } from "./selectionScope";
 import { themePresets } from "./themePresets";
 import "./App.css";
 import "./ThemePresets.css";
+import "./WorkspaceVisual.css";
 
 type IconName = "sidebar" | "split-folders" | "back" | "forward" | "down" | "up" | "pin" | "search" | "list" | "grid" | "tree" | "info" | "settings" | "terminal" | "folder" | "file" | "image" | "video" | "audio" | "tag" | "pdf" | "code" | "archive" | "home" | "documents" | "downloads" | "close" | "eye" | "eyeOff" | "link";
 type ActionKind = "rename" | "move" | "trash" | "copy" | "duplicate";
