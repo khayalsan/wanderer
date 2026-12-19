@@ -2424,7 +2424,7 @@ function App() {
         {activeTag ? <nav className="breadcrumbs" aria-label="Current tag">
           <span className="crumb-wrap"><span className="crumb tag-location-crumb"><Icon name="tag" size={15}/>Tags</span></span>
           <span className="crumb-wrap"><Icon name="forward" size={12}/><span className="crumb current" aria-current="location">{activeTag.name}</span></span>
-        </nav> : pathEditing ? <form className="path-entry" onSubmit={event => { event.preventDefault(); void submitPath(); }}>
+        </nav> : !committedPath ? null : pathEditing ? <form className="path-entry" onSubmit={event => { event.preventDefault(); void submitPath(); }}>
           <input ref={pathInputRef} role="combobox" aria-autocomplete="list" aria-expanded={pathSuggestions.length > 0} aria-controls={pathSuggestions.length ? "path-suggestions" : undefined} aria-activedescendant={pathSuggestionIndex >= 0 ? `path-suggestion-${pathSuggestionIndex}` : undefined} aria-label="Folder path" aria-invalid={Boolean(pathError)} aria-describedby={pathError ? "path-entry-error" : undefined} value={pathDraft} onChange={event => { setPathDraft(event.target.value); setPathSuggestions([]); setPathSuggestionIndex(-1); setPathError(null); }} onKeyDown={event => {
             if ((event.key === "ArrowDown" || event.key === "ArrowUp") && pathSuggestions.length) { event.preventDefault(); event.stopPropagation(); setPathSuggestionIndex(current => event.key === "ArrowDown" ? (current + 1) % pathSuggestions.length : current < 0 ? pathSuggestions.length - 1 : (current - 1 + pathSuggestions.length) % pathSuggestions.length); }
             else if (event.key === "Enter" && pathSuggestionIndex >= 0 && pathSuggestions[pathSuggestionIndex]) { event.preventDefault(); event.stopPropagation(); setPathDraft(pathSuggestions[pathSuggestionIndex].value); setPathSuggestions([]); setPathSuggestionIndex(-1); }
@@ -2467,10 +2467,16 @@ function App() {
       switchTab(id);
       requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(`[data-tab-id="${id}"]`)?.focus());
     }}>
-      {tabWorkspace.tabs.map(tab => <div className={`tab-shell ${tab.id === tabWorkspace.active ? "active" : ""}`} key={tab.id}>
-        <button type="button" role="tab" id={`folder-tab-${tab.id}`} aria-controls={`folder-panel-${tab.id}`} data-tab-id={tab.id} aria-selected={tab.id === tabWorkspace.active} tabIndex={tab.id === tabWorkspace.active ? 0 : -1} title={(tab.id === tabWorkspace.active ? activeTag?.name : undefined) || tab.folder?.path || tab.restore?.path || "Opening Home"} onClick={() => switchTab(tab.id)}>{tab.pending && tab.pending.mode !== "refresh" ? <span className="tab-loading-slot" aria-hidden="true"><span className="tab-loading"/></span> : <Icon name={tab.id === tabWorkspace.active && activeTag ? "tag" : "folder"} size={15}/>}<span className="tab-label">{(tab.id === tabWorkspace.active ? activeTag?.name : undefined) || tab.folder?.name || tab.restore?.label || "Home"}</span></button>
-        {tabWorkspace.tabs.length > 1 && <button type="button" className="tab-close" aria-label={`Close ${tab.folder?.name || tab.restore?.label || "Home"} tab`} onClick={() => removeTab(tab.id)}><Icon name="close" size={12}/></button>}
-      </div>)}
+      {tabWorkspace.tabs.map(tab => {
+        const active = tab.id === tabWorkspace.active;
+        const tag = active ? activeTag : undefined;
+        const folderLabel = homePath && tab.folder?.path === homePath ? "Home" : tab.folder?.name ?? tab.restore?.label ?? "Home";
+        const title = tag?.name ?? (tab.folder ? displayPath(tab.folder.path) : undefined);
+        return <div className={`tab-shell ${active ? "active" : ""}`} key={tab.id}>
+          <button type="button" role="tab" id={`folder-tab-${tab.id}`} aria-controls={`folder-panel-${tab.id}`} data-tab-id={tab.id} aria-selected={tab.id === tabWorkspace.active} tabIndex={tab.id === tabWorkspace.active ? 0 : -1} title={title} onClick={() => switchTab(tab.id)}>{tab.pending && tab.pending.mode !== "refresh" ? <span className="tab-loading-slot" aria-hidden="true"><span className="tab-loading"/></span> : <Icon name={tab.id === tabWorkspace.active && activeTag ? "tag" : "folder"} size={15}/>}<span className="tab-label">{tag?.name ?? folderLabel}</span></button>
+          {tabWorkspace.tabs.length > 1 && <button type="button" className="tab-close" aria-label={`Close ${tag?.name ?? folderLabel} tab`} onClick={() => removeTab(tab.id)}><Icon name="close" size={12}/></button>}
+        </div>;
+      })}
       <button type="button" className="tab-new" aria-label="New tab (Ctrl+T or Command+T)" title="New tab" onClick={newTab}>+</button>
     </div>
     {tabWorkspace.tabs.filter(tab => tab.id !== tabWorkspace.active).map(tab => <div key={tab.id} id={`folder-panel-${tab.id}`} role="tabpanel" aria-labelledby={`folder-tab-${tab.id}`} hidden/>)}
