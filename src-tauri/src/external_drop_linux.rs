@@ -1,6 +1,5 @@
-//! Linux GTK drop receipts. A renderer can review a native offer, but cannot
-//! submit source paths or choose move semantics. The native clipboard may
-//! authorize a move only for a still-owned, reviewed Cut offer.
+//! Linux GTK drop receipts and explicitly reviewed clipboard/pane transfers.
+//! Desktop drops only copy; a clipboard move still requires a live native Cut.
 use crate::{clipboard_transfer_progress::Progress, file_clipboard_linux as clipboard,
     linux_drop_copy::{self as copy, CopyResult, PreparedCut, PreparedDrop},
     transfer_conflicts::ConflictChoice};
@@ -28,17 +27,20 @@ struct Receipt {
     issued: Instant,
     paths: Vec<PathBuf>,
     clipboard: Option<ClipboardReceipt>,
+    pane: Option<PaneTransfer>,
     preparing: bool,
     prepared: Option<Prepared>,
 }
 
 struct ClipboardReceipt { destination: String, identities: Vec<clipboard::Identity>, cut_sequence: Option<u64> }
-enum Prepared { Copy(PreparedDrop), Cut { sequence: u64, items: PreparedCut } }
+#[derive(Clone, Serialize)]
+struct PaneTransfer { source: String, destination: String, moving: bool }
+enum Prepared { Copy(PreparedDrop), Cut { sequence: u64, items: PreparedCut }, PaneMove(PreparedCut) }
 
 #[derive(Clone, Serialize)]
 struct Offer {
     ticket: String, names: Vec<String>, over_limit: bool,
-    clipboard_destination: Option<String>, clipboard_move: bool,
+    clipboard_destination: Option<String>, clipboard_move: bool, pane: Option<PaneTransfer>,
 }
 
 pub(crate) fn install(app: &tauri::App) -> tauri::Result<()> {
@@ -86,7 +88,7 @@ pub(crate) fn install(app: &tauri::App) -> tauri::Result<()> {
             let mut paths = Vec::new();
             let uris = data.uris();
             if uris.len() > LIMIT {
-                let _ = offer(&app, Vec::new(), true, None);
+                let _ = offer(&app, Vec::new(), true, None, None);
                 context.drag_finish(false, false, time);
                 return;
             }
@@ -103,7 +105,7 @@ pub(crate) fn install(app: &tauri::App) -> tauri::Result<()> {
                 }
                 paths.push(path);
             }
-            let accepted = !paths.is_empty() && offer(&app, paths, false, None).unwrap_or(false);
+            let accepted = !paths.is_empty() && offer(&app, paths, false, None, None).unwrap_or(false);
             context.drag_finish(accepted, false, time);
         });
     })
@@ -115,7 +117,7 @@ fn eligible(context: &DragContext, uri: &Atom) -> bool {
         context.list_targets().iter().any(|target| target == uri)
 }
 
-fn offer(app: &tauri::AppHandle, paths: Vec<PathBuf>, over_limit: bool, clipboard: Option<ClipboardReceipt>) -> Result<bool, String> {
+fn offer(app: &tauri::AppHandle, paths: Vec<PathBuf>, over_limit: bool, clipboard: Option<ClipboardReceipt>, pane: Option<PaneTransfer>) -> Result<bool, String> {
     let inbox = app.try_state::<DropInbox>().ok_or("Transfer review is unavailable")?;
     let ticket = (inbox.next.fetch_add(1, Ordering::Relaxed).wrapping_add(1)).to_string();
     let names = paths.iter().map(|path| path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()).collect();
@@ -127,10 +129,10 @@ fn offer(app: &tauri::AppHandle, paths: Vec<PathBuf>, over_limit: bool, clipboar
             return Err("Finish or close the current transfer review first.".into());
         }
         *pending = Some(Receipt {
-            ticket: ticket.clone(), issued: Instant::now(), paths, clipboard, preparing: false, prepared: None,
+            ticket: ticket.clone(), issued: Instant::now(), paths, clipboard, pane: pane.clone(), preparing: false, prepared: None,
         });
     }
-    if app.emit_to("main", "wanderer:external-drop", Offer { ticket: ticket.clone(), names, over_limit, clipboard_destination, clipboard_move }).is_err() {
+    if app.emit_to("main", "wanderer:external-drop", Offer { ticket: ticket.clone(), names, over_limit, clipboard_destination, clipboard_move, pane }).is_err() {
         if let Ok(mut pending) = inbox.pending.lock() {
             if pending.as_ref().is_some_and(|receipt| receipt.ticket == ticket) { pending.take(); }
         }
@@ -149,7 +151,26 @@ pub(crate) async fn offer_clipboard_paste(window: tauri::Window, destination: St
     } else { None };
     let over_limit = false; // Clipboard parsing already constrains the payload.
     offer(window.app_handle(), source.paths.into_iter().map(PathBuf::from).collect(), over_limit,
-        Some(ClipboardReceipt { destination, identities: source.identities, cut_sequence }))
+        Some(ClipboardReceipt { destination, identities: source.identities, cut_sequence }), None)
+}
+
+#[tauri::command]
+pub(crate) fn offer_pane_transfer(window: tauri::Window, source: String, destination: String, paths: Vec<PathBuf>, moving: bool) -> Result<bool, String> {
+    use std::{collections::HashSet, path::Path};
+    if window.label() != "main" { return Err("Use the main window to transfer files".into()); }
+    if !cfg!(feature = "dev-file-writes") { return Err("Pane transfers are unavailable in this build".into()); }
+    if paths.is_empty() { return Ok(false); }
+    if source == destination { return Err("Choose a different destination folder".into()); }
+    let mut seen = HashSet::new();
+    for path in &paths {
+        let name = crate::operation_linux_io::file_name(path)?;
+        if path.parent() != Some(Path::new(&source))
+            || path.as_os_str() != Path::new(&source).join(name).as_os_str()
+            || !seen.insert(name) {
+            return Err("Select distinct items directly in the source pane".into());
+        }
+    }
+    offer(window.app_handle(), paths, false, None, Some(PaneTransfer { source, destination, moving }))
 }
 
 pub(crate) fn close(window: &tauri::Window) {
@@ -170,7 +191,7 @@ pub(crate) fn discard_external_drop(window: tauri::Window, inbox: State<'_, Drop
 #[tauri::command]
 pub(crate) async fn prepare_external_drop(window: tauri::Window, inbox: State<'_, DropInbox>, ticket: String, destination: String) -> Result<(), String> {
     if window.label() != "main" { return Err("This drop belongs to the main window".into()); }
-    let (paths, identities, sequence) = {
+    let (paths, identities, sequence, pane) = {
         let mut pending = inbox.pending.lock().map_err(|_| "Copy review is unavailable")?;
         let receipt = pending.as_mut().filter(|receipt| receipt.ticket == ticket &&
             receipt.issued.elapsed() < TTL && !receipt.paths.is_empty() && !receipt.preparing && receipt.prepared.is_none())
@@ -180,11 +201,22 @@ pub(crate) async fn prepare_external_drop(window: tauri::Window, inbox: State<'_
             Some(clipboard) => (Some(clipboard.identities.clone()), clipboard.cut_sequence),
             None => (None, None),
         };
+        if receipt.pane.as_ref().is_some_and(|pane| pane.destination != destination) {
+            return Err("The transfer destination changed".into());
+        }
         receipt.preparing = true;
-        (receipt.paths.clone(), identities, sequence)
+        (receipt.paths.clone(), identities, sequence, receipt.pane.clone())
     };
     let prepared = tauri::async_runtime::spawn_blocking(move || {
         let destination = PathBuf::from(destination);
+        if let Some(pane) = pane {
+            let source = PathBuf::from(pane.source);
+            copy::check_pane_folders(&source, &destination, pane.moving)?;
+            if pane.moving {
+                return copy::prepare_move(&paths, &destination, None).map(Prepared::PaneMove);
+            }
+            return copy::prepare(&paths, &destination, None).map(Prepared::Copy);
+        }
         match sequence {
             Some(sequence) => copy::prepare_cut(&paths, &destination,
                 identities.as_deref().ok_or("The reviewed cut items are unavailable")?)
@@ -228,10 +260,14 @@ pub(crate) async fn copy_external_drop(window: tauri::Window, inbox: State<'_, D
             let _slot = slot;
             copy::copy(drop, choice, &mut progress)
         }).await.map_err(|_| "Copy was interrupted. Check the destination before retrying.".into()),
+        Prepared::PaneMove(items) => tauri::async_runtime::spawn_blocking(move || {
+            let _slot = slot;
+            copy::move_reviewed(items, None, choice, &mut progress).0
+        }).await.map_err(|_| "Move was interrupted. Check both locations before retrying.".into()),
         Prepared::Cut { sequence, items } => {
             let permit = clipboard::authorize_cut(&window, sequence).await?;
             let (slot, permit, mut results, completed) = tauri::async_runtime::spawn_blocking(move || {
-                let (results, completed) = copy::move_cut(items, &permit, choice, &mut progress);
+                let (results, completed) = copy::move_reviewed(items, Some(&permit), choice, &mut progress);
                 (slot, permit, results, completed)
             }).await.map_err(|_| "Paste was interrupted. Check both locations before retrying.")?;
             let _slot = slot;

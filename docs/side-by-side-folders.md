@@ -14,8 +14,8 @@ stack when the file area gets narrow and return to the preferred side when it
 is wide again. Settings → Reset layout restores the original split.
 
 The main pane keeps the regular tabs, Details, Tree, and file actions.
-The extra pane is for browsing. Direct Copy/Move to Other Pane is separate
-work. Native desktop drops are turned off while both panes are open so a drop
+You can [copy or move selections between panes](pane-transfers.md).
+Native desktop drops are turned off while both panes are open so a drop
 cannot accidentally target the active tab. Main-pane clipboard paste still
 uses its existing reviewed destination.
 

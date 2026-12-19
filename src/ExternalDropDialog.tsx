@@ -6,7 +6,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
 type FolderSummary = { path: string; name: string };
-type Offer = { ticket: string; names: string[]; over_limit: boolean; clipboard_destination?: string | null; clipboard_move?: boolean };
+type PaneTransfer = { source: string; destination: string; moving: boolean };
+type Offer = { ticket: string; names: string[]; over_limit: boolean; clipboard_destination?: string | null; clipboard_move?: boolean; pane?: PaneTransfer | null };
 type Review = Offer & { destination: FolderSummary };
 type ConflictChoice = "skip" | "keepBoth";
 type ItemProgress = { ticket: string; name: string; index: number; total: number };
@@ -16,12 +17,21 @@ type Result = {
 };
 type Props = {
   folder: FolderSummary | null;
+  primaryPane: FolderSummary | null;
+  otherPane: FolderSummary | null;
   blocked: boolean;
   blockDesktopDrop: boolean;
   outboundActive: () => boolean;
+  paneGestureActive: () => boolean;
   onOpenChange: (open: boolean) => void;
-  onTransferred: (path: string, results: Result[]) => void;
+  onTransferred: (path: string, results: Result[], source?: string) => void;
 };
+
+function paneDestination(pane: PaneTransfer, primary: FolderSummary | null, other: FolderSummary | null) {
+  if (primary?.path === pane.source && other?.path === pane.destination) return other;
+  if (other?.path === pane.source && primary?.path === pane.destination) return primary;
+  return null;
+}
 
 export function ExternalDropDialog(props: Props) {
   const [review, setReview] = useState<Review | null>(null);
@@ -50,10 +60,12 @@ export function ExternalDropDialog(props: Props) {
         void invoke("discard_external_drop", { ticket }).catch(() => {});
         return;
       }
-      const { folder, blocked, blockDesktopDrop, outboundActive, onOpenChange } = latest.current;
-      if (!folder || blocked || outboundActive() ||
-          (blockDesktopDrop && !event.payload.clipboard_destination) ||
-          (event.payload.clipboard_destination && event.payload.clipboard_destination !== folder.path)) {
+      const { folder, primaryPane, otherPane, blocked, blockDesktopDrop, outboundActive, onOpenChange } = latest.current;
+      const pane = event.payload.pane;
+      const destination = pane ? paneDestination(pane, primaryPane, otherPane) : folder;
+      if (!destination || blocked || outboundActive() || (pane && latest.current.paneGestureActive()) ||
+          (blockDesktopDrop && !pane && !event.payload.clipboard_destination) ||
+          (event.payload.clipboard_destination && event.payload.clipboard_destination !== destination.path)) {
         void invoke("discard_external_drop", { ticket: event.payload.ticket }).catch(() => {});
         return;
       }
@@ -64,10 +76,10 @@ export function ExternalDropDialog(props: Props) {
       setError(null);
       setPrepared(false);
       setConflict("skip");
-      setReview({ ...event.payload, destination: { path: folder.path, name: folder.name } });
+      setReview({ ...event.payload, destination });
       onOpenChange(true);
       if (!over_limit) {
-        void invoke("prepare_external_drop", { ticket, destination: folder.path })
+        void invoke("prepare_external_drop", { ticket, destination: destination.path })
           .then(() => { if (active && activeTicket.current === ticket) setPrepared(true); })
           .catch(failure => { if (active && activeTicket.current === ticket) setError(String(failure)); });
       }
@@ -96,8 +108,10 @@ export function ExternalDropDialog(props: Props) {
   }, [transferring, results, error]);
 
   if (!review) return null;
-  const moving = review.clipboard_move === true;
-  const destinationChanged = props.folder?.path !== review.destination.path;
+  const moving = review.pane?.moving ?? (review.clipboard_move === true);
+  const destinationChanged = (review.pane
+    ? paneDestination(review.pane, props.primaryPane, props.otherPane)?.path
+    : props.folder?.path) !== review.destination.path;
   const close = () => {
     if (busy.current) return;
     void invoke("discard_external_drop", { ticket: review.ticket }).catch(() => {});
@@ -107,7 +121,15 @@ export function ExternalDropDialog(props: Props) {
     props.onOpenChange(false);
     const restore = opener.current;
     opener.current = null;
-    requestAnimationFrame(() => { if (restore?.isConnected) restore.focus({ preventScroll: true }); });
+    requestAnimationFrame(() => {
+      if (restore?.isConnected && !restore.matches(":disabled")) {
+        restore.focus({ preventScroll: true });
+      } else if (review.pane) {
+        const pane = restore?.closest(".normal-file-view, .side-folder-pane");
+        (pane?.querySelector<HTMLElement>(".file-canvas, .side-folder-list") ??
+          document.querySelector<HTMLElement>(".normal-file-view .file-canvas"))?.focus({ preventScroll: true });
+      }
+    });
   };
 
   const transfer = async () => {
@@ -120,12 +142,20 @@ export function ExternalDropDialog(props: Props) {
       unlisten = await listen<ItemProgress>("wanderer:clipboard-transfer-progress", ({ payload }) => {
         if (busy.current && payload.ticket === review.ticket) setProgress(payload);
       }).catch(() => undefined);
+      const current = latest.current;
+      if (current.blocked || (review.pane
+        ? current.paneGestureActive() || !paneDestination(review.pane, current.primaryPane, current.otherPane)
+        : current.folder?.path !== review.destination.path)) {
+        setError(review.pane ? "A pane changed. Start the transfer again." : "The destination changed. Start again.");
+        return;
+      }
       const outcome = await invoke<Result[]>("copy_external_drop", { ticket: review.ticket, conflict });
       setResults(outcome);
       activeTicket.current = null;
-      latest.current.onTransferred(review.destination.path, outcome);
+      latest.current.onTransferred(review.destination.path, outcome, review.pane?.source);
     } catch (failure) {
       setError(String(failure));
+      if (review.pane) latest.current.onTransferred(review.destination.path, [], review.pane.source);
     } finally {
       unlisten?.();
       busy.current = false;
@@ -151,13 +181,14 @@ export function ExternalDropDialog(props: Props) {
           event.preventDefault(); firstControl.focus();
         }
       }}>
-      <div className="action-heading"><h2 id="external-drop-title">{moving ? "Move cut items" : review.clipboard_destination ? "Paste files and folders" : "Copy dropped items"}</h2></div>
+      <div className="action-heading"><h2 id="external-drop-title">{review.pane ? moving ? "Move to other pane" : "Copy to other pane" : moving ? "Move cut items" : review.clipboard_destination ? "Paste files and folders" : "Copy dropped items"}</h2></div>
       <div className="action-destination-summary" id="external-drop-destination">
         <strong>{review.destination.name}</strong>
         <span title={displayPath(review.destination.path)}>{displayPath(review.destination.path)}</span>
       </div>
+      {review.pane && <p className="action-description">From {displayPath(review.pane.source)}</p>}
       {review.over_limit && <p className="action-error" role="alert">Choose up to 32 files or folders for one copy.</p>}
-      {destinationChanged && !finished && <p className="action-error" role="alert">The destination changed. Open the folder and start again.</p>}
+      {destinationChanged && !finished && <p className="action-error" role="alert">{review.pane ? "A pane changed. Start the transfer again." : "The destination changed. Open the folder and start again."}</p>}
       {!review.over_limit && !finished && <ul className="action-results external-drop-list" aria-label={moving ? "Items to move" : "Items to copy"}>
         {review.names.map((name, index) => <li key={index}><strong>{name}</strong></li>)}
       </ul>}

@@ -1,5 +1,5 @@
 //! Prepare checked native drop/clipboard receipts. Copy never modifies a source.
-//! Only a still-owned clipboard Cut can authorize a same-mount rename.
+//! A same-mount rename requires an explicitly reviewed pane transfer or a still-owned clipboard Cut.
 use crate::{clipboard_transfer_progress::Progress, editor_save_as::{open_beneath, open_home}, file_clipboard_linux::{CutPermit, Identity as ClipboardIdentity, MAX_CUT_ITEMS},
     operation_journal::{Identity, Revision},
     operation_linux_io::{checked_children, checked_name, create_batch_child, file_name, folder_id, inspect,
@@ -102,12 +102,30 @@ pub(super) fn prepare_cut(sources: &[PathBuf], destination: &Path, expected: &[C
         return Err(format!("Paste up to {MAX_CUT_ITEMS} cut items at a time"));
     }
     if sources.len() != expected.len() { return Err("The clipboard selection changed".into()); }
+    prepare_move(sources, destination, Some(expected))
+}
+
+pub(super) fn check_pane_folders(source: &Path, destination: &Path, moving: bool) -> Result<(), String> {
+    let source = local_scope(source)?;
+    let destination = local_scope(destination)?;
+    if metadata_key(source.directory())? == metadata_key(destination.directory())? {
+        return Err("Choose a different destination folder".into());
+    }
+    if moving && !source.same_volume(&destination) {
+        return Err("This transfer only moves items on the same mount. Use Move for another drive.".into());
+    }
+    Ok(())
+}
+
+pub(super) fn prepare_move(sources: &[PathBuf], destination: &Path, expected: Option<&[ClipboardIdentity]>) -> Result<PreparedCut, String> {
     let destination = local_scope(destination)?;
     if destination.identity().ancestors().take(257).count() > 256 { return Err("The destination path is too deeply nested".into()); }
     let destination_id = folder_id(&destination)?;
     let mut seen = HashSet::new();
     let mut reviewed = Vec::with_capacity(sources.len());
-    for (path, expected) in sources.iter().zip(expected) {
+    let home = expected.is_none().then(crate::filesystem::home).transpose()?;
+    for (index, path) in sources.iter().enumerate() {
+        let expected = expected.and_then(|items| items.get(index));
         let label = path.file_name().and_then(|name| name.to_str()).unwrap_or("Unavailable item").to_owned();
         let source = (|| {
             if path.ancestors().filter_map(Path::file_name).filter_map(|name| name.to_str()).any(hidden_staging) {
@@ -118,21 +136,32 @@ pub(super) fn prepare_cut(sources: &[PathBuf], destination: &Path, expected: &[C
             }
             let parent = local_scope(path.parent().ok_or("The source folder is unavailable")?)?;
             if !parent.same_volume(&destination) {
-                return Err("Cut and paste requires the same mount. Use Move for another drive.".into());
+                return Err("This transfer only moves items on the same mount. Use Move for another drive.".into());
             }
             let parent_id = folder_id(&parent)?;
             if parent_id == destination_id { return Err("The item is already in this folder".into()); }
             let name = file_name(path)?;
             let mut limit = MAX_SUBTREE_ENTRIES;
-            let (item, actual_path, revision) = open_item(&parent, name, true, expected.directory, &mut limit)?;
+            let probe = if expected.is_none() { Some(open_beneath(parent.directory(), Path::new(name), libc::O_PATH, 0)?) } else { None };
+            let directory = if let Some(expected) = expected { expected.directory } else {
+                probe.as_ref().ok_or("The source is unavailable")?.metadata().map_err(|_| "The source is unavailable")?.is_dir()
+            };
+            if directory && home.as_ref().is_some_and(|home| home.starts_with(path)) {
+                return Err("The startup Home folder and its parents cannot be moved".into());
+            }
+            let (item, actual_path, revision) = open_item(&parent, name, true, directory, &mut limit)?;
             let meta = item.metadata().map_err(|_| "The source is unavailable")?;
-            if &actual_path != path || (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec(), meta.is_dir()) !=
-               (expected.device, expected.inode, expected.ctime, expected.ctime_nanos, expected.directory) {
-                return Err("The clipboard item changed".into());
+            if &actual_path != path || expected.is_some_and(|expected|
+                (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec(), meta.is_dir()) !=
+                (expected.device, expected.inode, expected.ctime, expected.ctime_nanos, expected.directory)) {
+                return Err("The selected item changed".into());
+            }
+            if let Some(probe) = probe {
+                if metadata_key(&probe)? != metadata_key(&item)? { return Err("The selected item changed".into()); }
             }
             if !seen.insert(metadata_key(&item)?) { return Err("The clipboard contains the same item more than once".into()); }
-            check_destination(&item, path, &destination, expected.directory)?;
-            Ok(MoveSource { parent, parent_id, item, path: path.clone(), revision, directory: expected.directory })
+            check_destination(&item, path, &destination, directory)?;
+            Ok(MoveSource { parent, parent_id, item, path: path.clone(), revision, directory })
         })();
         reviewed.push((label, source));
     }
@@ -145,8 +174,8 @@ enum MoveOutcome {
     Uncertain(String),
 }
 
-fn move_one(source: &MoveSource, dest: &LocalFolder, dest_id: &Identity, permit: &CutPermit, choice: ConflictChoice) -> Result<MoveOutcome, String> {
-    permit.verify()?;
+fn move_one(source: &MoveSource, dest: &LocalFolder, dest_id: &Identity, permit: Option<&CutPermit>, choice: ConflictChoice) -> Result<MoveOutcome, String> {
+    if let Some(permit) = permit { permit.verify()?; }
     let name = file_name(&source.path)?;
     source.parent.verify_drive_mapping()?;
     if source.parent_id != folder_id(&source.parent)? || &folder_id(dest)? != dest_id ||
@@ -174,7 +203,7 @@ fn move_one(source: &MoveSource, dest: &LocalFolder, dest_id: &Identity, permit:
     }
     // Linux has no rename-by-fd. Use the exact, held parents, recheck the leaf
     // immediately above, forbid replacement, and verify the result by held ID.
-    permit.verify()?;
+    if let Some(permit) = permit { permit.verify()?; }
     raw_move(source.parent.directory(), name, dest.directory(), &output_name)?;
     let checked = open_beneath(dest.directory(), Path::new(&output_name), libc::O_PATH, 0)
         .and_then(|file| inspect(&file, &output, dest.volume_root(), source.directory));
@@ -426,7 +455,7 @@ pub(super) fn copy(drop: PreparedDrop, choice: ConflictChoice, progress: &mut Pr
     }).collect()
 }
 
-pub(super) fn move_cut(cut: PreparedCut, permit: &CutPermit, choice: ConflictChoice, progress: &mut Progress) -> (Vec<CopyResult>, HashSet<String>) {
+pub(super) fn move_reviewed(cut: PreparedCut, permit: Option<&CutPermit>, choice: ConflictChoice, progress: &mut Progress) -> (Vec<CopyResult>, HashSet<String>) {
     let PreparedCut { destination, destination_id, sources } = cut;
     let mut completed = HashSet::new();
     let mut stopped = false;

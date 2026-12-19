@@ -49,9 +49,13 @@ struct DropReceipt {
     issued: Instant,
     paths: Vec<PathBuf>,
     clipboard: Option<(String, NativeClipboard)>,
+    pane: Option<PaneTransfer>,
     preparing: bool,
     prepared: Option<PreparedTransfer>,
 }
+
+#[derive(Clone, Serialize)]
+struct PaneTransfer { source: String, destination: String, moving: bool }
 
 enum PreparedTransfer { Copy(PreparedDrop), Cut(PreparedCut) }
 
@@ -70,6 +74,7 @@ struct Offer {
     over_limit: bool,
     clipboard_destination: Option<String>,
     clipboard_move: bool,
+    pane: Option<PaneTransfer>,
 }
 #[derive(Serialize)]
 pub(crate) struct DropCopyResult {
@@ -94,12 +99,12 @@ pub(crate) fn record_event(window: &tauri::Window, event: &tauri::WindowEvent) {
     }
     let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event else { return; };
     if crate::external_drag_windows::active() { return; }
-    let _ = offer_copy(window, &inbox, paths.clone(), None);
+    let _ = offer_copy(window, &inbox, paths.clone(), None, None);
 }
 
-fn offer_copy(window: &tauri::Window, inbox: &DropInbox, paths: Vec<PathBuf>, clipboard: Option<(String, NativeClipboard)>) -> Result<bool, String> {
+fn offer_copy(window: &tauri::Window, inbox: &DropInbox, paths: Vec<PathBuf>, clipboard: Option<(String, NativeClipboard)>, pane: Option<PaneTransfer>) -> Result<bool, String> {
     if paths.is_empty() { return Ok(false); }
-    let over_limit = clipboard.is_none() && paths.len() > TOP_LIMIT;
+    let over_limit = clipboard.is_none() && pane.is_none() && paths.len() > TOP_LIMIT;
     let ticket = (inbox.next.fetch_add(1, Ordering::Relaxed).wrapping_add(1)).to_string();
     let names = if over_limit { Vec::new() } else {
         paths.iter().map(|path| path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()).collect()
@@ -113,10 +118,10 @@ fn offer_copy(window: &tauri::Window, inbox: &DropInbox, paths: Vec<PathBuf>, cl
         }
         *pending = Some(DropReceipt {
             ticket: ticket.clone(), issued: Instant::now(), paths: if over_limit { Vec::new() } else { paths },
-            clipboard, preparing: false, prepared: None,
+            clipboard, pane: pane.clone(), preparing: false, prepared: None,
         });
     }
-    if window.emit_to("main", DROP_EVENT, Offer { ticket: ticket.clone(), names, over_limit, clipboard_destination, clipboard_move }).is_err() {
+    if window.emit_to("main", DROP_EVENT, Offer { ticket: ticket.clone(), names, over_limit, clipboard_destination, clipboard_move, pane }).is_err() {
         if let Ok(mut pending) = inbox.pending.lock() {
             if pending.as_ref().is_some_and(|receipt| receipt.ticket == ticket) { pending.take(); }
         }
@@ -133,7 +138,27 @@ pub(crate) async fn offer_clipboard_paste(window: tauri::Window, destination: St
     let Some(source) = source else { return Ok(false); };
     let inbox = window.try_state::<DropInbox>().ok_or("Paste is unavailable")?;
     let paths = source.entries.iter().map(|entry| PathBuf::from(&entry.dos_path)).collect();
-    offer_copy(&window, &inbox, paths, Some((destination, source)))
+    offer_copy(&window, &inbox, paths, Some((destination, source)), None)
+}
+
+#[tauri::command]
+pub(crate) fn offer_pane_transfer(window: tauri::Window, source: String, destination: String, paths: Vec<PathBuf>, moving: bool) -> Result<bool, String> {
+    if window.label() != "main" { return Err("Use the main window to transfer files".into()); }
+    if !cfg!(feature = "dev-file-writes") { return Err("Pane transfers are unavailable in this build".into()); }
+    if Path::new(&source).as_os_str().eq_ignore_ascii_case(OsStr::new(&destination)) {
+        return Err("Choose a different destination folder".into());
+    }
+    let mut seen = HashSet::new();
+    for path in &paths {
+        let name = file_name(path)?;
+        if path.parent() != Some(Path::new(&source))
+            || path.as_os_str() != Path::new(&source).join(name).as_os_str()
+            || !seen.insert(name.to_ascii_lowercase()) {
+            return Err("Select distinct items directly in the source pane".into());
+        }
+    }
+    let inbox = window.try_state::<DropInbox>().ok_or("Transfer review is unavailable")?;
+    offer_copy(&window, &inbox, paths, None, Some(PaneTransfer { source, destination, moving }))
 }
 
 #[tauri::command]
@@ -154,7 +179,7 @@ pub(crate) async fn prepare_external_drop(
     destination: String,
 ) -> Result<(), String> {
     if window.label() != "main" { return Err("This drop belongs to the main window".into()); }
-    let (paths, clipboard) = {
+    let (paths, clipboard, pane) = {
         let mut pending = inbox.pending.lock().map_err(|_| "Copy review is unavailable")?;
         let receipt = pending.as_mut().filter(|receipt| receipt.ticket == ticket && receipt.issued.elapsed() < EXPIRES_AFTER &&
             !receipt.paths.is_empty() && !receipt.preparing && receipt.prepared.is_none())
@@ -164,10 +189,24 @@ pub(crate) async fn prepare_external_drop(
             Some((_, source)) => Some(source.clone()),
             None => None,
         };
+        if receipt.pane.as_ref().is_some_and(|pane| pane.destination != destination) {
+            return Err("The transfer destination changed".into());
+        }
         receipt.preparing = true;
-        (receipt.paths.clone(), clipboard)
+        (receipt.paths.clone(), clipboard, receipt.pane.clone())
     };
     let prepared = tauri::async_runtime::spawn_blocking(move || {
+        if let Some(pane) = pane {
+            if pane.moving {
+                return prepare_move(Path::new(&destination), &paths, None).map(PreparedTransfer::Cut);
+            }
+            let source = workspace_paths_windows::local_scope(Path::new(&pane.source))?;
+            let prepared = prepare_drop(&paths, Path::new(&destination), None)?;
+            if folder_id(&source)?.same_object(&folder_id(&prepared.destination)?) {
+                return Err("Choose a different destination folder".into());
+            }
+            return Ok(PreparedTransfer::Copy(prepared));
+        }
         if let Some(source) = clipboard {
             if source.owned && source.operation == Operation::Cut {
                 return prepare_cut(Path::new(&destination), source).map(PreparedTransfer::Cut);
@@ -609,7 +648,7 @@ fn copy_drop(prepared: PreparedDrop, conflict: ConflictChoice, progress: &mut Pr
 }
 
 struct PreparedCut {
-    clipboard: NativeClipboard,
+    clipboard: Option<NativeClipboard>,
     destination: LocalFolder,
     entries: Vec<CutEntry>,
 }
@@ -618,6 +657,8 @@ struct CutEntry {
     name: String,
     origin: LocalFolder,
     source: File,
+    directory: bool,
+    identity: crate::operation_journal::Identity,
 }
 
 fn folder_keys(folder: &LocalFolder) -> Result<HashSet<(u64, [u8; 16])>, String> {
@@ -639,46 +680,66 @@ fn prepare_cut(destination_path: &Path, clipboard: NativeClipboard) -> Result<Pr
         || clipboard.entries.len() > file_clipboard_windows::MAX_CUT_ITEMS {
         return Err("Cut the items again".into());
     }
+    let paths = clipboard.entries.iter().map(|entry| PathBuf::from(&entry.dos_path)).collect::<Vec<_>>();
+    prepare_move(destination_path, &paths, Some(clipboard))
+}
+
+fn prepare_move(destination_path: &Path, paths: &[PathBuf], clipboard: Option<NativeClipboard>) -> Result<PreparedCut, String> {
     let destination = workspace_paths_windows::local_scope_for_publication(destination_path, destination_path)?;
     let destination_id = folder_id(&destination)?;
     let destination_keys = folder_keys(&destination)?;
-    let folder_sources: HashSet<_> = clipboard.entries.iter().filter(|entry| entry.directory)
-        .map(|entry| (entry.identity.serial, entry.identity.file_id)).collect();
-    let mut entries = Vec::with_capacity(clipboard.entries.len());
+    let home_keys = if clipboard.is_none() {
+        let home = workspace_paths_windows::local_scope(&crate::filesystem::home()?)?;
+        folder_keys(&home)?
+    } else { HashSet::new() };
+    let mut entries = Vec::with_capacity(paths.len());
     let mut handles = 0usize;
-    for entry in &clipboard.entries {
-        let path = Path::new(&entry.dos_path);
-        let parent = path.parent().ok_or("Cut source folder is unavailable")?;
+    let mut seen = HashSet::new();
+    for (index, path) in paths.iter().enumerate() {
+        let expected = clipboard.as_ref().and_then(|selection| selection.entries.get(index));
+        let parent = path.parent().ok_or("Source folder is unavailable")?;
         let name = file_name(path)?.to_owned();
         handles += parent.components().count();
-        if handles > 4096 { return Err("Too many containing folders in this Cut selection".into()); }
+        if handles > 4096 { return Err("Choose fewer items: too many containing folders to check".into()); }
         let origin = workspace_paths_windows::local_scope_for_publication(parent, destination_path)?;
-        if !origin.same_volume(&destination) || !entry.identity.same_volume(&destination_id) {
-            return Err("Cut and paste works on the same drive. Use Move for another drive.".into());
+        if !origin.same_volume(&destination) || expected.is_some_and(|entry| !entry.identity.same_volume(&destination_id)) {
+            return Err("This transfer only moves items on the same drive. Use Move for another drive.".into());
         }
         if folder_id(&origin)?.same_object(&destination_id) {
             return Err("Choose a different destination folder".into());
         }
-        let key = (entry.identity.serial, entry.identity.file_id);
-        if entry.directory && destination_keys.contains(&key) {
-            return Err("A folder cannot move into itself or a folder inside it".into());
-        }
-        if !folder_keys(&origin)?.is_disjoint(&folder_sources) {
-            return Err("Cut either a folder or the items inside it, not both together".into());
-        }
         let source_path = origin.io_path().join(&name);
-        if !source_path.as_os_str().eq_ignore_ascii_case(OsStr::new(&entry.native_path)) {
+        if expected.is_some_and(|entry| !source_path.as_os_str().eq_ignore_ascii_case(OsStr::new(&entry.native_path))) {
             return Err("A cut item changed location. Cut it again.".into());
         }
         let source = OpenOptions::new().access_mode(DELETE | FILE_READ_ATTRIBUTES)
             .share_mode(FILE_SHARE_READ).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT
-                | if entry.directory { FILE_FLAG_BACKUP_SEMANTICS } else { 0 })
+                | if expected.is_none_or(|entry| entry.directory) { FILE_FLAG_BACKUP_SEMANTICS } else { 0 })
             .open(&source_path).map_err(|error| format!("Could not open {name} for moving ({error})"))?;
-        let current = inspect(&source, &source_path, origin.volume_root(), entry.directory)?;
-        if !current.identity.same_object(&entry.identity) {
+        let directory = match expected {
+            Some(entry) => entry.directory,
+            None => source.metadata().map_err(|_| "The source is unavailable")?.is_dir(),
+        };
+        let identity = inspect(&source, &source_path, origin.volume_root(), directory)?.identity;
+        if expected.is_some_and(|entry| entry.directory != directory || !identity.same_object(&entry.identity)) {
             return Err(format!("{name} changed since Cut. Cut the items again."));
         }
-        entries.push(CutEntry { name, origin, source });
+        let key = (identity.serial, identity.file_id);
+        if directory && home_keys.contains(&key) {
+            return Err("The startup Home folder and its parents cannot be moved".into());
+        }
+        if !seen.insert(key) { return Err("The selection contains the same item more than once".into()); }
+        if directory && destination_keys.contains(&key) {
+            return Err("A folder cannot move into itself or a folder inside it".into());
+        }
+        entries.push(CutEntry { name, origin, source, directory, identity });
+    }
+    let folder_sources: HashSet<_> = entries.iter().filter(|slot| slot.directory)
+        .map(|slot| (slot.identity.serial, slot.identity.file_id)).collect();
+    for slot in &entries {
+        if !folder_keys(&slot.origin)?.is_disjoint(&folder_sources) {
+            return Err("Select either a folder or the items inside it, not both together".into());
+        }
     }
     destination.verify_drive_mapping()?;
     Ok(PreparedCut { clipboard, destination, entries })
@@ -689,21 +750,29 @@ fn move_cut(prepared: PreparedCut, conflict: ConflictChoice, progress: &mut Prog
     // The dialog may have remained open while a volume was remapped or a
     // source changed. Recheck every exact held source before mutating any.
     destination.verify_drive_mapping()?;
-    for (input, slot) in clipboard.entries.iter().zip(&entries) {
+    for slot in &entries {
         slot.origin.verify_drive_mapping()?;
         let native = slot.origin.io_path().join(&slot.name);
-        if !inspect(&slot.source, &native, slot.origin.volume_root(), input.directory)?.identity.same_object(&input.identity) {
-            return Err(format!("{} changed since Cut. Cut the items again.", slot.name));
+        if !inspect(&slot.source, &native, slot.origin.volume_root(), slot.directory)?.identity.same_object(&slot.identity) {
+            return Err(format!("{} changed since review. Start again.", slot.name));
         }
     }
-    let (mut rows, cleared) = file_clipboard_windows::commit_owned_cut(&clipboard, || {
+    let pane = clipboard.is_none();
+    let mut run = || {
         let mut rows = Vec::with_capacity(entries.len());
-        for (index, (input, slot)) in clipboard.entries.iter().zip(&entries).enumerate() {
+        let mut stopped = false;
+        for (index, slot) in entries.iter().enumerate() {
+            if stopped {
+                rows.push(DropCopyResult { name: slot.name.clone(), ok: false, skipped: false,
+                    message: "Move paused after an unverified result".into(), source_path: None,
+                    destination_path: None, is_directory: None });
+                continue;
+            }
             progress.item(&slot.name, index + 1, entries.len());
             let result = (|| -> Result<Option<String>, String> {
                 slot.origin.verify_drive_mapping()?;
                 destination.verify_drive_mapping()?;
-                let Some(target_name) = choose_name(&slot.name, input.directory, conflict, |candidate| occupied(&destination, candidate))?
+                let Some(target_name) = choose_name(&slot.name, slot.directory, conflict, |candidate| occupied(&destination, candidate))?
                     else { return Ok(None); };
                 rename(&slot.source, destination.directory(), &target_name)?;
                 Ok(Some(target_name))
@@ -719,11 +788,16 @@ fn move_cut(prepared: PreparedCut, conflict: ConflictChoice, progress: &mut Prog
                     // A tag receipt requires identity at the actual new path.
                     // The rename already succeeded even if this recheck fails.
                     if destination.verify_drive_mapping().is_ok()
-                        && inspect(&slot.source, &target, destination.volume_root(), input.directory)
-                            .is_ok_and(|current| current.identity.same_object(&input.identity)) {
+                        && inspect(&slot.source, &target, destination.volume_root(), slot.directory)
+                            .is_ok_and(|current| current.identity.same_object(&slot.identity)) {
                         row.source_path = Some(slot.origin.identity().join(&slot.name).to_string_lossy().into_owned());
                         row.destination_path = Some(destination.identity().join(&target_name).to_string_lossy().into_owned());
-                        row.is_directory = Some(input.directory);
+                        row.is_directory = Some(slot.directory);
+                    } else if pane {
+                        row.ok = false;
+                        row.message = format!("The move could not be verified. Check {} and {}.",
+                            slot.origin.identity().join(&slot.name).display(), destination.identity().join(&target_name).display());
+                        stopped = true;
                     }
                 }
                 Ok(None) => row.message = "Skipped: name already exists.".into(),
@@ -733,7 +807,9 @@ fn move_cut(prepared: PreparedCut, conflict: ConflictChoice, progress: &mut Prog
         }
         let complete = rows.iter().all(|row| row.ok);
         (rows, complete)
-    })?;
+    };
+    let Some(clipboard) = clipboard else { return Ok(run().0); };
+    let (mut rows, cleared) = file_clipboard_windows::commit_owned_cut(&clipboard, run)?;
     if !cleared && rows.iter().all(|row| row.ok) {
         if let Some(last) = rows.last_mut() { last.message.push_str(". The Clipboard could not be cleared."); }
     } else if rows.iter().any(|row| row.ok) {

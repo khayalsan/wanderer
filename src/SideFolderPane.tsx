@@ -5,6 +5,7 @@ import { demoFolder, type Entry, type Folder } from "./demo";
 import { displayPath } from "./displayPath";
 import { defaultSort, sortEntries } from "./sortEntries";
 import { beginRead, createWorkspace, finishRead } from "./tabNavigation";
+import { PaneTransferControls, type PaneTransferMode, type TransferPane } from "./PaneTransferControls";
 import type { FolderLocation } from "./pathPlaces";
 import { FolderSplitHandle } from "./FolderSplitLayout";
 import "./SideFolderPane.css";
@@ -17,6 +18,12 @@ type Props = {
   native: boolean;
   hidden: boolean;
   showHidden: boolean;
+  transferEnabled: boolean;
+  transferBlocked: boolean;
+  transferDestination: TransferPane | null;
+  refreshVersion: number;
+  onTransferPaneChange: (pane: TransferPane | null) => void;
+  onTransfer: (mode: PaneTransferMode, source: TransferPane, entries: Entry[]) => void;
   resolve: (basePath: string, input: string) => Promise<FolderLocation>;
   onClose: () => void;
   icon: (name: GlyphName, size: number) => ReactNode;
@@ -25,14 +32,17 @@ type Props = {
 const rowHeight = 36;
 const overscan = 10;
 
-export function SideFolderPane({ start, primaryPath, native, hidden, showHidden, resolve, onClose, icon }: Props) {
+export function SideFolderPane({ start, primaryPath, native, hidden, showHidden, transferEnabled, transferBlocked, transferDestination, refreshVersion, onTransferPaneChange, onTransfer, resolve, onClose, icon }: Props) {
   const prefix = useId();
   const [workspace, setWorkspace] = useState(createWorkspace<Folder>);
   const latest = useRef(workspace);
   const tab = workspace.tabs[0];
   const folder = tab.folder;
   const [query, setQuery] = useState("");
-  const [selection, setSelection] = useState<string | null>(null);
+  const [selection, setSelection] = useState<string[]>([]);
+  const [focused, setFocused] = useState<string | null>(null);
+  const anchor = useRef<string | null>(null);
+  const seenRefresh = useRef(refreshVersion);
   const [draft, setDraft] = useState(() => displayPath(start));
   const [initialTarget, setInitialTarget] = useState(start);
   const [message, setMessage] = useState("");
@@ -67,10 +77,14 @@ export function SideFolderPane({ start, primaryPath, native, hidden, showHidden,
       const next = finishRead(current, token, { folder: result });
       if (next === current) return;
       if (current.tabs[0].folder?.path !== result.path) {
-        setSelection(null);
+        setSelection([]);
+        setFocused(null);
+        anchor.current = null;
         setQuery("");
         if (list.current) list.current.scrollTop = 0;
       }
+      const remaining = new Set(result.entries.map(entry => entry.path));
+      setSelection(selected => selected.filter(path => remaining.has(path)));
       setDraft(displayPath(result.path));
       commit(next);
     } catch (reason) {
@@ -103,7 +117,8 @@ export function SideFolderPane({ start, primaryPath, native, hidden, showHidden,
     return sortEntries((folder?.entries ?? []).filter(entry =>
       (showHidden || !entry.hidden) && (!filter || entry.name.toLocaleLowerCase().includes(filter))), defaultSort);
   }, [folder, query, showHidden]);
-  const selectedIndex = entries.findIndex(entry => entry.path === selection);
+  const selected = useMemo(() => new Set(selection), [selection]);
+  const selectedIndex = entries.findIndex(entry => entry.path === focused);
   const first = Math.min(entries.length, Math.max(0, Math.floor(viewport.top / rowHeight) - overscan));
   const last = Math.min(entries.length, Math.ceil((viewport.top + viewport.height) / rowHeight) + overscan);
   const activeElement = selectedIndex >= first && selectedIndex < last ? `${prefix}-option-${selectedIndex}` : undefined;
@@ -137,11 +152,19 @@ export function SideFolderPane({ start, primaryPath, native, hidden, showHidden,
     }
   }
 
-  function selectIndex(index: number) {
+  function selectIndex(index: number, extend = false, toggle = false) {
     const entry = entries[index];
     const view = list.current;
     if (!entry || !view) return;
-    setSelection(entry.path);
+    setFocused(entry.path);
+    const startIndex = extend ? entries.findIndex(item => item.path === anchor.current) : -1;
+    if (startIndex >= 0) {
+      setSelection(entries.slice(Math.min(startIndex, index), Math.max(startIndex, index) + 1).map(item => item.path));
+    } else {
+      anchor.current = entry.path;
+      setSelection(paths => toggle ? paths.includes(entry.path) ? paths.filter(path => path !== entry.path)
+        : [...paths, entry.path] : [entry.path]);
+    }
     const top = index * rowHeight;
     if (top < view.scrollTop) view.scrollTop = top;
     else if (top + rowHeight > view.scrollTop + view.clientHeight) view.scrollTop = top + rowHeight - view.clientHeight;
@@ -154,6 +177,20 @@ export function SideFolderPane({ start, primaryPath, native, hidden, showHidden,
 
   const parent = folder?.parent;
   const waiting = Boolean(tab.pending || resolving);
+  const readyForTransfer = folder && !waiting && !hidden && !tab.error ? folder : null;
+  useLayoutEffect(() => {
+    onTransferPaneChange(readyForTransfer ? { path: readyForTransfer.path, name: readyForTransfer.name } : null);
+  }, [readyForTransfer?.path, readyForTransfer?.name, onTransferPaneChange]);
+  useLayoutEffect(() => () => onTransferPaneChange(null), [onTransferPaneChange]);
+  useEffect(() => {
+    if (seenRefresh.current === refreshVersion) return;
+    seenRefresh.current = refreshVersion;
+    const current = latest.current.tabs[0];
+    if (current.folder && !current.pending) void navigate({ mode: "refresh", path: current.folder.path });
+  }, [refreshVersion]);
+  const transferItems = selection.length ? entries.filter(entry => selected.has(entry.path)) : [];
+  const canTransfer = readyForTransfer && transferDestination && readyForTransfer.path !== transferDestination.path
+    && transferItems.length > 0 && transferItems.length === selection.length && transferItems.every(entry => entry.kind !== "link");
   const canRecover = !folder && Boolean(tab.error) && !waiting;
   const canUsePrimary = Boolean(primaryPath && primaryPath !== initialTarget);
   useEffect(() => {
@@ -182,8 +219,10 @@ export function SideFolderPane({ start, primaryPath, native, hidden, showHidden,
     <div className="side-folder-heading">
       <strong title={folder?.name}>{folder?.name ?? "Other folder"}</strong>
       <input type="search" placeholder="Find in folder" aria-label="Find in other folder" value={query}
-        onChange={event => { setQuery(event.currentTarget.value); setSelection(null); if (list.current) list.current.scrollTop = 0; }}/>
+        onChange={event => { setQuery(event.currentTarget.value); setSelection([]); setFocused(null); anchor.current = null; if (list.current) list.current.scrollTop = 0; }}/>
     </div>
+    {transferEnabled && <PaneTransferControls destination={transferDestination} disabled={transferBlocked || !canTransfer}
+      onTransfer={mode => { if (canTransfer) onTransfer(mode, readyForTransfer, transferItems); }}/>}
     {(message || tab.error) && <p className="side-folder-message" role="alert">{message || tab.error}</p>}
     {canRecover && <div className="side-folder-recovery">
       {canUsePrimary && <button ref={recoveryButton} type="button" className="new-folder-button"
@@ -192,13 +231,19 @@ export function SideFolderPane({ start, primaryPath, native, hidden, showHidden,
         onClick={() => recover(initialTarget)}>Retry</button>
     </div>}
     <div ref={list} className="side-folder-list" role="listbox" aria-label="Files and folders in other pane" tabIndex={0}
-      aria-activedescendant={activeElement} aria-busy={waiting} onScroll={event => {
+      aria-activedescendant={activeElement} aria-multiselectable="true" aria-busy={waiting} onScroll={event => {
         const view = event.currentTarget; setViewport({ top: view.scrollTop, height: view.clientHeight });
       }} onKeyDown={event => {
         if ((event.key === "F5" || ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "r")) && folder) {
           event.preventDefault();
           event.stopPropagation();
           if (!waiting) void navigate({ mode: "refresh", path: folder.path });
+          return;
+        }
+        if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "a") {
+          event.preventDefault();
+          event.stopPropagation();
+          setSelection(entries.map(entry => entry.path));
           return;
         }
         if (event.ctrlKey || event.metaKey || event.altKey) return;
@@ -208,7 +253,7 @@ export function SideFolderPane({ start, primaryPath, native, hidden, showHidden,
           const index = event.key === "Home" ? 0 : event.key === "End" ? entries.length - 1 : selectedIndex < 0
             ? event.key === "ArrowDown" ? 0 : entries.length - 1
             : Math.max(0, Math.min(entries.length - 1, selectedIndex + (event.key === "ArrowDown" ? 1 : -1)));
-          selectIndex(index);
+          selectIndex(index, event.shiftKey);
         } else if (event.key === "Enter" && selectedIndex >= 0) {
           event.preventDefault();
           event.stopPropagation();
@@ -218,9 +263,9 @@ export function SideFolderPane({ start, primaryPath, native, hidden, showHidden,
       <div className="side-folder-rows" style={{ height: entries.length * rowHeight, "--side-row-height": `${rowHeight}px` } as CSSProperties}>
         <div className="side-folder-window" style={{ top: first * rowHeight }}>
           {entries.slice(first, last).map((entry, offset) => <div className="side-folder-row" role="option"
-            id={`${prefix}-option-${first + offset}`} aria-selected={entry.path === selection} aria-posinset={first + offset + 1}
-            aria-setsize={entries.length} key={entry.path} onClick={() => {
-              setSelection(entry.path); list.current?.focus({ preventScroll: true });
+            id={`${prefix}-option-${first + offset}`} aria-selected={selected.has(entry.path)} aria-posinset={first + offset + 1}
+            aria-setsize={entries.length} key={entry.path} onClick={event => {
+              selectIndex(first + offset, event.shiftKey, event.ctrlKey || event.metaKey); list.current?.focus({ preventScroll: true });
             }} onDoubleClick={() => open(entry)} title={entry.name}>
             <span className={`file-symbol ${entry.kind}`}>{icon(entry.kind, 17)}</span><span>{entry.name}</span>
           </div>)}
@@ -228,6 +273,6 @@ export function SideFolderPane({ start, primaryPath, native, hidden, showHidden,
       </div>
       {!entries.length && !canRecover && <p className="side-folder-empty">{waiting ? "Opening folder" : folder ? query ? "No matching files" : "This folder is empty" : "Folder unavailable"}</p>}
     </div>
-    <footer className="statusbar" role="status">{`${entries.length} ${entries.length === 1 ? "item" : "items"}`}</footer>
+    <footer className="statusbar" role="status">{`${selection.length ? `${selection.length} selected · ` : ""}${entries.length} ${entries.length === 1 ? "item" : "items"}`}</footer>
   </section>;
 }
