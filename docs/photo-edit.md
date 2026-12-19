@@ -1,9 +1,14 @@
 # Photo editing
 
 Open a PNG or JPEG in Quick Preview and choose **Edit photo**. Drag across
-the image to set a crop. Drag the crop frame to move it, or its lower-right
-handle to resize it. The pixel fields let you set its position and exact
-dimensions in the rotated or mirrored image. **Save copy** writes a PNG
+the image to set a crop. Drag inside the frame to move it, or drag any
+of its eight handles to resize. With **Free** selected, hold Shift while
+resizing to keep the ratio the crop had when the drag started, rounded
+to whole pixels. A **Ratio** preset locks both handles and pixel fields
+to exact integer multiples; width and height snap to the nearest size
+that fits. A quarter-turn also rotates the ratio (for example, 3:4 becomes
+4:3). The pixel fields still let you place the crop precisely. **Save copy**
+writes a PNG
 next to the original. It never replaces an existing name. The PNG
 preserves the exported pixels, including transparency, not source metadata.
 
@@ -14,8 +19,14 @@ input byte limit; it still opens in an external image viewer.
 ## Native review (Windows and Linux)
 
 - Use an asymmetric PNG with transparent pixels. Draw, move, and resize a
-  crop, then enter exact dimensions. Rotate and flip in both directions;
-  verify export dimensions and corner pixels against the editor.
+  crop from all eight handles, including the top-left and side midpoints.
+  Verify that Free keeps the opposite edge or corner fixed and that Shift
+  keeps the gesture's starting ratio to the nearest whole pixel.
+- On a 600 × 800 image, select 1:2 and enter width 120 to get 120 × 240;
+  a clockwise turn should show 2:1 and 240 × 120. For 3:4 enter width
+  304 to get 303 × 404. Drag past each image boundary and verify the
+  crop stays inside and the locked dimensions remain exact. Check that
+  flips and export agree with the editor’s crop and orientation.
 - Open a JPEG with EXIF orientation and verify preview and exported
   orientation agree. Confirm that the exported extension is PNG and the
   JPEG stays unchanged.
