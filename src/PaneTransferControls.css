@@ -1,9 +1,9 @@
-.app-shell :is(.main-pane, .side-folder-pane)[data-transfer-target="true"] {
+.app-shell[data-islands] :is(.main-pane, .side-folder-pane)[data-transfer-target="true"] {
   outline: 2px solid var(--focus);
   outline-offset: -2px;
 }
 .app-shell .side-folder-row { user-select: none; }
 .app-shell .pane-transfer-menu { width: min(212px, calc(100vw - 16px)); }
 @media (forced-colors: active) {
-  .app-shell :is(.main-pane, .side-folder-pane)[data-transfer-target="true"] { outline-color: Highlight; }
+  .app-shell[data-islands] :is(.main-pane, .side-folder-pane)[data-transfer-target="true"] { outline-color: Highlight; }
 }

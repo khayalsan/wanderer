@@ -304,6 +304,7 @@ function App() {
   const [pathPending, setPathPending] = useState(false);
   const [folder, setFolder] = useState<Folder | null>(null);
   const [otherFolder, setOtherFolder] = useState<string | null>(null);
+  const [otherFolderClosing, setOtherFolderClosing] = useState(false);
   const [splitLayoutReset, setSplitLayoutReset] = useState(0);
   const [otherTransferPane, setOtherTransferPane] = useState<Folder | null>(null);
   const otherTransferRef = useRef<Folder | null>(null);
@@ -316,10 +317,17 @@ function App() {
   const paneOfferBusy = useRef(false);
   const splitFolderButton = useRef<HTMLButtonElement>(null);
   function closeOtherFolder() {
-    setOtherFolder(null);
+    if (otherFolderClosing) return;
     changeOtherTransferPane(null);
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) setOtherFolder(null);
+    else setOtherFolderClosing(true);
     requestAnimationFrame(() => splitFolderButton.current?.focus({ preventScroll: true }));
   }
+  useEffect(() => {
+    if (!otherFolderClosing) return;
+    const timeout = window.setTimeout(() => { setOtherFolder(null); setOtherFolderClosing(false); }, 160);
+    return () => window.clearTimeout(timeout);
+  }, [otherFolderClosing]);
   const [tabWorkspace, setTabWorkspace] = useState<Workspace<Folder>>(createWorkspace);
   useEffect(() => { setExternalOpenError(null); }, [tabWorkspace.active, folder?.path]);
   const tabWorkspaceRef = useRef(tabWorkspace);
@@ -2404,8 +2412,9 @@ function App() {
           onClick={() => { closePath(false); setSystemSearchOpen(true); }}><Icon name="search" size={16}/><span>{linuxNative ? "Search indexed files" : "Search this PC"}</span></button>}
         <span className="toolbar-divider optional"/>
         {!activeTag && <div className="view-switch" aria-label="View mode"><IconButton icon="list" label={`List view (${keyModifier}1)`} pressed={view === "list"} onClick={() => setView("list")}/><IconButton icon="grid" label={`Grid view (${keyModifier}2)`} pressed={view === "grid"} onClick={() => setView("grid")}/></div>}
-        {!activeTag && <IconButton icon="split-folders" buttonRef={splitFolderButton} label={otherFolder ? "Close split view" : "Open split view"}
-          pressed={Boolean(otherFolder)} disabled={!folder} onClick={() => {
+        {!activeTag && <IconButton icon="split-folders" buttonRef={splitFolderButton} label={otherFolder && !otherFolderClosing ? "Close split view" : "Open split view"}
+          pressed={Boolean(otherFolder && !otherFolderClosing)} disabled={!folder} onClick={() => {
+            if (otherFolderClosing) { setOtherFolderClosing(false); return; }
             if (otherFolder) { closeOtherFolder(); return; }
             if (!folder) return;
             const other = tabWorkspace.tabs.find(tab => tab.id !== tabWorkspace.active && tab.folder?.path !== folder.path && tab.folder);
@@ -2508,7 +2517,7 @@ function App() {
         <div className="sr-only" role="status" aria-atomic="true">{folderAnnouncement}</div><div className="sr-only" role="status" aria-atomic="true">{dragFeedback?.targetPath ? `Release to review ${dragFeedback.mode === "copy" ? "copying" : "moving"} ${dragFeedback.count} ${dragFeedback.icon === "folder" ? dragFeedback.count === 1 ? "folder" : "folders" : dragFeedback.count === 1 ? "file" : "files"} to ${dragFeedback.targetName}` : ""}</div>
         </div>
       </main>
-        {otherFolder && <SideFolderPane start={otherFolder} primaryPath={folder?.path ?? null} native={native} hidden={Boolean(activeTag)} showHidden={showHidden}
+        {otherFolder && <SideFolderPane start={otherFolder} primaryPath={folder?.path ?? null} native={native} hidden={Boolean(activeTag)} closing={otherFolderClosing} showHidden={showHidden}
           dock={splitDocks ? dockProps("other-folder") : undefined} dockHandle={dockHandle("other-folder")}
           transferEnabled={paneTransfersAvailable} transferBlocked={transferBlocked || externalDropOpen}
           transferDestination={primaryTransferPane} refreshVersion={refreshOtherPane} onTransferPaneChange={changeOtherTransferPane}

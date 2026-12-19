@@ -19,6 +19,7 @@ type Props = {
   primaryPath: string | null;
   native: boolean;
   hidden: boolean;
+  closing: boolean;
   showHidden: boolean;
   transferEnabled: boolean;
   transferBlocked: boolean;
@@ -38,7 +39,7 @@ type Props = {
 const rowHeight = 36;
 const overscan = 10;
 
-export function SideFolderPane({ dock, dockHandle, start, primaryPath, native, hidden, showHidden, transferEnabled, transferBlocked, transferDestination, refreshVersion, onTransferPaneChange, onTransfer, transferTarget, onSuppressClick, onDragStart, resolve, onClose, icon }: Props) {
+export function SideFolderPane({ dock, dockHandle, start, primaryPath, native, hidden, closing, showHidden, transferEnabled, transferBlocked, transferDestination, refreshVersion, onTransferPaneChange, onTransfer, transferTarget, onSuppressClick, onDragStart, resolve, onClose, icon }: Props) {
   const prefix = useId();
   const [workspace, setWorkspace] = useState(createWorkspace<Folder>);
   const latest = useRef(workspace);
@@ -185,7 +186,7 @@ export function SideFolderPane({ dock, dockHandle, start, primaryPath, native, h
 
   const parent = folder?.parent;
   const waiting = Boolean(tab.pending || resolving);
-  const readyForTransfer = folder && !waiting && !hidden && !tab.error ? folder : null;
+  const readyForTransfer = folder && !waiting && !hidden && !closing && !tab.error ? folder : null;
   useLayoutEffect(() => {
     currentPane.current = readyForTransfer;
     onTransferPaneChange(readyForTransfer);
@@ -222,7 +223,7 @@ export function SideFolderPane({ dock, dockHandle, start, primaryPath, native, h
   useEffect(() => {
     if (canRecover && document.activeElement === pathInput.current) recoveryButton.current?.focus();
   }, [canRecover]);
-  return <section id="other-folder-pane" className="side-folder-pane" data-transfer-target={transferTarget} aria-label="Other folder" hidden={hidden} {...dock}
+  return <section id="other-folder-pane" className="side-folder-pane" data-transfer-target={transferTarget} data-closing={closing} aria-label="Other folder" hidden={hidden} inert={closing} aria-hidden={closing || undefined} {...dock}
     onDragOver={event => { event.preventDefault(); event.dataTransfer.dropEffect = "none"; }}
     onDrop={event => { event.preventDefault(); event.stopPropagation(); }}>
     <div className="side-folder-controls">
