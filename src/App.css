@@ -298,8 +298,8 @@ button:disabled { cursor: default; }
 .file-action span { font-size: 10px; opacity: .78; font-weight: 550; }
 .file-action-error { color: var(--pdf); font-size: 11px; line-height: 1.4; margin: 3px 0 0; }
 .file-action-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
-.inspector-icon-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 12px; }
-.inspector-icon-actions .icon-button { border: 1px solid var(--control-border); background: var(--control); }
+.inspector-icon-actions { display: flex; gap: 6px; margin-top: 12px; }
+.inspector-icon-actions .icon-button { flex: 1 1 0; width: auto; min-width: 0; border: 1px solid var(--control-border); background: var(--control); }
 .inspector-icon-actions .icon-button:hover { background: var(--control-hover); }
 .inspector-icon-actions .trash-action { color: var(--pdf); }
 .folder-size-result { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px; min-width: 0; }
