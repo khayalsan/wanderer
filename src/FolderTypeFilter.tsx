@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { foldersType } from "./folderViewFilter";
 
 export function FolderTypeFilter({ choices, selected, onChange }: {
@@ -6,12 +6,26 @@ export function FolderTypeFilter({ choices, selected, onChange }: {
 }) {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
+  const root = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const dismissOutside = (event: Event) => {
+      if (event.target instanceof Node && !root.current?.contains(event.target)) setOpen(false);
+    };
+    // A label can briefly blur the trigger before its checkbox receives focus.
+    // Only a real pointer or focus move outside the picker dismisses it.
+    document.addEventListener("pointerdown", dismissOutside, true);
+    document.addEventListener("focusin", dismissOutside);
+    return () => {
+      document.removeEventListener("pointerdown", dismissOutside, true);
+      document.removeEventListener("focusin", dismissOutside);
+    };
+  }, [open]);
 
   const options = [{ value: foldersType, label: "Folders" }, ...choices.map(ext => ({ value: ext, label: ext }))];
 
-  return <div className="selection-types" onBlur={event => {
-    if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
-  }} onKeyDown={event => {
+  return <div ref={root} className="selection-types" onKeyDown={event => {
     if (event.key === "Escape" && open) {
       event.stopPropagation();
       setOpen(false);
