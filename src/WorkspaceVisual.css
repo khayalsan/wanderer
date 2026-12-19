@@ -248,6 +248,19 @@
   animation-duration: var(--visual-state);
   animation-timing-function: var(--visual-ease);
 }
+.app-shell .side-folder-pane:not([data-dock]):not([data-closing="true"]),
+.app-shell[data-split-docks="true"] .split-dock-frame .side-folder-pane[data-dock-shown="true"]:not([data-dock-lifted]):not([data-closing="true"]) {
+  animation: folder-dock-arrive var(--visual-state) var(--visual-settle) both;
+}
+.app-shell .side-folder-pane[data-closing="true"] {
+  animation: folder-dock-leave 150ms ease-in both;
+  pointer-events: none;
+}
+.app-shell[data-split-docks="true"] .split-dock-frame .side-folder-pane[data-closing="true"] {
+  animation: folder-dock-leave 150ms ease-in both;
+}
+@keyframes folder-dock-arrive { from { opacity: 0; translate: 0 3px; } to { opacity: 1; translate: 0; } }
+@keyframes folder-dock-leave { from { opacity: 1; translate: 0; } to { opacity: 0; translate: 0 3px; } }
 
 .app-shell :is(button, input, select, textarea, summary):focus-visible:not(:disabled),
 .app-shell .theme-option:has(input:focus-visible) {

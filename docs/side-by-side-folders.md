@@ -44,3 +44,5 @@ uses its existing reviewed destination.
   Close and reopen Split View and confirm the placement and sizing persist.
   Cross the compact breakpoint with both folders open; their history and
   selection should stay intact when the second dock moves into the file area.
+- Open, close, and quickly reopen the second folder in both layouts. Its
+  transition stays at the dock position. Reduced motion closes immediately.

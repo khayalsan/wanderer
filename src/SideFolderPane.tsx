@@ -5,7 +5,7 @@ import { demoFolder, type Entry, type Folder } from "./demo";
 import { displayPath } from "./displayPath";
 import { defaultSort, sortEntries } from "./sortEntries";
 import { beginRead, createWorkspace, finishRead } from "./tabNavigation";
-import { PaneTransferControls, type PaneTransferMode, type TransferPane } from "./PaneTransferControls";
+import { PaneTransferMenu, type PaneTransferMode, type TransferPane } from "./PaneTransferControls";
 import type { FolderLocation } from "./pathPlaces";
 import { FolderSplitHandle } from "./FolderSplitLayout";
 import "./SideFolderPane.css";
@@ -19,13 +19,18 @@ type Props = {
   primaryPath: string | null;
   native: boolean;
   hidden: boolean;
+  closing: boolean;
   showHidden: boolean;
   transferEnabled: boolean;
   transferBlocked: boolean;
   transferDestination: TransferPane | null;
   refreshVersion: number;
-  onTransferPaneChange: (pane: TransferPane | null) => void;
-  onTransfer: (mode: PaneTransferMode, source: TransferPane, entries: Entry[]) => void;
+  onTransferPaneChange: (pane: Folder | null) => void;
+  onTransfer: (mode: PaneTransferMode, source: TransferPane, entries: Entry[], opener: HTMLElement | null) => void;
+  transferTarget: boolean;
+  onSuppressClick: () => boolean;
+  onDragStart: (event: React.PointerEvent<HTMLDivElement>, source: Folder, entries: Entry[],
+    current: () => Folder | null, activate: () => void) => void;
   resolve: (basePath: string, input: string) => Promise<FolderLocation>;
   onClose: () => void;
   icon: (name: GlyphName, size: number) => ReactNode;
@@ -34,7 +39,7 @@ type Props = {
 const rowHeight = 36;
 const overscan = 10;
 
-export function SideFolderPane({ dock, dockHandle, start, primaryPath, native, hidden, showHidden, transferEnabled, transferBlocked, transferDestination, refreshVersion, onTransferPaneChange, onTransfer, resolve, onClose, icon }: Props) {
+export function SideFolderPane({ dock, dockHandle, start, primaryPath, native, hidden, closing, showHidden, transferEnabled, transferBlocked, transferDestination, refreshVersion, onTransferPaneChange, onTransfer, transferTarget, onSuppressClick, onDragStart, resolve, onClose, icon }: Props) {
   const prefix = useId();
   const [workspace, setWorkspace] = useState(createWorkspace<Folder>);
   const latest = useRef(workspace);
@@ -52,6 +57,8 @@ export function SideFolderPane({ dock, dockHandle, start, primaryPath, native, h
   const pathTicket = useRef(0);
   const alive = useRef(false);
   const list = useRef<HTMLDivElement>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; source: Folder; target: string; items: Entry[] } | null>(null);
+  const currentPane = useRef<Folder | null>(null);
   const pathInput = useRef<HTMLInputElement>(null);
   const recoveryButton = useRef<HTMLButtonElement>(null);
   const [viewport, setViewport] = useState({ top: 0, height: 0 });
@@ -179,10 +186,16 @@ export function SideFolderPane({ dock, dockHandle, start, primaryPath, native, h
 
   const parent = folder?.parent;
   const waiting = Boolean(tab.pending || resolving);
-  const readyForTransfer = folder && !waiting && !hidden && !tab.error ? folder : null;
+  const readyForTransfer = folder && !waiting && !hidden && !closing && !tab.error ? folder : null;
   useLayoutEffect(() => {
-    onTransferPaneChange(readyForTransfer ? { path: readyForTransfer.path, name: readyForTransfer.name } : null);
-  }, [readyForTransfer?.path, readyForTransfer?.name, onTransferPaneChange]);
+    currentPane.current = readyForTransfer;
+    onTransferPaneChange(readyForTransfer);
+  }, [readyForTransfer, onTransferPaneChange]);
+  function currentFolder() {
+    const current = latest.current.tabs[0];
+    return alive.current && !current.pending && !current.error && current.folder?.path === currentPane.current?.path
+      ? currentPane.current : null;
+  }
   useLayoutEffect(() => () => onTransferPaneChange(null), [onTransferPaneChange]);
   useEffect(() => {
     if (seenRefresh.current === refreshVersion) return;
@@ -191,14 +204,26 @@ export function SideFolderPane({ dock, dockHandle, start, primaryPath, native, h
     if (current.folder && !current.pending) void navigate({ mode: "refresh", path: current.folder.path });
   }, [refreshVersion]);
   const transferItems = selection.length ? entries.filter(entry => selected.has(entry.path)) : [];
-  const canTransfer = readyForTransfer && transferDestination && readyForTransfer.path !== transferDestination.path
-    && transferItems.length > 0 && transferItems.length === selection.length && transferItems.every(entry => entry.kind !== "link");
+  const canTransfer = transferEnabled && !transferBlocked && readyForTransfer && transferDestination &&
+    readyForTransfer.path !== transferDestination.path;
+  function itemsFor(entry: Entry) {
+    if (!selected.has(entry.path)) return [entry];
+    return transferItems.length === selection.length ? transferItems : [];
+  }
+  function openTransferMenu(entry: Entry, x: number, y: number) {
+    if (!canTransfer || !readyForTransfer || !transferDestination) return;
+    const items = itemsFor(entry);
+    if (!items.length || items.some(item => item.kind === "link")) return;
+    setMenu({ x, y, source: readyForTransfer, target: transferDestination.path, items });
+  }
+  const menuVisible = menu && canTransfer && menu.source === readyForTransfer && transferDestination?.path === menu.target;
+  useEffect(() => { if (!menuVisible) setMenu(null); }, [menuVisible]);
   const canRecover = !folder && Boolean(tab.error) && !waiting;
   const canUsePrimary = Boolean(primaryPath && primaryPath !== initialTarget);
   useEffect(() => {
     if (canRecover && document.activeElement === pathInput.current) recoveryButton.current?.focus();
   }, [canRecover]);
-  return <section id="other-folder-pane" className="side-folder-pane" aria-label="Other folder" hidden={hidden} {...dock}
+  return <section id="other-folder-pane" className="side-folder-pane" data-transfer-target={transferTarget} data-closing={closing} aria-label="Other folder" hidden={hidden} inert={closing} aria-hidden={closing || undefined} {...dock}
     onDragOver={event => { event.preventDefault(); event.dataTransfer.dropEffect = "none"; }}
     onDrop={event => { event.preventDefault(); event.stopPropagation(); }}>
     <div className="side-folder-controls">
@@ -223,8 +248,10 @@ export function SideFolderPane({ dock, dockHandle, start, primaryPath, native, h
       <input type="search" placeholder="Find in folder" aria-label="Find in other folder" value={query}
         onChange={event => { setQuery(event.currentTarget.value); setSelection([]); setFocused(null); anchor.current = null; if (list.current) list.current.scrollTop = 0; }}/>
     </div>
-    {transferEnabled && <PaneTransferControls destination={transferDestination} disabled={transferBlocked || !canTransfer}
-      onTransfer={mode => { if (canTransfer) onTransfer(mode, readyForTransfer, transferItems); }}/>}
+    {menu && menuVisible && <PaneTransferMenu x={menu.x} y={menu.y}
+      host={list.current?.closest(".app-shell") ?? null}
+      close={restore => { setMenu(null); if (restore) list.current?.focus({ preventScroll: true }); }}
+      transfer={mode => { setMenu(null); onTransfer(mode, menu.source, menu.items, list.current); }}/>}
     {(message || tab.error) && <p className="side-folder-message" role="alert">{message || tab.error}</p>}
     {canRecover && <div className="side-folder-recovery">
       {canUsePrimary && <button ref={recoveryButton} type="button" className="new-folder-button"
@@ -236,6 +263,16 @@ export function SideFolderPane({ dock, dockHandle, start, primaryPath, native, h
       aria-activedescendant={activeElement} aria-multiselectable="true" aria-busy={waiting} onScroll={event => {
         const view = event.currentTarget; setViewport({ top: view.scrollTop, height: view.clientHeight });
       }} onKeyDown={event => {
+        if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+          const entry = selectedIndex >= 0 ? entries[selectedIndex] : transferItems[0];
+          if (!entry || !canTransfer) return;
+          const rect = event.currentTarget.getBoundingClientRect();
+          const row = activeElement && document.getElementById(activeElement)?.getBoundingClientRect();
+          event.preventDefault();
+          event.stopPropagation();
+          openTransferMenu(entry, (row || rect).left + 20, (row || rect).top + 18);
+          return;
+        }
         if ((event.key === "F5" || ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "r")) && folder) {
           event.preventDefault();
           event.stopPropagation();
@@ -266,9 +303,28 @@ export function SideFolderPane({ dock, dockHandle, start, primaryPath, native, h
         <div className="side-folder-window" style={{ top: first * rowHeight }}>
           {entries.slice(first, last).map((entry, offset) => <div className="side-folder-row" role="option"
             id={`${prefix}-option-${first + offset}`} aria-selected={selected.has(entry.path)} aria-posinset={first + offset + 1}
-            aria-setsize={entries.length} key={entry.path} onClick={event => {
+            aria-setsize={entries.length} key={entry.path}
+            onPointerDown={event => {
+              if (!transferEnabled || transferBlocked || !readyForTransfer) return;
+              const items = itemsFor(entry);
+              if (!items.length || items.some(item => item.kind === "link")) return;
+              onDragStart(event, readyForTransfer, items, currentFolder, () => {
+                if (!selected.has(entry.path)) selectIndex(first + offset);
+                list.current?.focus({ preventScroll: true });
+              });
+            }}
+            onContextMenu={event => {
+              if (!canTransfer) return;
+              event.preventDefault(); event.stopPropagation();
+              if (!selected.has(entry.path)) selectIndex(first + offset);
+              openTransferMenu(entry, event.clientX, event.clientY);
+            }}
+            onClickCapture={event => {
+              if (event.detail > 0 && onSuppressClick()) { event.preventDefault(); event.stopPropagation(); }
+            }}
+            onClick={event => {
               selectIndex(first + offset, event.shiftKey, event.ctrlKey || event.metaKey); list.current?.focus({ preventScroll: true });
-            }} onDoubleClick={() => open(entry)} title={entry.name}>
+            }} onDoubleClick={() => { if (!onSuppressClick()) open(entry); }} title={entry.name}>
             <span className={`file-symbol ${entry.kind}`}>{icon(entry.kind, 17)}</span><span>{entry.name}</span>
           </div>)}
         </div>
