@@ -1,0 +1,35 @@
+.photo-editor { display: grid; gap: 10px; padding: 12px; min-width: 0; }
+.photo-tools, .photo-fields {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  min-width: 0; margin: 0; padding: 0; border: 0;
+}
+.photo-editor button, .photo-editor input, .quick-preview-edit-photo {
+  min-height: 30px; border: 1px solid var(--control-border); border-radius: 7px;
+  padding: 4px 8px; background: var(--control); color: var(--ink); font: inherit; font-size: 12px;
+}
+.photo-editor button:hover:not(:disabled):not([aria-disabled="true"]), .quick-preview-edit-photo:hover { background: var(--control-hover); }
+.photo-editor button:disabled, .photo-editor button[aria-disabled="true"] { opacity: .55; }
+.photo-editor .photo-save { background: var(--accent-soft); color: var(--accent-ink); }
+.quick-preview-edit-photo { white-space: nowrap; }
+.photo-stage { display: grid; place-items: center; min-width: 0; }
+.photo-crop {
+  position: relative; width: min(100%, calc(35dvh * var(--photo-ratio)));
+  aspect-ratio: var(--photo-ratio); overflow: hidden; touch-action: none; cursor: crosshair;
+}
+.photo-crop canvas { display: block; width: 100%; height: 100%; }
+.photo-crop-frame {
+  position: absolute; outline: 1px solid white; outline-offset: -1px;
+  box-shadow: 0 0 0 200vmax #0009, inset 0 0 0 2px #10101899; cursor: move;
+}
+.photo-crop-grip {
+  position: absolute; bottom: 0; right: 0; width: 14px; height: 14px;
+  border: 1px solid #222; border-radius: 3px 0 0 0; background: white; cursor: nwse-resize;
+}
+.photo-fields label, .photo-footer label { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.photo-fields input { width: 67px; }
+.photo-footer { display: flex; flex-wrap: wrap; gap: 6px; align-items: end; }
+.photo-footer label { flex: 1 1 210px; display: grid; min-width: 0; }
+.photo-footer label span { display: flex; align-items: center; gap: 4px; }
+.photo-footer input { width: 100%; min-width: 0; }
+.photo-error, .photo-status { font-size: 12px; overflow-wrap: anywhere; }
+.photo-error { color: var(--danger, var(--ink)); }

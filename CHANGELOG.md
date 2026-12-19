@@ -4,6 +4,8 @@ Before 1.0, GitHub releases are marked as prereleases.
 
 ## [Unreleased]
 
+- Crop, rotate, and mirror PNG and JPEG previews, then save an edited PNG copy without changing the original.
+
 - Filter a folder view by file extension, folders, or any combination of both.
 
 - Use compact icons for Settings, tagging, copying, and deleting from Details. Calculate a folder’s total file size on demand, including nested folders.

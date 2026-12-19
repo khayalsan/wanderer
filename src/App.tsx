@@ -42,6 +42,7 @@ import { containsDockPoint, createDockTargetStore, dockTargetAt, planDockDrag, s
 import { fileExtension, foldersType, matchesFolderType } from "./folderViewFilter";
 import { themePresets } from "./themePresets";
 import { QuickPreviewImage } from "./QuickPreviewImage";
+import { PhotoEditor } from "./PhotoEditor";
 import "./App.css";
 import "./ThemePresets.css";
 import "./WorkspaceVisual.css";
@@ -380,6 +381,8 @@ function App() {
   const [error, setError] = useState<string | null>(null);
   const [openError, setOpenError] = useState<string | null>(null);
   const [quickPreview, setQuickPreview] = useState<(PreviewCursor & { result: PreviewResult | null; error: string | null }) | null>(null);
+  const [editingPhoto, setEditingPhoto] = useState(false);
+  const [savingPhoto, setSavingPhoto] = useState(false);
   const [zipItem, setZipItem] = useState<{ entry: Entry; extractAll: boolean } | null>(null);
   const [zipExtractAllAvailable, setZipExtractAllAvailable] = useState(false);
   const [zipCreate, setZipCreate] = useState<{ items: Entry[]; tabId: TabId; folderPath: string } | null>(null);
@@ -1120,6 +1123,8 @@ function App() {
     const cursor = previewCursorRef.current;
     previewCursorRef.current = null;
     previewPendingRef.current = null;
+    setEditingPhoto(false);
+    setSavingPhoto(false);
     setQuickPreview(null);
     requestAnimationFrame(() => {
       if (previewCursorRef.current) return;
@@ -1162,6 +1167,15 @@ function App() {
     const item = previewNeighbors(visibleRef.current, cursor.item.path, previewMode)[direction];
     if (item) queuePreview({ ...cursor, item });
   };
+  const startPhotoEdit = () => {
+    setEditingPhoto(true);
+    requestAnimationFrame(() => previewDialogRef.current?.querySelector<HTMLInputElement>(".photo-footer input")?.focus({ preventScroll: true }));
+  };
+  const endPhotoEdit = useCallback(() => {
+    if (savingPhoto) return;
+    setEditingPhoto(false);
+    requestAnimationFrame(() => previewDialogRef.current?.querySelector<HTMLButtonElement>(".quick-preview-edit-photo")?.focus({ preventScroll: true }));
+  }, [savingPhoto]);
   const previewPath = quickPreview?.item.path;
   const previewTab = quickPreview?.tabId;
   const previewFolder = quickPreview?.folderPath;
@@ -2051,7 +2065,13 @@ function App() {
       if (fileMenu) setFileMenu(null);
       if (actionDialog) { if (event.key === "Escape" && !actionDialog.pending) { event.preventDefault(); closeAction(); } return; }
       if (newFolderDialog) { if (event.key === "Escape" && !newFolderDialog.pending) { event.preventDefault(); closeNewFolder(); } return; }
-      if (quickPreview) { if (event.key === "Escape") { event.preventDefault(); closePreview(); } return; }
+      if (quickPreview) {
+        if (event.key === "Escape" && !event.isComposing) {
+          event.preventDefault();
+          if (editingPhoto) endPhotoEdit(); else closePreview();
+        }
+        return;
+      }
       if (command && event.code === "Comma") { event.preventDefault(); if (settingsOpen) closeSettings(); else setSettingsOpen(true); return; }
       if (settingsOpen) { if (event.key === "Escape") { event.preventDefault(); closeSettings(); } return; }
       if (indexedSearch && command && event.shiftKey && event.key.toLowerCase() === "f") {
@@ -2092,7 +2112,7 @@ function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [goHistory, goUp, choose, settingsOpen, closeSettings, quickPreview, closePreview, actionDialog, closeAction, newFolderDialog, closeNewFolder, beginNewFolder, pathEditing, closePath, editPath, newTab, removeTab, switchTab, cancelInternalDrag, toggleSidebar, toggleInspector, fileMenu, closeFileMenu, zipItem, zipCreate, editorItem, externalDropOpen, batchDialog, tagDialog, activeTag, closeTagView, systemSearchOpen]);
+  }, [goHistory, goUp, choose, settingsOpen, closeSettings, quickPreview, closePreview, editingPhoto, endPhotoEdit, actionDialog, closeAction, newFolderDialog, closeNewFolder, beginNewFolder, pathEditing, closePath, editPath, newTab, removeTab, switchTab, cancelInternalDrag, toggleSidebar, toggleInspector, fileMenu, closeFileMenu, zipItem, zipCreate, editorItem, externalDropOpen, batchDialog, tagDialog, activeTag, closeTagView, systemSearchOpen]);
   useEffect(() => {
     if (!terminalAvailable) return;
     const toggle = (event: KeyboardEvent) => {
@@ -2680,31 +2700,37 @@ function App() {
         </>}
       </section>
     </PopupBackdrop>}
-    {quickPreview && <PopupBackdrop className="quick-preview-backdrop" panel={previewDialogRef} dismiss={closePreview}>
+    {quickPreview && <PopupBackdrop className="quick-preview-backdrop" panel={previewDialogRef} dismiss={() => { if (!editingPhoto) closePreview(); }}>
       <section className="quick-preview-dialog" ref={previewDialogRef} role="dialog" aria-modal="true" aria-labelledby="quick-preview-title" aria-describedby="quick-preview-description" onKeyDown={event => {
-        if (event.key === "Escape") {
-          event.preventDefault(); event.stopPropagation(); closePreview(); return;
+        if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+          event.preventDefault(); event.stopPropagation();
+          if (editingPhoto) { if (!savingPhoto) endPhotoEdit(); }
+          else closePreview();
+          return;
         }
-        if (!event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey &&
+        if (!editingPhoto && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey &&
           (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
           event.preventDefault(); event.stopPropagation(); stepPreview(event.key === "ArrowLeft" ? "previous" : "next"); return;
         }
         if (event.key !== "Tab") return;
-        const focusable = Array.from(previewDialogRef.current?.querySelectorAll<HTMLElement>("button:not(:disabled), .quick-preview-image-viewport") || []);
+        const focusable = Array.from(previewDialogRef.current?.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled), .quick-preview-image-viewport") || []);
         if (!focusable.length) return;
         if (event.shiftKey && document.activeElement === focusable[0]) { event.preventDefault(); focusable[focusable.length - 1].focus(); }
         else if (!event.shiftKey && document.activeElement === focusable[focusable.length - 1]) { event.preventDefault(); focusable[0].focus(); }
       }}>
         <div className="quick-preview-header"><div><span className="quick-preview-eyebrow">{native ? "QUICK PREVIEW" : "SYNTHETIC SAMPLE PREVIEW"}</span><h2 id="quick-preview-title" aria-live="polite">{quickPreview.item.name}</h2><p id="quick-preview-description">{typeLabel(quickPreview.item)} · {sizeLabel(quickPreview.item.size)}</p></div>
           <div className="quick-preview-controls">
-            {previewAdjacent && (previewAdjacent.previous || previewAdjacent.next) && <div role="group" aria-label="Browse previews" className="quick-preview-navigation">
+            {!editingPhoto && previewAdjacent && (previewAdjacent.previous || previewAdjacent.next) && <div role="group" aria-label="Browse previews" className="quick-preview-navigation">
               <button type="button" className="icon-button" title="Previous preview (Left arrow)" aria-label="Previous preview" aria-keyshortcuts="ArrowLeft" aria-disabled={!previewAdjacent.previous} onClick={() => stepPreview("previous")}><Icon name="back"/></button>
               <button type="button" className="icon-button" title="Next preview (Right arrow)" aria-label="Next preview" aria-keyshortcuts="ArrowRight" aria-disabled={!previewAdjacent.next} onClick={() => stepPreview("next")}><Icon name="forward"/></button>
             </div>}
-            <IconButton icon="close" label="Close preview (Escape)" className="preview-close" onClick={closePreview}/>
+            {!editingPhoto && nativeFileManager && quickPreview.result?.status === "image" && quickPreview.result.dataUrl &&
+              <button type="button" className="quick-preview-edit-photo" onClick={startPhotoEdit}>Edit photo</button>}
+            <IconButton icon="close" label={editingPhoto ? "Back to preview (Escape)" : "Close preview (Escape)"}
+              className="preview-close" disabled={savingPhoto} onClick={editingPhoto ? endPhotoEdit : closePreview}/>
           </div>
         </div>
-        <div className="quick-preview-content" aria-busy={!quickPreview.result && !quickPreview.error}>{quickPreview.error ? <div className="quick-preview-state" role="status"><strong>Preview unavailable</strong><span>{quickPreview.error}</span></div> : !quickPreview.result ? <div className="quick-preview-state"><div className="loading-mark"/><span>Opening preview…</span></div> : quickPreview.result.status === "image" && quickPreview.result.dataUrl ? <QuickPreviewImage key={quickPreview.item.path} src={quickPreview.result.dataUrl} name={quickPreview.item.name}/> : (quickPreview.result.status === "text" || quickPreview.result.status === "truncated") ? <>{quickPreview.result.status === "truncated" && <div className="quick-preview-limit" role="status">Showing the first 64 KB. The rest stays unopened.</div>}<pre className="quick-preview-text">{quickPreview.result.text || "This file is empty."}</pre></> : <div className="quick-preview-state" role="status"><Icon name={fileIcon(quickPreview.item)} size={36}/><strong>No preview available</strong></div>}</div>
+        <div className="quick-preview-content" aria-busy={!quickPreview.result && !quickPreview.error}>{quickPreview.error ? <div className="quick-preview-state" role="status"><strong>Preview unavailable</strong><span>{quickPreview.error}</span></div> : !quickPreview.result ? <div className="quick-preview-state"><div className="loading-mark"/><span>Opening preview…</span></div> : quickPreview.result.status === "image" && quickPreview.result.dataUrl ? (editingPhoto ? <PhotoEditor key={quickPreview.item.path} path={quickPreview.item.path} src={quickPreview.result.dataUrl} name={quickPreview.item.name} onCancel={endPhotoEdit} onBusy={setSavingPhoto}/> : <QuickPreviewImage key={quickPreview.item.path} src={quickPreview.result.dataUrl} name={quickPreview.item.name}/>) : (quickPreview.result.status === "text" || quickPreview.result.status === "truncated") ? <>{quickPreview.result.status === "truncated" && <div className="quick-preview-limit" role="status">Showing the first 64 KB. The rest stays unopened.</div>}<pre className="quick-preview-text">{quickPreview.result.text || "This file is empty."}</pre></> : <div className="quick-preview-state" role="status"><Icon name={fileIcon(quickPreview.item)} size={36}/><strong>No preview available</strong></div>}</div>
       </section>
     </PopupBackdrop>}
     {actionDialog && !inlineRenaming && <PopupBackdrop className="action-backdrop" panel={actionDialogRef} dismiss={() => { if (!actionDialog.pending) closeAction(); }}>
