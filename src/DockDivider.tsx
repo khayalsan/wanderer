@@ -1,8 +1,9 @@
 import { useEffect, useRef, type PointerEvent } from "react";
 import type { DockSplitter } from "./dockLayout";
 
-export function DockDivider({ split, onResize, onBusy }: {
+export function DockDivider({ split, label, onResize, onBusy }: {
   split: DockSplitter;
+  label?: string;
   onResize: (id: string, ratio: number) => void;
   onBusy: (busy: boolean) => void;
 }) {
@@ -36,7 +37,7 @@ export function DockDivider({ split, onResize, onBusy }: {
   }, [onBusy]);
 
   return <div ref={ref} role="separator" tabIndex={max - min > .005 ? 0 : -1}
-    aria-label={horizontal ? "Resize left and right panes" : "Resize upper and lower panes"}
+    aria-label={label ?? (horizontal ? "Resize left and right panes" : "Resize upper and lower panes")}
     aria-orientation={horizontal ? "vertical" : "horizontal"}
     aria-valuemin={Math.round(min * 100)} aria-valuemax={Math.round(max * 100)} aria-valuenow={Math.round(ratio * 100)}
     className="dock-divider" data-axis={axis} data-fixed={max - min <= .005}

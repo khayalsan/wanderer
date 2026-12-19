@@ -32,5 +32,7 @@ or ambient movement to the file list or introduce motion during divider drag.
   both light and dark surfaces. Check the on/off switch by keyboard.
 - Resize and rearrange panes, then show and hide Terminal. Confirm the prompt
   stays put during resize and no pane moves from an unrelated origin on reveal.
+- Open split view and compare the two folder toolbars and selection states.
+  With Islands off, both panes should still read as one file workspace.
 - Check Windows high contrast and reduced motion, plus reduced motion on Linux.
   No native appearance or frame timing is claimed until those checks run.

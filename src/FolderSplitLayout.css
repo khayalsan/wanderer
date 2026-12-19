@@ -1,0 +1,29 @@
+/* Two independent listings share one leaf of the surrounding dock tree. */
+.main-pane:has(.folder-composition.is-split) { container-type: inline-size; }
+.folder-composition { display: contents; }
+.folder-composition.is-split {
+  position: relative; flex: 1; min-height: 0; min-width: 0; display: grid;
+  grid-template-columns: minmax(0, var(--folder-split-first)) var(--folder-split-divider) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+.folder-composition.is-split[data-axis="y"] {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, var(--folder-split-first)) var(--folder-split-divider) minmax(0, 1fr);
+}
+.folder-composition.is-split > .normal-file-view {
+  display: flex; flex-direction: column; min-width: 0; min-height: 0;
+  container-type: inline-size; grid-column: 1; grid-row: 1;
+}
+.folder-composition.is-split > .side-folder-pane { grid-column: 3; grid-row: 1; }
+.folder-composition.is-split[data-other-first="true"] > .normal-file-view { grid-column: 3; }
+.folder-composition.is-split[data-other-first="true"] > .side-folder-pane { grid-column: 1; }
+.folder-composition.is-split[data-axis="y"] > .side-folder-pane { grid-column: 1; grid-row: 3; }
+.folder-composition.is-split[data-axis="y"][data-other-first="true"] > .normal-file-view { grid-column: 1; grid-row: 3; }
+.folder-composition.is-split[data-axis="y"][data-other-first="true"] > .side-folder-pane { grid-column: 1; grid-row: 1; }
+.app-shell .folder-composition.is-split > .dock-divider,
+.app-shell:not(.islands)[data-split-docks="true"] .folder-composition.is-split > .dock-divider:is([data-axis="x"], [data-axis="y"]) {
+  display: block; position: absolute; z-index: 4; margin: 0; touch-action: none;
+}
+.folder-composition[data-moving-folder="true"] > .side-folder-pane { opacity: 0; }
+.folder-composition:is([data-moving-folder="true"], [data-resizing-folder="true"]) { user-select: none; }
+.folder-composition[data-moving-folder="true"] > .dock-divider { visibility: hidden; }

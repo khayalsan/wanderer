@@ -6,6 +6,7 @@ import { displayPath } from "./displayPath";
 import { defaultSort, sortEntries } from "./sortEntries";
 import { beginRead, createWorkspace, finishRead } from "./tabNavigation";
 import type { FolderLocation } from "./pathPlaces";
+import { FolderSplitHandle } from "./FolderSplitLayout";
 import "./SideFolderPane.css";
 
 type Intent = { mode: "push" | "refresh"; path: string } | { mode: "back" | "forward" };
@@ -175,6 +176,7 @@ export function SideFolderPane({ start, primaryPath, native, hidden, showHidden,
             if (event.key === "Escape" && folder && !waiting) { event.preventDefault(); setDraft(displayPath(folder.path)); }
           }}/>
       </form>
+      <FolderSplitHandle/>
       <button type="button" className="icon-button" aria-label="Close other folder" title="Close other folder" onClick={onClose}>{icon("close", 15)}</button>
     </div>
     <div className="side-folder-heading">
