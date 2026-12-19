@@ -6,8 +6,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
 type FolderSummary = { path: string; name: string };
-type PaneTransfer = { source: string; destination: string; moving: boolean };
-type Offer = { ticket: string; names: string[]; over_limit: boolean; clipboard_destination?: string | null; clipboard_move?: boolean; pane?: PaneTransfer | null };
+export type PaneOffer = { source: string; destination: string; moving: boolean };
+type Offer = { ticket: string; names: string[]; over_limit: boolean; clipboard_destination?: string | null; clipboard_move?: boolean; pane?: PaneOffer | null };
 type Review = Offer & { destination: FolderSummary };
 type ConflictChoice = "skip" | "keepBoth";
 type ItemProgress = { ticket: string; name: string; index: number; total: number };
@@ -17,8 +17,7 @@ type Result = {
 };
 type Props = {
   folder: FolderSummary | null;
-  primaryPane: FolderSummary | null;
-  otherPane: FolderSummary | null;
+  resolvePaneOffer: (offer: PaneOffer) => { destination: FolderSummary; opener: HTMLElement | null } | null;
   blocked: boolean;
   blockDesktopDrop: boolean;
   outboundActive: () => boolean;
@@ -26,12 +25,6 @@ type Props = {
   onOpenChange: (open: boolean) => void;
   onTransferred: (path: string, results: Result[], source?: string) => void;
 };
-
-function paneDestination(pane: PaneTransfer, primary: FolderSummary | null, other: FolderSummary | null) {
-  if (primary?.path === pane.source && other?.path === pane.destination) return other;
-  if (other?.path === pane.source && primary?.path === pane.destination) return primary;
-  return null;
-}
 
 export function ExternalDropDialog(props: Props) {
   const [review, setReview] = useState<Review | null>(null);
@@ -60,16 +53,17 @@ export function ExternalDropDialog(props: Props) {
         void invoke("discard_external_drop", { ticket }).catch(() => {});
         return;
       }
-      const { folder, primaryPane, otherPane, blocked, blockDesktopDrop, outboundActive, onOpenChange } = latest.current;
+      const { folder, resolvePaneOffer, blocked, blockDesktopDrop, outboundActive, onOpenChange } = latest.current;
       const pane = event.payload.pane;
-      const destination = pane ? paneDestination(pane, primaryPane, otherPane) : folder;
-      if (!destination || blocked || outboundActive() || (pane && latest.current.paneGestureActive()) ||
+      const route = pane ? resolvePaneOffer(pane) : null;
+      const destination = pane ? route?.destination : folder;
+      if (!destination || blocked || outboundActive() || latest.current.paneGestureActive() ||
           (blockDesktopDrop && !pane && !event.payload.clipboard_destination) ||
           (event.payload.clipboard_destination && event.payload.clipboard_destination !== destination.path)) {
         void invoke("discard_external_drop", { ticket: event.payload.ticket }).catch(() => {});
         return;
       }
-      if (!dialog.current) opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      if (!dialog.current) opener.current = route?.opener ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
       openTicket.current = ticket;
       activeTicket.current = ticket;
       setResults(null);
@@ -110,7 +104,7 @@ export function ExternalDropDialog(props: Props) {
   if (!review) return null;
   const moving = review.pane?.moving ?? (review.clipboard_move === true);
   const destinationChanged = (review.pane
-    ? paneDestination(review.pane, props.primaryPane, props.otherPane)?.path
+    ? props.resolvePaneOffer(review.pane)?.destination.path
     : props.folder?.path) !== review.destination.path;
   const close = () => {
     if (busy.current) return;
@@ -125,8 +119,8 @@ export function ExternalDropDialog(props: Props) {
       if (restore?.isConnected && !restore.matches(":disabled")) {
         restore.focus({ preventScroll: true });
       } else if (review.pane) {
-        const pane = restore?.closest(".normal-file-view, .side-folder-pane");
-        (pane?.querySelector<HTMLElement>(".file-canvas, .side-folder-list") ??
+        const pane = restore?.closest(".normal-file-view, .side-folder-pane, .tree-island");
+        (pane?.querySelector<HTMLElement>('.file-canvas, .side-folder-list, .folder-tree [role="treeitem"][tabindex="0"]') ??
           document.querySelector<HTMLElement>(".normal-file-view .file-canvas"))?.focus({ preventScroll: true });
       }
     });
@@ -143,8 +137,8 @@ export function ExternalDropDialog(props: Props) {
         if (busy.current && payload.ticket === review.ticket) setProgress(payload);
       }).catch(() => undefined);
       const current = latest.current;
-      if (current.blocked || (review.pane
-        ? current.paneGestureActive() || !paneDestination(review.pane, current.primaryPane, current.otherPane)
+      if (current.blocked || current.paneGestureActive() || (review.pane
+        ? !current.resolvePaneOffer(review.pane)
         : current.folder?.path !== review.destination.path)) {
         setError(review.pane ? "A pane changed. Start the transfer again." : "The destination changed. Start again.");
         return;

@@ -1,9 +1,9 @@
-.pane-transfer-controls {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 10px 6px;
-  border-bottom: 1px solid var(--line);
+.app-shell :is(.main-pane, .side-folder-pane)[data-transfer-target="true"] {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
 }
-.pane-transfer-controls .new-folder-button { min-height: 24px; padding: 3px 7px; font-size: 11px; }
+.app-shell .side-folder-row { user-select: none; }
+.app-shell .pane-transfer-menu { width: min(212px, calc(100vw - 16px)); }
+@media (forced-colors: active) {
+  .app-shell :is(.main-pane, .side-folder-pane)[data-transfer-target="true"] { outline-color: Highlight; }
+}
