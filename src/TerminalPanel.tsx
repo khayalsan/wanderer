@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
+import { TerminalPromptState, folderFollowInput } from "./terminalFollow";
 
 type Started = { id: number; shell: string };
 const waitingForOutput = "Waiting for shell output…";
@@ -41,9 +42,30 @@ export function TerminalDock({ sessionOpen, placement, ...props }: DockProps & {
 }
 
 function TerminalPanel({ folderPath, linux, dividerResizing, visible, height, onHeightChange, onHide, onEnd, palette, inactive, handle }: DockProps & { height: number; onHeightChange: (height: number) => void }) {
-  // A session starts where it was opened. Tab changes and reopening a hidden
-  // dock must not restart the shell or change a directory chosen in the shell.
-  const [startFolder] = useState(folderPath);
+  // Wait for a committed folder before starting a new session. Reopening a
+  // live shell keeps its process and scrollback instead of launching another.
+  const [startFolder, setStartFolder] = useState(visible ? folderPath : undefined);
+  const desiredFolder = useRef<{ path: string } | null>(null);
+  const followAtPrompt = useRef<(() => void) | null>(null);
+  const [followMessage, setFollowMessage] = useState("");
+  const [pendingFolder, setPendingFolder] = useState<{ path: string } | null>(null);
+
+  useLayoutEffect(() => {
+    const request = visible && folderPath ? { path: folderPath } : null;
+    desiredFolder.current = request;
+    setPendingFolder(request);
+    setFollowMessage("");
+    if (request) setStartFolder(current => current ?? request.path);
+    followAtPrompt.current?.();
+  }, [visible, folderPath]);
+
+  useEffect(() => {
+    if (!pendingFolder) return;
+    const timer = window.setTimeout(() => {
+      if (desiredFolder.current === pendingFolder) setFollowMessage("Folder change pending at the next idle prompt.");
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [pendingFolder]);
   const mount = useRef<HTMLDivElement>(null);
   const instance = useRef<Terminal | null>(null);
   const fitVisible = useRef<(() => void) | null>(null);
@@ -56,7 +78,7 @@ function TerminalPanel({ folderPath, linux, dividerResizing, visible, height, on
   useEffect(() => {
     const host = mount.current;
     if (!host) return;
-    if (!startFolder) { setMessage("Open a folder before starting the terminal."); return; }
+    if (!startFolder) { setMessage(""); return; }
     const colors = getComputedStyle(host);
     setShellName("Terminal");
     setMessage("Opening terminal…");
@@ -110,11 +132,46 @@ function TerminalPanel({ folderPath, linux, dividerResizing, visible, height, on
     const closeSession = (id: number) => closing ??= invoke<void>("terminal_close", { id }).catch(() => {
       if (!closed) setMessage("Could not finish closing the terminal.");
     });
-    const input = terminal.onData(value => {
-      if (!session || closed || ended || processExited || !inputOpen) return;
-      void invoke("terminal_input", { id: session.id, bytes: Array.from(new TextEncoder().encode(value)) }).catch(reason => {
+    const promptToken = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+      byte => byte.toString(16).padStart(2, "0")).join("");
+    const prompt = new TerminalPromptState();
+    const initialRequest = desiredFolder.current;
+    let inputQueue = Promise.resolve();
+    const send = (bytes: Uint8Array) => {
+      const id = session?.id;
+      inputQueue = inputQueue.then(async () => {
+        if (id === undefined || closed || ended || processExited || !inputOpen || session?.id !== id) return;
+        await invoke("terminal_input", { id, bytes: Array.from(bytes) });
+      }).catch(reason => {
+        prompt.loseOutput();
         if (!closed && !ended && !processExited) { window.clearTimeout(waiting); setMessage(String(reason || "Terminal input failed.")); }
       });
+    };
+    const applyFollow = () => {
+      const request = desiredFolder.current;
+      if (!request || !session || closed || ended || processExited || !inputOpen || !outputOpen || dockIsHidden() || !prompt.ready) return;
+      const bytes = folderFollowInput(request.path, windowsDock);
+      desiredFolder.current = null;
+      setPendingFolder(null);
+      if (!bytes) { setFollowMessage("This folder path is too long for automatic terminal navigation."); return; }
+      prompt.expectPrompt();
+      setFollowMessage("");
+      send(bytes);
+    };
+    followAtPrompt.current = applyFollow;
+    const marker = terminal.parser.registerOscHandler(777, data => {
+      if (data === `wanderer;${promptToken}`) {
+        prompt.prompt();
+        // A poll can include multiple terminal events. Don't issue a follow
+        // command while xterm is still processing the current output chunk.
+        queueMicrotask(applyFollow);
+      }
+      return true;
+    });
+    const input = terminal.onData(value => {
+      if (!session || closed || ended || processExited || !inputOpen) return;
+      prompt.input(value);
+      send(new TextEncoder().encode(value));
     });
     const fitAndResize = () => {
       if (closed || dockIsHidden() || waitingForDivider() || !host.clientWidth || !host.clientHeight) return;
@@ -137,6 +194,7 @@ function TerminalPanel({ folderPath, linux, dividerResizing, visible, height, on
       void invoke<Chunk>("terminal_take_output", { id: session.id }).then(chunk => {
         if (closed) return;
         const firstOutput = chunk.bytes.length > 0 && !hasOutput;
+        if (chunk.dropped) prompt.loseOutput();
         if (chunk.bytes.length) {
           hasOutput = true;
           terminal.write(new Uint8Array(chunk.bytes), () => {
@@ -176,6 +234,7 @@ function TerminalPanel({ folderPath, linux, dividerResizing, visible, height, on
     const closedSignal = new Promise<void>(resolve => { releaseClose = resolve; });
     const start = terminalTurn.then(() => closed ? null : invoke<Started>("terminal_start", {
       folderPath: startFolder,
+      promptToken,
       ...(windowsDock ? { initialCols: initial.cols, initialRows: initial.rows } : {}),
     }));
     terminalTurn = start.then(async started => {
@@ -186,6 +245,9 @@ function TerminalPanel({ folderPath, linux, dividerResizing, visible, height, on
       if (!started || closed) return;
       window.clearTimeout(startupWatch);
       session = started;
+      if (initialRequest?.path === startFolder && desiredFolder.current === initialRequest) {
+        desiredFolder.current = null; setPendingFolder(null); setFollowMessage("");
+      }
       setShellName(started.shell);
       setMessage(startupStatus);
       waiting = window.setTimeout(() => {
@@ -206,6 +268,8 @@ function TerminalPanel({ folderPath, linux, dividerResizing, visible, height, on
       window.clearTimeout(waiting);
       resize.disconnect();
       input.dispose();
+      marker.dispose();
+      followAtPrompt.current = null;
       fitVisible.current = null;
       instance.current = null;
       terminal.dispose();
@@ -264,6 +328,6 @@ function TerminalPanel({ folderPath, linux, dividerResizing, visible, height, on
         </div>
       </div>
       <div className="terminal-screen" ref={mount} aria-label={`${shellName} terminal`} onClick={() => instance.current?.focus()}/>
-      <p className="terminal-status" role="status">{message}</p>
+      <p className="terminal-status" role="status">{message || followMessage}</p>
   </section>;
 }
