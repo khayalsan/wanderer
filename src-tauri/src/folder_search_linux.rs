@@ -37,7 +37,7 @@ fn system_location(path: &Path) -> bool {
     ["/proc", "/sys", "/dev"].iter().any(|base| path.starts_with(*base))
 }
 
-fn checked_root(value: &str) -> Result<(PathBuf, File), String> {
+pub(super) fn checked_root(value: &str) -> Result<(PathBuf, File), String> {
     let path = Path::new(value);
     let relative = value.strip_prefix('/').ok_or(INVALID_ROOT)?;
     if (value != "/" && relative.split('/').any(|part| matches!(part, "" | "." | ".."))) ||
@@ -52,7 +52,7 @@ fn checked_root(value: &str) -> Result<(PathBuf, File), String> {
     Ok((path.to_owned(), directory))
 }
 
-fn read_names(file: &File) -> io::Result<ReadDir> {
+pub(super) fn read_names(file: &File) -> io::Result<ReadDir> {
     // This procfd path is generated from an already checked descriptor, not
     // a renderer path. It enumerates that directory without reopening its name.
     fs::read_dir(format!("/proc/self/fd/{}", file.as_raw_fd()))
@@ -67,7 +67,7 @@ const CHECKED_BELOW: OpenHow = OpenHow {
     resolve: 0x01 | 0x02 | 0x04 | 0x08,
 };
 
-fn open_item(directory: &File, relative: &OsStr) -> io::Result<File> {
+pub(super) fn open_item(directory: &File, relative: &OsStr) -> io::Result<File> {
     let name = CString::new(relative.as_bytes()).map_err(|_| io::ErrorKind::InvalidInput)?;
     let fd = unsafe {
         libc::syscall(libc::SYS_openat2, directory.as_raw_fd(), name.as_ptr(),
@@ -77,7 +77,7 @@ fn open_item(directory: &File, relative: &OsStr) -> io::Result<File> {
     Ok(unsafe { File::from_raw_fd(fd as i32) })
 }
 
-fn key(file: &File) -> io::Result<(u64, u64, bool)> {
+pub(super) fn key(file: &File) -> io::Result<(u64, u64, bool)> {
     let metadata = file.metadata()?;
     Ok((metadata.dev(), metadata.ino(), metadata.is_dir()))
 }

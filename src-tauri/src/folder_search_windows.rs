@@ -21,7 +21,7 @@ use windows_sys::Win32::{
     Storage::FileSystem::{
         FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
         FILE_FLAG_OPEN_REPARSE_POINT, FILE_FULL_DIR_INFO, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
-        FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FileFullDirectoryInfo, FileFullDirectoryRestartInfo,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FileFullDirectoryInfo, FileFullDirectoryRestartInfo,
         GetFileInformationByHandleEx, GetFinalPathNameByHandleW, VOLUME_NAME_GUID,
     },
 };
@@ -48,11 +48,17 @@ impl Drop for SearchSlot {
 fn expired(started: Instant) -> bool { started.elapsed() >= TRAVERSAL_LIMIT }
 
 fn open_checked(path: &Path, directory: bool, list: bool, path_buffer: &mut [u16]) -> Result<File, ()> {
+    open_checked_with_sharing(path, directory, list, path_buffer, FILE_SHARE_READ | FILE_SHARE_WRITE)
+}
+
+pub(super) fn open_size_root(path: &Path, path_buffer: &mut [u16]) -> Result<File, ()> {
+    open_checked_with_sharing(path, true, true, path_buffer, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+}
+
+fn open_checked_with_sharing(path: &Path, directory: bool, list: bool, path_buffer: &mut [u16], share: u32) -> Result<File, ()> {
     let file = OpenOptions::new()
         .access_mode(FILE_READ_ATTRIBUTES | if list { FILE_LIST_DIRECTORY | FILE_TRAVERSE } else { 0 })
-        // Do not block writers, but pin this entry against replacement while
-        // using it as a checked ancestor or constructing a hit.
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .share_mode(share)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | if directory { FILE_FLAG_BACKUP_SEMANTICS } else { 0 })
         .open(path).map_err(|_| ())?;
     let attributes = file.metadata().map_err(|_| ())?.file_attributes();
@@ -60,14 +66,16 @@ fn open_checked(path: &Path, directory: bool, list: bool, path_buffer: &mut [u16
         || (attributes & FILE_ATTRIBUTE_DIRECTORY != 0) != directory {
         return Err(());
     }
+    if !still_at(&file, path, path_buffer) { return Err(()); }
+    Ok(file)
+}
+
+pub(super) fn still_at(file: &File, path: &Path, path_buffer: &mut [u16]) -> bool {
     let count = unsafe {
         GetFinalPathNameByHandleW(file.as_raw_handle(), path_buffer.as_mut_ptr(),
             path_buffer.len() as u32, VOLUME_NAME_GUID)
     } as usize;
-    if count == 0 || count >= path_buffer.len() || !same_bound_volume_path(&path_buffer[..count], path) {
-        return Err(());
-    }
-    Ok(file)
+    count != 0 && count < path_buffer.len() && same_bound_volume_path(&path_buffer[..count], path)
 }
 
 fn u32_at(bytes: &[u8], offset: usize) -> Option<u32> {
@@ -76,12 +84,12 @@ fn u32_at(bytes: &[u8], offset: usize) -> Option<u32> {
 
 // Read one native batch at a time, not an unbounded directory listing. The
 // eight-byte aligned buffer and offset checks are required by FILE_FULL_DIR_INFO.
-fn entries(file: &File, started: Instant, mut visit: impl FnMut(&[u8], u32) -> bool) -> Result<(), ()> {
+pub(super) fn directory_entries(file: &File, started: Option<Instant>, mut visit: impl FnMut(&[u8], u32, i64) -> bool) -> Result<(), ()> {
     let mut buffer = vec![0u64; 2048];
     let buffer_bytes = buffer.len() * size_of::<u64>();
     let mut first = true;
     loop {
-        if expired(started) { return Err(()); }
+        if started.is_some_and(expired) { return Err(()); }
         buffer.fill(0);
         let class = if first { FileFullDirectoryRestartInfo } else { FileFullDirectoryInfo };
         first = false;
@@ -104,7 +112,9 @@ fn entries(file: &File, started: Instant, mut visit: impl FnMut(&[u8], u32) -> b
                 return Err(());
             }
             let name = row.get(name_offset..name_offset + size).ok_or(())?;
-            if !visit(name, attributes) { return Ok(()); }
+            let length_offset = offset_of!(FILE_FULL_DIR_INFO, EndOfFile);
+            let length = i64::from_le_bytes(row.get(length_offset..length_offset + 8).ok_or(())?.try_into().map_err(|_| ())?);
+            if !visit(name, attributes, length) { return Ok(()); }
             if next == 0 { break; }
             offset = offset.checked_add(next).ok_or(())?;
         }
@@ -123,7 +133,7 @@ struct Search<'a> {
 
 impl Search<'_> {
     fn walk(&mut self, file: &File, native: &Path, display: &Path, depth: usize, relative_depth: usize) -> Result<(), ()> {
-        let scanned = entries(file, self.started, |name, attributes| {
+        let scanned = directory_entries(file, Some(self.started), |name, attributes, _| {
             if expired(self.started) {
                 self.result.incomplete = true;
                 self.stopped = true;

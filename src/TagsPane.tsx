@@ -344,7 +344,7 @@ export function TagBadges({ tags, target, onEdit }: BadgeProps & { onEdit: (orig
     })}
     <button type="button" className="tag-badge tag-badge-edit" onClick={event => onEdit(event.currentTarget)}
       aria-label={applied.length ? "Edit tags" : "Add tags"} title={applied.length ? "Edit tags" : "Add tags"}>
-      <TagGlyph kind="tag"/>{applied.length ? "Edit" : "Add tags"}
+      <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>
     </button>
   </div>;
 }
