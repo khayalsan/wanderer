@@ -263,14 +263,38 @@ fn shell_path(path: &Path) -> &Path {
         .unwrap_or(path)
 }
 
+// Signal the host read-line entry, not the printable prompt. PSReadLine
+// can re-evaluate the printable prompt during redraws while editing a line.
+// An unavailable integration must leave the ordinary shell usable.
+fn powershell_command(prompt_token: &str) -> Result<Vec<u16>, String> {
+    if prompt_token.len() != 32 || !prompt_token.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return Err("Invalid terminal prompt token".into());
+    }
+    const COMMAND: &str = concat!(
+        "powershell.exe -NoLogo -NoProfile -NoExit -Command \"",
+        "if ($ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage' -and $null -ne $function:PSConsoleHostReadLine) { ",
+        "$global:__wandererOriginalReadLine = $function:PSConsoleHostReadLine; ",
+        "function global:PSConsoleHostReadLine { ",
+        "if (($NestedPromptLevel -eq 0) -and ($null -eq $Host.Runspace.ConnectionInfo)) { ",
+        "try { [Console]::Write(([string][char]27 + ']777;wanderer;__TOKEN__' + [char]7)) } catch {} ",
+        "}; ",
+        "$global:__wandererOriginalReadLine.Invoke() ",
+        "} }",
+        "\"",
+    );
+    Ok(wide(OsStr::new(&COMMAND.replace("__TOKEN__", prompt_token))))
+}
+
 #[tauri::command]
 pub fn terminal_start(
     window: tauri::Window,
     state: State<'_, TerminalState>,
     folder_path: String,
+    prompt_token: String,
     initial_cols: Option<u16>,
     initial_rows: Option<u16>,
 ) -> Result<Started, String> {
+    let mut command = powershell_command(&prompt_token)?;
     let mut guard = state.session.lock().map_err(|_| "Terminal is unavailable")?;
     if guard.is_some() || state.closing.load(Ordering::Acquire) { return Err("Close the current terminal first".into()); }
     let home = filesystem::home()?;
@@ -303,7 +327,6 @@ pub fn terminal_start(
     let mut startup = STARTUPINFOEXW::default();
     startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
     startup.lpAttributeList = attributes.list;
-    let mut command = wide(OsStr::new("powershell.exe -NoLogo -NoProfile"));
     let application = wide(executable_path.as_os_str());
     let cwd = wide(cwd_path.as_os_str());
     let mut process = PROCESS_INFORMATION::default();
