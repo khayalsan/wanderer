@@ -267,6 +267,14 @@
   outline: 2px solid var(--focus);
   outline-offset: -2px;
 }
+.app-shell :is(input:not([type="checkbox"], [type="radio"], [type="range"]), textarea):focus-visible:not(:disabled) {
+  outline-offset: 0;
+}
+.app-shell .folder-search:has(> input:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: 0;
+}
+.app-shell .folder-search > input:focus-visible:not(:disabled) { outline: none; }
 .app-shell :is(.file-item, .tree-row):focus-visible:not(.drop-target) {
   outline: none;
   box-shadow: inset 3px 0 var(--focus);
@@ -305,6 +313,11 @@
     outline: 2px solid Highlight !important;
     outline-offset: -2px;
   }
+  .app-shell :is(input:not([type="checkbox"], [type="radio"], [type="range"]), textarea):focus-visible {
+    outline-offset: 0;
+  }
+  .app-shell .folder-search:has(> input:focus-visible) { outline-color: Highlight; }
+  .app-shell .folder-search > input:focus-visible { outline: none !important; }
 }
 
 /* Keep room around the workspace toolbar without touching virtual row sizing. */

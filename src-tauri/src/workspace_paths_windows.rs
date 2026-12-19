@@ -162,14 +162,25 @@ fn volume_for_drive(drive: char) -> Result<String, String> {
     Ok(path)
 }
 
+fn folder_access_error(error: std::io::Error, fallback: &str) -> String {
+    let reason = match error.raw_os_error() {
+        Some(5) => "Windows denied access to this folder or one of its parents",
+        Some(32) => "Another program is blocking access to this folder or one of its parents",
+        Some(33) => "Another program locked part of this folder or one of its parents",
+        _ if error.kind() == std::io::ErrorKind::PermissionDenied => "Permission denied for this folder",
+        _ => fallback,
+    };
+    match error.raw_os_error() {
+        Some(code) => format!("{reason} (OS error {code})"),
+        None => reason.to_owned(),
+    }
+}
+
 fn open_directory(path: &Path, share_write: bool) -> Result<File, String> {
     let handle = OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES | FILE_TRAVERSE)
         .share_mode(FILE_SHARE_READ | if share_write { FILE_SHARE_WRITE } else { 0 })
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path).map_err(|error| match error.kind() {
-            std::io::ErrorKind::PermissionDenied => "Permission denied or the folder is locked",
-            _ => "This folder is unavailable",
-        })?;
+        .open(path).map_err(|error| folder_access_error(error, "This folder is unavailable"))?;
     let attributes = handle.metadata().map_err(|_| "This folder is unavailable")?.file_attributes();
     if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 { return Err("This folder is a link, junction, or mount point".into()); }
     if attributes & FILE_ATTRIBUTE_DIRECTORY == 0 { return Err("This item is not a folder".into()); }
@@ -245,10 +256,8 @@ pub(crate) fn list_checked_folder(folder: &LocalFolder) -> Result<Folder, String
     // Never turn the display drive letter back into an I/O target in this
     // request. All previously inspected components remain held while reading.
     let location = Path::new(&folder.volume_path).join(&folder.relative);
-    let children = fs::read_dir(location).map_err(|error| match error.kind() {
-        std::io::ErrorKind::PermissionDenied => "Permission denied for this folder",
-        _ => "This folder could not be listed",
-    })?;
+    let children = fs::read_dir(location)
+        .map_err(|error| folder_access_error(error, "This folder could not be listed"))?;
     let mut entries = Vec::new();
     for (index, child) in children.enumerate() {
         if index == MAX_ENTRIES { return Err("This folder has too many entries to list in one view".into()); }
