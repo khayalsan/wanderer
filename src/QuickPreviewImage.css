@@ -12,10 +12,12 @@
   background: var(--control); color: var(--ink); font: inherit; font-size: 12px; font-variant-numeric: tabular-nums;
 }
 .quick-preview-fit:hover:not([aria-disabled="true"]) { background: var(--control-hover); }
-.quick-preview-image-viewport { min-height: 0; min-width: 0; flex: 1; overflow: auto; scrollbar-color: var(--subtle) transparent; }
+.quick-preview-image-viewport { min-height: 0; min-width: 0; flex: 1; overflow: auto; overscroll-behavior: contain; scrollbar-color: var(--subtle) transparent; }
 .quick-preview-image-viewport:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .quick-preview-image-stage {
   display: grid; place-items: center; box-sizing: border-box;
   min-width: 100%; min-height: 100%; width: max-content; padding: 18px;
 }
 .quick-preview-image-stage img { display: block; max-width: none; border-radius: 3px; box-shadow: 0 5px 24px #0002; }
+.quick-preview-image-viewport[data-zoomed="true"] img { cursor: grab; }
+.quick-preview-image-viewport[data-dragging="true"], .quick-preview-image-viewport[data-dragging="true"] img { cursor: grabbing; }
