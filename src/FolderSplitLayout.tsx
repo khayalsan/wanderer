@@ -8,7 +8,6 @@ import "./FolderSplitLayout.css";
 const preferenceKey = "wanderer.folder-split.v1";
 const edges = ["left", "right", "top", "bottom"] as const;
 const edgeLabels: Record<DockEdge, string> = { left: "Left", right: "Right", top: "Above", bottom: "Below" };
-const dividerSize = 9;
 const narrowWidth = 475;
 type Preference = { edge: DockEdge; x: number; y: number };
 type Size = { width: number; height: number };
@@ -29,7 +28,7 @@ function readPreference(): Preference {
   return defaultPreference;
 }
 
-function splitGeometry(edge: DockEdge, size: Size, preference: Preference) {
+function splitGeometry(edge: DockEdge, size: Size, preference: Preference, dividerSize: number) {
   const horizontal = isHorizontal(edge);
   const axis = horizontal ? "x" : "y";
   const extent = Math.max(0, (horizontal ? size.width : size.height) - dividerSize);
@@ -56,7 +55,7 @@ export function FolderSplitHandle() {
   return useContext(handleContext);
 }
 
-export function FolderSplitLayout({ split, resetVersion, children }: { split: boolean; resetVersion: number; children: ReactNode }) {
+export function FolderSplitLayout({ split, islands, resetVersion, children }: { split: boolean; islands: boolean; resetVersion: number; children: ReactNode }) {
   const frame = useRef<HTMLDivElement>(null);
   const lastReset = useRef(resetVersion);
   const [size, setSize] = useState<Size>({ width: 0, height: 0 });
@@ -66,7 +65,8 @@ export function FolderSplitLayout({ split, resetVersion, children }: { split: bo
   const narrow = size.width > 0 && size.width < narrowWidth;
   const restingEdge = narrow && isHorizontal(preference.edge) ? isFirst(preference.edge) ? "top" : "bottom" : preference.edge;
   const edge = target?.snap?.placement.edge ?? restingEdge;
-  const geometry = splitGeometry(edge, size, preference);
+  const dividerSize = islands ? 8 : 1;
+  const geometry = splitGeometry(edge, size, preference, dividerSize);
   const showDivider = split && size.width > 0 && size.height > 0;
   const allowed = narrow ? edges.filter(edge => !isHorizontal(edge)) : edges;
   const overlayHost = frame.current?.closest(".app-shell");
@@ -111,7 +111,7 @@ export function FolderSplitLayout({ split, resetVersion, children }: { split: bo
     const candidates = dimensions.width < narrowWidth ? edges.filter(edge => !isHorizontal(edge)) : edges;
     const nearest = [...candidates].sort((a, b) => distances[a] - distances[b])[0];
     if (distances[nearest] > .28) return null;
-    const rect = splitGeometry(nearest, dimensions, preference).other;
+    const rect = splitGeometry(nearest, dimensions, preference, dividerSize).other;
     return {
       placement: { target: "files", edge: nearest },
       rect: { ...rect, x: bounds.left + rect.x, y: bounds.top + rect.y },

@@ -13,6 +13,8 @@ import "./SideFolderPane.css";
 type Intent = { mode: "push" | "refresh"; path: string } | { mode: "back" | "forward" };
 type GlyphName = "back" | "forward" | "up" | "close" | "folder" | "file" | "link";
 type Props = {
+  dock?: { "data-dock": string; "data-dock-shown": boolean; "data-dock-lifted"?: string; style?: CSSProperties };
+  dockHandle?: ReactNode;
   start: string;
   primaryPath: string | null;
   native: boolean;
@@ -32,7 +34,7 @@ type Props = {
 const rowHeight = 36;
 const overscan = 10;
 
-export function SideFolderPane({ start, primaryPath, native, hidden, showHidden, transferEnabled, transferBlocked, transferDestination, refreshVersion, onTransferPaneChange, onTransfer, resolve, onClose, icon }: Props) {
+export function SideFolderPane({ dock, dockHandle, start, primaryPath, native, hidden, showHidden, transferEnabled, transferBlocked, transferDestination, refreshVersion, onTransferPaneChange, onTransfer, resolve, onClose, icon }: Props) {
   const prefix = useId();
   const [workspace, setWorkspace] = useState(createWorkspace<Folder>);
   const latest = useRef(workspace);
@@ -196,7 +198,7 @@ export function SideFolderPane({ start, primaryPath, native, hidden, showHidden,
   useEffect(() => {
     if (canRecover && document.activeElement === pathInput.current) recoveryButton.current?.focus();
   }, [canRecover]);
-  return <section id="other-folder-pane" className="side-folder-pane" aria-label="Other folder" hidden={hidden}
+  return <section id="other-folder-pane" className="side-folder-pane" aria-label="Other folder" hidden={hidden} {...dock}
     onDragOver={event => { event.preventDefault(); event.dataTransfer.dropEffect = "none"; }}
     onDrop={event => { event.preventDefault(); event.stopPropagation(); }}>
     <div className="side-folder-controls">
@@ -213,7 +215,7 @@ export function SideFolderPane({ start, primaryPath, native, hidden, showHidden,
             if (event.key === "Escape" && folder && !waiting) { event.preventDefault(); setDraft(displayPath(folder.path)); }
           }}/>
       </form>
-      <FolderSplitHandle/>
+      {dock ? dockHandle : <FolderSplitHandle/>}
       <button type="button" className="icon-button" aria-label="Close other folder" title="Close other folder" onClick={onClose}>{icon("close", 15)}</button>
     </div>
     <div className="side-folder-heading">

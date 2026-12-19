@@ -71,7 +71,7 @@
 }
 
 /* Workspace depth remains visible when Islands is off (no new gaps). */
-.app-shell .main-pane { background: var(--visual-worktop); }
+.app-shell :is(.main-pane, .side-folder-pane) { background: var(--visual-worktop); }
 .app-shell .sidebar, .app-shell .tree-island {
   background: linear-gradient(160deg, var(--visual-wash), transparent 190px), var(--sidebar);
 }
@@ -84,11 +84,11 @@
   background: var(--visual-sheet);
   border-bottom-color: var(--visual-seam);
 }
-.app-shell.islands :is(.sidebar, .main-pane, .inspector, .tree-island, .terminal-dock) {
+.app-shell.islands :is(.sidebar, .main-pane, .side-folder-pane, .inspector, .tree-island, .terminal-dock) {
   border-radius: var(--visual-radius-pane);
   box-shadow: var(--visual-highlight), var(--visual-shadow-pane);
 }
-.app-shell.islands :is(.sidebar, .main-pane, .inspector, .tree-island) {
+.app-shell.islands :is(.sidebar, .main-pane, .side-folder-pane, .inspector, .tree-island) {
   outline: 1px solid var(--visual-seam);
   outline-offset: -1px;
 }
