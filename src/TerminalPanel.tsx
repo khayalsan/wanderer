@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
-import { TerminalPromptState, folderFollowInput } from "./terminalFollow";
+import { TerminalPromptState, folderFollowInput, watchTerminalUserInput } from "./terminalFollow";
 
 type Started = { id: number; shell: string };
 const waitingForOutput = "Waiting for shell output…";
@@ -168,9 +168,15 @@ function TerminalPanel({ folderPath, linux, dividerResizing, visible, height, on
       }
       return true;
     });
+    const userInput = watchTerminalUserInput(terminal);
+    // An IME may have an unfinished line before it emits any PTY bytes.
+    const onCompositionStart = () => prompt.input("composition");
+    host.addEventListener("compositionstart", onCompositionStart, true);
     const input = terminal.onData(value => {
+      const editedLine = userInput.take();
       if (!session || closed || ended || processExited || !inputOpen) return;
-      prompt.input(value);
+      if (editedLine) prompt.input(value);
+      // Protocol replies still reach the PTY, just not the edit-line tracker.
       send(new TextEncoder().encode(value));
     });
     const fitAndResize = () => {
@@ -268,6 +274,8 @@ function TerminalPanel({ folderPath, linux, dividerResizing, visible, height, on
       window.clearTimeout(waiting);
       resize.disconnect();
       input.dispose();
+      userInput.dispose();
+      host.removeEventListener("compositionstart", onCompositionStart, true);
       marker.dispose();
       followAtPrompt.current = null;
       fitVisible.current = null;
