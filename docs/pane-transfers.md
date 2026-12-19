@@ -4,7 +4,8 @@ In split view, select files or folders in one pane and choose **Copy to other
 pane** or **Move to other pane**. The review shows the source, destination and
 selected item names. Choose **Skip** or **Keep both** for occupied names. Neither
 choice replaces files, folders or links. Direct transfers leave the system
-clipboard unchanged.
+clipboard unchanged. Direct Move does not create an Undo entry. **Undo previous
+eligible move** still opens the review for an earlier recorded move, if one exists.
 
 Copy uses the existing checked desktop copy engine, including its filesystem
 and tree validation. Direct Move is for one drive on Windows or one mount on
@@ -30,6 +31,9 @@ On Windows and Linux, use disposable directories and files with known content.
 - During review, remove the source or redirect/rename the destination from
   another app where permitted. Confirmation must not redirect the operation;
   examine both real locations for interrupted or unverified outcomes.
+- Make an eligible regular move, then a direct pane move. Verify the Undo
+  review still names the earlier recorded move, without suggesting it covers
+  the pane move. Copying, canceling, or skipping all items must not clear it.
 - Verify cross-volume Copy on supported local filesystems and refusal of
   cross-volume direct Move without changes; ordinary cross-volume Move remains
   separately available. Retest regular Cut/Paste and external copy when
