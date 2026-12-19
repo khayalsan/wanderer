@@ -1,0 +1,14 @@
+.folder-size-result .folder-size-button[data-ready="true"] {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.folder-size-result .folder-size-spinner {
+  animation: folder-size-spin .75s linear infinite;
+}
+@keyframes folder-size-spin { to { rotate: 360deg; } }
+@media (prefers-reduced-motion: reduce) {
+  .folder-size-result .folder-size-spinner { animation: none; }
+}
+@media (forced-colors: active) {
+  .folder-size-result .folder-size-button[data-ready="true"] { border: 1px solid Highlight; }
+}
