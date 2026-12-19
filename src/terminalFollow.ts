@@ -1,3 +1,25 @@
+type XtermInputCore = {
+  _core?: { coreService?: { onUserInput?: (listener: () => void) => { dispose(): void } } };
+};
+
+/** xterm 6.0.0 tags keyboard, paste and IME data before emitting public
+ * onData. Focus/cursor reports share onData but aren't shell line edits.
+ * If the pinned hook changes, fall back to tracking every byte as input. */
+export function watchTerminalUserInput(terminal: unknown) {
+  const core = (terminal as XtermInputCore)._core?.coreService;
+  let user = false;
+  const subscription = typeof core?.onUserInput === "function"
+    ? core.onUserInput(() => { user = true; }) : undefined;
+  return {
+    take() {
+      const fromUser = !subscription || user;
+      user = false;
+      return fromUser;
+    },
+    dispose() { subscription?.dispose(); },
+  };
+}
+
 /** A prompt is not sufficient on its own: the user may already be typing or
  * have submitted another line before the PTY output reaches the renderer. */
 export class TerminalPromptState {
@@ -46,7 +68,7 @@ export function folderFollowInput(path: string, windows: boolean): Uint8Array | 
     const encoded = btoa(Array.from(utf8.encode(target), byte => String.fromCharCode(byte)).join(""));
     const argument = /^[\x20-\x7e]+$/.test(target) ? `'${target.replace(/'/g, "''")}'`
       : `([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encoded}')))`;
-    command = `Microsoft.PowerShell.Management\\Set-Location -LiteralPath ${argument}\r`;
+    command = `cd -LiteralPath ${argument}\r`;
   } else {
     // Bash ANSI-C quoting keeps apostrophes and ASCII controls inside one
     // literal without writing those characters into Readline.

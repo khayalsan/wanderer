@@ -13,7 +13,10 @@ following; manual commands still work.
 ## Native review (Windows and Linux)
 
 - Open the dock from folder A, then browse to B while the shell prompt is
-  idle. Verify its current directory is B and earlier output remains.
+  idle, without typing Enter. Verify its current directory is B and earlier
+  output remains. Click back into the terminal and then another folder to
+  cover focus reports. On Windows the visible command should be
+  `cd -LiteralPath`.
 - Hide the dock in B, browse to C, and reopen. Verify it goes to C without
   restarting. Repeat after manually changing the shell directory.
 - Enter part of a command without pressing Enter, then navigate using the
@@ -21,7 +24,10 @@ following; manual commands still work.
   command, navigation A → B → C, and an input-reading or nested program.
   No bytes should be sent into the running program. Where the tracker can
   confirm a new idle prompt, only C should be applied.
-- Include a folder with apostrophes or non-ASCII characters, rapid switches
+- Verify an actual function key, a paste, and an IME composition still defer
+  following until a fresh empty prompt. Terminal-generated cursor and focus
+  reports should not defer it.
+- Include a folder with brackets, apostrophes or non-ASCII characters, rapid switches
   between tabs, and a folder still loading when the dock is opened.
 - If the shell cannot signal a fresh prompt, confirm normal typing still
   works and nothing is injected. Check both Windows PowerShell with ConPTY
