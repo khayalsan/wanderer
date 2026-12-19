@@ -1,4 +1,5 @@
-export const dockIds = ["places", "tree", "details", "terminal"] as const;
+const primaryDocks = ["places", "tree", "details", "terminal"] as const;
+export const dockIds = [...primaryDocks, "other-folder"] as const;
 export type DockId = typeof dockIds[number];
 export type DockLeaf = DockId | "files";
 export type DockEdge = "left" | "right" | "top" | "bottom";
@@ -13,7 +14,7 @@ export type DockNode =
   | { id: string; axis: "x" | "y"; ratio: number; first: DockNode; second: DockNode };
 export type DockLayout = { version: 2; root: DockNode; nextId: number };
 export const dockLabels: Record<DockId, string> = {
-  places: "Places", tree: "Tree", details: "Details", terminal: "Terminal",
+  places: "Places", tree: "Tree", details: "Details", terminal: "Terminal", "other-folder": "Other folder",
 };
 
 const key = "wanderer.docks.v2";
@@ -25,7 +26,7 @@ const split = (id: number, axis: "x" | "y", ratio: number, first: DockNode, seco
 
 // Tree and Places start side by side. Terminal owns the lower edge, but is a
 // regular leaf: dragging it to any split preserves the running terminal.
-export const defaultDockLayout = (): DockLayout => ({
+const originalDockLayout = (): DockLayout => ({
   version: 2,
   root: split(4, "y", .73,
     split(3, "x", .81,
@@ -36,6 +37,9 @@ export const defaultDockLayout = (): DockLayout => ({
     leaf("terminal")),
   nextId: 5,
 });
+const withFolderDock = (layout: DockLayout, edge: DockEdge = "right", share = .5) => contains(layout.root, "other-folder")
+  ? layout : moveDock(layout, "other-folder", { target: "files", edge }, share);
+export const defaultDockLayout = (): DockLayout => withFolderDock(originalDockLayout());
 
 function exactKeys(input: Record<string, unknown>, keys: string[]): boolean {
   return Object.keys(input).length === keys.length && keys.every(key => Object.prototype.hasOwnProperty.call(input, key));
@@ -67,7 +71,7 @@ function valid(value: unknown): value is DockLayout {
       || typeof model.nextId !== "number" || !Number.isSafeInteger(model.nextId)
       || model.nextId < 1 || model.nextId > 999999) return false;
   const ids = new Set<string>(), leaves = new Set<DockLeaf>();
-  if (!parseTree(model.root, ids, leaves, 0) || leaves.size !== dockIds.length + 1) return false;
+  if (!parseTree(model.root, ids, leaves, 0) || !leaves.has("files") || !primaryDocks.every(id => leaves.has(id))) return false;
   return model.nextId > Math.max(0, ...[...ids].map(id => Number(id.slice(1))));
 }
 
@@ -76,11 +80,11 @@ function migrateV1(value: unknown): DockLayout | null {
   const model = value as Record<string, unknown>;
   if (model.version !== 1 || !["left", "right", "bottom"].every(zone => Array.isArray(model[zone]))) return null;
   const names = ["left", "right", "bottom"].flatMap(zone => model[zone] as unknown[]);
-  if (names.length !== 4 || new Set(names).size !== 4 || !names.every(id => dockIds.includes(id as DockId))) return null;
+  if (names.length !== 4 || new Set(names).size !== 4 || !primaryDocks.every(id => names.includes(id))) return null;
   const left = model.left as DockId[], right = model.right as DockId[], bottom = model.bottom as DockId[];
   if (left.length > 2 || right.length > 2) return null;
   if (left.join() === "places,tree" && right.join() === "details" && bottom.join() === "terminal") {
-    return defaultDockLayout();
+    return originalDockLayout();
   }
   let nextId = 1;
   const strip = (panels: DockId[]): DockNode => {
@@ -98,22 +102,31 @@ function migrateV1(value: unknown): DockLayout | null {
 }
 
 export function readDockLayout(): DockLayout {
+  const withSavedFolder = (layout: DockLayout) => {
+    try {
+      const saved = JSON.parse(localStorage.getItem("wanderer.folder-split.v1") ?? "null");
+      const edge: DockEdge = saved && ["left", "right", "top", "bottom"].includes(saved.edge) ? saved.edge : "right";
+      const share = edge === "left" || edge === "right" ? saved?.x : saved?.y;
+      return withFolderDock(layout, edge, typeof share === "number" && Number.isFinite(share) ? share : .5);
+    } catch { return withFolderDock(layout); }
+  };
   try {
     const raw = localStorage.getItem(key);
     if (raw && raw.length <= 1500) {
       const model: unknown = JSON.parse(raw);
-      if (valid(model)) return model;
+      if (valid(model)) return withSavedFolder(model);
     }
     const prior = localStorage.getItem(oldKey);
     if (prior && prior.length <= 512) {
       const migrated = migrateV1(JSON.parse(prior));
       if (migrated && valid(migrated)) {
-        saveDockLayout(migrated);
-        return migrated;
+        const layout = withSavedFolder(migrated);
+        saveDockLayout(layout);
+        return layout;
       }
     }
   } catch { /* use default */ }
-  return defaultDockLayout();
+  return withSavedFolder(originalDockLayout());
 }
 
 export function saveDockLayout(layout: DockLayout): void {
@@ -190,8 +203,8 @@ function visible(node: DockNode, shown: Record<DockId, boolean>): DockNode | nul
 
 function minimum(node: DockNode, axis: "x" | "y", gap: number): number {
   if ("leaf" in node) {
-    if (axis === "x") return node.leaf === "files" ? 260 : node.leaf === "terminal" ? 230 : 155;
-    return node.leaf === "files" ? 160 : node.leaf === "terminal" ? 150 : 105;
+    if (axis === "x") return node.leaf === "files" ? 260 : node.leaf === "terminal" ? 230 : node.leaf === "other-folder" ? 216 : 155;
+    return node.leaf === "files" ? 160 : node.leaf === "terminal" ? 150 : node.leaf === "other-folder" ? 134 : 105;
   }
   const first = minimum(node.first, axis, gap), second = minimum(node.second, axis, gap);
   return node.axis === axis ? first + second + gap : Math.max(first, second);
