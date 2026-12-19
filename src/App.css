@@ -223,7 +223,6 @@ button:disabled { cursor: default; }
 .new-folder-button:disabled { opacity: .5; }
 .new-folder-button svg { color: var(--folder); }
 .file-canvas { flex: 1; min-height: 0; overflow: auto; padding: 0 24px 20px; outline: 0; scrollbar-color: var(--subtle) transparent; }
-.file-canvas:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .folder-tree { min-height: 100%; padding: 12px 4px 25px; outline: 0; }
 .folder-tree[hidden] { display: none; }
 .tree-row { display: flex; align-items: center; gap: 8px; min-height: 34px; border-radius: 7px; color: var(--ink); font-size: 12.5px; cursor: default; outline: 0; }
@@ -292,6 +291,7 @@ button:disabled { cursor: default; }
 .file-items.grid .file-name { max-width: 100%; font-size: 12px; }
 .file-items.grid .file-date, .file-items.grid .file-size, .file-items.grid .file-disclosure { display: none; }
 .statusbar { height: 34px; flex: none; border-top: 1px solid var(--line); padding: 0 28px; display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--subtle); font-size: 11px; white-space: nowrap; }
+:is(.file-canvas, .side-folder-list):focus-visible + .statusbar { color: var(--ink); }
 .state-view { height: 100%; min-height: 270px; display: flex; align-items: center; justify-content: center; flex-direction: column; text-align: center; padding: 25px; color: var(--muted); }
 .state-view h2 { color: var(--ink); font-size: 16px; letter-spacing: -.015em; margin: 19px 0 4px; }
 .state-view p { margin: 0; max-width: 260px; line-height: 1.5; font-size: 12px; }
@@ -548,7 +548,7 @@ button:disabled { cursor: default; }
 @media (prefers-reduced-motion: reduce) { .selected-root-dialog { animation: none; } }
 
 @media (forced-colors: active) {
-  .file-canvas:focus-visible { outline-color: Highlight; }
+  :is(.file-canvas, .side-folder-list):focus-visible + .statusbar { color: Highlight; }
   .app-shell button:focus-visible, .app-shell input:focus-visible,
   .file-item:focus-visible, .sort-select:focus-within,
   .theme-option:has(input:focus-visible), .islands-setting input:focus-visible + .switch-track {
