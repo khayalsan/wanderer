@@ -41,6 +41,7 @@ import { DockDivider } from "./DockDivider";
 import { containsDockPoint, createDockTargetStore, dockTargetAt, planDockDrag, sameDockPlacement } from "./dockTargets";
 import { fileExtension, foldersType, matchesFolderType } from "./folderViewFilter";
 import { themePresets } from "./themePresets";
+import { QuickPreviewImage } from "./QuickPreviewImage";
 import "./App.css";
 import "./ThemePresets.css";
 import "./WorkspaceVisual.css";
@@ -1895,7 +1896,11 @@ function App() {
     if (previewCursorRef.current) previewDialogRef.current?.querySelector<HTMLButtonElement>(".preview-close")?.focus({ preventScroll: true });
   }, [Boolean(quickPreview)]);
   useLayoutEffect(() => {
-    previewDialogRef.current?.querySelector(".quick-preview-content")?.scrollTo(0, 0);
+    const dialog = previewDialogRef.current;
+    dialog?.querySelector(".quick-preview-content")?.scrollTo(0, 0);
+    if (dialog && !dialog.contains(document.activeElement)) {
+      dialog.querySelector<HTMLButtonElement>(".preview-close")?.focus({ preventScroll: true });
+    }
   }, [quickPreview?.item.path]);
   useEffect(() => {
     if (actionDialog?.kind !== "rename") return;
@@ -2685,7 +2690,7 @@ function App() {
           event.preventDefault(); event.stopPropagation(); stepPreview(event.key === "ArrowLeft" ? "previous" : "next"); return;
         }
         if (event.key !== "Tab") return;
-        const focusable = Array.from(previewDialogRef.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") || []);
+        const focusable = Array.from(previewDialogRef.current?.querySelectorAll<HTMLElement>("button:not(:disabled), .quick-preview-image-viewport") || []);
         if (!focusable.length) return;
         if (event.shiftKey && document.activeElement === focusable[0]) { event.preventDefault(); focusable[focusable.length - 1].focus(); }
         else if (!event.shiftKey && document.activeElement === focusable[focusable.length - 1]) { event.preventDefault(); focusable[0].focus(); }
@@ -2699,7 +2704,7 @@ function App() {
             <IconButton icon="close" label="Close preview (Escape)" className="preview-close" onClick={closePreview}/>
           </div>
         </div>
-        <div className="quick-preview-content" aria-busy={!quickPreview.result && !quickPreview.error}>{quickPreview.error ? <div className="quick-preview-state" role="status"><strong>Preview unavailable</strong><span>{quickPreview.error}</span></div> : !quickPreview.result ? <div className="quick-preview-state"><div className="loading-mark"/><span>Opening preview…</span></div> : quickPreview.result.status === "image" && quickPreview.result.dataUrl ? <div className="quick-preview-image"><img src={quickPreview.result.dataUrl} alt={quickPreview.item.name} draggable={false}/></div> : (quickPreview.result.status === "text" || quickPreview.result.status === "truncated") ? <>{quickPreview.result.status === "truncated" && <div className="quick-preview-limit" role="status">Showing the first 64 KB. The rest stays unopened.</div>}<pre className="quick-preview-text">{quickPreview.result.text || "This file is empty."}</pre></> : <div className="quick-preview-state" role="status"><Icon name={fileIcon(quickPreview.item)} size={36}/><strong>No preview available</strong></div>}</div>
+        <div className="quick-preview-content" aria-busy={!quickPreview.result && !quickPreview.error}>{quickPreview.error ? <div className="quick-preview-state" role="status"><strong>Preview unavailable</strong><span>{quickPreview.error}</span></div> : !quickPreview.result ? <div className="quick-preview-state"><div className="loading-mark"/><span>Opening preview…</span></div> : quickPreview.result.status === "image" && quickPreview.result.dataUrl ? <QuickPreviewImage key={quickPreview.item.path} src={quickPreview.result.dataUrl} name={quickPreview.item.name}/> : (quickPreview.result.status === "text" || quickPreview.result.status === "truncated") ? <>{quickPreview.result.status === "truncated" && <div className="quick-preview-limit" role="status">Showing the first 64 KB. The rest stays unopened.</div>}<pre className="quick-preview-text">{quickPreview.result.text || "This file is empty."}</pre></> : <div className="quick-preview-state" role="status"><Icon name={fileIcon(quickPreview.item)} size={36}/><strong>No preview available</strong></div>}</div>
       </section>
     </PopupBackdrop>}
     {actionDialog && !inlineRenaming && <PopupBackdrop className="action-backdrop" panel={actionDialogRef} dismiss={() => { if (!actionDialog.pending) closeAction(); }}>
