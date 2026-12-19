@@ -4,6 +4,8 @@ Before 1.0, GitHub releases are marked as prereleases.
 
 ## [Unreleased]
 
+- Filter a folder view by file extension, folders, or any combination of both.
+
 - Use compact icons for Settings, tagging, copying, and deleting from Details. Calculate a folder’s total file size on demand, including nested folders.
 - Give Wanderer a more layered workspace, with clearer active tabs and selections, refined panels and dialogs, and motion that respects system preferences.
 - Dismiss a popup by clicking the backdrop. Clicks near the popup edge do not close it, and unsaved edits still ask before closing.
