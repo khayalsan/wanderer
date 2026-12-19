@@ -4,7 +4,15 @@ Before 1.0, GitHub releases are marked as prereleases.
 
 ## [Unreleased]
 
-- Crop, rotate, and mirror PNG and JPEG previews, then save an edited PNG copy without changing the original.
+## [1.4.0]
+
+- Open subfolders from the breadcrumb arrows without opening the parent first.
+- Zoom around the cursor in image Quick Preview using the mouse wheel, and drag to pan.
+- Let the open or reopened terminal follow the current folder at an idle prompt while keeping the shell and scrollback.
+- Browse a themed Sort menu and a reorganized Settings popup with clearer theme choices.
+- Keep tabs and the file pane steady on fast folder loads, and show the Windows error code when a folder cannot be opened.
+
+- Crop, rotate, and mirror PNG and JPEG previews. Use eight crop handles, exact pixel fields, or aspect ratio presets, then save an edited PNG copy without changing the original.
 
 - Filter a folder view by file extension, folders, or any combination of both.
 
