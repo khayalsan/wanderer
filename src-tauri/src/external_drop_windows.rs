@@ -373,6 +373,17 @@ pub(crate) fn create_private_batch_child(parent: &File, name: &str, directory: b
     result
 }
 
+// Metadata-only directory traversal may take longer than a drop review.
+// Allow rename/delete; the caller binds children to this handle and checks
+// location again before including their totals.
+pub(super) fn open_folder_for_size(parent: &File, name: &str) -> Result<File, String> {
+    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_WRITE};
+    let access = FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES;
+    let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    let options = FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT;
+    open_child_with(parent, name, Some(true), false, options, access, share, FILE_OPEN, 0, FILE_OPENED, null_mut())
+}
+
 fn open_child_with(parent: &File, name: &str, directory: Option<bool>, create: bool,
     options: u32, access: u32, share: u32, disposition: u32, attributes: u32, expected: usize,
     security: *mut core::ffi::c_void,
