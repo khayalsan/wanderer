@@ -18,8 +18,7 @@
 .side-folder-heading { justify-content: space-between; gap: 8px; }
 .side-folder-heading strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
 .side-folder-heading input { max-width: 120px; }
-.side-folder-list { flex: 1; min-height: 0; overflow: auto; scrollbar-color: var(--subtle) transparent; }
-.side-folder-list:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.side-folder-list { flex: 1; min-height: 0; overflow: auto; outline: 0; scrollbar-color: var(--subtle) transparent; }
 .side-folder-rows { position: relative; }
 .side-folder-window { position: absolute; inset-inline: 0; padding-inline: 5px; }
 .side-folder-row {
