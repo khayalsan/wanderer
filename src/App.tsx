@@ -48,6 +48,7 @@ import { PhotoEditor } from "./PhotoEditor";
 import "./App.css";
 import "./ThemePresets.css";
 import "./WorkspaceVisual.css";
+import "./SettingsSheet.css";
 
 type IconName = "sidebar" | "split-folders" | "back" | "forward" | "down" | "up" | "pin" | "search" | "list" | "grid" | "tree" | "info" | "settings" | "terminal" | "folder" | "file" | "image" | "video" | "audio" | "tag" | "pdf" | "code" | "archive" | "home" | "documents" | "downloads" | "close" | "eye" | "eyeOff" | "link" | "copy" | "trash";
 type ActionKind = "rename" | "move" | "trash" | "copy" | "duplicate";
@@ -224,12 +225,12 @@ function offersAppChooser(item: Entry) {
 }
 const indexedSearch = windowsNative || linuxNative;
 const trashName = windowsNative ? "Recycle Bin" : "Trash";
-const themeChoices: { id: Theme; label: string; description?: string }[] = [
-  { id: "system", label: "System", description: "Follow device" },
-  { id: "light", label: "Light", description: "Cool and clear" },
-  { id: "dark", label: "Dark", description: "Quiet charcoal" },
-  { id: "linen", label: "Linen", description: "Warm paper" },
-  { id: "lagoon", label: "Lagoon", description: "Deep sea" },
+const themeChoices: { id: Theme; label: string }[] = [
+  { id: "system", label: "System" },
+  { id: "light", label: "Light" },
+  { id: "dark", label: "Dark" },
+  { id: "linen", label: "Linen" },
+  { id: "lagoon", label: "Lagoon" },
   ...themePresets,
   { id: "custom", label: "Custom" },
 ];
@@ -2551,7 +2552,7 @@ function App() {
           onRemoveReference={tagLibrary.removeReference} onDeleteTag={tagLibrary.delete}/>}
         <div className="normal-file-view" data-covered={Boolean(activeTag)} inert={Boolean(activeTag)} aria-hidden={activeTag ? true : undefined}>
         <div className="content-header" inert={inlineRenaming || awaitingFolder}><h1 className="sr-only">{folder?.name || "Your files"}</h1>{!native && <span className="content-kicker">SAMPLE FILES</span>}<div className="content-actions"><div className="folder-search"><Icon name="search" size={16}/><input ref={searchRef} value={query} onChange={event => { setQuery(event.target.value); choose(""); }} placeholder="Find in folder" aria-label="Find in this folder"/>{query && <button className="clear-search" aria-label="Clear search" onClick={() => setQuery("")}><Icon name="close" size={13}/></button>}</div>{nativeFileManager && <button type="button" className="system-search-toggle" ref={subfolderSearchButton} disabled={!folder && !awaitingFolder}
-          title="Search this folder and its subfolders" aria-label="Search subfolders" onClick={openSubfolderSearch}><Icon name="search" size={15}/><span>Search subfolders</span></button>}<FolderTypeFilter choices={extensionChoices} selected={folderTypes} onChange={setFolderTypes}/>{fileActions.newFolder && <button type="button" className="new-folder-button" onClick={beginNewFolder} title="New folder (Ctrl or Command+Shift+N)"><Icon name="folder" size={15}/>New folder</button>}<div className="sort-controls"><SortMenu key={tabWorkspace.active} value={sort.key} onChange={chooseSort}/><IconButton icon={sort.direction === "ascending" ? "up" : "down"} label={`Sort ${sort.direction === "ascending" ? "descending" : "ascending"}`} onClick={() => chooseSort(sort.key)}/></div><IconButton icon={showHidden ? "eye" : "eyeOff"} label={showHidden ? "Hide hidden files" : "Show hidden files"} pressed={showHidden} onClick={() => setShowHidden(value => !value)}/></div></div>
+          title="Search this folder and its subfolders" aria-label="Search subfolders" onClick={openSubfolderSearch}><Icon name="search" size={15}/><span>Search subfolders</span></button>}<FolderTypeFilter choices={extensionChoices} selected={folderTypes} onChange={setFolderTypes}/>{fileActions.newFolder && <button type="button" className="new-folder-button" onClick={beginNewFolder} title="New folder (Ctrl or Command+Shift+N)"><Icon name="folder" size={15}/>New folder</button>}<div className="sort-controls"><SortMenu key={`${tabWorkspace.active}:${committedPath ?? ""}`} value={sort.key} onChange={chooseSort}/><IconButton icon={sort.direction === "ascending" ? "up" : "down"} label={`Sort ${sort.direction === "ascending" ? "descending" : "ascending"}`} onClick={() => chooseSort(sort.key)}/></div><IconButton icon={showHidden ? "eye" : "eyeOff"} label={showHidden ? "Hide hidden files" : "Show hidden files"} pressed={showHidden} onClick={() => setShowHidden(value => !value)}/></div></div>
         <div className="file-canvas" ref={canvasRef} id={activeTag ? undefined : `folder-panel-${tabWorkspace.active}`} role="tabpanel" aria-labelledby={`folder-tab-${tabWorkspace.active}`} tabIndex={inlineRenaming ? -1 : 0} onKeyDown={onCanvasKey} onContextMenu={event => { if (event.target instanceof Element && event.target.closest("button, input, .inline-rename-layer")) return; event.preventDefault(); openCanvasMenu(event.clientX, event.clientY, event.currentTarget); }} onScroll={event => { onCanvasScroll(event); if (fileMenu) closeFileMenu(); }} onPointerDown={event => {
           if (dragRef.current || externalDragRunning.current) return;
           marquee.start(event);
@@ -2681,42 +2682,53 @@ function App() {
         }
       }}/>}
     {settingsOpen && <PopupBackdrop className="settings-backdrop" panel={settingsDialogRef} dismiss={closeSettings}>
-      <section className="settings-dialog" ref={settingsDialogRef} role="dialog" aria-modal="true" aria-labelledby="settings-title" onKeyDown={onSettingsKeyDown}>
-        <div className="settings-header"><h2 id="settings-title">{native ? "Settings" : "Appearance"}</h2><IconButton icon="close" label="Close settings" onClick={closeSettings}/></div>
-        <fieldset className="theme-fieldset"><legend>Theme</legend><div className="theme-options">
-          {themeChoices.map(choice => <label className={`theme-option ${appearance.theme === choice.id ? "chosen" : ""}`} key={choice.id}>
-            <input type="radio" name="appearance-theme" value={choice.id} checked={appearance.theme === choice.id} onChange={() => setAppearance(current => ({ ...current, theme: choice.id }))}/>
-            <span className={`theme-swatch theme-swatch-${choice.id}`} data-theme-preset={themePresets.find(preset => preset.id === choice.id)?.id} style={choice.id === "custom" ? custom.styles : undefined} aria-hidden="true"><span/><span/><span/></span>
-            <span className="theme-label">{choice.label}</span>{choice.description && <span className="theme-description">{choice.description}</span>}
-          </label>)}
-        </div></fieldset>
-        {appearance.theme === "custom" && <CustomThemeSettings colors={appearance.custom} adjusted={custom.adjusted}
-          onChange={(key, value) => setAppearance(current => current.custom[key] === value ? current : { ...current, custom: { ...current.custom, [key]: value } })}
-          onReset={() => setAppearance(current => ({ ...current, custom: defaultCustomColors }))}/>}
-        <div className="settings-rule"/>
-        <label className="islands-setting"><span className="islands-copy"><strong>Islands</strong><span>Separated panels</span></span><input type="checkbox" role="switch" checked={appearance.islands} onChange={event => setAppearance(current => ({ ...current, islands: event.target.checked }))}/><span className="switch-track" aria-hidden="true"><span/></span></label>
-        <div className="settings-rule"/>
-        {nativeThumbnails && <label className="islands-setting"><span className="islands-copy"><strong>Thumbnails</strong><span>PNG and JPEG previews</span></span><input type="checkbox" role="switch" checked={appearance.thumbnails} onChange={event => setAppearance(current => ({ ...current, thumbnails: event.target.checked }))}/><span className="switch-track" aria-hidden="true"><span/></span></label>}
-        <div className="terminal-setting"><h3>Dock layout</h3><button type="button"
-          onClick={() => { updateDockTarget(null); setDockLayout(defaultDockLayout()); setSplitLayoutReset(version => version + 1); }}>Reset layout</button></div>
-        {windowsNative && terminalAvailable && <>
-          <div className="settings-rule"/>
-          <section aria-labelledby="terminal-settings-title">
-            <div className="terminal-setting">
-              <div className="islands-copy"><h3 id="terminal-settings-title">Terminal</h3><span>Windows PowerShell</span></div>
-              <button type="button" onClick={() => {
-                setTerminalSetupError(null);
-                void invoke("open_wsl_setup_guide").catch(error => setTerminalSetupError(String(error)));
-              }}>Bash setup (WSL)…</button>
+      <section className="settings-dialog settings-sheet" ref={settingsDialogRef} role="dialog" aria-modal="true" aria-labelledby="settings-title" onKeyDown={onSettingsKeyDown}>
+        <div className="settings-header">
+          <div className="settings-identity"><span className="settings-mark"><Icon name="settings" size={19}/></span><h2 id="settings-title">{native ? "Settings" : "Appearance"}</h2></div>
+          <IconButton icon="close" label="Close settings" onClick={closeSettings}/>
+        </div>
+        <div className="settings-content">
+          <fieldset className="theme-fieldset">
+            <legend className="settings-section-label">Theme</legend>
+            <div className="theme-options">
+              {themeChoices.map(choice => <label className={`theme-option ${appearance.theme === choice.id ? "chosen" : ""}`} key={choice.id}>
+                <input type="radio" name="appearance-theme" value={choice.id} checked={appearance.theme === choice.id} onChange={() => setAppearance(current => ({ ...current, theme: choice.id }))}/>
+                <span className={`theme-swatch theme-swatch-${choice.id}`} data-theme-preset={themePresets.find(preset => preset.id === choice.id)?.id} style={choice.id === "custom" ? custom.styles : undefined} aria-hidden="true"><span/><span/><span/></span>
+                <span className="theme-label">{choice.label}</span>
+                {appearance.theme === choice.id && <span className="settings-theme-check" aria-hidden="true"><svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="m2.5 6 2.2 2.2 4.8-4.8"/></svg></span>}
+              </label>)}
             </div>
-            <p className="terminal-setting-note">WSL Bash runs outside Wanderer.</p>
-            {terminalSetupError && <p className="terminal-setting-note" role="alert">{terminalSetupError}</p>}
+          </fieldset>
+          {appearance.theme === "custom" && <CustomThemeSettings colors={appearance.custom} adjusted={custom.adjusted}
+            onChange={(key, value) => setAppearance(current => current.custom[key] === value ? current : { ...current, custom: { ...current.custom, [key]: value } })}
+            onReset={() => setAppearance(current => ({ ...current, custom: defaultCustomColors }))}/>}
+          <section className="settings-group" aria-labelledby="settings-workspace-title">
+            <h3 className="settings-section-label" id="settings-workspace-title">Workspace</h3>
+            <div className="settings-group-card">
+              <label className="islands-setting settings-row"><span className="islands-copy"><strong>Islands</strong><span>Separated panels</span></span><input type="checkbox" role="switch" checked={appearance.islands} onChange={event => setAppearance(current => ({ ...current, islands: event.target.checked }))}/><span className="switch-track" aria-hidden="true"><span/></span></label>
+              {nativeThumbnails && <label className="islands-setting settings-row"><span className="islands-copy"><strong>Thumbnails</strong><span>PNG and JPEG previews</span></span><input type="checkbox" role="switch" checked={appearance.thumbnails} onChange={event => setAppearance(current => ({ ...current, thumbnails: event.target.checked }))}/><span className="switch-track" aria-hidden="true"><span/></span></label>}
+              <div className="terminal-setting settings-row"><strong>Dock layout</strong><button type="button"
+                onClick={() => { updateDockTarget(null); setDockLayout(defaultDockLayout()); setSplitLayoutReset(version => version + 1); }}>Reset layout</button></div>
+            </div>
           </section>
-        </>}
-        {native && <>
-          <div className="settings-rule"/>
-          <UpdateSettings/>
-        </>}
+          {native && <section className="settings-group" aria-labelledby="settings-system-title">
+            <h3 className="settings-section-label" id="settings-system-title">System</h3>
+            <div className="settings-group-card">
+              {windowsNative && terminalAvailable && <section className="settings-row" aria-labelledby="terminal-settings-title">
+                <div className="terminal-setting">
+                  <div className="islands-copy"><h4 id="terminal-settings-title">Terminal</h4><span>Windows PowerShell</span></div>
+                  <button type="button" onClick={() => {
+                    setTerminalSetupError(null);
+                    void invoke("open_wsl_setup_guide").catch(error => setTerminalSetupError(String(error)));
+                  }}>WSL setup</button>
+                </div>
+                <p className="terminal-setting-note">WSL Bash runs outside Wanderer.</p>
+                {terminalSetupError && <p className="terminal-setting-note" role="alert">{terminalSetupError}</p>}
+              </section>}
+              <div className="settings-row"><UpdateSettings/></div>
+            </div>
+          </section>}
+        </div>
       </section>
     </PopupBackdrop>}
     {quickPreview && <PopupBackdrop className="quick-preview-backdrop" panel={previewDialogRef} dismiss={() => { if (!editingPhoto) closePreview(); }}>

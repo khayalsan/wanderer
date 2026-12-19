@@ -1,0 +1,86 @@
+/* Keep the title and close control in view while preferences scroll. */
+.app-shell .settings-sheet {
+  --settings-padding: clamp(16px, 4vw, 24px);
+  display: flex;
+  flex-direction: column;
+  width: min(596px, 100%);
+  padding: 0;
+  overflow: hidden;
+}
+.settings-sheet .settings-header {
+  flex: none;
+  align-items: center;
+  min-height: 62px;
+  padding: 12px var(--settings-padding);
+  border-bottom: 1px solid var(--visual-seam);
+}
+.settings-sheet .settings-identity { display: flex; align-items: center; gap: 10px; }
+.settings-sheet .settings-mark {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: var(--visual-radius-control);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.settings-sheet .settings-header .icon-button { margin: 0; }
+.settings-sheet .settings-content {
+  min-height: 0;
+  overflow: auto;
+  scrollbar-color: var(--subtle) transparent;
+  padding: 18px var(--settings-padding) 22px;
+}
+
+.settings-sheet .settings-section-label {
+  margin: 0 0 9px;
+  padding: 0;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 700;
+}
+.settings-sheet .theme-fieldset { margin: 0; }
+.settings-sheet .theme-options { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.settings-sheet .theme-option { min-width: 0; padding: 7px 7px 8px; gap: 4px; background: var(--visual-float); }
+.settings-sheet .theme-option.chosen { background: var(--accent-soft); border-color: var(--accent); }
+.settings-sheet .theme-swatch { height: 34px; }
+.settings-sheet .theme-label { margin: 0; font-size: 12px; line-height: 1.25; overflow-wrap: anywhere; }
+.settings-sheet .settings-theme-check {
+  display: grid;
+  place-items: center;
+  position: absolute;
+  top: 9px;
+  right: 9px;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--canvas);
+}
+
+.settings-sheet .settings-group { margin-top: 19px; }
+.settings-sheet .settings-group-card {
+  border: 1px solid var(--visual-seam);
+  border-radius: 11px;
+  background: var(--visual-inset);
+}
+.settings-sheet .settings-row { padding: 10px 12px; min-height: 45px; }
+.settings-sheet .settings-row + .settings-row { border-top: 1px solid var(--visual-seam); }
+.settings-sheet .islands-setting { gap: 12px; }
+.settings-sheet .terminal-setting { justify-content: space-between; gap: 8px 12px; }
+.settings-sheet .settings-row h4,
+.settings-sheet .terminal-setting > strong { margin: 0; font-size: 13px; font-weight: 690; }
+.settings-sheet .update-settings-row,
+.settings-sheet .update-settings-result { flex-wrap: wrap; }
+.settings-sheet .terminal-setting-note[role="alert"] { color: var(--danger, #cf6767); }
+
+@media (max-width: 470px) {
+  .settings-sheet .theme-options { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 340px) {
+  .settings-sheet .theme-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (forced-colors: active) {
+  .settings-sheet .theme-option.chosen { border-color: Highlight; }
+  .settings-sheet .settings-theme-check { background: Highlight; color: HighlightText; forced-color-adjust: none; }
+}
