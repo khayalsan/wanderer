@@ -44,6 +44,7 @@
 .side-folder-row > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .side-folder-message, .side-folder-empty { margin: 0; padding: 8px 11px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .side-folder-message { color: var(--pdf); }
+.side-folder-recovery { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 11px 8px; }
 .side-folder-pane .statusbar { padding-inline: 12px; }
 @container (max-width: 430px) {
   .app-shell .folder-composition.is-split .file-items.list .file-item {
