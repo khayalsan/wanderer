@@ -4,6 +4,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { DrivePlaces } from "./DrivePlaces";
 import { SidebarOrder } from "./SidebarOrder";
+import { startPointerReorder, type PointerReorderMotion } from "./pointerReorderMotion";
 import { orderPlaces, readPlacesOrder, reorderSidebarItems, savePlacesOrder, type SidebarOrderTarget } from "./sidebarOrderModel";
 import { demoFolder, demoPlaces, demoStart, type Entry, type Folder, type Place } from "./demo";
 import { defaultCustomColors, readAppearance, saveAppearance, type Theme } from "./appearance";
@@ -419,9 +420,8 @@ function App() {
     return () => window.clearTimeout(timeout);
   }, [otherFolderClosing]);
   const [tabWorkspace, setTabWorkspace] = useState<Workspace<Folder>>(createWorkspace);
-  const tabDrag = useRef<{ id: TabId; pointer: number; x: number; y: number; moved: boolean } | null>(null);
+  const tabDrag = useRef<{ id: TabId; pointer: number; x: number; y: number; shell: HTMLElement; handle: HTMLButtonElement; motion?: PointerReorderMotion } | null>(null);
   const suppressTabClick = useRef<TabId | null>(null);
-  const [tabDrop, setTabDrop] = useState<{ id: TabId; after: boolean } | null>(null);
   const [tabReorderStatus, setTabReorderStatus] = useState("");
   useEffect(() => { setExternalOpenError(null); }, [tabWorkspace.active, folder?.path]);
   const tabWorkspaceRef = useRef(tabWorkspace);
@@ -2772,22 +2772,37 @@ function App() {
     const position = next.tabs.findIndex(tab => tab.id === source) + 1;
     setTabReorderStatus(`Tab moved to position ${position} of ${next.tabs.length}`);
   };
-  const clearTabDrag = () => { tabDrag.current = null; setTabDrop(null); };
-  const tabDropAt = (strip: HTMLElement, x: number, y: number) => {
-    const bounds = strip.getBoundingClientRect();
-    if (x < bounds.left || x >= bounds.right || y < bounds.top || y >= bounds.bottom) return null;
-    const tab = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-tab-reorder-id]");
-    if (!tab || !strip.contains(tab)) return null;
-    const rect = tab.getBoundingClientRect();
-    return { id: Number(tab.dataset.tabReorderId), after: x >= rect.left + rect.width / 2 };
-  };
+  const clearTabDrag = useCallback(() => {
+    const drag = tabDrag.current;
+    tabDrag.current = null;
+    drag?.motion?.clear();
+    if (drag?.handle.hasPointerCapture(drag.pointer)) drag.handle.releasePointerCapture(drag.pointer);
+  }, []);
+  useEffect(() => {
+    const cancelOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || !tabDrag.current?.motion) return;
+      event.preventDefault();
+      event.stopPropagation();
+      clearTabDrag();
+    };
+    window.addEventListener("keydown", cancelOnEscape, true);
+    window.addEventListener("blur", clearTabDrag);
+    window.addEventListener("resize", clearTabDrag);
+    return () => {
+      window.removeEventListener("keydown", cancelOnEscape, true);
+      window.removeEventListener("blur", clearTabDrag);
+      window.removeEventListener("resize", clearTabDrag);
+      clearTabDrag();
+    };
+  }, [clearTabDrag]);
   const folderTabs = <div className="tab-strip" role="tablist" aria-label="Folder tabs" aria-describedby="folder-tab-reorder-help"
     inert={settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(zipCreate) || Boolean(editorItem) || Boolean(actionDialog) || Boolean(newFolderDialog)}
     onPointerMove={event => {
       const drag = tabDrag.current;
       if (!drag || drag.pointer !== event.pointerId) return;
-      if (!drag.moved && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 5) return;
-      drag.moved = true;
+      if (!drag.motion && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 5) return;
+      drag.motion ??= startPointerReorder(event.currentTarget, drag.shell, "[data-tab-reorder-id]", "x", drag.x) ?? undefined;
+      if (!drag.motion) return;
       suppressTabClick.current = drag.id;
       event.preventDefault();
       event.stopPropagation();
@@ -2797,20 +2812,18 @@ function App() {
         if (event.clientX >= left && event.clientX < left + 22) strip.scrollLeft -= 14;
         else if (event.clientX <= right && event.clientX > right - 22) strip.scrollLeft += 14;
       }
-      const next = tabDropAt(strip, event.clientX, event.clientY);
-      const target = next?.id === drag.id ? null : next;
-      setTabDrop(current => current?.id === target?.id && current?.after === target?.after ? current : target);
+      drag.motion.move(event.clientX, event.clientY);
     }}
     onPointerUp={event => {
       const drag = tabDrag.current;
       if (!drag || drag.pointer !== event.pointerId) return;
-      if (drag.moved) {
+      const target = drag.motion?.target(event.clientX, event.clientY);
+      if (drag.motion) {
         event.preventDefault();
         event.stopPropagation();
-        const target = tabDropAt(event.currentTarget, event.clientX, event.clientY);
-        if (target) moveFolderTab(drag.id, target.id, target.after);
       }
       clearTabDrag();
+      if (target?.item.dataset.tabReorderId) moveFolderTab(drag.id, Number(target.item.dataset.tabReorderId), target.after);
     }}
     onPointerCancel={event => { if (tabDrag.current?.pointer === event.pointerId) clearTabDrag(); }}
     onLostPointerCapture={event => { if (tabDrag.current?.pointer === event.pointerId) clearTabDrag(); }}
@@ -2844,15 +2857,18 @@ function App() {
         const folderLabel = homePath && tab.folder?.path === homePath ? "Home" : tab.folder?.name ?? tab.restore?.label ?? "Home";
         const title = tag?.name ?? (tab.folder ? displayPath(tab.folder.path) : undefined);
         return <div className={`tab-shell ${active ? "active" : ""}`} key={tab.id}
-          data-tab-reorder-id={tab.id}
-          data-tab-drop={tabDrop?.id === tab.id ? (tabDrop.after ? "after" : "before") : undefined}>
+          data-tab-reorder-id={tab.id}>
           <button type="button" role="tab" id={`folder-tab-${tab.id}`} aria-controls={`folder-panel-${tab.id}`} data-tab-id={tab.id}
             aria-selected={active} tabIndex={active ? 0 : -1} title={title} aria-busy={Boolean(tab.pending && tab.pending.mode !== "refresh")}
             onPointerDown={event => {
               suppressTabClick.current = null;
               if (tabWorkspace.tabs.length < 2 || !event.isPrimary || event.button !== 0 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
-              event.currentTarget.setPointerCapture(event.pointerId);
-              tabDrag.current = { id: tab.id, pointer: event.pointerId, x: event.clientX, y: event.clientY, moved: false };
+              clearTabDrag();
+              const handle = event.currentTarget;
+              const shell = handle.parentElement;
+              if (!shell) return;
+              try { handle.setPointerCapture(event.pointerId); } catch { return; }
+              tabDrag.current = { id: tab.id, pointer: event.pointerId, x: event.clientX, y: event.clientY, shell, handle };
             }}
             onClick={event => {
               if (event.detail > 0 && suppressTabClick.current === tab.id) {
