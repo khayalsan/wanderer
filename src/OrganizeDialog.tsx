@@ -45,7 +45,7 @@ export type OperationResult = {
 
 type FolderCleanup = { path: string; removed: boolean; message?: string | null };
 export type PreparedBatch = { planId: string; cleanupPaths?: string[] };
-export type BatchResult = { items: OperationResult[]; folderCleanup?: FolderCleanup[]; undoId: string | null; warning: string | null; moveNotStarted?: boolean };
+export type BatchResult = { items: OperationResult[]; folderCleanup?: FolderCleanup[]; undoId: string | null; renameRetry?: { id: string; count: number } | null; warning: string | null; moveNotStarted?: boolean };
 
 type Props = {
   mode: Mode;
