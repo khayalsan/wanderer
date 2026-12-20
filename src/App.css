@@ -518,7 +518,8 @@ button:disabled { cursor: default; }
   display: flex; align-items: center; flex: 0 1 var(--tab-ideal-width); border-radius: 9px 9px 0 0; color: var(--muted); }
 .tab-shell.active { background: var(--canvas); color: var(--ink); box-shadow: 0 -1px 0 var(--line), 1px 0 0 var(--line), -1px 0 0 var(--line); }
 .tab-shell > [role="tab"] { touch-action: pan-y; user-select: none; display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; height: 100%; border: 0; background: transparent; color: inherit; text-align: left; padding: 0 9px; font-size: 12px; font-weight: 600; }
-[data-pointer-reorder-neighbor] { transition: translate 150ms cubic-bezier(.2, .75, .25, 1); }
+[data-pointer-reorder-neighbor] { transition: translate 185ms cubic-bezier(.18, .78, .26, 1); }
+[data-pointer-reorder-settling] { z-index: 2; }
 [data-pointer-reorder-source] { z-index: 2; cursor: grabbing; }
 .tab-shell[data-pointer-reorder-source],
 .app-shell .wanderer-titlebar .tab-shell[data-pointer-reorder-source] {

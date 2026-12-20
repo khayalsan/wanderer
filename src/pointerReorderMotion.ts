@@ -1,6 +1,34 @@
 type Axis = "x" | "y";
 type Slot = { start: number; end: number };
 
+const settling = new WeakMap<HTMLElement, Animation>();
+
+function stopSettling(element: HTMLElement) {
+  const previous = settling.get(element);
+  if (!previous) return;
+  settling.delete(element);
+  delete element.dataset.pointerReorderSettling;
+  previous.cancel();
+}
+
+function animateSettling(element: HTMLElement, from: string, lifted: boolean) {
+  if (typeof element.animate !== "function") return;
+  const animation = element.animate([{ translate: from }, { translate: "0px 0px" }], {
+    duration: lifted ? 205 : 185,
+    easing: "cubic-bezier(.18, .78, .26, 1)",
+    fill: "backwards",
+  });
+  settling.set(element, animation);
+  if (lifted) element.dataset.pointerReorderSettling = "";
+  const finish = () => {
+    if (settling.get(element) !== animation) return;
+    settling.delete(element);
+    delete element.dataset.pointerReorderSettling;
+  };
+  animation.onfinish = finish;
+  animation.oncancel = finish;
+}
+
 // Measure original slots once; a visually displaced row must not become a new
 // hit target and make the gap jitter under a stationary pointer.
 export function reorderDestination(slots: readonly Slot[], from: number, point: number): number {
@@ -18,6 +46,7 @@ export function startPointerReorder(container: HTMLElement, item: HTMLElement, s
   const items = Array.from(container.children).filter((child): child is HTMLElement => child instanceof HTMLElement && child.matches(selector));
   const from = items.indexOf(item);
   if (from < 0) return null;
+  items.forEach(stopSettling);
   const lead = (rect: DOMRect) => axis === "x" ? rect.left : rect.top;
   const trail = (rect: DOMRect) => axis === "x" ? rect.right : rect.bottom;
   const scroll = () => axis === "x" ? container.scrollLeft : container.scrollTop;
@@ -30,6 +59,7 @@ export function startPointerReorder(container: HTMLElement, item: HTMLElement, s
   const source = slots[from];
   const shift = (value: number) => axis === "x" ? `${value}px 0` : `0 ${value}px`;
   const grab = down - start - source.start;
+  const sourceSize = source.end - source.start;
   item.dataset.pointerReorderSource = "";
   for (const element of items) {
     if (element !== item) element.dataset.pointerReorderNeighbor = "";
@@ -38,7 +68,10 @@ export function startPointerReorder(container: HTMLElement, item: HTMLElement, s
   function destination(x: number, y: number) {
     const target = document.elementFromPoint(x, y);
     if (!target || !container.contains(target) || container.closest("[inert]")) return from;
-    const point = (axis === "x" ? x : y) - lead(container.getBoundingClientRect()) + scroll() - scrollAtStart;
+    // Cross a slot with the center of the dragged item, independent of
+    // whether the user grabbed it at the left/top edge or in the middle.
+    const point = (axis === "x" ? x : y) - lead(container.getBoundingClientRect())
+      + scroll() - scrollAtStart - grab + sourceSize / 2;
     return reorderDestination(slots, from, point);
   }
   return {
@@ -46,10 +79,9 @@ export function startPointerReorder(container: HTMLElement, item: HTMLElement, s
       const bounds = container.getBoundingClientRect();
       const current = lead(bounds);
       const scrollDelta = scroll() - scrollAtStart;
-      const size = source.end - source.start;
       const viewport = trail(bounds) - current;
       const offset = (axis === "x" ? x : y) - current - grab;
-      const within = Math.max(0, Math.min(Math.max(0, viewport - size), offset));
+      const within = Math.max(0, Math.min(Math.max(0, viewport - sourceSize), offset));
       item.style.translate = shift(within + scrollDelta - source.start);
       const to = destination(x, y);
       if (placed === to) return;
@@ -69,6 +101,25 @@ export function startPointerReorder(container: HTMLElement, item: HTMLElement, s
     target(x: number, y: number) {
       const to = destination(x, y);
       return to === from ? null : { item: items[to], after: to > from };
+    },
+    prepareSettle() {
+      const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+      if (reducedMotion.matches) return;
+      // The siblings may still be sliding. Use their painted positions, not
+      // the offsets we asked them to animate to.
+      const first = items.map(element => lead(element.getBoundingClientRect()));
+      return () => {
+        if (reducedMotion.matches || !container.isConnected || container.closest("[inert]")) return;
+        const last = items.map(element => element.parentElement === container ? lead(element.getBoundingClientRect()) : null);
+        items.forEach((element, index) => {
+          const end = last[index];
+          if (end === null) return;
+          const delta = first[index] - end;
+          if (Math.abs(delta) < .5) return;
+          stopSettling(element);
+          animateSettling(element, shift(delta), element === item);
+        });
+      };
     },
     clear() {
       for (const element of items) {

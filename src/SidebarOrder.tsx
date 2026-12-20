@@ -18,6 +18,7 @@ export function SidebarOrder<T extends Row>({ label, items, visible, onReorder, 
   const nav = useRef<HTMLElement>(null);
   const gesture = useRef<Gesture | null>(null);
   const restore = useRef<HTMLButtonElement | null>(null);
+  const settleDrop = useRef<(() => void) | undefined>(undefined);
   const instructions = useId();
   const [pickup, setPickup] = useState<Pickup | null>(null);
   const [message, announce] = useState("");
@@ -56,6 +57,9 @@ export function SidebarOrder<T extends Row>({ label, items, visible, onReorder, 
     };
   }, []);
   useLayoutEffect(() => {
+    const settle = settleDrop.current;
+    settleDrop.current = undefined;
+    settle?.();
     const handle = restore.current;
     if (handle && enabled) {
       restore.current = null;
@@ -67,14 +71,16 @@ export function SidebarOrder<T extends Row>({ label, items, visible, onReorder, 
 
   function commit(source: string, target: SidebarOrderTarget | null, handle?: HTMLButtonElement) {
     setPickup(null);
-    if (!target) return;
+    if (!target) return false;
     const reordered = reorderSidebarItems(items, source, target.path, target.placement);
     if (reordered !== items) {
       if (handle) restore.current = handle;
       onReorder(source, target);
       const row = items.find(item => item.path === source);
       announce(`${row?.label}, position ${reordered.findIndex(item => item.path === source) + 1} of ${reordered.length}.`);
+      return true;
     }
+    return false;
   }
 
   return <nav aria-label={label} className="sidebar-order" ref={nav}>
@@ -114,8 +120,12 @@ export function SidebarOrder<T extends Row>({ label, items, visible, onReorder, 
             event.preventDefault();
             event.stopPropagation();
           }
+          const settle = drag.motion?.prepareSettle();
           endGesture();
-          commit(drag.source, target && path ? { path, placement: target.after ? "after" : "before" } : null);
+          settleDrop.current = settle;
+          if (commit(drag.source, target && path ? { path, placement: target.after ? "after" : "before" } : null)) return;
+          settleDrop.current = undefined;
+          settle?.();
         }}
         onPointerCancel={event => {
           if (gesture.current?.pointer !== event.pointerId) return;
