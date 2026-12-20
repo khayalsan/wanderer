@@ -5,6 +5,7 @@ Before 1.0, GitHub releases are marked as prereleases.
 ## [Unreleased]
 
 ## [1.5.0]
+- Folder tabs start wider and compress as the row fills. Drag to reorder tabs, Places, and pinned folders without moving files.
 
 - Windows has a themed title bar that shares a row with folder tabs. The navigation toolbar sits directly below it.
 - Choose a separate folder-and-W logo color without changing your theme.- Choose Emerald, Amber, Violet, or Rose accents on Obsidian’s near-black surfaces. Settings has a tighter theme grid and a compact Windows terminal shell picker.

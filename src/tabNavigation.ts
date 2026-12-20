@@ -49,6 +49,16 @@ export function activateTab<T>(state: Workspace<T>, id: TabId): Workspace<T> {
   return state.active !== id && state.tabs.some(tab => tab.id === id) ? { ...state, active: id } : state;
 }
 
+export function reorderTab<T>(state: Workspace<T>, source: TabId, target: TabId, after: boolean): Workspace<T> {
+  const from = state.tabs.findIndex(tab => tab.id === source);
+  if (from < 0 || source === target) return state;
+  const tabs = state.tabs.filter(tab => tab.id !== source);
+  const to = tabs.findIndex(tab => tab.id === target);
+  if (to < 0 || from === to + Number(after)) return state;
+  tabs.splice(to + Number(after), 0, state.tabs[from]);
+  return { ...state, tabs };
+}
+
 export function closeTab<T>(state: Workspace<T>, id: TabId): Workspace<T> {
   const index = state.tabs.findIndex(tab => tab.id === id);
   if (index < 0 || state.tabs.length === 1) return state;
