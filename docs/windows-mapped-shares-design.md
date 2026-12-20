@@ -1,11 +1,19 @@
 # Windows mapped shares: read-only browse proposal
 
-Reviewed Wanderer dev at `09530ce1ac7ed4d4b5968db55096b7b2b856dc81` (through #247, including #246). **Keep Windows Shares informational in 1.5 until the native acceptance gate passes.** No code change or share connection was attempted.
+Reviewed Wanderer dev at `09530ce1ac7ed4d4b5968db55096b7b2b856dc81` (through #247, including #246). **Keep Windows Shares informational in 1.5 until the native acceptance gate passes.** No share connection has been attempted.
 
 ## Existing boundary
 
 - [Storage Places](https://github.com/khayalsan/wanderer/blob/09530ce1ac7ed4d4b5968db55096b7b2b856dc81/src-tauri/src/workspace_paths_windows.rs#L153-L208) lists type-4 mapped letters with no path. Local navigation accepts DOS/extended DOS only and requires an allowed drive type and a checked local volume GUID. Do not replace that check, add UNC to `absolute`, or pass a mapped letter as a normal folder path.
 - [The local read/write dispatch](https://github.com/khayalsan/wanderer/blob/09530ce1ac7ed4d4b5968db55096b7b2b856dc81/src-tauri/src/lib.rs#L335-L385) and BoundWrite must stay local, as do [Open/Open With](https://github.com/khayalsan/wanderer/blob/09530ce1ac7ed4d4b5968db55096b7b2b856dc81/src-tauri/src/desktop_open_windows.rs), [terminal](https://github.com/khayalsan/wanderer/blob/09530ce1ac7ed4d4b5968db55096b7b2b856dc81/src-tauri/src/terminal_windows.rs), drag, clipboard, thumbnails, PDF/media, and name/content searches. Do not use the [older selected-root picker](https://github.com/khayalsan/wanderer/blob/09530ce1ac7ed4d4b5968db55096b7b2b856dc81/src-tauri/src/selected_roots.rs) for this: a disk-shaped prefix and path canonicalization are not positive proof of an authorized remote provider or share.
+
+## Development-only inspection milestone
+
+A Windows debug build may opt in to mapping inspection with the non-default Cargo feature `dev-windows-mapped-shares` and Vite development flag `VITE_WANDERER_DEV_MAPPED_SHARE_INSPECTION=1`. This adds **Check mapping** to the existing Windows Shares rows. It is off in normal builds. This is not a browse grant, connectivity test, or compatibility claim.
+
+The only argument is an existing drive letter. On explicit click, one worker compares the local Workstation Service's [NetUseGetInfo](https://learn.microsoft.com/en-us/windows/win32/api/lmuse/nf-lmuse-netusegetinfo) record (connected SMB disk, simple UNC root) against WNet, then rechecks the local record. NetUseGetInfo does not support DFS or alternate providers; failure or disagreement is rejected. The UI discards expired results, while the worker retains its slot until the call returns. No target is passed to navigation or opened. The result only reports a Windows mapping record; it cannot prove live server reachability, absence of redirection after inspection, or where a future handle would land.
+
+**Browse remains blocked:** Microsoft's [MUP/DFS description](https://learn.microsoft.com/en-us/windows-hardware/drivers/ifs/mup-and-dfs-interactions) documents referral traffic during UNC resolution, before a file handle is available to inspect. The local record is not a positive pre-open guarantee that a separate UNC open will remain on that share. A real browse route still needs a supported root-binding mechanism and the native gate below. This milestone does not open or list a share, even with the feature enabled.
 
 ## Smallest candidate: a dedicated browse-only dialog
 

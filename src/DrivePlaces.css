@@ -30,3 +30,18 @@
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
+
+.mapped-share-inspect {
+  justify-self: start;
+  max-inline-size: 100%;
+  margin-block: 3px 1px;
+  padding: 2px 5px;
+  border: 1px solid currentColor;
+  border-radius: 5px;
+  color: var(--text);
+  background: transparent;
+  font: inherit;
+  overflow-wrap: anywhere;
+}
+.mapped-share-inspect:not([aria-disabled="true"]) { cursor: pointer; }
+.mapped-shares .mapped-share-inspection-status { white-space: normal; overflow-wrap: anywhere; }

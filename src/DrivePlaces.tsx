@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { displayPath } from "./displayPath";
+import { MappedShareInspection } from "./MappedShareInspection";
 import "./DrivePlaces.css";
 
 type DrivePlace = { name: string; path: string; detail: string };
@@ -98,12 +99,8 @@ export function DrivePlaces({ visible, activePath, exclude, notePaths, onOpen, w
         <span id="shares-places-title">Shares</span><span className="sidebar-rule"/>
       </div>
       {mounted.length > 0 && <nav aria-label="Mounted shares">{mounted.map(row => openRow(row, true))}</nav>}
-      {mapped.length > 0 && <ul className="mapped-shares" aria-label="Windows mapped drives">
-        {mapped.map(row => <li key={row.name} title={`${row.name} · ${row.detail}`}>
-          <StorageGlyph share/>
-          <span className="drive-place-copy"><span>{row.name}</span><small>{row.detail}</small></span>
-        </li>)}
-      </ul>}
+      {mapped.length > 0 && <MappedShareInspection rows={mapped} visible={visible} checking={checking}
+        windows={windows} inventoryRevision={request.current} glyph={<StorageGlyph share/>}/>}
     </section>}
   </>;
 }
