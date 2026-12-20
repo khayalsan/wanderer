@@ -3,7 +3,7 @@ import { useId, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { displayPath } from "./displayPath";
 import { SavedSubfolderSearches } from "./SavedSubfolderSearches";
-import type { SearchCriteria } from "./savedSubfolderSearches";
+import type { SearchCriteria } from "./savedSubfolderSearchStore";
 import { emptyFilters, prepareSearchFilters, searchSizeUnits, type SearchKind, type SearchMode, type SearchSizeUnit } from "./folderSearchFilters";
 import "./SubfolderSearch.css";
 

@@ -3,7 +3,7 @@ import { displayPath } from "./displayPath";
 import {
   maxSavedSearchName, readSavedSubfolderSearches, removeSubfolderSearch, savedSearchId, storeSubfolderSearch,
   type SavedSubfolderSearch, type SearchCriteria,
-} from "./savedSubfolderSearches";
+} from "./savedSubfolderSearchStore";
 
 export function SavedSubfolderSearches({ folderPath, submitted, disabled, onLoad }: {
   folderPath: string;
