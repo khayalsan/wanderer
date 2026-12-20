@@ -33,7 +33,7 @@
 ## Install
 
 - **Windows x64:** [Download the unsigned 1.4.0 installer](https://github.com/khayalsan/wanderer/releases/download/v1.4.0/Wanderer_1.4.0_x64-setup.exe).
-- **Linux x86-64:** Check the [1.4.0 release assets](https://github.com/khayalsan/wanderer/releases/tag/v1.4.0#assets) for an AppImage. Until it’s available, use the [1.1.0 AppImage](https://github.com/khayalsan/wanderer/releases/download/v1.1.0/Wanderer_1.1.0_amd64.AppImage) or build 1.4.0 from source below. Make the AppImage executable before running it.
+- **Linux x86-64:** [Download the 1.4.0 AppImage](https://github.com/khayalsan/wanderer/releases/download/v1.4.0/Wanderer_1.4.0_amd64.AppImage), make it executable, and run it.
 
 Check **Settings** for updates, or visit the [latest GitHub release](https://github.com/khayalsan/wanderer/releases/latest).
 
