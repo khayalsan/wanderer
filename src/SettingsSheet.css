@@ -56,9 +56,6 @@
   border-color: var(--accent);
   color: var(--ink);
 }
-.settings-sheet .theme-option:has(input:focus-visible) {
-  outline-offset: 1px;
-}
 .settings-sheet .theme-swatch { height: 26px; border-color: var(--visual-seam); }
 .settings-sheet .theme-swatch > span:nth-child(2) {
   flex: 0 1 36%;

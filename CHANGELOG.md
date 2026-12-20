@@ -9,6 +9,7 @@ Before 1.0, GitHub releases are marked as prereleases.
 - Check for signed updates automatically. Use **Update and restart** in Settings to install updates inside Wanderer on Windows and Linux AppImage builds.
 - Choose Obsidian, Dracula, Tokyo Night, or Gruvbox Dark. The theme picker highlights only the active theme.
 - Quick Preview grows from the selected file’s icon or thumbnail and respects reduced-motion preferences.
+- Use subtle indicators for keyboard focus instead of rings, without changing selection highlights.
 
 ## [1.4.0]
 

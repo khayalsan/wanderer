@@ -130,7 +130,7 @@
 button.tag-badge-edit, .tag-badge[aria-checked="false"] { background: var(--control); border-color: var(--control-border); color: var(--ink); }
 button.tag-badge-edit { width: 30px; padding-inline: 0; justify-content: center; }
 .tag-badge[aria-checked="mixed"] { border-color: var(--control-border); border-style: dashed; }
-button.tag-badge:hover:not([aria-disabled="true"]), button.tag-badge:focus-visible { border-color: var(--focus); }
+button.tag-badge:hover:not([aria-disabled="true"]) { border-color: var(--focus); }
 
 .tag-editor {
   width: min(420px, calc(100vw - 32px)); max-height: calc(100dvh - 32px);

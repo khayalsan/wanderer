@@ -184,12 +184,6 @@
 .app-shell :is(.action-submit, .action-cancel, .file-action, .new-folder-button, .selection-types-trigger):active:not(:disabled) {
   transform: translateY(1px);
 }
-.app-shell .islands-setting input:focus-visible + .switch-track {
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
-  box-shadow: none;
-  background: var(--switch-bg);
-}
 .app-shell .islands-setting input:checked + .switch-track { background: var(--accent); }
 .app-shell .islands-setting input:checked + .switch-track span { background: var(--canvas); }
 .app-shell .switch-track { transition-duration: var(--visual-state); transition-timing-function: var(--visual-ease); }
@@ -263,21 +257,31 @@
 @keyframes folder-dock-arrive { from { opacity: 0; translate: 0 3px; } to { opacity: 1; translate: 0; } }
 @keyframes folder-dock-leave { from { opacity: 1; translate: 0; } to { opacity: 0; translate: 0 3px; } }
 
-.app-shell :is(button, input, select, textarea, summary):focus-visible:not(:disabled),
-.app-shell .theme-option:has(input:focus-visible) {
-  outline: 2px solid var(--focus);
-  outline-offset: -2px;
-}
-.app-shell :is(input:not([type="checkbox"], [type="radio"], [type="range"]), textarea):focus-visible:not(:disabled) {
-  outline-offset: 0;
-}
-.app-shell .folder-search:has(> input:focus-visible) {
-  outline: 2px solid var(--focus);
-  outline-offset: 0;
-}
-.app-shell .folder-search > input:focus-visible:not(:disabled) { outline: none; }
-.app-shell :is(.file-item, .tree-row):focus-visible:not(.drop-target) {
+/* Keyboard location is an edge or underline, not a perimeter or a selection fill. */
+.app-shell :is(button, a[href], input, select, textarea, summary):focus-visible:not(:disabled),
+.app-shell :is(.quick-preview-image-viewport, .crumb-folder-menu, .action-dialog[tabindex]):focus-visible {
   outline: none;
+}
+.app-shell :is(button, a[href], input, select, textarea, summary):focus-visible:not(:disabled):not(.file-item, .place, .tag-row, .xterm-helper-textarea),
+.app-shell .folder-search:has(> input:focus-visible),
+.app-shell .quick-preview-picture:has(.quick-preview-image-viewport:focus-visible) .quick-preview-zoom,
+.app-shell .terminal-dock:has(.xterm-helper-textarea:focus-visible) .terminal-heading,
+.app-shell .crumb-folder-menu:focus-visible {
+  box-shadow: inset 0 -2px var(--focus);
+}
+.app-shell .folder-search > input:focus-visible:not(:disabled) { box-shadow: none; }
+.app-shell .theme-option:has(> input:focus-visible) .theme-label,
+.app-shell .islands-setting:has(> input:focus-visible) .islands-copy strong,
+.app-shell .action-dialog[tabindex]:focus-visible .action-heading h2,
+.app-shell .file-item:focus-visible .file-name,
+.app-shell .tree-row:focus-visible .tree-name,
+.app-shell .place:focus-visible > span,
+.app-shell .tag-row:focus-visible .tag-name,
+.app-shell .side-folder-list:focus-visible .side-folder-row[data-keyboard-current="true"] > span:last-child {
+  text-decoration: underline 2px var(--focus);
+  text-underline-offset: .22em;
+}
+.app-shell :is(.file-canvas, .side-folder-list):focus-visible + .statusbar {
   box-shadow: inset 3px 0 var(--focus);
 }
 @media (max-width: 740px) {
@@ -286,7 +290,6 @@
 }
 @media (prefers-contrast: more) {
   .app-shell { --visual-seam: var(--subtle); --visual-selection-edge: var(--focus); }
-  .app-shell :is(.file-item, .tree-row):focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 }
 @media (prefers-reduced-transparency: reduce) {
   .app-shell :is(.organize-dialog, .system-search, .tag-editor)::backdrop,
@@ -309,16 +312,24 @@
     outline: 1px solid Highlight;
     outline-offset: -1px;
   }
-  .app-shell :is(.file-item, .tree-row, button, input, select, textarea, summary):focus-visible,
-  .app-shell .islands-setting input:focus-visible + .switch-track {
-    outline: 2px solid Highlight !important;
-    outline-offset: -2px;
+  /* Box shadows are suppressed in forced colors; keep a single system-colored edge. */
+  .app-shell :is(button, a[href], input, select, textarea, summary):focus-visible:not(:disabled):not(.file-item, .place, .tag-row, .xterm-helper-textarea),
+  .app-shell .folder-search:has(> input:focus-visible),
+  .app-shell .quick-preview-picture:has(.quick-preview-image-viewport:focus-visible) .quick-preview-zoom,
+  .app-shell .terminal-dock:has(.xterm-helper-textarea:focus-visible) .terminal-heading,
+  .app-shell .crumb-folder-menu:focus-visible { border-block-end: 2px solid Highlight; }
+  .app-shell :is(.file-canvas, .side-folder-list):focus-visible + .statusbar { border-inline-start: 3px solid Highlight; }
+  .app-shell .folder-search > input:focus-visible:not(:disabled) { border-block-end: 0; }
+  .app-shell .theme-option:has(> input:focus-visible) .theme-label,
+  .app-shell .islands-setting:has(> input:focus-visible) .islands-copy strong,
+  .app-shell .action-dialog[tabindex]:focus-visible .action-heading h2,
+  .app-shell .file-item:focus-visible .file-name,
+  .app-shell .tree-row:focus-visible .tree-name,
+  .app-shell .place:focus-visible > span,
+  .app-shell .tag-row:focus-visible .tag-name,
+  .app-shell .side-folder-list:focus-visible .side-folder-row[data-keyboard-current="true"] > span:last-child {
+    text-decoration-color: Highlight;
   }
-  .app-shell :is(input:not([type="checkbox"], [type="radio"], [type="range"]), textarea):focus-visible {
-    outline-offset: 0;
-  }
-  .app-shell .folder-search:has(> input:focus-visible) { outline-color: Highlight; }
-  .app-shell .folder-search > input:focus-visible { outline: none !important; }
 }
 
 /* Keep room around the workspace toolbar without touching virtual row sizing. */

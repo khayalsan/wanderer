@@ -19,9 +19,9 @@
   min-height: 29px; padding: 4px 7px; border-radius: 5px; cursor: pointer;
 }
 .sort-picker-option[aria-selected="true"] { color: var(--accent-ink); font-weight: 650; }
-.sort-picker-option[data-focus="true"] { background: var(--accent-soft); color: var(--accent-ink); }
+.sort-picker-option[data-focus="true"] { background: var(--control-hover); box-shadow: inset 3px 0 var(--focus); }
 @media (max-width: 760px) { .sort-picker-label { display: none; } }
 @media (prefers-reduced-motion: reduce) { .sort-picker-arrow { transition: none; } }
 @media (forced-colors: active) {
-  .sort-picker-option[data-focus="true"] { outline: 1px solid Highlight; outline-offset: -1px; }
+  .sort-picker-option[data-focus="true"] { border-inline-start: 3px solid Highlight; }
 }

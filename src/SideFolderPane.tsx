@@ -302,7 +302,7 @@ export function SideFolderPane({ dock, dockHandle, start, primaryPath, native, h
       <div className="side-folder-rows" style={{ height: entries.length * rowHeight, "--side-row-height": `${rowHeight}px` } as CSSProperties}>
         <div className="side-folder-window" style={{ top: first * rowHeight }}>
           {entries.slice(first, last).map((entry, offset) => <div className="side-folder-row" role="option"
-            id={`${prefix}-option-${first + offset}`} aria-selected={selected.has(entry.path)} aria-posinset={first + offset + 1}
+            id={`${prefix}-option-${first + offset}`} data-keyboard-current={selectedIndex === first + offset || undefined} aria-selected={selected.has(entry.path)} aria-posinset={first + offset + 1}
             aria-setsize={entries.length} key={entry.path}
             onPointerDown={event => {
               if (!transferEnabled || transferBlocked || !readyForTransfer) return;
