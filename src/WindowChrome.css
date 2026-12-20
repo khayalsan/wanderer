@@ -1,0 +1,32 @@
+.app-shell:has(> .wanderer-titlebar) {
+  --caption-surface: color-mix(in srgb, var(--toolbar) 95%, var(--accent) 5%);
+  --caption-tab: color-mix(in srgb, var(--toolbar) 81%, var(--canvas));
+}
+.app-shell > .wanderer-titlebar {
+  display: flex; align-items: stretch; flex: 0 0 38px; min-width: 0;
+  padding-inline-start: 4px;
+  background: linear-gradient(112deg, var(--caption-surface), var(--toolbar) 72%);
+  color: var(--ink);
+  user-select: none;
+}
+.app-shell > .wanderer-titlebar + .toolbar {
+  background: linear-gradient(180deg, var(--caption-tab), var(--visual-chassis));
+}
+.app-shell .wanderer-titlebar .tab-strip {
+  flex: 0 1 auto; min-width: 0; height: auto;
+  padding: 3px 5px 0; border: 0; background: transparent;
+}
+.app-shell .wanderer-titlebar .tab-shell.active {
+  background: var(--caption-tab);
+}
+.window-brand { flex: none; display: grid; place-items: center; width: 33px; }
+.window-brand img { pointer-events: none; }
+.window-drag-space { flex: 1 0 clamp(24px, 5vw, 76px); }
+.window-caption-controls { display: flex; flex: none; }
+.window-caption-button {
+  display: grid; place-items: center; width: 42px; padding: 0; border: 0;
+  background: transparent; color: var(--muted);
+}
+.window-caption-button:hover { background: var(--control-hover); color: var(--ink); }
+.window-caption-button:active { background: var(--control-pressed); }
+.window-caption-close:hover, .window-caption-close:active { background: #b42335; color: white; }

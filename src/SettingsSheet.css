@@ -148,3 +148,19 @@
   .terminal-shell-setting input:focus-visible + span { text-decoration-color: Highlight; }
   .settings-sheet .settings-theme-check { background: Highlight; color: HighlightText; forced-color-adjust: none; }
 }
+
+.settings-logo-fieldset { margin: 14px 0 0; padding: 0; border: 0; min-width: 0; }
+.settings-logo-options { display: flex; flex-wrap: wrap; gap: 5px; }
+.settings-logo-option { position: relative; display: grid; cursor: pointer; }
+.settings-logo-option input { position: absolute; width: 1px; height: 1px; opacity: 0; margin: 0; }
+.settings-logo-option span {
+  width: 40px; height: 36px; display: grid; place-items: center;
+  border: 1px solid transparent; border-radius: 8px;
+}
+.settings-logo-option:hover span { background: var(--control-hover); }
+.settings-logo-option input:checked + span { border-color: var(--accent); background: var(--accent-soft); }
+.settings-logo-option input:focus-visible + span { box-shadow: inset 0 -2px var(--focus); }
+@media (forced-colors: active) {
+  .settings-logo-option input:checked + span { border-color: Highlight; }
+  .settings-logo-option input:focus-visible + span { border-block-end: 2px solid Highlight; }
+}

@@ -17,6 +17,8 @@ import { listedFolderLocation, maxPins, readPinPaths, resolveDemoInput, savePinP
 import { ZipBrowser } from "./ZipBrowser";
 import { ZipCreateDialog } from "./ZipCreateDialog";
 import { TextEditor, type KeptEditorDraft } from "./TextEditor";
+import { WindowChrome } from "./WindowChrome";
+import { BrandIcon, logoColors, readLogoColor, saveLogoColor, useNativeLogoColor } from "./BrandIcon";
 import { readWindowsTerminalShell, saveWindowsTerminalShell, TerminalDock } from "./TerminalPanel";
 import { ExternalDropDialog } from "./ExternalDropDialog";
 import type { PaneTransferMode, TransferPane } from "./PaneTransferControls";
@@ -266,6 +268,8 @@ function DockOverlay({ store }: { store: ReturnType<typeof createDockTargetStore
 }
 function App() {
   const [appearance, setAppearance] = useState(readAppearance);
+  const [logoColor, setLogoColor] = useState(readLogoColor);
+  useNativeLogoColor(windowsNative || linuxNative, logoColor);
   const [dockLayout, setDockLayout] = useState(readDockLayout);
   const [dockTargetStore] = useState(createDockTargetStore);
   const [dockPreview, setDockPreview] = useState<{ panel: DockId; placement: DockPlacement | null } | null>(null);
@@ -2686,15 +2690,7 @@ function App() {
       const planned = dockPlans[id]?.candidates.find(candidate => sameDockPlacement(candidate.placement, placement));
       if (planned) setDockLayout(current => current === dockLayout ? planned.layout : current);
     }}/>;
-  return <div className={`app-shell ${appearance.islands ? "islands" : ""} ${sidebarOpen ? "" : "sidebar-collapsed"} ${treeOpen ? "sidebar-tree-active" : ""} ${inspectorOpen ? "" : "inspector-collapsed"}`} data-palette={palette} data-theme-preset={themePreset} data-theme={appearance.theme} style={palette === "custom" ? custom.styles : undefined} data-islands={appearance.islands} data-thumbnails={showThumbnails} data-tags-open={nativeTags && tagsOpen && sidebarOpen} data-split-docks={splitDocks} data-folder-docks={dockShown["other-folder"]} onPointerDownCapture={() => {
-    ++interactionEpochRef.current;
-    if (!dragRef.current?.active && !externalDragRunning.current) { dragRef.current = null; suppressDragClickRef.current = false; }
-  }} onPointerMove={moveInternalDrag} onPointerUp={endInternalDrag}
-    onPointerCancel={event => { if (dragRef.current?.pointerId === event.pointerId) cancelInternalDrag(); }}
-    onLostPointerCapture={event => { if (event.target === event.currentTarget && dragRef.current?.pointerId === event.pointerId) cancelInternalDrag(); }}
-    onPointerLeave={event => { if (dragRef.current?.pointerId === event.pointerId && !dragRef.current.active) cancelInternalDrag(); }}
-    onKeyDownCapture={() => { ++interactionEpochRef.current; }}>
-    <header className="toolbar" inert={settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(zipCreate) || Boolean(editorItem) || Boolean(actionDialog) || Boolean(newFolderDialog)}>
+  const toolbar = <header className="toolbar" inert={settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(zipCreate) || Boolean(editorItem) || Boolean(actionDialog) || Boolean(newFolderDialog)}>
       <div className="toolbar-leading">
         <IconButton icon="sidebar" buttonRef={sidebarToggleRef} label={`${sidebarOpen ? "Hide" : "Show"} sidebar (${keyModifier}B)`} pressed={sidebarOpen} onClick={toggleSidebar}/>
         <IconButton icon="tree" buttonRef={treeToggleRef} label={treeOpen ? "Close folder tree" : "Open folder tree"} pressed={treeOpen} disabled={!places.length} onClick={() => treeOpen ? closeTree() : setTreeOpen(true)}/>
@@ -2742,8 +2738,8 @@ function App() {
         {(windowsNative || linuxNative) && <IconButton icon="history" buttonRef={historyButton} label="File activity" onClick={() => setHistoryOpen(true)} disabled={Boolean(externalDropOpen || batchDialog || tagDialog || systemSearchOpen || fileMenu || pathEditing || pathPending)}/> }
         <button type="button" className="icon-button settings-button" ref={settingsButtonRef} aria-haspopup="dialog" aria-expanded={settingsOpen} aria-label={`${settingsLabel} (${shortcut})`} title={`${settingsLabel} (${shortcut})`} onClick={() => setSettingsOpen(true)}><Icon name="settings" size={17}/>{updater.version && <span className="settings-update-dot" aria-hidden="true"/>}</button>
       </div>
-    </header>
-    <div className="tab-strip" role="tablist" aria-label="Folder tabs" inert={settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(zipCreate) || Boolean(editorItem) || Boolean(actionDialog) || Boolean(newFolderDialog)} onKeyDown={event => {
+    </header>;
+  const folderTabs = <div className="tab-strip" role="tablist" aria-label="Folder tabs" inert={settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(zipCreate) || Boolean(editorItem) || Boolean(actionDialog) || Boolean(newFolderDialog)} onKeyDown={event => {
       if (!(event.target instanceof HTMLElement) || event.target.getAttribute("role") !== "tab" || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key) || event.metaKey || event.ctrlKey) return;
       event.preventDefault();
       const tabs = tabWorkspaceRef.current.tabs;
@@ -2764,7 +2760,16 @@ function App() {
         </div>;
       })}
       <button type="button" className="tab-new" aria-label="New tab (Ctrl+T or Command+T)" title="New tab" onClick={newTab}>+</button>
-    </div>
+    </div>;
+  return <div className={`app-shell ${appearance.islands ? "islands" : ""} ${sidebarOpen ? "" : "sidebar-collapsed"} ${treeOpen ? "sidebar-tree-active" : ""} ${inspectorOpen ? "" : "inspector-collapsed"}`} data-palette={palette} data-theme-preset={themePreset} data-theme={appearance.theme} style={palette === "custom" ? custom.styles : undefined} data-islands={appearance.islands} data-thumbnails={showThumbnails} data-tags-open={nativeTags && tagsOpen && sidebarOpen} data-split-docks={splitDocks} data-folder-docks={dockShown["other-folder"]} onPointerDownCapture={() => {
+    ++interactionEpochRef.current;
+    if (!dragRef.current?.active && !externalDragRunning.current) { dragRef.current = null; suppressDragClickRef.current = false; }
+  }} onPointerMove={moveInternalDrag} onPointerUp={endInternalDrag}
+    onPointerCancel={event => { if (dragRef.current?.pointerId === event.pointerId) cancelInternalDrag(); }}
+    onLostPointerCapture={event => { if (event.target === event.currentTarget && dragRef.current?.pointerId === event.pointerId) cancelInternalDrag(); }}
+    onPointerLeave={event => { if (dragRef.current?.pointerId === event.pointerId && !dragRef.current.active) cancelInternalDrag(); }}
+    onKeyDownCapture={() => { ++interactionEpochRef.current; }}>
+    <WindowChrome enabled={windowsNative} toolbar={toolbar} tabs={folderTabs} logo={logoColor}/>
     {tabWorkspace.tabs.filter(tab => tab.id !== tabWorkspace.active).map(tab => <div key={tab.id} id={`folder-panel-${tab.id}`} role="tabpanel" aria-labelledby={`folder-tab-${tab.id}`} hidden/>)}
     <div className="split-dock-frame" ref={dockFrame} data-resizing={dockResizing} data-linux-resizing={linuxNative && dockResizing}>
     <div className="workspace" inert={settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(zipCreate) || Boolean(editorItem) || Boolean(actionDialog && !inlineRenaming) || Boolean(newFolderDialog)}>
@@ -3009,6 +3014,16 @@ function App() {
           {appearance.theme === "custom" && <CustomThemeSettings colors={appearance.custom} adjusted={custom.adjusted}
             onChange={(key, value) => setAppearance(current => current.custom[key] === value ? current : { ...current, custom: { ...current.custom, [key]: value } })}
             onReset={() => setAppearance(current => ({ ...current, custom: defaultCustomColors }))}/>}
+          <fieldset className="settings-logo-fieldset">
+            <legend className="settings-section-label">Logo color</legend>
+            <div className="settings-logo-options">
+              {logoColors.map(({ id, label }) => <label key={id} className="settings-logo-option" title={label}>
+                <input type="radio" name="logo-color" value={id} aria-label={label} checked={logoColor === id}
+                  onChange={() => { setLogoColor(id); saveLogoColor(id); }}/>
+                <span><BrandIcon color={id} size={28}/></span>
+              </label>)}
+            </div>
+          </fieldset>
           <section className="settings-group" aria-labelledby="settings-workspace-title">
             <h3 className="settings-section-label" id="settings-workspace-title">Workspace</h3>
             <div className="settings-group-card">
