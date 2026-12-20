@@ -1,0 +1,35 @@
+.named-workspaces { display: grid; gap: 9px; }
+.named-workspaces-header, .named-workspace-row, .named-workspace-confirm {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px;
+}
+.named-workspaces button {
+  padding: 5px 8px; border: 1px solid var(--control-border); border-radius: 6px;
+  background: var(--control); color: var(--ink); font-size: 11px;
+}
+.named-workspaces button:hover:not(:disabled) { background: var(--control-hover); }
+.named-workspaces button:disabled { opacity: .55; }
+.named-workspaces-form {
+  display: grid; gap: 9px; padding: 9px; border: 1px solid var(--visual-seam); border-radius: 8px;
+  background: var(--visual-sheet);
+}
+.named-workspace-name { display: grid; gap: 4px; font-size: 12px; font-weight: 620; }
+.named-workspace-name input {
+  width: 100%; min-width: 0; padding: 6px 8px; border: 1px solid var(--control-border);
+  border-radius: 6px; background: var(--control); color: var(--ink);
+}
+.named-workspaces-form fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
+.named-workspaces-form legend { padding: 0 0 4px; color: var(--muted); font-size: 11px; }
+.named-workspace-choice { display: flex; align-items: center; gap: 8px; padding: 4px 0; font-size: 12px; }
+.named-workspace-choice > input { flex: none; margin: 0; accent-color: var(--accent); }
+.named-workspace-choice > span { min-width: 0; }
+.named-workspace-choice small, .named-workspace-row small {
+  display: block; color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.named-workspace-row > div:first-child { min-width: 0; max-width: 100%; overflow-wrap: anywhere; font-size: 12px; }
+.named-workspace-list { list-style: none; padding: 0; margin: 0; border-top: 1px solid var(--visual-seam); }
+.named-workspace-list > li { padding: 7px 0; border-bottom: 1px solid var(--visual-seam); }
+.named-workspace-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 5px; }
+.named-workspace-confirm { margin-top: 7px; color: var(--muted); font-size: 11px; }
+.named-workspace-status { margin: 0; color: var(--muted); font-size: 11px; }
+.named-workspace-status:empty { position: absolute; }
+.named-workspace-status[role="alert"] { color: var(--danger); }

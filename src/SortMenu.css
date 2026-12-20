@@ -1,27 +1,3 @@
-.sort-picker { position: relative; flex: none; }
-.sort-picker .sort-select { font: inherit; font-size: 11px; font-weight: 620; }
-.sort-picker .sort-select:hover, .sort-picker .sort-select[aria-expanded="true"] {
-  background: var(--control-hover); color: var(--ink);
-}
-.sort-picker-value { color: var(--ink); font-weight: 680; }
-.sort-picker-arrow { flex: none; transition: transform var(--visual-state, 155ms) var(--visual-ease, ease-out); }
-.sort-picker .sort-select[aria-expanded="true"] .sort-picker-arrow { transform: rotate(180deg); }
-
-.sort-picker-list {
-  position: absolute; inset-inline-end: 0; top: calc(100% + 5px); z-index: 11;
-  min-width: max(100%, 116px); padding: 4px;
-  border: 1px solid var(--control-border); border-radius: 9px;
-  background: var(--visual-float, var(--control)); color: var(--ink);
-  box-shadow: var(--visual-shadow-float); outline: 0; font-size: 12px;
-}
-.sort-picker-option {
-  display: flex; justify-content: space-between; align-items: center; gap: 9px;
-  min-height: 29px; padding: 4px 7px; border-radius: 5px; cursor: pointer;
-}
-.sort-picker-option[aria-selected="true"] { color: var(--accent-ink); font-weight: 650; }
-.sort-picker-option[data-focus="true"] { background: var(--accent-soft); color: var(--accent-ink); }
-@media (max-width: 760px) { .sort-picker-label { display: none; } }
-@media (prefers-reduced-motion: reduce) { .sort-picker-arrow { transition: none; } }
-@media (forced-colors: active) {
-  .sort-picker-option[data-focus="true"] { outline: 1px solid Highlight; outline-offset: -1px; }
-}
+.sort-picker { flex: none; }
+.sort-picker .styled-select-trigger { gap: 6px; font-size: 11px; }
+@media (max-width: 760px) { .sort-picker .styled-select-prefix { display: none; } }

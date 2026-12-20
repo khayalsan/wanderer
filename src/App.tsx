@@ -1,13 +1,24 @@
+import { ShortcutLogoStatus, useShortcutLogoColor } from "./ShortcutLogoSetting";
+import { ShortcutSettings } from "./ShortcutSettings";
+import { effectiveShortcuts, readShortcuts, saveShortcuts, shortcutActionFor, shortcutLabel,
+  type ShortcutId, type ShortcutOverrides } from "./shortcuts";
 import { PopupBackdrop } from "./PopupBackdrop";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { DrivePlaces } from "./DrivePlaces";
+import { SidebarOrder } from "./SidebarOrder";
+import { SidebarFolderMenu, sidebarFolderActions, sidebarFolderMenuTrigger, sidebarFolderTargetStillPresent,
+  type SidebarFolderAction, type SidebarFolderRequest } from "./SidebarFolderMenu";
+import { prepareRemovalReflow, startPointerReorder, type PointerReorderMotion } from "./pointerReorderMotion";
+import { orderPlaces, readPlacesOrder, reorderSidebarItems, savePlacesOrder, type SidebarOrderTarget } from "./sidebarOrderModel";
 import { demoFolder, demoPlaces, demoStart, type Entry, type Folder, type Place } from "./demo";
 import { defaultCustomColors, readAppearance, saveAppearance, type Theme } from "./appearance";
 import { customPalette } from "./customPalette";
 import { CustomThemeSettings } from "./CustomThemeSettings";
-import { demoPreview, previewNeighbors, type PreviewResult } from "./preview";
-import { createWorkspace, restoreWorkspace, addTab, activateTab, closeTab, beginRead, finishRead, type Workspace, type TabId } from "./tabNavigation";
+import { demoPreview, isPdfPreview, previewNeighbors, type PreviewResult } from "./preview";
+import { animatePreviewEntrance, capturePreviewOrigin } from "./previewEntrance";
+import { createWorkspace, restoreWorkspace, addTab, appendFolderTabs, activateTab, closeTab, reorderTab, beginRead, finishRead, type Workspace, type TabId } from "./tabNavigation";
 import { maxSessionTabs, nearestSurvivingIndex, readSession, saveSession } from "./sessionRestore";
 import { defaultSort, nextSort, sortEntries, type SortKey, type SortOrder } from "./sortEntries";
 import { TreeView } from "./TreeView";
@@ -15,15 +26,27 @@ import { listedFolderLocation, maxPins, readPinPaths, resolveDemoInput, savePinP
 import { ZipBrowser } from "./ZipBrowser";
 import { ZipCreateDialog } from "./ZipCreateDialog";
 import { TextEditor, type KeptEditorDraft } from "./TextEditor";
-import { TerminalDock } from "./TerminalPanel";
+import { WindowChrome } from "./WindowChrome";
+import { BrandIcon, logoColors, readLogoColor, saveLogoColor, useNativeLogoColor } from "./BrandIcon";
+import { readWindowsTerminalShell, saveWindowsTerminalShell, TerminalDock } from "./TerminalPanel";
 import { ExternalDropDialog } from "./ExternalDropDialog";
 import type { PaneTransferMode, TransferPane } from "./PaneTransferControls";
 import type { PaneOffer } from "./ExternalDropDialog";
 import { SideFolderPane } from "./SideFolderPane";
+import { fileGridColumnCount, useFolderPaneZoom } from "./useFolderPaneZoom";
+import { FolderComparison } from "./FolderComparison";
 import { FolderSize } from "./FolderSize";
-import { FolderSplitLayout } from "./FolderSplitLayout";
+import { FolderSizeAction } from "./FolderSizeAction";
+import { folderMeasureLabel, formatFolderSize, type FolderMeasure } from "./folderSizeScan";
+import { useFolderSizes } from "./useFolderSizes";
+import { FolderSplitLayout, defaultFolderSplitPreference, readFolderSplitPreference } from "./FolderSplitLayout";
+import { WorkspaceSettings } from "./WorkspaceSettings";
+import type { NamedWorkspace } from "./namedWorkspaces";
 import { TransferProgress } from "./TransferProgress";
+import { OperationHistory } from "./OperationHistory";
+import { useOperationHistory, type OperationItem, type OperationRecord } from "./fileActivityLog";
 import { UpdateSettings } from "./UpdateSettings";
+import { useAppUpdater } from "./useAppUpdater";
 import { SystemSearch, type SystemSearchHit } from "./SystemSearch";
 import { SubfolderSearch, type FolderSearchHit } from "./SubfolderSearch";
 import { displayPath } from "./displayPath";
@@ -31,6 +54,8 @@ import "./SystemSearch.css";
 import { RevealInFolderButton, TagBadges, TagEditor, TagFolder, TagsPane, tagPhoto, type TagResult } from "./TagsPane";
 import { newTagId, type TagIdentity, type TagRelocation } from "./tagModel";
 import { canTagSelection, useTags } from "./useTags";
+import { BatchRenameDialog } from "./BatchRenameDialog";
+import { BatchRenameRetryDialog, type RenameRetryReview } from "./BatchRenameRetryDialog";
 import { OrganizeDialog, type BatchRequest, type BatchResult, type CheckedOperationFolder, type PreparedBatch } from "./OrganizeDialog";
 import { FolderTypeFilter } from "./FolderTypeFilter";
 import { SortMenu } from "./SortMenu";
@@ -44,13 +69,16 @@ import { containsDockPoint, createDockTargetStore, dockTargetAt, planDockDrag, s
 import { fileExtension, foldersType, matchesFolderType } from "./folderViewFilter";
 import { themePresets } from "./themePresets";
 import { QuickPreviewImage } from "./QuickPreviewImage";
+import { MediaQuickPreview } from "./MediaQuickPreview";
+import { maxMediaPreviewBytes, mediaPreviewFormat } from "./mediaPreviewFormat";
+import { PdfQuickPreview } from "./PdfQuickPreview";
 import { PhotoEditor } from "./PhotoEditor";
 import "./App.css";
 import "./ThemePresets.css";
 import "./WorkspaceVisual.css";
 import "./SettingsSheet.css";
 
-type IconName = "sidebar" | "split-folders" | "back" | "forward" | "down" | "up" | "pin" | "search" | "list" | "grid" | "tree" | "info" | "settings" | "terminal" | "folder" | "file" | "image" | "video" | "audio" | "tag" | "pdf" | "code" | "archive" | "home" | "documents" | "downloads" | "close" | "eye" | "eyeOff" | "link" | "copy" | "trash";
+type IconName = "sidebar" | "split-folders" | "back" | "forward" | "down" | "up" | "pin" | "search" | "list" | "grid" | "tree" | "info" | "settings" | "terminal" | "folder" | "file" | "image" | "video" | "audio" | "tag" | "pdf" | "code" | "archive" | "home" | "documents" | "downloads" | "close" | "eye" | "eyeOff" | "link" | "copy" | "trash" | "history";
 type ActionKind = "rename" | "move" | "trash" | "copy" | "duplicate";
 type FileActionCapabilities = { renameMove: boolean; trash: boolean; newFolder: boolean; copy: boolean };
 type ActionResult = { name: string; ok: boolean; message: string };
@@ -80,7 +108,13 @@ function crossDrivePercent(progress?: CrossDriveProgress) {
   return total > 0 && Number.isFinite(total) && Number.isFinite(complete) ? Math.min(100, Math.max(0, complete / total * 100)) : undefined;
 }
 type CrossDriveRun = { operationId: string | null; stopping: boolean; cancelSent: boolean };
-type BatchDialog = { mode: "organize" | "merge" | "undo"; tabId: TabId; folderPath: string; items: Entry[]; undoId?: string };
+type ActivityUndo = { record: OperationRecord; tabId: TabId; folderPath: string };
+type CurrentBatchUndo = { id: string; activity?: ActivityUndo };
+type ActivityRenameRetry = ActivityUndo & { offerId: string };
+type BatchDialog = { tabId: TabId; folderPath: string; items: Entry[] } & (
+  | { mode: "organize" | "merge" | "rename" | "undo"; undoId?: string; activityUndo?: ActivityUndo }
+  | { mode: "retry-rename"; activityRetry: ActivityRenameRetry; review: Promise<RenameRetryReview> }
+);
 type FolderSearchContext = { tabId: TabId; path: string; name: string; revision: number };
 type PreviewCursor = { item: Entry; tabId: TabId; folderPath: string | null };
 type TagDialog = { tabId: TabId; folder: Folder; paths: string[]; label: string };
@@ -116,6 +150,7 @@ const paths: Record<IconName, React.ReactNode> = {
   tree: <><path d="M4 4v16M4 8h5m-5 8h5"/><path d="m11 6 3 2-3 2m2 4 3 2-3 2"/><path d="M18 8h3M20 16h1"/></>,
   info: <><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01" strokeLinecap="round" strokeWidth="2.6"/></>,
   settings: <><path d="M8.4,5.76 10.26,5.01 10.33,2.55 13.67,2.55 13.74,5.01 15.6,5.76 17.18,7 19.35,5.83 21.02,8.72 18.92,10.02 19.2,12 18.92,13.98 21.02,15.28 19.35,18.17 17.18,17 15.6,18.24 13.74,18.99 13.67,21.45 10.33,21.45 10.26,18.99 8.4,18.24 6.82,17 4.65,18.17 2.98,15.28 5.08,13.98 4.8,12 5.08,10.02 2.98,8.72 4.65,5.83 6.82,7Z"/><circle cx="12" cy="12" r="2.65"/></>,
+  history: <><path d="M3 11a9 9 0 1 1 2.6 7.4M3 5v6h6"/><path d="M12 7v5l3 2"/></>,
   terminal: <><rect x="2.5" y="4" width="19" height="16" rx="2.5"/><path d="m6.5 9 3 3-3 3M12 16h5"/></>,
   folder: <path d="M2.5 7.5A2.5 2.5 0 0 1 5 5h4.1l2.1 2H19a2.5 2.5 0 0 1 2.5 2.5v9A2.5 2.5 0 0 1 19 21H5a2.5 2.5 0 0 1-2.5-2.5z"/>,
   file: <><path d="M6 2.5h7l5 5V21H6a2 2 0 0 1-2-2V4.5a2 2 0 0 1 2-2Z"/><path d="M13 2.5V8h5"/></>,
@@ -142,8 +177,8 @@ function fileIcon(entry: Pick<Entry, "name" | "kind">): IconName {
   if (entry.kind === "link") return "link";
   const ext = entry.name.split(".").pop()?.toLowerCase();
   if (["png", "jpg", "jpeg", "gif", "webp", "svg"].includes(ext || "")) return "image";
-  if (["mp4", "mov", "mkv", "webm", "avi", "m4v", "mpeg", "mpg", "wmv"].includes(ext || "")) return "video";
-  if (["mp3", "wav", "aac", "m4a", "flac", "ogg", "opus", "wma", "aiff"].includes(ext || "")) return "audio";
+  if (["mp4", "mov", "mkv", "webm", "avi", "m4v", "mpeg", "mpg", "wmv", "ogv"].includes(ext || "")) return "video";
+  if (["mp3", "wav", "aac", "m4a", "flac", "ogg", "opus", "wma", "aiff", "oga"].includes(ext || "")) return "audio";
   if (ext === "pdf") return "pdf";
   if (["md", "txt", "csv", "json", "ts", "tsx", "rs", "html", "css"].includes(ext || "")) return "code";
   if (["zip", "tar", "gz"].includes(ext || "")) return "archive";
@@ -171,17 +206,21 @@ function sameFolder(left: Folder, right: Folder) {
 function IconButton({ icon, label, onClick, disabled, pressed, className = "", buttonRef }: { icon: IconName; label: string; onClick: () => void; disabled?: boolean; pressed?: boolean; className?: string; buttonRef?: React.Ref<HTMLButtonElement> }) {
   return <button type="button" ref={buttonRef} className={`icon-button ${className}`} aria-label={label} title={label} aria-pressed={pressed} onClick={onClick} disabled={disabled}><Icon name={icon}/></button>;
 }
-const FileItem = memo(function FileItem({ item, index, total, view, selected, focused, dropTarget, locked, renaming, thumbnail, onFocus, onSelect, onOpen, onDragStart, onSuppressClick, onMenu }: {
-  item: Entry; index: number; total: number; view: "list" | "grid"; selected: boolean; focused: boolean; dropTarget: boolean; locked: boolean; renaming: boolean; thumbnail?: string;
+const FileItem = memo(function FileItem({ item, index, total, view, selected, focused, dropTarget, locked, renaming, thumbnail, folderMeasure, onFocus, onSelect, onOpen, onDragStart, onSuppressClick, onMenu }: {
+  item: Entry; index: number; total: number; view: "list" | "grid"; selected: boolean; focused: boolean; dropTarget: boolean; locked: boolean; renaming: boolean; thumbnail?: string; folderMeasure?: FolderMeasure | null;
   onDragStart: (event: React.PointerEvent<HTMLButtonElement>, item: Entry) => void; onSuppressClick: (event: React.MouseEvent<HTMLButtonElement>) => void;
   onFocus: (path: string) => void; onSelect: (path: string, extend: boolean, toggle: boolean) => void; onOpen: (item: Entry) => void;
   onMenu: (event: React.MouseEvent<HTMLButtonElement>, item: Entry) => void;
 }) {
   const [failedThumbnail, setFailedThumbnail] = useState<string | null>(null);
   const readyThumbnail = thumbnail && thumbnail !== failedThumbnail ? thumbnail : null;
-  return <button type="button" role="option" tabIndex={locked ? -1 : focused ? 0 : -1} data-file-index={index} data-path={item.path} className={`file-item ${selected ? "selected" : ""} ${dropTarget ? "drop-target" : ""} ${renaming ? "renaming" : ""}`} onPointerDown={event => { if (!locked) onDragStart(event, item); }} onContextMenu={event => { if (!locked) onMenu(event, item); }} onClickCapture={onSuppressClick} onFocus={() => onFocus(item.path)} onClick={event => { if (!locked) onSelect(item.path, event.shiftKey, event.metaKey || event.ctrlKey); }} onDoubleClick={() => { if (!locked) onOpen(item); }} aria-label={`${item.name}, ${typeLabel(item)}`} aria-disabled={locked} aria-selected={selected} aria-posinset={index + 1} aria-setsize={total}><span className={`file-symbol ${fileIcon(item)}`}>{readyThumbnail
+  const folderMeasureText = folderMeasure ? folderMeasureLabel(folderMeasure)
+    : folderMeasure === null ? "Folder size unavailable" : undefined;
+  const sizeText = folderMeasure
+    ? `${folderMeasure.complete ? "" : "≥ "}${formatFolderSize(folderMeasure.bytes)}` : sizeLabel(item.size);
+  return <button type="button" role="option" tabIndex={locked ? -1 : focused ? 0 : -1} data-file-index={index} data-path={item.path} className={`file-item ${selected ? "selected" : ""} ${dropTarget ? "drop-target" : ""} ${renaming ? "renaming" : ""}`} onPointerDown={event => { if (!locked) onDragStart(event, item); }} onContextMenu={event => { if (!locked) onMenu(event, item); }} onClickCapture={onSuppressClick} onFocus={() => onFocus(item.path)} onClick={event => { if (!locked) onSelect(item.path, event.shiftKey, event.metaKey || event.ctrlKey); }} onDoubleClick={() => { if (!locked) onOpen(item); }} aria-label={`${item.name}, ${typeLabel(item)}${folderMeasureText ? `, ${folderMeasureText}` : ""}`} aria-disabled={locked} aria-selected={selected} aria-posinset={index + 1} aria-setsize={total}><span className={`file-symbol ${fileIcon(item)}`}>{readyThumbnail
     ? <img className="file-thumbnail" src={readyThumbnail} alt="" draggable={false} onError={() => setFailedThumbnail(readyThumbnail)}/>
-    : <Icon name={fileIcon(item)} size={view === "grid" ? 32 : 21}/>}</span><span className="file-name" title={item.name}>{item.name}</span><span className="file-date">{dateLabel(item.modified)}</span><span className="file-size">{sizeLabel(item.size)}</span>{item.kind === "folder" && <span className="file-disclosure"><Icon name="forward" size={14}/></span>}</button>;
+    : <Icon name={fileIcon(item)} size={view === "grid" ? 32 : 21}/>}</span><span className="file-name" title={item.name}>{item.name}</span><span className="file-date">{dateLabel(item.modified)}</span><span className="file-size" data-measured={folderMeasure ? true : undefined} title={folderMeasureText}>{sizeText}</span>{item.kind === "folder" && <span className="file-disclosure"><Icon name="forward" size={14}/></span>}</button>;
 });
 function InspectorVisual({ item, thumbnail }: { item: Pick<Entry, "name" | "kind">; thumbnail?: string }) {
   const [failedThumbnail, setFailedThumbnail] = useState<string | null>(null);
@@ -213,7 +252,7 @@ const native = isTauri();
 const windowsNative = native && /\bWindows\b/i.test(navigator.userAgent);
 const linuxNative = native && /\bLinux\b/i.test(navigator.userAgent) && !/\bAndroid\b/i.test(navigator.userAgent);
 const nativeThumbnails = windowsNative || linuxNative;
-const previewMode = !native ? "demo" : nativeThumbnails ? "text-and-image" : "text";
+const previewMode = !native ? "demo" : nativeThumbnails ? "desktop-formats" : "text";
 const nativeFileBatches = windowsNative || linuxNative;
 const nativeTags = windowsNative || linuxNative;
 const executableOpenTypes = new Set(["exe", "com", "dll", "scr", "pif", "lnk", "url", "appref-ms", "desktop", "appimage",
@@ -238,8 +277,15 @@ function DockOverlay({ store }: { store: ReturnType<typeof createDockTargetStore
   const target = useSyncExternalStore(store.subscribe, store.snapshot);
   return target && <DockTargets target={target}/>;
 }
+const macShortcuts = navigator.platform.toLowerCase().includes("mac");
+const shortcutEditingTarget = (target: EventTarget | null) => target instanceof Element
+  && Boolean(target.closest("input, textarea, select, [contenteditable]:not([contenteditable=false]), [role=textbox], [role=combobox]"));
+
 function App() {
   const [appearance, setAppearance] = useState(readAppearance);
+  const [logoColor, setLogoColor] = useState(readLogoColor);
+  const { chooseShortcutColor, result: shortcutLogoResult } = useShortcutLogoColor(windowsNative);
+  useNativeLogoColor(windowsNative || linuxNative, logoColor);
   const [dockLayout, setDockLayout] = useState(readDockLayout);
   const [dockTargetStore] = useState(createDockTargetStore);
   const [dockPreview, setDockPreview] = useState<{ panel: DockId; placement: DockPlacement | null } | null>(null);
@@ -292,12 +338,67 @@ function App() {
   }, [updateDockTarget]);
   const [systemDark, setSystemDark] = useState(() => window.matchMedia("(prefers-color-scheme: dark)").matches);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [shortcutOverrides, setShortcutOverrides] = useState(() => readShortcuts(macShortcuts));
+  const updateShortcuts = (next: ShortcutOverrides) => { setShortcutOverrides(next); return saveShortcuts(next); };
+  const withShortcut = (label: string, id: ShortcutId) => {
+    const chord = effectiveShortcuts(id, shortcutOverrides, macShortcuts)[0];
+    return chord ? `${label} (${shortcutLabel(chord)})` : label;
+  };
+  const updater = useAppUpdater(native);
+  const updaterBusy = updater.busy;
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [comparison, setComparison] = useState<{ left: Folder; right: Folder; showHidden: boolean } | null>(null);
+  const comparisonOpener = useRef<HTMLElement | null>(null);
+  const closeComparison = useCallback(() => {
+    setComparison(null);
+    const opener = comparisonOpener.current;
+    comparisonOpener.current = null;
+    requestAnimationFrame(() => {
+      const target = opener?.isConnected ? opener : document.querySelector<HTMLElement>("#other-folder-pane .side-folder-list");
+      target?.focus({ preventScroll: true });
+    });
+  }, []);
+  const { records: operationRecords, add: addOperation, clear: clearOperations, saved: historySaved } =
+    useOperationHistory(windowsNative || linuxNative);
+  const historyButton = useRef<HTMLButtonElement>(null);
+  const closeHistory = useCallback(() => {
+    setHistoryOpen(false);
+    requestAnimationFrame(() => historyButton.current?.focus({ preventScroll: true }));
+  }, []);
   const [terminalAvailable, setTerminalAvailable] = useState(false);
+  const [windowsTerminalShell, setWindowsTerminalShell] = useState(readWindowsTerminalShell);
+  const [terminalSessionShell, setTerminalSessionShell] = useState(windowsTerminalShell);
   const [terminalSetupError, setTerminalSetupError] = useState<string | null>(null);
   const [terminalState, setTerminalState] = useState<"closed" | "hidden" | "open">("closed");
   const terminalOpen = terminalState === "open";
+  const showTerminal = useCallback(() => {
+    if (terminalState === "closed") setTerminalSessionShell(windowsTerminalShell);
+    setTerminalState("open");
+  }, [terminalState, windowsTerminalShell]);
   const [places, setPlaces] = useState<Place[]>(native ? [] : demoPlaces);
+  const [placesOrder, setPlacesOrder] = useState(() => readPlacesOrder(native));
+  const [drivePathsSeen, setDrivePathsSeen] = useState<Set<string>>(() => new Set());
+  const noteDrivePaths = useCallback((paths: string[]) => {
+    if (!linuxNative) return;
+    setDrivePathsSeen(current => paths.every(path => current.has(path)) ? current : new Set([...current, ...paths]));
+  }, []);
   const [pins, setPins] = useState<Pin[]>([]);
+  const orderedPlaces = useMemo(() => orderPlaces(places, placesOrder), [places, placesOrder]);
+  const reorderPlace = (source: string, target: SidebarOrderTarget) => {
+    const reordered = reorderSidebarItems(orderedPlaces, source, target.path, target.placement);
+    if (reordered === orderedPlaces) return;
+    const paths = reordered.map(place => place.path);
+    setPlacesOrder(paths);
+    savePlacesOrder(paths, native);
+  };
+  const reorderPin = (source: string, target: SidebarOrderTarget) => {
+    setPins(current => {
+      const reordered = reorderSidebarItems(current, source, target.path, target.placement);
+      if (reordered === current) return current;
+      savePinPaths(reordered.map(pin => pin.path), native);
+      return [...reordered];
+    });
+  };
   const [pinError, setPinError] = useState<string | null>(null);
   const [externalOpenError, setExternalOpenError] = useState<string | null>(null);
   const [clipboardStatus, setClipboardStatus] = useState<string | null>(null);
@@ -313,7 +414,7 @@ function App() {
   const [folder, setFolder] = useState<Folder | null>(null);
   const [otherFolder, setOtherFolder] = useState<string | null>(null);
   const [otherFolderClosing, setOtherFolderClosing] = useState(false);
-  const [splitLayoutReset, setSplitLayoutReset] = useState(0);
+  const [folderSplitPreference, setFolderSplitPreference] = useState(readFolderSplitPreference);
   const [otherTransferPane, setOtherTransferPane] = useState<Folder | null>(null);
   const otherTransferRef = useRef<Folder | null>(null);
   const changeOtherTransferPane = useCallback((next: Folder | null) => {
@@ -337,6 +438,12 @@ function App() {
     return () => window.clearTimeout(timeout);
   }, [otherFolderClosing]);
   const [tabWorkspace, setTabWorkspace] = useState<Workspace<Folder>>(createWorkspace);
+  const tabDrag = useRef<{ id: TabId; pointer: number; x: number; y: number; shell: HTMLElement; handle: HTMLButtonElement; motion?: PointerReorderMotion } | null>(null);
+  const settleTabDrop = useRef<(() => void) | undefined>(undefined);
+  const tabStripRef = useRef<HTMLDivElement>(null);
+  const settleTabClose = useRef<(() => void) | undefined>(undefined);
+  const suppressTabClick = useRef<TabId | null>(null);
+  const [tabReorderStatus, setTabReorderStatus] = useState("");
   useEffect(() => { setExternalOpenError(null); }, [tabWorkspace.active, folder?.path]);
   const tabWorkspaceRef = useRef(tabWorkspace);
   const initialTabIdRef = useRef(tabWorkspace.active);
@@ -408,7 +515,22 @@ function App() {
   const [folderSearchContext, setFolderSearchContext] = useState<FolderSearchContext | null>(null);
   const folderSearchRef = useRef<FolderSearchContext | null>(null);
   const tagOpenerRef = useRef<HTMLElement | null>(null);
-  const [batchUndoId, setBatchUndoId] = useState<string | null>(null);
+  // This binding deliberately never enters the persisted File activity record.
+  const [batchUndo, setBatchUndo] = useState<CurrentBatchUndo | null>(null);
+  const batchUndoRef = useRef<CurrentBatchUndo | null>(null);
+  const setBatchUndoId = useCallback((id: string | null, activity?: ActivityUndo) => {
+    const next = id ? { id, activity } : null;
+    batchUndoRef.current = next;
+    setBatchUndo(next);
+  }, []);
+  const batchUndoId = batchUndo?.id ?? null;
+  const [activityRetry, setActivityRetryState] = useState<ActivityRenameRetry | null>(null);
+  const activityRetryRef = useRef<ActivityRenameRetry | null>(null);
+  const openRetryRef = useRef<ActivityRenameRetry | null>(null);
+  const setActivityRetry = useCallback((retry: ActivityRenameRetry | null) => {
+    activityRetryRef.current = retry;
+    setActivityRetryState(retry);
+  }, []);
   const batchOpenerRef = useRef<HTMLElement | null>(null);
   const [externalDropOpen, setExternalDropOpen] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -423,6 +545,12 @@ function App() {
   const sidebarToggleRef = useRef<HTMLButtonElement>(null);
   const inspectorToggleRef = useRef<HTMLButtonElement>(null);
   const sidebarRef = useRef<HTMLElement>(null);
+  const settlePinRemoval = useRef<(() => void) | undefined>(undefined);
+  const prepareSidebarRemoval = useCallback(() => {
+    const panel = sidebarRef.current?.querySelector<HTMLElement>(".sidebar-tab-panel");
+    return panel ? prepareRemovalReflow(panel,
+      ".sidebar-order-row, .drive-places, .drive-place, .mapped-shares > li, :scope > .pins-heading", "y") : undefined;
+  }, []);
   const inspectorRef = useRef<HTMLElement>(null);
   const settingsDialogRef = useRef<HTMLElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
@@ -435,6 +563,7 @@ function App() {
   const tabFocusRestoreRef = useRef<{ tabId: TabId; path: string; applied: boolean } | null>(null);
   const [tabRestoreTick, setTabRestoreTick] = useState(0);
   const [canvasMetrics, setCanvasMetrics] = useState({ scroll: 0, height: 600, columns: 1 });
+  const fileZoom = useFolderPaneZoom("main", canvasRef);
   const tabUiRef = useRef(new Map<TabId, TabUi>());
   const sortRef = useRef<SortOrder>(defaultSort);
   const typeaheadRef = useRef({ text: "", at: 0 });
@@ -448,6 +577,7 @@ function App() {
   const previewReadingRef = useRef(false);
   const previewOpenerRef = useRef<HTMLElement | null>(null);
   const previewDialogRef = useRef<HTMLElement>(null);
+  const previewEntranceRef = useRef<ReturnType<typeof capturePreviewOrigin>>(null);
   const zipOpenerRef = useRef<HTMLElement | null>(null);
   const editorOpenerRef = useRef<HTMLElement | null>(null);
   const editorDraftsRef = useRef(new Map<string, KeptEditorDraft>());
@@ -459,6 +589,7 @@ function App() {
   const dragRef = useRef<InternalDrag | null>(null);
   const externalDragRunning = useRef(false);
   const [fileMenu, setFileMenu] = useState<FileMenu | null>(null);
+  const [sidebarFolderMenu, setSidebarFolderMenu] = useState<SidebarFolderRequest | null>(null);
   const fileMenuRef = useRef<HTMLDivElement>(null);
   const fileMenuOpenerRef = useRef<HTMLElement | null>(null);
   const suppressDragClickRef = useRef(false);
@@ -466,12 +597,35 @@ function App() {
   const interactionEpochRef = useRef(0);
   const interactionBusyRef = useRef(false);
   const marqueeBusyRef = useRef(false);
-  interactionBusyRef.current = Boolean(systemSearchOpen || tagView || externalDropOpen || fileMenu || settingsOpen || quickPreview || zipItem || zipCreate || editorItem || actionDialog || newFolderDialog || batchDialog || tagDialog || pathEditing || pathPending);
+  interactionBusyRef.current = Boolean(comparison || historyOpen || systemSearchOpen || tagView || externalDropOpen || fileMenu || sidebarFolderMenu || settingsOpen || quickPreview || zipItem || zipCreate || editorItem || actionDialog || newFolderDialog || batchDialog || tagDialog || pathEditing || pathPending);
   const shownEntries = useMemo(() => (folder?.entries || []).filter(item => showHidden || !item.hidden), [folder, showHidden]);
   const searchTerm = query.trim().toLocaleLowerCase();
-  const visible = useMemo(() => sortEntries(shownEntries.filter(item =>
-    matchesFolderType(item, folderTypes) && item.name.toLocaleLowerCase().includes(searchTerm)), sort),
-  [shownEntries, folderTypes, searchTerm, sort]);
+  const matchingEntries = useMemo(() => shownEntries.filter(item =>
+    matchesFolderType(item, folderTypes) && item.name.toLocaleLowerCase().includes(searchTerm)),
+  [shownEntries, folderTypes, searchTerm]);
+  const baseRows = useMemo(() => sortEntries(matchingEntries, sort), [matchingEntries, sort]);
+  const sizePaths = useMemo(() => matchingEntries.filter(item => item.kind === "folder").map(item => item.path), [matchingEntries]);
+  const sizeScopeReady = nativeThumbnails && !error && !tagView && folder?.path === committedPath
+    && (!activeTab.pending || activeTab.pending.mode === "refresh");
+  // An unchanged automatic folder refresh must not invalidate the scan.
+  const sizeScope = useMemo(() => sizeScopeReady && folder ? { folder, tabId: activeTab.id } : null,
+    [folder, activeTab.id, sizeScopeReady]);
+  const sizeColumns = view === "grid" ? canvasMetrics.columns : 1;
+  const rowHeight = view === "grid" ? fileZoom.layout.gridHeight + 12 : fileZoom.layout.listHeight + 2;
+  const autoFirst = Math.floor(Math.max(0, canvasMetrics.scroll - (view === "list" ? 36 : 0)) / rowHeight);
+  const autoLast = autoFirst + Math.ceil(canvasMetrics.height / rowHeight) + 1;
+  const sizeHasViewport = canvasMetrics.height > 0;
+  const sizeViewport = useMemo(() => sizeHasViewport
+    ? baseRows.slice(autoFirst * sizeColumns, autoLast * sizeColumns).filter(item => item.kind === "folder").map(item => item.path)
+    : [], [baseRows, autoFirst, autoLast, sizeColumns, sizeHasViewport]);
+  const { calculate: calculateSizes, stop: stopSizes, scanning: scanningSizes,
+    measures: folderMeasures, sorted: folderSizesForSort, summary: sizeSummary } = useFolderSizes(
+    sizeScope, sizePaths, sizeViewport,
+    appearance.automaticFolderSizes && !interactionBusyRef.current,
+  );
+  const visible = useMemo(() => sort.key === "size" && folderSizesForSort.size
+    ? sortEntries(matchingEntries, sort, folderSizesForSort) : baseRows,
+  [baseRows, matchingEntries, sort, folderSizesForSort]);
   const extensionChoices = useMemo(() => [...new Set([
     ...[...folderTypes].filter(type => type !== foldersType),
     ...shownEntries.flatMap(entry => { const ext = fileExtension(entry); return ext ? [ext] : []; }),
@@ -480,7 +634,6 @@ function App() {
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
   const virtualized = visible.length > 400;
-  const rowHeight = view === "grid" ? 134 : 48;
   const columns = view === "grid" ? canvasMetrics.columns : 1;
   const virtualWindow = useMemo(() => {
     const rows = Math.ceil(visible.length / columns);
@@ -502,20 +655,27 @@ function App() {
       firstVisibleRow * columns, lastVisibleRow * columns, inspectorThumbnailEntry) : [],
     [thumbnailScope, canvasMetrics.height, visible, virtualWindow.first, virtualWindow.last, firstVisibleRow, lastVisibleRow, columns, inspectorThumbnailEntry]);
   const selectedSet = useMemo(() => new Set(selection), [selection]);
+  const { node: zoomCanvas, reconcile: reconcileZoom, layout: { gridWidth: zoomGridWidth } } = fileZoom;
   useLayoutEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
+    if (!zoomCanvas) return;
     const measure = () => {
-      const style = getComputedStyle(canvas);
-      const width = canvas.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - 12;
-      const next = { scroll: canvas.scrollTop, height: canvas.clientHeight, columns: Math.max(1, Math.floor((width + 12) / 130)) };
+      const style = getComputedStyle(zoomCanvas);
+      const width = zoomCanvas.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - 12;
+      const gridColumns = fileGridColumnCount(width, zoomGridWidth);
+      // Wait for virtual grid height to use the new column count before
+      // restoring the anchor; the old scroll extent may clamp its position.
+      if (!virtualized || view === "list" || gridColumns === canvasMetrics.columns) {
+        reconcileZoom({ selector: ".file-items", count: visible.length, columns: view === "grid" ? gridColumns : 1,
+          rowHeight, inset: view === "grid" ? 5 : 0 });
+      }
+      const next = { scroll: zoomCanvas.scrollTop, height: zoomCanvas.clientHeight, columns: gridColumns };
       setCanvasMetrics(current => current.scroll === next.scroll && current.height === next.height && current.columns === next.columns ? current : next);
     };
     measure();
     const observer = new ResizeObserver(measure);
-    observer.observe(canvas);
+    observer.observe(zoomCanvas);
     return () => observer.disconnect();
-  }, []);
+  }, [zoomCanvas, reconcileZoom, zoomGridWidth, rowHeight, view, visible.length, virtualized, canvasMetrics.columns]);
   useLayoutEffect(() => {
     const pending = pendingRowFocusRef.current;
     if (!pending || pending.tabId !== tabWorkspace.active || pending.path !== focusPath) return;
@@ -615,7 +775,6 @@ function App() {
   const custom = useMemo(() => customPalette(appearance.custom), [appearance.custom]);
   const themePreset = themePresets.find(preset => preset.id === palette)?.id;
   const terminalPalette = palette === "custom" ? JSON.stringify(appearance.custom) : palette;
-  const shortcut = navigator.platform.toLowerCase().includes("mac") ? "⌘," : "Ctrl+,";
 
   useLayoutEffect(() => {
     const kept = selectionRef.current.filter(path => visiblePaths.has(path));
@@ -642,9 +801,10 @@ function App() {
     if (settingsOpen) requestAnimationFrame(() => settingsDialogRef.current?.querySelector<HTMLInputElement>('input[name="appearance-theme"]:checked')?.focus());
   }, [settingsOpen]);
   const closeSettings = useCallback(() => {
+    if (updaterBusy()) return;
     setSettingsOpen(false);
     requestAnimationFrame(() => settingsButtonRef.current?.focus());
-  }, []);
+  }, [updaterBusy]);
   const toggleSidebar = useCallback(() => {
     if (sidebarRef.current?.contains(document.activeElement)) requestAnimationFrame(() => sidebarToggleRef.current?.focus());
     setSidebarOpen(value => !value);
@@ -783,6 +943,7 @@ function App() {
   const closeBatchDialog = useCallback(() => {
     const opener = batchOpenerRef.current;
     batchOpenerRef.current = null;
+    openRetryRef.current = null;
     setBatchDialog(null);
     requestAnimationFrame(() => {
       if (document.activeElement === document.body || document.activeElement === canvasRef.current) {
@@ -794,16 +955,100 @@ function App() {
     if (batchDialog && (batchDialog.tabId !== tabWorkspace.active || batchDialog.folderPath !== folder?.path)) closeBatchDialog();
   }, [batchDialog, tabWorkspace.active, folder?.path, closeBatchDialog]);
   const batchContextMatches = () => Boolean(batchDialog && tabWorkspaceRef.current.active === batchDialog.tabId && folderRef.current?.path === batchDialog.folderPath);
+  const activityBatchInContext = (activity: ActivityUndo) => {
+    const tabs = tabWorkspaceRef.current;
+    const tab = tabs.tabs.find(item => item.id === tabs.active);
+    return !tagView && tabs.active === activity.tabId && tab?.folder?.path === activity.folderPath
+      && folderRef.current?.path === activity.folderPath && !tab.error
+      && (!tab.pending || tab.pending.mode === "refresh");
+  };
+  const historyUndoRecord = batchUndo?.activity && activityBatchInContext(batchUndo.activity) ? batchUndo.activity.record : null;
+  const openActivityUndo = (record: OperationRecord) => {
+    const current = batchUndoRef.current;
+    const activity = current?.activity;
+    if (!historyOpen || !current || !activity || activity.record !== record || !activityBatchInContext(activity)
+      || batchDialog || actionDialog || externalDropOpen || settingsOpen || editorItem || quickPreview
+      || newFolderDialog || zipCreate || zipItem || comparison || tagDialog || systemSearchOpen
+      || fileMenu || pathEditing || pathPending) return;
+    batchOpenerRef.current = historyButton.current;
+    setHistoryOpen(false);
+    setBatchDialog({ mode: "undo", tabId: activity.tabId, folderPath: activity.folderPath,
+      items: [], undoId: current.id, activityUndo: activity });
+  };
+  const historyRetryRecord = activityRetry && activityBatchInContext(activityRetry) ? activityRetry.record : null;
+  const openActivityRetry = (record: OperationRecord) => {
+    const activity = activityRetryRef.current;
+    if (!historyOpen || !activity || activity.record !== record || !activityBatchInContext(activity)
+      || batchDialog || actionDialog || externalDropOpen || settingsOpen || editorItem || quickPreview
+      || newFolderDialog || zipCreate || zipItem || comparison || tagDialog || systemSearchOpen
+      || fileMenu || pathEditing || pathPending) return;
+    // Consume only the in-memory offer. The promise reads the filesystem and
+    // prepares a separate one-use plan; this click cannot rename anything.
+    setActivityRetry(null);
+    openRetryRef.current = activity;
+    const review = invoke<Extract<RenameRetryReview, { ok: true }>["review"]>(
+      "prepare_batch_rename_retry", { offerId: activity.offerId },
+    ).then<RenameRetryReview, RenameRetryReview>(
+      value => ({ ok: true, review: value }),
+      cause => ({ ok: false, error: String(cause) }),
+    );
+    batchOpenerRef.current = historyButton.current;
+    setHistoryOpen(false);
+    setBatchDialog({ mode: "retry-rename", tabId: activity.tabId, folderPath: activity.folderPath,
+      items: [], activityRetry: activity, review });
+  };
+  const clearActivity = () => {
+    const current = batchUndoRef.current;
+    if (current?.activity) setBatchUndoId(current.id);
+    setActivityRetry(null);
+    clearOperations();
+  };
   const prepareBatch = (request: BatchRequest): Promise<PreparedBatch> => {
     if (!batchContextMatches()) return Promise.reject(new Error("The current folder changed. Open the action again."));
     return invoke("prepare_file_batch", { request });
   };
   async function changeBatch(args: { planId: string } | { undoId: string }): Promise<BatchResult> {
-    if (!batchContextMatches()) throw new Error("The current folder changed. Open the action again.");
+    const origin = batchDialog;
+    if (!origin || !batchContextMatches()) throw new Error("The current folder changed. Open the action again.");
+    const previousUndo = batchUndoRef.current;
+    if (origin.mode === "retry-rename") {
+      const reviewed = await origin.review;
+      if (!("planId" in args) || !reviewed.ok || reviewed.review.planId !== args.planId
+        || openRetryRef.current !== origin.activityRetry || !activityBatchInContext(origin.activityRetry)) {
+        throw new Error("This rename retry is no longer available.");
+      }
+      openRetryRef.current = null;
+    } else if ("undoId" in args && origin.activityUndo && (!previousUndo || previousUndo.id !== args.undoId
+      || previousUndo.activity !== origin.activityUndo || !activityBatchInContext(origin.activityUndo))) {
+      throw new Error("This activity is no longer available to undo.");
+    }
     // Refresh the visible folder even if command delivery failed after a move.
+    setActivityRetry(null);
     try {
-      const outcome = await invoke<BatchResult>("planId" in args ? "execute_file_batch" : "undo_file_batch", args);
-      setBatchUndoId(outcome.undoId);
+      const mode = "undoId" in args ? "undo" : origin.mode === "rename" || origin.mode === "retry-rename" ? "rename" : origin.mode === "merge" ? "merge" : "organize";
+      const outcome = await invoke<BatchResult>("planId" in args ? "execute_file_batch" : "undo_file_batch", args).catch(cause => {
+        if (batchUndoRef.current === previousUndo) setBatchUndoId(null);
+        addOperation(mode, [{ name: "Batch operation", status: "unverified", detail: String(cause) }]);
+        throw cause;
+      });
+      const record = addOperation(mode, outcome.items.map(item => ({
+        name: displayPath(item.sourcePath).split(/[/\\]/).filter(Boolean).pop() ?? "Item",
+        status: item.status === "moved" ? "completed" : item.status === "notAttempted" ? "notStarted" : item.status,
+        from: item.sourcePath, to: item.destinationPath ?? undefined, detail: item.message ?? undefined,
+      })), undefined, outcome.warning);
+      if ("undoId" in args) {
+        // A native partial Undo can retain the same receipt. Never associate
+        // it with the result row for Undo itself.
+        if (batchUndoRef.current === previousUndo) {
+          setBatchUndoId(outcome.undoId, previousUndo && outcome.undoId === previousUndo.id ? previousUndo.activity : undefined);
+        }
+      } else {
+        setBatchUndoId(outcome.undoId, outcome.undoId && !outcome.warning && record && record.counts.completed
+          ? { record, tabId: origin.tabId, folderPath: origin.folderPath } : undefined);
+      }
+      if ((origin.mode === "rename" || origin.mode === "retry-rename") && record && outcome.renameRetry && !outcome.warning) {
+        setActivityRetry({ record, tabId: origin.tabId, folderPath: origin.folderPath, offerId: outcome.renameRetry.id });
+      }
       if (nativeTags) {
         const tracking = tagLibrary.noteMoves(outcome.items.flatMap(item =>
           item.status === "moved" && item.destinationPath ? [{ source: item.sourcePath, destination: item.destinationPath, folder: item.folder }] : []));
@@ -817,7 +1062,7 @@ function App() {
   }
   useEffect(() => {
     // Foreground checks are hints. The existing scoped list_folder command remains the authority.
-    if (!native || !folder?.path || externalDropOpen || settingsOpen || quickPreview || zipItem || zipCreate || editorItem || actionDialog || fileMenu || pathEditing || pathPending || dragFeedback) return;
+    if (!native || !folder?.path || historyOpen || externalDropOpen || settingsOpen || quickPreview || zipItem || zipCreate || editorItem || actionDialog || fileMenu || pathEditing || pathPending || dragFeedback) return;
     const tabId = tabWorkspace.active;
     const path = folder.path;
     let stopped = false;
@@ -846,7 +1091,7 @@ function App() {
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onFocus);
     return () => { stopped = true; window.clearTimeout(timer); window.removeEventListener("focus", onFocus); document.removeEventListener("visibilitychange", onFocus); };
-  }, [folder?.path, tabWorkspace.active, externalDropOpen, settingsOpen, quickPreview, zipItem, editorItem, actionDialog, fileMenu, pathEditing, pathPending, dragFeedback, navigateTab]);
+  }, [folder?.path, tabWorkspace.active, historyOpen, externalDropOpen, settingsOpen, quickPreview, zipItem, editorItem, actionDialog, fileMenu, pathEditing, pathPending, dragFeedback, navigateTab]);
   const navigate = useCallback((path: string, mode: "push" | "back" | "forward" = "push") => {
     if (tagView) closeTagView(false);
     ++sessionRevisionRef.current;
@@ -945,24 +1190,29 @@ function App() {
       (item || canvasRef.current)?.focus();
     });
   }, [settingsOpen, quickPreview, zipCreate, actionDialog, newFolderDialog, pathEditing, closePath, saveTabUi, commitTabs, loadTabUi, navigateTab]);
-  const newTab = useCallback(() => {
+  const openFolderTab = useCallback((path?: string) => {
     if (settingsOpen || quickPreview || zipCreate || actionDialog || newFolderDialog || native && !places.length) return;
     ++sessionRevisionRef.current;
     if (pathEditing) closePath(false);
     saveTabUi(tabWorkspaceRef.current.active);
     const next = addTab(tabWorkspaceRef.current); commitTabs(next); loadTabUi(next.active);
     folderRef.current = null; setFolder(null); setError(null);
-    const home = places[0]?.path || demoStart;
-    void navigateTab(next.active, { mode: "push", path: home });
+    void navigateTab(next.active, { mode: "push", path: path ?? places[0]?.path ?? demoStart });
     requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(`[data-tab-id="${next.active}"]`)?.focus());
   }, [settingsOpen, quickPreview, zipCreate, actionDialog, newFolderDialog, pathEditing, closePath, saveTabUi, commitTabs, loadTabUi, navigateTab, places]);
+  const newTab = useCallback(() => openFolderTab(), [openFolderTab]);
   const removeTab = useCallback((id: TabId) => {
     if (settingsOpen || quickPreview || zipCreate || actionDialog || newFolderDialog) return;
     const current = tabWorkspaceRef.current;
     if (current.tabs.length === 1) return;
     ++sessionRevisionRef.current;
     if (current.active === id) { if (pathEditing) closePath(false); saveTabUi(id); }
-    const next = closeTab(current, id); commitTabs(next); tabUiRef.current.delete(id); openErrorsRef.current.delete(id);
+    const next = closeTab(current, id);
+    if (next === current) return;
+    if (!settleTabClose.current && tabStripRef.current) {
+      settleTabClose.current = prepareRemovalReflow(tabStripRef.current, ":scope > .tab-shell, :scope > .tab-new", "x");
+    }
+    commitTabs(next); tabUiRef.current.delete(id); openErrorsRef.current.delete(id);
     if (current.active === id) {
       loadTabUi(next.active);
       const tab = next.tabs.find(item => item.id === next.active)!;
@@ -1050,8 +1300,19 @@ function App() {
   }, [location, pins]);
   const removePin = useCallback((path: string) => {
     const next = pins.filter(pin => pin.path !== path);
+    if (next.length === pins.length) return;
+    settlePinRemoval.current ??= prepareSidebarRemoval();
     setPins(next); savePinPaths(next.map(pin => pin.path), native); setPinError(null);
-  }, [pins]);
+  }, [pins, prepareSidebarRemoval]);
+  const addResolvedPin = useCallback((target: FolderLocation) => {
+    setPins(current => {
+      if (current.some(pin => pin.path === target.path) || current.length >= maxPins) return current;
+      const next = [...current, { path: target.path, label: target.ancestors[target.ancestors.length - 1]?.label || "Home", available: true }];
+      savePinPaths(next.map(pin => pin.path), native);
+      return next;
+    });
+    setPinError(null);
+  }, []);
   const pinFolder = useCallback(async (path: string, originTabId: TabId, originFolder: Folder, revision: number) => {
     const home = places[0]?.path;
     if (!home) return;
@@ -1059,15 +1320,9 @@ function App() {
       const target = await resolveLocation(home, path);
       if (target.path !== path || sessionRevisionRef.current !== revision || tabWorkspaceRef.current.active !== originTabId || folderRef.current !== originFolder
         || !originFolder.entries.some(item => item.path === path && item.kind === "folder") || !visibleRef.current.some(item => item.path === path && item.kind === "folder")) return;
-      setPins(current => {
-        if (current.some(pin => pin.path === target.path) || current.length >= maxPins) return current;
-        const next = [...current, { path: target.path, label: target.ancestors[target.ancestors.length - 1]?.label || "Home", available: true }];
-        savePinPaths(next.map(pin => pin.path), native);
-        return next;
-      });
-      setPinError(null);
+      addResolvedPin(target);
     } catch { if (sessionRevisionRef.current === revision && tabWorkspaceRef.current.active === originTabId && folderRef.current === originFolder) setPinError("This folder is unavailable to pin."); }
-  }, [places, resolveLocation]);
+  }, [places, resolveLocation, addResolvedPin]);
   const openPin = useCallback(async (pin: Pin) => {
     const base = folderRef.current?.path;
     if (!base) return;
@@ -1094,12 +1349,16 @@ function App() {
     ++sessionRevisionRef.current;
     void navigateTab(tabWorkspaceRef.current.active, { mode: direction === -1 ? "back" : "forward" });
   }, [navigateTab]);
-  const chooseSort = useCallback((key: SortKey) => changeSort(nextSort(sortRef.current, key)), [changeSort]);
+  const chooseSort = useCallback((key: SortKey) => {
+    changeSort(nextSort(sortRef.current, key));
+    if (key === "size") calculateSizes(false);
+  }, [changeSort, calculateSizes]);
   const goUp = useCallback(() => { if (folderRef.current?.parent) void navigate(folderRef.current.parent); }, [navigate]);
   const choose = useCallback((path: string) => { const paths = path ? [path] : []; selectionRef.current = paths; setSelection(paths); selectedRef.current = path || null; setFocusPath(path || null); anchorRef.current = path || null; setOpenError(null); openErrorsRef.current.set(tabWorkspaceRef.current.active, null); }, []);
   const selectPaths = useCallback((paths: string[], focus: string | null, nextAnchor: string | null) => {
     selectionRef.current = paths; setSelection(paths); selectedRef.current = focus; setFocusPath(focus); anchorRef.current = nextAnchor; setOpenError(null);
   }, []);
+  fileZoom.canZoom.current = () => !inlineRenaming && !dragRef.current && !externalDragRunning.current && !marqueeBusyRef.current;
   const marquee = useMarquee(visible, view === "grid", tabWorkspace.active,
     Boolean(!folder || error || activeTab.pending && activeTab.pending.mode !== "refresh" ||
       externalDropOpen || fileMenu || settingsOpen || quickPreview || zipItem || zipCreate ||
@@ -1126,6 +1385,7 @@ function App() {
     const cursor = previewCursorRef.current;
     previewCursorRef.current = null;
     previewPendingRef.current = null;
+    previewEntranceRef.current = null;
     setEditingPhoto(false);
     setSavingPhoto(false);
     setQuickPreview(null);
@@ -1143,8 +1403,19 @@ function App() {
     previewPendingRef.current = null;
     if (!previewContextCurrent(cursor)) return;
     previewReadingRef.current = true;
-    const work = native ? invoke<PreviewResult>("preview_file", { path: cursor.item.path, includeImage: true })
-      : Promise.resolve(demoPreview(cursor.item));
+    const path = cursor.item.path;
+    const media = nativeThumbnails ? mediaPreviewFormat(cursor.item.name) : undefined;
+    const work: Promise<PreviewResult> = media
+      ? invoke<ArrayBuffer>("read_media_preview", { path }).then<PreviewResult>(mediaBytes => {
+          if (!(mediaBytes instanceof ArrayBuffer) || mediaBytes.byteLength > maxMediaPreviewBytes) {
+            throw new Error("This media file couldn’t be read.");
+          }
+          return { status: "media", text: null, mediaBytes, format: media };
+        })
+      : nativeThumbnails && isPdfPreview(cursor.item.name)
+        ? invoke<ArrayBuffer>("read_pdf_preview", { path }).then<PreviewResult>(pdfBytes => ({ status: "pdf", text: null, pdfBytes }))
+        : native ? invoke<PreviewResult>("preview_file", { path, includeImage: true })
+          : Promise.resolve(demoPreview(cursor.item));
     const publish = (result: PreviewResult | null, error: string | null) => {
       if (previewCursorRef.current === cursor && previewContextCurrent(cursor)) setQuickPreview({ ...cursor, result, error });
     };
@@ -1162,6 +1433,7 @@ function App() {
   const showPreview = useCallback((item: Entry) => {
     if (item.kind !== "file") return;
     previewOpenerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : canvasRef.current;
+    previewEntranceRef.current = capturePreviewOrigin(canvasRef.current, item.path);
     queuePreview({ item, tabId: tabWorkspaceRef.current.active, folderPath: folderRef.current?.path ?? null });
   }, [queuePreview]);
   const stepPreview = (direction: "previous" | "next") => {
@@ -1399,6 +1671,59 @@ function App() {
     const command = action === "terminal" ? "open_folder_in_terminal" : "open_folder_in_file_manager";
     void invoke<void>(command, { path }).catch(reason => onError(String(reason)));
   };
+  const sidebarFolderMenuAllowed = sidebarOpen && !tagsOpen && !historyOpen && !systemSearchOpen && !externalDropOpen
+    && !settingsOpen && !quickPreview && !zipItem && !zipCreate && !editorItem && !actionDialog && !newFolderDialog
+    && !batchDialog && !tagDialog && !comparison;
+  const openSidebarFolderMenu = (request: SidebarFolderRequest) => {
+    if (!sidebarFolderMenuAllowed || !sidebarFolderTargetStillPresent(request)) return;
+    cancelInternalDrag();
+    closeFileMenu(false);
+    setSidebarFolderMenu(request);
+  };
+  const closeSidebarFolderMenu = (restoreFocus: boolean) => {
+    const opener = sidebarFolderMenu?.opener;
+    setSidebarFolderMenu(null);
+    if (restoreFocus) requestAnimationFrame(() => {
+      if (document.activeElement !== document.body) return;
+      (opener?.isConnected && !opener.closest("[inert]") ? opener : sidebarToggleRef.current)?.focus({ preventScroll: true });
+    });
+  };
+  useEffect(() => { setSidebarFolderMenu(null); }, [tabWorkspace.active, folder?.path, sidebarFolderMenuAllowed]);
+  const menuPin = sidebarFolderMenu ? pins.find(pin => pin.path === sidebarFolderMenu.target.path) : undefined;
+  const sidebarMenuActions = sidebarFolderMenu ? sidebarFolderActions(sidebarFolderMenu.target, {
+    available: sidebarFolderMenu.target.kind !== "pin" || menuPin?.available === true,
+    pinned: Boolean(menuPin),
+    atPinLimit: pins.length >= maxPins,
+    fileManagerLabel: nativeFileManager ? fileManagerLabel : null,
+    terminal: native && externalTerminalAvailable,
+  }) : [];
+  const chooseSidebarFolderAction = (action: SidebarFolderAction) => {
+    const request = sidebarFolderMenu;
+    if (!request || !sidebarFolderMenuAllowed || !sidebarFolderTargetStillPresent(request)
+      || !sidebarMenuActions.some(item => item.key === action && !item.disabled)) { closeSidebarFolderMenu(true); return; }
+    const { target } = request;
+    if (target.kind === "pin" && !menuPin) { closeSidebarFolderMenu(true); return; }
+    closeSidebarFolderMenu(action !== "new-tab");
+    if (action === "open") {
+      if (target.kind === "pin") { if (menuPin) void openPin(menuPin); }
+      else void navigate(target.path);
+    } else if (action === "new-tab") openFolderTab(target.path);
+    else if (action === "unpin" && menuPin) removePin(menuPin.path);
+    else if (action === "terminal" || action === "file-manager") {
+      const revision = sessionRevisionRef.current;
+      openExternalFolder(action, target.path, message => { if (revision === sessionRevisionRef.current) setExternalOpenError(message); });
+    } else if (action === "pin") {
+      const base = places[0]?.path;
+      if (!base) return;
+      const revision = sessionRevisionRef.current;
+      const stillHere = () => revision === sessionRevisionRef.current && sidebarFolderTargetStillPresent(request);
+      void resolveLocation(base, target.path).then(location => {
+        if (!stillHere()) return;
+        if (location.path !== target.path) throw new Error("This folder changed.");
+        addResolvedPin(location);
+      }).catch(() => { if (stillHere()) setPinError("This folder is unavailable to pin."); });
+    }
+  };
   const desktopClipboard = windowsNative || linuxNative;
   const runClipboardAction = (operation: "cut" | "copy" | "paste", items: Entry[] = []) => {
     if (!desktopClipboard || clipboardBusy.current || externalDropOpen || actionDialog || tagDialog || batchDialog) return;
@@ -1423,7 +1748,7 @@ function App() {
     }).finally(() => { clipboardBusy.current = false; });
   };
   useEffect(() => { setClipboardStatus(null); }, [tabWorkspace.active, folder?.path]);
-  const activateFileMenu = (action: "open" | "open-with" | "preview" | "rename" | "move" | "trash" | "copy" | "cut-clipboard" | "copy-clipboard" | "copy-pane" | "move-pane" | "paste" | "duplicate" | "pin" | "unpin" | "refresh" | "new-folder" | "terminal" | "file-manager" | "compress" | "extract-all" | "organize" | "merge" | "undo-batch" | "tags") => {
+  const activateFileMenu = (action: "open" | "open-with" | "preview" | "rename" | "batch-rename" | "move" | "trash" | "copy" | "cut-clipboard" | "copy-clipboard" | "copy-pane" | "move-pane" | "paste" | "duplicate" | "pin" | "unpin" | "refresh" | "new-folder" | "terminal" | "file-manager" | "compress" | "extract-all" | "organize" | "merge" | "undo-batch" | "tags") => {
     const current = fileMenu;
     if (!current || current.tabId !== tabWorkspaceRef.current.active || current.revision !== sessionRevisionRef.current || current.folderSnapshot !== folderRef.current || current.folderSnapshot !== folder) { closeFileMenu(); return; }
     if (current.scope === "canvas") {
@@ -1462,6 +1787,11 @@ function App() {
       });
     }
     else if (action === "tags") { beginTags(origin); }
+    else if (action === "batch-rename" && nativeFileBatches && fileActions.renameMove && live.length > 1 && live.every(item => item.kind === "file")) {
+      batchOpenerRef.current = origin;
+      const paths = new Set(live.map(item => item.path));
+      setBatchDialog({ mode: "rename", tabId: current.tabId, folderPath: current.folderPath, items: visible.filter(item => paths.has(item.path)) });
+    }
     else if (action === "merge" && nativeFileBatches && fileActions.renameMove && canMerge(live)) {
       batchOpenerRef.current = origin;
       setBatchDialog({ mode: "merge", tabId: current.tabId, folderPath: current.folderPath, items: live });
@@ -1702,6 +2032,7 @@ function App() {
       const run: CrossDriveRun = { operationId: null, stopping: false, cancelSent: false };
       crossDriveRun.current = run;
       const results: ActionResult[] = [];
+      const history: OperationItem[] = [];
       let unsubscribe: (() => void) | undefined;
       setCrossDriveView({ name: item.name, index: 1, total: items.length, stopping: false });
       try {
@@ -1713,6 +2044,7 @@ function App() {
         for (const [index, source] of items.entries()) {
           if (run.stopping) {
             results.push({ name: source.name, ok: false, message: "Not started" });
+            history.push({ name: source.name, from: source.path, status: "notStarted" });
             continue;
           }
           const operationId = newTagId();
@@ -1732,8 +2064,11 @@ function App() {
             const detail = [moved.warning, tagWarning, `Destination: ${displayPath(moved.destinationPath)}`,
               moved.recoveryPath && `Recovery: ${displayPath(moved.recoveryPath)}`].filter(Boolean).join(" · ");
             results.push({ name: source.name, ok: moved.status === "moved_recoverable", message: detail });
+            history.push({ name: source.name, from: source.path, to: moved.destinationPath,
+              status: moved.status === "moved_recoverable" ? "completed" : "review", detail });
           } catch (cause) {
             results.push({ name: source.name, ok: false, message: String(cause) });
+            history.push({ name: source.name, from: source.path, status: "unverified", detail: String(cause) });
           } finally {
             run.operationId = null;
           }
@@ -1748,6 +2083,7 @@ function App() {
       } catch (cause) {
         setActionDialog(current => current ? { ...current, pending: false, error: String(cause) } : null);
       } finally {
+        addOperation("move", history, destination.path);
         unsubscribe?.();
         crossDriveRun.current = null;
         setCrossDriveView(null);
@@ -1756,10 +2092,12 @@ function App() {
     }
     if (items.length > 1) {
       const results: ActionResult[] = [];
+      const history: OperationItem[] = [];
       for (const [index, source] of items.entries()) {
+        let output: string | undefined;
         try {
           if (kind === "move") {
-            const output = await invoke<string>(source.kind === "folder" ? "move_folder" : "move_file", { path: source.path, targetFolder: destination?.path });
+            output = await invoke<string>(source.kind === "folder" ? "move_folder" : "move_file", { path: source.path, targetFolder: destination?.path });
             if (nativeTags) {
               const tracking = noteTaggedMove(source.path, output, source.kind === "folder");
               if (linuxNative) await tracking;
@@ -1767,7 +2105,11 @@ function App() {
           }
           else await putInTrash(source, index);
           results.push({ name: source.name, ok: true, message: kind === "move" ? "Moved" : `In ${trashName}` });
-        } catch (cause) { results.push({ name: source.name, ok: false, message: String(cause) }); }
+          history.push({ name: source.name, from: source.path, to: output, status: "completed" });
+        } catch (cause) {
+          results.push({ name: source.name, ok: false, message: String(cause) });
+          history.push({ name: source.name, from: source.path, to: output, status: output ? "completed" : "unverified", detail: String(cause) });
+        }
         setActionDialog(current => current ? { ...current, results: [...results] } : null);
       }
       const currentFolder = folderRef.current;
@@ -1777,6 +2119,7 @@ function App() {
           if (tabWorkspaceRef.current.active === originTabId && folderRef.current?.path === currentFolder.path) { folderRef.current = next; setFolder(next); }
         } catch { if (tabWorkspaceRef.current.active === originTabId) setError("The file actions completed, but this folder could not refresh."); }
       }
+      addOperation(kind, history, destination?.path);
       const failed = items.filter((_, index) => !results[index].ok).map(source => source.path);
       if (tabWorkspaceRef.current.active === originTabId) selectPaths(failed, failed[0] || null, failed[0] || null);
       setActionDialog(current => current ? { ...current, pending: false, results } : null);
@@ -1803,9 +2146,11 @@ function App() {
           if (plan) {
             let batch: BatchResult;
             try {
+              setActivityRetry(null);
               batch = await invoke<BatchResult>("execute_file_batch", { planId: plan.planId });
-            } catch {
+            } catch (cause) {
               setBatchUndoId(null);
+              addOperation("move", [{ name: item.name, from: item.path, status: "unverified", detail: String(cause) }], destination.path);
               setActionDialog(current => current ? { ...current, pending: false, results: [{
                 name: item.name, ok: false,
                 message: `Move not verified. Check ${displayPath(sourceFolder)} and ${displayPath(destination.path)}.`,
@@ -1819,6 +2164,7 @@ function App() {
               const entry = batch.items[0];
               if (entry?.status !== "moved" || !entry.destinationPath) {
                 if (!entry || entry.status === "unverified" || entry.status === "moved") {
+                  addOperation("move", [{ name: item.name, from: item.path, to: entry?.destinationPath ?? undefined, status: "unverified", detail: entry?.message ?? batch.warning ?? undefined }], destination.path);
                   setActionDialog(current => current ? { ...current, pending: false, results: [{
                     name: item.name, ok: false,
                     message: `Location not verified. From: ${displayPath(entry?.sourcePath ?? item.path)} · Expected at: ${displayPath(entry?.destinationPath ?? destination.path)}`,
@@ -1830,6 +2176,7 @@ function App() {
               }
               resultingPath = entry.destinationPath;
               if (batch.warning) {
+                addOperation("move", [{ name: item.name, from: item.path, to: resultingPath, status: "completed", detail: batch.warning }], destination.path);
                 if (nativeTags) {
                   const tracking = noteTaggedMove(item.path, resultingPath, false);
                   try { if (linuxNative) await tracking; } catch { /* The confirmed move still stands. */ }
@@ -1854,9 +2201,11 @@ function App() {
       else if (kind === "duplicate") resultingPath = await invoke<string>("duplicate_file", { path: item.path });
       else await putInTrash(item, 0);
     } catch (cause) {
+      addOperation(kind, [{ name: item.name, from: item.path, status: "unverified", detail: String(cause) }], destination?.path);
       setActionDialog(current => current ? { ...current, pending: false, error: String(cause) } : null);
       return;
     }
+    addOperation(kind, [{ name: item.name, from: item.path, to: resultingPath ?? undefined, status: "completed" }], destination?.path);
     if (nativeTags && resultingPath && (kind === "rename" || kind === "move")) {
       const tracking = noteTaggedMove(item.path, resultingPath, item.kind === "folder");
       if (linuxNative) await tracking;
@@ -1900,7 +2249,7 @@ function App() {
         tabUiRef.current.set(originTabId, { selection: [], focusPath: null, anchor: null, query: saved?.query || "", types: saved?.types, scroll: saved?.scroll || 0, sort: saved?.sort || defaultSort });
       }
     }
-  }, [actionDialog, choose, closeAction, selectPaths, commitTabs, folderMoveAvailable, navigateTab, noteTaggedMove, currentMountReview, moveTagIdentities, noteCrossDriveTags]);
+  }, [actionDialog, addOperation, choose, closeAction, selectPaths, commitTabs, folderMoveAvailable, navigateTab, noteTaggedMove, currentMountReview, moveTagIdentities, noteCrossDriveTags, setBatchUndoId, setActivityRetry]);
 
   useEffect(() => {
     if (newFolderDialog) requestAnimationFrame(() => newFolderDialogRef.current?.querySelector<HTMLInputElement>(".action-input")?.focus());
@@ -1910,7 +2259,11 @@ function App() {
     if (cursor && !previewContextCurrent(cursor)) closePreview();
   }, [tabWorkspace.active, folder?.path, closePreview, previewContextCurrent]);
   useLayoutEffect(() => {
-    if (previewCursorRef.current) previewDialogRef.current?.querySelector<HTMLButtonElement>(".preview-close")?.focus({ preventScroll: true });
+    const panel = previewDialogRef.current;
+    if (!previewCursorRef.current || !panel) return;
+    const cancelEntrance = animatePreviewEntrance(panel, previewEntranceRef.current);
+    panel.querySelector<HTMLButtonElement>(".preview-close")?.focus({ preventScroll: true });
+    return cancelEntrance;
   }, [Boolean(quickPreview)]);
   useLayoutEffect(() => {
     const dialog = previewDialogRef.current;
@@ -2057,82 +2410,102 @@ function App() {
   };
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (systemSearchOpen || externalDropOpen || batchDialog || tagDialog || document.activeElement?.closest("#terminal-dock, #other-folder-pane, .folder-composition > .dock-divider, .dock-placement-menu, .pane-transfer-menu")) return;
-      if (editorItem) return;
-      if (zipCreate) return;
+      if (event.defaultPrevented || event.isComposing || systemSearchOpen || externalDropOpen || batchDialog || tagDialog
+        || sidebarFolderMenu || comparison || historyOpen
+        || document.activeElement?.closest("#terminal-dock, #other-folder-pane, .folder-composition > .dock-divider, .dock-placement-menu, .pane-transfer-menu")) return;
+      if (editorItem || zipCreate) return;
       if (zipItem) { if (event.key === "Escape") { event.preventDefault(); setZipItem(null); requestAnimationFrame(() => (zipOpenerRef.current?.isConnected ? zipOpenerRef.current : canvasRef.current)?.focus()); } return; }
       if (dragRef.current) return;
-      const command = event.metaKey || event.ctrlKey;
-      const tabShortcut = (event.ctrlKey && event.key === "Tab") || (command && ["t", "w"].includes(event.key.toLowerCase()));
+      const typing = shortcutEditingTarget(event.target);
+      const action = typing ? undefined : shortcutActionFor(event, shortcutOverrides, macShortcuts);
+      const tabShortcut = action === "newTab" || action === "closeTab" || action === "nextTab" || action === "previousTab";
       if (fileMenu && !tabShortcut) { if (event.key === "Escape") { event.preventDefault(); closeFileMenu(); } return; }
       if (fileMenu) setFileMenu(null);
       if (actionDialog) { if (event.key === "Escape" && !actionDialog.pending) { event.preventDefault(); closeAction(); } return; }
       if (newFolderDialog) { if (event.key === "Escape" && !newFolderDialog.pending) { event.preventDefault(); closeNewFolder(); } return; }
       if (quickPreview) {
-        if (event.key === "Escape" && !event.isComposing) {
+        if (event.key === "Escape") {
           event.preventDefault();
           if (editingPhoto) endPhotoEdit(); else closePreview();
         }
         return;
       }
-      if (command && event.code === "Comma") { event.preventDefault(); if (settingsOpen) closeSettings(); else setSettingsOpen(true); return; }
+      if (settingsOpen && settingsDialogRef.current?.querySelector(".shortcut-recorder")) return;
+      if (action === "settings") {
+        event.preventDefault();
+        if (!event.repeat) { if (settingsOpen) closeSettings(); else setSettingsOpen(true); }
+        return;
+      }
       if (settingsOpen) { if (event.key === "Escape") { event.preventDefault(); closeSettings(); } return; }
-      if (indexedSearch && command && event.shiftKey && event.key.toLowerCase() === "f") {
-        event.preventDefault(); closePath(false); setSystemSearchOpen(true); return;
+      if (activeTag && (event.key === "Escape" || action === "back" || action === "parent")) {
+        event.preventDefault();
+        if (!event.repeat) closeTagView();
+        return;
       }
-      if (activeTag && (event.key === "Escape" || command && (event.key === "[" || event.key === "ArrowUp") ||
-        event.altKey && !command && ["ArrowLeft", "ArrowUp"].includes(event.key))) {
-        event.preventDefault(); closeTagView(); return;
-      }
-      if (activeTag && (command && ["l", "f", "1", "2", "]"].includes(event.key.toLowerCase()) ||
-        command && event.shiftKey && event.key.toLowerCase() === "n" ||
-        event.altKey && !command && ["d", "arrowright"].includes(event.key.toLowerCase()))) {
-        event.preventDefault(); return;
-      }
+      if (activeTag && (action === "path" || action === "find" || action === "list" || action === "grid"
+        || action === "forward" || action === "newFolder")) { event.preventDefault(); return; }
       if (pathEditing) { if (event.key === "Escape") { event.preventDefault(); closePath(); } return; }
-      if ((command && event.key.toLowerCase() === "l") || (event.altKey && !command && event.key.toLowerCase() === "d")) { event.preventDefault(); editPath(); return; }
-      if (event.altKey && !command && !(event.target instanceof HTMLInputElement) && !(event.target instanceof HTMLSelectElement)) {
-        if (event.key === "ArrowLeft" || event.key === "ArrowRight") { event.preventDefault(); goHistory(event.key === "ArrowLeft" ? -1 : 1); return; }
-        if (event.key === "ArrowUp") { event.preventDefault(); goUp(); return; }
+      if (event.key === "Escape") {
+        if (document.activeElement === searchRef.current) { setQuery(""); choose(""); canvasRef.current?.focus(); }
+        else if (!typing) choose("");
+        return;
       }
-      if (command && event.key.toLowerCase() === "t") { event.preventDefault(); newTab(); return; }
-      if (command && event.shiftKey && event.key.toLowerCase() === "n") { event.preventDefault(); beginNewFolder(); return; }
-      if (command && event.key.toLowerCase() === "w") { event.preventDefault(); removeTab(tabWorkspaceRef.current.active); return; }
-      if ((event.ctrlKey && event.key === "Tab") || (event.metaKey && event.shiftKey && ["[", "]"].includes(event.key))) {
-        event.preventDefault(); const tabs = tabWorkspaceRef.current.tabs; const index = tabs.findIndex(tab => tab.id === tabWorkspaceRef.current.active);
-        const delta = event.shiftKey && event.ctrlKey || event.key === "[" ? -1 : 1;
-        switchTab(tabs[(index + delta + tabs.length) % tabs.length].id); return;
+      if (!action || action === "terminal" || action === "systemSearch" && !indexedSearch) return;
+      event.preventDefault();
+      if (event.repeat) return;
+      switch (action) {
+        case "systemSearch": closePath(false); setSystemSearchOpen(true); break;
+        case "path": editPath(); break;
+        case "newTab": newTab(); break;
+        case "newFolder": beginNewFolder(); break;
+        case "closeTab": removeTab(tabWorkspaceRef.current.active); break;
+        case "nextTab": case "previousTab": {
+          const tabs = tabWorkspaceRef.current.tabs;
+          const index = tabs.findIndex(tab => tab.id === tabWorkspaceRef.current.active);
+          switchTab(tabs[(index + (action === "nextTab" ? 1 : -1) + tabs.length) % tabs.length].id);
+          break;
+        }
+        case "find": searchRef.current?.focus(); searchRef.current?.select(); break;
+        case "sidebar": toggleSidebar(); break;
+        case "details": toggleInspector(); break;
+        case "list": setView("list"); break;
+        case "grid": setView("grid"); break;
+        case "back": goHistory(-1); break;
+        case "forward": goHistory(1); break;
+        case "parent": goUp(); break;
       }
-      if (command && event.key.toLowerCase() === "f") { event.preventDefault(); searchRef.current?.focus(); searchRef.current?.select(); }
-      else if (command && event.key.toLowerCase() === "b") { event.preventDefault(); toggleSidebar(); }
-      else if (command && event.key.toLowerCase() === "i") { event.preventDefault(); toggleInspector(); }
-      else if (command && event.key === "1") { event.preventDefault(); setView("list"); }
-      else if (command && event.key === "2") { event.preventDefault(); setView("grid"); }
-      else if (command && event.key === "[") { event.preventDefault(); goHistory(-1); }
-      else if (command && event.key === "]") { event.preventDefault(); goHistory(1); }
-      else if (command && event.key === "ArrowUp") { event.preventDefault(); goUp(); }
-      else if (event.key === "Escape") { if (document.activeElement === searchRef.current) { setQuery(""); choose(""); canvasRef.current?.focus(); } else { choose(""); } }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [goHistory, goUp, choose, settingsOpen, closeSettings, quickPreview, closePreview, editingPhoto, endPhotoEdit, actionDialog, closeAction, newFolderDialog, closeNewFolder, beginNewFolder, pathEditing, closePath, editPath, newTab, removeTab, switchTab, cancelInternalDrag, toggleSidebar, toggleInspector, fileMenu, closeFileMenu, zipItem, zipCreate, editorItem, externalDropOpen, batchDialog, tagDialog, activeTag, closeTagView, systemSearchOpen]);
+  }, [shortcutOverrides, goHistory, goUp, choose, settingsOpen, closeSettings, quickPreview, closePreview, editingPhoto,
+    endPhotoEdit, actionDialog, closeAction, newFolderDialog, closeNewFolder, beginNewFolder, pathEditing, closePath,
+    editPath, newTab, removeTab, switchTab, toggleSidebar, toggleInspector, fileMenu, closeFileMenu, sidebarFolderMenu,
+    zipItem, zipCreate, editorItem, externalDropOpen, batchDialog, tagDialog, activeTag, closeTagView, systemSearchOpen,
+    comparison, historyOpen, indexedSearch]);
   useEffect(() => {
     if (!terminalAvailable) return;
     const toggle = (event: KeyboardEvent) => {
-      if (!event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || (event.code !== "Backquote" && event.key !== "`")) return;
-      if (systemSearchOpen || externalDropOpen || batchDialog || tagDialog || settingsOpen || quickPreview || actionDialog || newFolderDialog || editorItem || zipItem || zipCreate || fileMenu || pathEditing) return;
+      if (event.defaultPrevented || event.isComposing || shortcutActionFor(event, shortcutOverrides, macShortcuts) !== "terminal") return;
+      // xterm consumes its own key events. Only the chosen terminal toggle
+      // bypasses it; other editing fields and modals keep their input.
+      if (shortcutEditingTarget(event.target) && !(event.target instanceof Element && event.target.closest("#terminal-dock"))) return;
+      if (systemSearchOpen || externalDropOpen || batchDialog || tagDialog || settingsOpen || quickPreview || actionDialog
+        || newFolderDialog || editorItem || zipItem || zipCreate || fileMenu || sidebarFolderMenu || pathEditing || comparison || historyOpen) return;
       event.preventDefault();
       event.stopPropagation();
       if (event.repeat) return;
-      if (terminalOpen) hideTerminal(); else setTerminalState("open");
+      if (terminalOpen) hideTerminal(); else showTerminal();
     };
     window.addEventListener("keydown", toggle, true);
     return () => window.removeEventListener("keydown", toggle, true);
-  }, [terminalAvailable, terminalOpen, hideTerminal, settingsOpen, quickPreview, actionDialog, newFolderDialog, editorItem, zipItem, zipCreate, fileMenu, pathEditing, externalDropOpen, batchDialog, tagDialog, systemSearchOpen]);
+  }, [shortcutOverrides, terminalAvailable, terminalOpen, hideTerminal, showTerminal, settingsOpen, quickPreview, actionDialog,
+    newFolderDialog, editorItem, zipItem, zipCreate, fileMenu, sidebarFolderMenu, pathEditing, externalDropOpen, batchDialog,
+    tagDialog, systemSearchOpen, comparison, historyOpen]);
 
   const onSettingsKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
     if (event.key !== "Tab") return;
-    const focusable = Array.from(settingsDialogRef.current?.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled)") || []);
+    const focusable = Array.from(settingsDialogRef.current?.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled), summary") || [])
+      .filter(element => element.getClientRects().length > 0 && !element.closest("[inert]"));
     const first = focusable[0];
     const last = focusable[focusable.length - 1];
     if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
@@ -2233,6 +2606,14 @@ function App() {
       event.preventDefault();
       const item = visible.find(item => item.path === selectedRef.current);
       if (item) open(item);
+    } else if (event.key === "F2" && !event.repeat && nativeFileBatches && fileActions.renameMove && selectionRef.current.length > 1 && folderRef.current) {
+      const paths = new Set(selectionRef.current);
+      const items = visible.filter(item => paths.has(item.path));
+      if (items.length === paths.size && items.every(item => item.kind === "file")) {
+        event.preventDefault();
+        batchOpenerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : canvasRef.current;
+        setBatchDialog({ mode: "rename", tabId: tabWorkspaceRef.current.active, folderPath: folderRef.current.path, items });
+      }
     } else if (event.key === "Delete" && selectionRef.current.length > 1 && fileActions.trash) {
       event.preventDefault(); beginBatchAction("trash");
     } else if ((event.key === "F2" || event.key === "Delete") && selectionRef.current.length === 1 && selectedRef.current) {
@@ -2282,9 +2663,45 @@ function App() {
   const showOpeningStatus = openingRequest !== null && delayedOpeningRequest === openingRequest;
   const status = awaitingFolder ? (showOpeningStatus ? "Opening folder" : "") : error ? error : searchTerm || folderTypes.size ? `${visible.length} of ${shownEntries.length} items` : `${visible.length} ${visible.length === 1 ? "item" : "items"}`;
   const primaryTransferPane = !activeTag && !loading && !error && folder && folder.path === committedPath ? folder : null;
-  const transferBlocked = Boolean(systemSearchOpen || activeTag || settingsOpen || quickPreview || zipItem || zipCreate ||
+  const transferBlocked = Boolean(comparison || historyOpen || systemSearchOpen || activeTag || settingsOpen || quickPreview || zipItem || zipCreate ||
     editorItem || actionDialog || newFolderDialog || batchDialog || tagDialog || pathEditing || pathPending ||
     fileMenu || marqueeBusyRef.current || dockBusyRef.current);
+  const installBlocked = useRef(false);
+  installBlocked.current = Boolean(
+    terminalState !== "closed" || editorItem || editorDraftsRef.current.size || editingPhoto || savingPhoto
+    || actionDialog || newFolderDialog || batchDialog || zipItem || zipCreate || externalDropOpen
+    || crossDriveRun.current || clipboardBusy.current || paneOfferBusy.current || externalDragRunning.current
+  );
+  const mayInstallUpdate = () => !installBlocked.current && !crossDriveRun.current
+    && !clipboardBusy.current && !paneOfferBusy.current && !externalDragRunning.current;
+  const updateInProgress = updater.state.kind === "downloading" || updater.state.kind === "installing";
+  const settingsLabel = updater.version ? "Settings, update available" : "Settings";
+  const workspaceTabs = tabWorkspace.tabs.flatMap(tab =>
+    tab.folder && !tab.error ? [{ id: tab.id, path: tab.folder.path, label: tab.folder.path === homePath ? "Home" : tab.folder.name }] : []);
+  const workspaceOther = otherTransferPane ? { path: otherTransferPane.path, label: otherTransferPane.name } : null;
+  const workspacesBlocked = !sessionReady || updateInProgress || Boolean(externalDropOpen || actionDialog || batchDialog || zipCreate);
+  function openNamedWorkspace(saved: NamedWorkspace, useLayout: boolean): string {
+    if (workspacesBlocked || updaterBusy() || dockBusyRef.current || crossDriveRun.current || clipboardBusy.current || paneOfferBusy.current) {
+      return "Finish the current operation before opening a workspace.";
+    }
+    const keepOtherPane = Boolean(otherFolder);
+    const openOtherPane = saved.other && !keepOtherPane;
+    const fallback = saved.other && keepOtherPane && otherTransferRef.current?.path !== saved.other.path ? saved.other : null;
+    const current = tabWorkspaceRef.current;
+    const next = appendFolderTabs(current, fallback ? [...saved.tabs, fallback] : saved.tabs);
+    const count = next.tabs.length - current.tabs.length;
+    if (count) commitTabs(next);
+    if (openOtherPane && saved.other) setOtherFolder(saved.other.path);
+    if (useLayout) {
+      updateDockTarget(null);
+      setDockLayout(saved.dock);
+      setFolderSplitPreference(saved.folderSplit);
+    }
+    const opened = count ? `${count} ${count === 1 ? "tab" : "tabs"} added.` : "";
+    const other = openOtherPane ? (activeTag ? "Leave Tags to see the other pane." : "Opening the other pane.")
+      : fallback ? "The saved other folder is available as a tab; your other pane stayed open." : "";
+    return [opened, other, useLayout ? "Dock layout applied." : ""].filter(Boolean).join(" ") || "These folders are already open.";
+  }
   const paneTransfersAvailable = desktopClipboard && fileActions.copy && fileActions.renameMove;
   function getPrimaryTransferFolder() {
     const workspace = tabWorkspaceRef.current;
@@ -2325,11 +2742,10 @@ function App() {
       && context.offer.moving === offer.moving && context.valid() ? context : null;
   }
   const folderAnnouncement = awaitingFolder ? status : error ? `Unable to open folder: ${error}` : query ? `${visible.length} matching ${visible.length === 1 ? "item" : "items"} in ${folder?.name || "Files"}` : `${folder?.name || "Files"}: ${status}`;
-  const keyModifier = navigator.platform.toLowerCase().includes("mac") ? "⌘" : "Ctrl+";
   const shown = virtualized ? visible.slice(virtualWindow.first, virtualWindow.last) : visible;
   const fileRows = shown.map((item, offset) => {
     const index = virtualized ? virtualWindow.first + offset : offset;
-    return <FileItem key={item.path} item={item} thumbnail={thumbnails.get(item.path)} index={index} total={visible.length} view={view} selected={(marquee.frame?.paths ?? selectedSet).has(item.path)} dropTarget={dragFeedback?.targetPath === item.path} locked={Boolean(inlineRenaming)} renaming={Boolean(inlineRenaming && actionDialog?.item.path === item.path)} onDragStart={beginInternalDrag} onSuppressClick={event => { if (event.detail > 0 && suppressDragClickRef.current) { event.preventDefault(); event.stopPropagation(); suppressDragClickRef.current = false; } }} onMenu={onFileContextMenu} focused={focusPath === item.path || (!focusPath && index === 0)} onFocus={focusItem} onSelect={selectAt} onOpen={open}/>;
+    return <FileItem key={item.path} item={item} folderMeasure={folderMeasures.get(item.path)} thumbnail={thumbnails.get(item.path)} index={index} total={visible.length} view={view} selected={(marquee.frame?.paths ?? selectedSet).has(item.path)} dropTarget={dragFeedback?.targetPath === item.path} locked={Boolean(inlineRenaming)} renaming={Boolean(inlineRenaming && actionDialog?.item.path === item.path)} onDragStart={beginInternalDrag} onSuppressClick={event => { if (event.detail > 0 && suppressDragClickRef.current) { event.preventDefault(); event.stopPropagation(); suppressDragClickRef.current = false; } }} onMenu={onFileContextMenu} focused={focusPath === item.path || (!focusPath && index === 0)} onFocus={focusItem} onSelect={selectAt} onOpen={open}/>;
   });
   const revealTaggedItem = async (tagId: string, referenceId: string) => {
     const from = tabWorkspaceRef.current.active;
@@ -2415,22 +2831,14 @@ function App() {
       const planned = dockPlans[id]?.candidates.find(candidate => sameDockPlacement(candidate.placement, placement));
       if (planned) setDockLayout(current => current === dockLayout ? planned.layout : current);
     }}/>;
-  return <div className={`app-shell ${appearance.islands ? "islands" : ""} ${sidebarOpen ? "" : "sidebar-collapsed"} ${treeOpen ? "sidebar-tree-active" : ""} ${inspectorOpen ? "" : "inspector-collapsed"}`} data-palette={palette} data-theme-preset={themePreset} data-theme={appearance.theme} style={palette === "custom" ? custom.styles : undefined} data-islands={appearance.islands} data-thumbnails={showThumbnails} data-tags-open={nativeTags && tagsOpen && sidebarOpen} data-split-docks={splitDocks} data-folder-docks={dockShown["other-folder"]} onPointerDownCapture={() => {
-    ++interactionEpochRef.current;
-    if (!dragRef.current?.active && !externalDragRunning.current) { dragRef.current = null; suppressDragClickRef.current = false; }
-  }} onPointerMove={moveInternalDrag} onPointerUp={endInternalDrag}
-    onPointerCancel={event => { if (dragRef.current?.pointerId === event.pointerId) cancelInternalDrag(); }}
-    onLostPointerCapture={event => { if (event.target === event.currentTarget && dragRef.current?.pointerId === event.pointerId) cancelInternalDrag(); }}
-    onPointerLeave={event => { if (dragRef.current?.pointerId === event.pointerId && !dragRef.current.active) cancelInternalDrag(); }}
-    onKeyDownCapture={() => { ++interactionEpochRef.current; }}>
-    <header className="toolbar" inert={settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(zipCreate) || Boolean(editorItem) || Boolean(actionDialog) || Boolean(newFolderDialog)}>
+  const toolbar = <header className="toolbar" inert={settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(zipCreate) || Boolean(editorItem) || Boolean(actionDialog) || Boolean(newFolderDialog)}>
       <div className="toolbar-leading">
-        <IconButton icon="sidebar" buttonRef={sidebarToggleRef} label={`${sidebarOpen ? "Hide" : "Show"} sidebar (${keyModifier}B)`} pressed={sidebarOpen} onClick={toggleSidebar}/>
+        <IconButton icon="sidebar" buttonRef={sidebarToggleRef} label={withShortcut(`${sidebarOpen ? "Hide" : "Show"} sidebar`, "sidebar")} pressed={sidebarOpen} onClick={toggleSidebar}/>
         <IconButton icon="tree" buttonRef={treeToggleRef} label={treeOpen ? "Close folder tree" : "Open folder tree"} pressed={treeOpen} disabled={!places.length} onClick={() => treeOpen ? closeTree() : setTreeOpen(true)}/>
         <span className="toolbar-divider"/>
-        <IconButton icon="back" label={activeTag ? "Back to folder" : `Back (${keyModifier}[)`} disabled={!activeTag && historyIndex <= 0} onClick={() => activeTag ? closeTagView() : goHistory(-1)}/>
-        <IconButton icon="forward" label={`Forward (${keyModifier}])`} disabled={Boolean(activeTag) || historyIndex >= history.length - 1} onClick={() => goHistory(1)}/>
-        <IconButton icon="up" label={`Parent folder (${keyModifier}↑)`} disabled={Boolean(activeTag) || !folder?.parent} onClick={goUp}/>
+        <IconButton icon="back" label={activeTag ? "Back to folder" : withShortcut("Back", "back")} disabled={!activeTag && historyIndex <= 0} onClick={() => activeTag ? closeTagView() : goHistory(-1)}/>
+        <IconButton icon="forward" label={withShortcut("Forward", "forward")} disabled={Boolean(activeTag) || historyIndex >= history.length - 1} onClick={() => goHistory(1)}/>
+        <IconButton icon="up" label={withShortcut("Parent folder", "parent")} disabled={Boolean(activeTag) || !folder?.parent} onClick={goUp}/>
       </div>
       <div className={`path-area ${pathEditing ? "editing" : ""}`}>
         {activeTag ? <nav className="breadcrumbs" aria-label="Current tag">
@@ -2450,14 +2858,15 @@ function App() {
         <FolderBreadcrumbs key={tabWorkspace.active} crumbs={crumbs} path={committedPath} displayPath={location?.displayPath}
           native={native} showHidden={showHidden} disabled={loading} onNavigate={path => { void navigate(path); }}
           arrow={<Icon name="forward" size={13}/>} folderIcon={<Icon name="folder" size={15}/>}/>
-        <button type="button" className="path-edit-button" aria-label="Edit path (Ctrl+L or Command+L)" title={location?.displayPath || "Edit path"} onClick={editPath} disabled={!folder}><Icon name="folder" size={15}/><span>Path</span></button></>}
+        <button type="button" className="path-edit-button" aria-label={withShortcut("Edit path", "path")} title={location?.displayPath || "Edit path"} onClick={editPath} disabled={!folder}><Icon name="folder" size={15}/><span>Path</span></button></>}
       </div>
       <div className="toolbar-trailing">
         {indexedSearch && <button type="button" className="system-search-toggle" ref={systemSearchButton}
-          aria-haspopup="dialog" aria-label={linuxNative ? "Search indexed files (Ctrl+Shift+F)" : "Search this PC (Ctrl+Shift+F)"} title="Search indexed files (Ctrl+Shift+F)"
+          aria-haspopup="dialog" aria-label={withShortcut(linuxNative ? "Search indexed files" : "Search this PC", "systemSearch")}
+          title={withShortcut(linuxNative ? "Search indexed files" : "Search this PC", "systemSearch")}
           onClick={() => { closePath(false); setSystemSearchOpen(true); }}><Icon name="search" size={16}/><span>{linuxNative ? "Search indexed files" : "Search this PC"}</span></button>}
         <span className="toolbar-divider optional"/>
-        {!activeTag && <div className="view-switch" aria-label="View mode"><IconButton icon="list" label={`List view (${keyModifier}1)`} pressed={view === "list"} onClick={() => setView("list")}/><IconButton icon="grid" label={`Grid view (${keyModifier}2)`} pressed={view === "grid"} onClick={() => setView("grid")}/></div>}
+        {!activeTag && <div className="view-switch" aria-label="View mode"><IconButton icon="list" label={withShortcut("List view", "list")} pressed={view === "list"} onClick={() => setView("list")}/><IconButton icon="grid" label={withShortcut("Grid view", "grid")} pressed={view === "grid"} onClick={() => setView("grid")}/></div>}
         {!activeTag && <IconButton icon="split-folders" buttonRef={splitFolderButton} label={otherFolder && !otherFolderClosing ? "Close split view" : "Open split view"}
           pressed={Boolean(otherFolder && !otherFolderClosing)} disabled={!folder} onClick={() => {
             if (otherFolderClosing) { setOtherFolderClosing(false); return; }
@@ -2466,37 +2875,166 @@ function App() {
             const other = tabWorkspace.tabs.find(tab => tab.id !== tabWorkspace.active && tab.folder?.path !== folder.path && tab.folder);
             setOtherFolder(other?.folder?.path ?? folder.path);
           }}/>}
-        <IconButton icon="info" buttonRef={inspectorToggleRef} label={`${inspectorOpen ? "Hide" : "Show"} details (${keyModifier}I)`} pressed={inspectorOpen} onClick={toggleInspector}/>
-        {terminalAvailable && <IconButton icon="terminal" buttonRef={terminalButtonRef} label="Terminal (Ctrl+`)" pressed={terminalOpen} onClick={() => terminalOpen ? hideTerminal() : setTerminalState("open")} className="terminal-toggle"/>}
-        <button type="button" className="icon-button settings-button" ref={settingsButtonRef} aria-haspopup="dialog" aria-expanded={settingsOpen} aria-label={`Settings (${shortcut})`} title={`Settings (${shortcut})`} onClick={() => setSettingsOpen(true)}><Icon name="settings" size={17}/></button>
+        <IconButton icon="info" buttonRef={inspectorToggleRef} label={withShortcut(`${inspectorOpen ? "Hide" : "Show"} details`, "details")} pressed={inspectorOpen} onClick={toggleInspector}/>
+        {terminalAvailable && <IconButton icon="terminal" buttonRef={terminalButtonRef} label={withShortcut("Terminal", "terminal")} pressed={terminalOpen} onClick={() => terminalOpen ? hideTerminal() : showTerminal()} className="terminal-toggle"/>}
+        {(windowsNative || linuxNative) && <IconButton icon="history" buttonRef={historyButton} label="File activity" onClick={() => setHistoryOpen(true)} disabled={Boolean(externalDropOpen || batchDialog || tagDialog || systemSearchOpen || fileMenu || pathEditing || pathPending)}/> }
+        <button type="button" className="icon-button settings-button" ref={settingsButtonRef} aria-haspopup="dialog" aria-expanded={settingsOpen} aria-label={withShortcut(settingsLabel, "settings")} title={withShortcut(settingsLabel, "settings")} onClick={() => setSettingsOpen(true)}><Icon name="settings" size={17}/>{updater.version && <span className="settings-update-dot" aria-hidden="true"/>}</button>
       </div>
-    </header>
-    <div className="tab-strip" role="tablist" aria-label="Folder tabs" inert={settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(zipCreate) || Boolean(editorItem) || Boolean(actionDialog) || Boolean(newFolderDialog)} onKeyDown={event => {
-      if (!(event.target instanceof HTMLElement) || event.target.getAttribute("role") !== "tab" || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key) || event.metaKey || event.ctrlKey) return;
+    </header>;
+  const moveFolderTab = (source: TabId, target: TabId, after: boolean) => {
+    const current = tabWorkspaceRef.current;
+    const next = reorderTab(current, source, target, after);
+    if (next === current) return false;
+    ++sessionRevisionRef.current;
+    commitTabs(next);
+    const position = next.tabs.findIndex(tab => tab.id === source) + 1;
+    setTabReorderStatus(`Tab moved to position ${position} of ${next.tabs.length}`);
+    return true;
+  };
+  const clearTabDrag = useCallback(() => {
+    const drag = tabDrag.current;
+    tabDrag.current = null;
+    drag?.motion?.clear();
+    if (drag?.handle.hasPointerCapture(drag.pointer)) drag.handle.releasePointerCapture(drag.pointer);
+  }, []);
+  useEffect(() => {
+    const cancelOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || !tabDrag.current?.motion) return;
       event.preventDefault();
-      const tabs = tabWorkspaceRef.current.tabs;
-      const index = tabs.findIndex(tab => tab.id === tabWorkspaceRef.current.active);
-      const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : (index + (event.key === "ArrowLeft" ? -1 : 1) + tabs.length) % tabs.length;
+      event.stopPropagation();
+      clearTabDrag();
+    };
+    window.addEventListener("keydown", cancelOnEscape, true);
+    window.addEventListener("blur", clearTabDrag);
+    window.addEventListener("resize", clearTabDrag);
+    return () => {
+      window.removeEventListener("keydown", cancelOnEscape, true);
+      window.removeEventListener("blur", clearTabDrag);
+      window.removeEventListener("resize", clearTabDrag);
+      clearTabDrag();
+    };
+  }, [clearTabDrag]);
+  useLayoutEffect(() => {
+    const settle = settleTabDrop.current;
+    const close = settleTabClose.current;
+    const pinRemoval = settlePinRemoval.current;
+    settleTabDrop.current = settleTabClose.current = settlePinRemoval.current = undefined;
+    settle?.();
+    close?.();
+    pinRemoval?.();
+  });
+  const folderTabs = <div className="tab-strip" ref={tabStripRef} role="tablist" aria-label="Folder tabs" aria-describedby="folder-tab-reorder-help"
+    inert={settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(zipCreate) || Boolean(editorItem) || Boolean(actionDialog) || Boolean(newFolderDialog)}
+    onPointerMove={event => {
+      const drag = tabDrag.current;
+      if (!drag || drag.pointer !== event.pointerId) return;
+      if (!drag.motion && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 5) return;
+      drag.motion ??= startPointerReorder(event.currentTarget, drag.shell, "[data-tab-reorder-id]", "x", drag.x) ?? undefined;
+      if (!drag.motion) return;
+      suppressTabClick.current = drag.id;
+      event.preventDefault();
+      event.stopPropagation();
+      const strip = event.currentTarget;
+      const { left, right, top, bottom } = strip.getBoundingClientRect();
+      if (event.clientY >= top && event.clientY < bottom) {
+        if (event.clientX >= left && event.clientX < left + 22) strip.scrollLeft -= 14;
+        else if (event.clientX <= right && event.clientX > right - 22) strip.scrollLeft += 14;
+      }
+      drag.motion.move(event.clientX, event.clientY);
+    }}
+    onPointerUp={event => {
+      const drag = tabDrag.current;
+      if (!drag || drag.pointer !== event.pointerId) return;
+      const target = drag.motion?.target(event.clientX, event.clientY);
+      if (drag.motion) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      const settle = drag.motion?.prepareSettle();
+      clearTabDrag();
+      if (target?.item.dataset.tabReorderId) {
+        settleTabDrop.current = settle;
+        if (moveFolderTab(drag.id, Number(target.item.dataset.tabReorderId), target.after)) return;
+        settleTabDrop.current = undefined;
+      }
+      settle?.();
+    }}
+    onPointerCancel={event => { if (tabDrag.current?.pointer === event.pointerId) clearTabDrag(); }}
+    onLostPointerCapture={event => { if (tabDrag.current?.pointer === event.pointerId) clearTabDrag(); }}
+    onKeyDown={event => {
+      if (!(event.target instanceof HTMLElement) || event.target.getAttribute("role") !== "tab") return;
+      const { active, tabs } = tabWorkspaceRef.current;
+      const index = tabs.findIndex(tab => tab.id === active);
+      const arrow = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : 0;
+      if (arrow && (event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey) {
+        event.preventDefault();
+        event.stopPropagation();
+        const target = tabs[index + arrow];
+        if (target) {
+          moveFolderTab(active, target.id, arrow > 0);
+          requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(`[data-tab-id="${active}"]`)?.focus());
+        }
+        return;
+      }
+      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key) || event.metaKey || event.ctrlKey) return;
+      event.preventDefault();
+      const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : (index + arrow + tabs.length) % tabs.length;
       const id = tabs[next].id;
       switchTab(id);
       requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(`[data-tab-id="${id}"]`)?.focus());
     }}>
+      <span id="folder-tab-reorder-help" className="sr-only">Drag to reorder, or use Control or Command plus Shift and an arrow key.</span>
+      <span className="sr-only" role="status">{tabReorderStatus}</span>
       {tabWorkspace.tabs.map(tab => {
         const active = tab.id === tabWorkspace.active;
         const tag = active ? activeTag : undefined;
         const folderLabel = homePath && tab.folder?.path === homePath ? "Home" : tab.folder?.name ?? tab.restore?.label ?? "Home";
         const title = tag?.name ?? (tab.folder ? displayPath(tab.folder.path) : undefined);
-        return <div className={`tab-shell ${active ? "active" : ""}`} key={tab.id}>
-          <button type="button" role="tab" id={`folder-tab-${tab.id}`} aria-controls={`folder-panel-${tab.id}`} data-tab-id={tab.id} aria-selected={tab.id === tabWorkspace.active} tabIndex={tab.id === tabWorkspace.active ? 0 : -1} title={title} onClick={() => switchTab(tab.id)} aria-busy={Boolean(tab.pending && tab.pending.mode !== "refresh")}><Icon name={tag ? "tag" : "folder"} size={15}/><span className="tab-label">{tag?.name ?? folderLabel}</span></button>
-          {tabWorkspace.tabs.length > 1 && <button type="button" className="tab-close" aria-label={`Close ${tag?.name ?? folderLabel} tab`} onClick={() => removeTab(tab.id)}><Icon name="close" size={12}/></button>}
+        return <div className={`tab-shell ${active ? "active" : ""}`} key={tab.id}
+          data-tab-reorder-id={tab.id}>
+          <button type="button" role="tab" id={`folder-tab-${tab.id}`} aria-controls={`folder-panel-${tab.id}`} data-tab-id={tab.id}
+            aria-selected={active} tabIndex={active ? 0 : -1} title={title} aria-busy={Boolean(tab.pending && tab.pending.mode !== "refresh")}
+            onPointerDown={event => {
+              suppressTabClick.current = null;
+              if (tabWorkspace.tabs.length < 2 || !event.isPrimary || event.button !== 0 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+              clearTabDrag();
+              const handle = event.currentTarget;
+              const shell = handle.parentElement;
+              if (!shell) return;
+              try { handle.setPointerCapture(event.pointerId); } catch { return; }
+              tabDrag.current = { id: tab.id, pointer: event.pointerId, x: event.clientX, y: event.clientY, shell, handle };
+            }}
+            onClick={event => {
+              if (event.detail > 0 && suppressTabClick.current === tab.id) {
+                suppressTabClick.current = null;
+                return;
+              }
+              switchTab(tab.id);
+            }}><Icon name={tag ? "tag" : "folder"} size={15}/><span className="tab-label">{tag?.name ?? folderLabel}</span></button>
+          {tabWorkspace.tabs.length > 1 && <button type="button" className="tab-close" aria-label={`Close ${tag?.name ?? folderLabel} tab`} title={withShortcut("Close tab", "closeTab")} onClick={() => removeTab(tab.id)}><Icon name="close" size={12}/></button>}
         </div>;
       })}
-      <button type="button" className="tab-new" aria-label="New tab (Ctrl+T or Command+T)" title="New tab" onClick={newTab}>+</button>
-    </div>
+      <button type="button" className="tab-new" aria-label={withShortcut("New tab", "newTab")} title={withShortcut("New tab", "newTab")} onClick={newTab}>+</button>
+    </div>;
+  return <div className={`app-shell ${appearance.islands ? "islands" : ""} ${sidebarOpen ? "" : "sidebar-collapsed"} ${treeOpen ? "sidebar-tree-active" : ""} ${inspectorOpen ? "" : "inspector-collapsed"}`} data-palette={palette} data-theme-preset={themePreset} data-theme={appearance.theme} style={palette === "custom" ? custom.styles : undefined} data-islands={appearance.islands} data-thumbnails={showThumbnails} data-tags-open={nativeTags && tagsOpen && sidebarOpen} data-split-docks={splitDocks} data-folder-docks={dockShown["other-folder"]} onPointerDownCapture={() => {
+    ++interactionEpochRef.current;
+    if (!dragRef.current?.active && !externalDragRunning.current) { dragRef.current = null; suppressDragClickRef.current = false; }
+  }} onPointerMove={moveInternalDrag} onPointerUp={endInternalDrag}
+    onPointerCancel={event => { if (dragRef.current?.pointerId === event.pointerId) cancelInternalDrag(); }}
+    onLostPointerCapture={event => { if (event.target === event.currentTarget && dragRef.current?.pointerId === event.pointerId) cancelInternalDrag(); }}
+    onPointerLeave={event => { if (dragRef.current?.pointerId === event.pointerId && !dragRef.current.active) cancelInternalDrag(); }}
+    onKeyDownCapture={() => { ++interactionEpochRef.current; }}>
+    <WindowChrome enabled={windowsNative} toolbar={toolbar} tabs={folderTabs} logo={logoColor}/>
     {tabWorkspace.tabs.filter(tab => tab.id !== tabWorkspace.active).map(tab => <div key={tab.id} id={`folder-panel-${tab.id}`} role="tabpanel" aria-labelledby={`folder-tab-${tab.id}`} hidden/>)}
     <div className="split-dock-frame" ref={dockFrame} data-resizing={dockResizing} data-linux-resizing={linuxNative && dockResizing}>
     <div className="workspace" inert={settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(zipCreate) || Boolean(editorItem) || Boolean(actionDialog && !inlineRenaming) || Boolean(newFolderDialog)}>
-      <aside className="sidebar" {...dockProps("places")} ref={sidebarRef} aria-label="Folder navigation" aria-hidden={!sidebarOpen} inert={!sidebarOpen || inlineRenaming}>
+      <aside className="sidebar" {...dockProps("places")} ref={sidebarRef} aria-label="Folder navigation" aria-hidden={!sidebarOpen} inert={!sidebarOpen || inlineRenaming}
+        onContextMenu={event => {
+          if (event.defaultPrevented || !(event.target instanceof Element)
+            || event.target.closest("input, textarea, [contenteditable]:not([contenteditable=false])")) return;
+          event.preventDefault();
+          closeSidebarFolderMenu(false);
+        }}>
         <div className="sidebar-inner">
           <div className="sidebar-heading"><span>{tagsOpen ? "Navigation" : "Places"}</span><span className="sidebar-rule"/>{dockHandle("places")}</div>
           {nativeTags && <button type="button" className="place tag-pane-toggle"
@@ -2518,12 +3056,26 @@ function App() {
               setTagView({ tabId: tabWorkspace.active, fromPath: folder?.path });
               tagLibrary.setTagId(id);
             }} onCreateTag={tagLibrary.add}/> : <>
-          <nav>{places.map(place => <button key={place.path} className={`place ${folder?.path === place.path ? "active" : ""} ${dragFeedback?.targetPath === place.path ? "drop-target" : ""}`} data-drop-folder={native ? place.path : undefined} data-drop-kind="place" onClick={() => void navigate(place.path)} title={place.path} aria-label={place.name} tabIndex={sidebarOpen ? 0 : -1}><Icon name={place.name === "Home" ? "home" : place.name === "Documents" ? "documents" : place.name === "Downloads" ? "downloads" : "folder"} size={18}/><span>{place.name}</span></button>)}</nav>
+          <SidebarOrder label="Places" visible={sidebarOpen} onReorder={reorderPlace}
+            items={orderedPlaces.filter(place => !place.mount || !drivePathsSeen.has(place.path)).map(place => ({ ...place, label: place.name }))}>
+            {place => <button type="button" className={`place ${folder?.path === place.path ? "active" : ""} ${dragFeedback?.targetPath === place.path ? "drop-target" : ""}`} data-drop-folder={native ? place.path : undefined} data-drop-kind="place"
+              {...sidebarFolderMenuTrigger({ kind: "place", path: place.path, label: place.name }, openSidebarFolderMenu)}
+              onClick={() => void navigate(place.path)} title={place.path} aria-label={place.name} tabIndex={sidebarOpen ? 0 : -1}><Icon name={place.name === "Home" ? "home" : place.name === "Documents" ? "documents" : place.name === "Downloads" ? "downloads" : "folder"} size={18}/><span>{place.name}</span></button>}
+          </SidebarOrder>
+          {(windowsNative || linuxNative) && <DrivePlaces visible={sidebarOpen} activePath={folder?.path} windows={windowsNative}
+            exclude={places.filter(place => !place.mount).map(place => place.path)} notePaths={noteDrivePaths}
+            prepareRemoval={prepareSidebarRemoval}
+            onOpen={path => void navigate(path)} onFolderMenu={openSidebarFolderMenu}/>}
           <div className="sidebar-heading pins-heading"><span>Pinned</span><span className="sidebar-rule"/><button type="button" className="pin-add" onClick={pinCurrent} disabled={!location || location.path !== folder?.path || pins.some(pin => pin.path === location?.path) || pins.length >= maxPins} title="Pin current folder" aria-label="Pin current folder" tabIndex={sidebarOpen ? 0 : -1}>+</button></div>
-          <nav aria-label="Pinned folders">{pins.length ? pins.map(pin => <div className={`pin-row ${pin.available ? "" : "unavailable"}`} key={pin.path}>
-            <button type="button" className={`place pin-place ${folder?.path === pin.path ? "active" : ""} ${dragFeedback?.targetPath === pin.path ? "drop-target" : ""}`} data-drop-folder={native && pin.available ? pin.path : undefined} data-drop-kind="pin" onClick={() => void openPin(pin)} title={pin.label} aria-label={`${pin.label}${pin.available ? "" : ", unavailable"}`} tabIndex={sidebarOpen ? 0 : -1}><Icon name="pin" size={16}/><span>{pin.label}</span></button>
-            <button type="button" className="pin-remove" aria-label={`Remove ${pin.label} pin`} title="Remove pin" onClick={() => removePin(pin.path)} tabIndex={sidebarOpen ? 0 : -1}><Icon name="close" size={12}/></button>
-          </div>) : <p className="pins-empty">Pin a folder to keep it here.</p>}</nav>
+          <SidebarOrder label="Pinned folders" visible={sidebarOpen} items={pins} onReorder={reorderPin}
+            empty={<p className="pins-empty">Pin a folder to keep it here.</p>}>
+            {pin => <div className={`pin-row ${pin.available ? "" : "unavailable"}`}>
+              <button type="button" className={`place pin-place ${folder?.path === pin.path ? "active" : ""} ${dragFeedback?.targetPath === pin.path ? "drop-target" : ""}`} data-drop-folder={native && pin.available ? pin.path : undefined} data-drop-kind="pin"
+                {...sidebarFolderMenuTrigger({ kind: "pin", path: pin.path, label: pin.label }, openSidebarFolderMenu)}
+                onClick={() => void openPin(pin)} title={pin.label} aria-label={`${pin.label}${pin.available ? "" : ", unavailable"}`} tabIndex={sidebarOpen ? 0 : -1}><Icon name="pin" size={16}/><span>{pin.label}</span></button>
+              <button type="button" className="pin-remove" aria-label={`Remove ${pin.label} pin`} title="Remove pin" onClick={() => removePin(pin.path)} tabIndex={sidebarOpen ? 0 : -1}><Icon name="close" size={12}/></button>
+            </div>}
+          </SidebarOrder>
           {pinError && <p className="pin-error" role="alert">{pinError}</p>}
           </>}
           </div>
@@ -2543,7 +3095,7 @@ function App() {
           </div>
         </aside>
       </div>
-      <FolderSplitLayout split={!splitDocks && Boolean(otherFolder && !activeTag)} islands={appearance.islands} resetVersion={splitLayoutReset}>
+      <FolderSplitLayout split={!splitDocks && Boolean(otherFolder && !activeTag)} islands={appearance.islands} preference={folderSplitPreference} setPreference={setFolderSplitPreference}>
       <main className="main-pane" data-transfer-target={dragFeedback?.pane === "primary"} {...dockProps("files")}>
         {activeTag && <TagFolder key={activeTag.id} tag={activeTag}
           panelId={`folder-panel-${tabWorkspace.active}`} tabLabel={`folder-tab-${tabWorkspace.active}`}
@@ -2551,9 +3103,10 @@ function App() {
           onOpenReference={revealTaggedItem} onFindMoved={tagLibrary.findMoved}
           onRemoveReference={tagLibrary.removeReference} onDeleteTag={tagLibrary.delete}/>}
         <div className="normal-file-view" data-covered={Boolean(activeTag)} inert={Boolean(activeTag)} aria-hidden={activeTag ? true : undefined}>
-        <div className="content-header" inert={inlineRenaming || awaitingFolder}><h1 className="sr-only">{folder?.name || "Your files"}</h1>{!native && <span className="content-kicker">SAMPLE FILES</span>}<div className="content-actions"><div className="folder-search"><Icon name="search" size={16}/><input ref={searchRef} value={query} onChange={event => { setQuery(event.target.value); choose(""); }} placeholder="Find in folder" aria-label="Find in this folder"/>{query && <button className="clear-search" aria-label="Clear search" onClick={() => setQuery("")}><Icon name="close" size={13}/></button>}</div>{nativeFileManager && <button type="button" className="system-search-toggle" ref={subfolderSearchButton} disabled={!folder && !awaitingFolder}
-          title="Search this folder and its subfolders" aria-label="Search subfolders" onClick={openSubfolderSearch}><Icon name="search" size={15}/><span>Search subfolders</span></button>}<FolderTypeFilter choices={extensionChoices} selected={folderTypes} onChange={setFolderTypes}/>{fileActions.newFolder && <button type="button" className="new-folder-button" onClick={beginNewFolder} title="New folder (Ctrl or Command+Shift+N)"><Icon name="folder" size={15}/>New folder</button>}<div className="sort-controls"><SortMenu key={`${tabWorkspace.active}:${committedPath ?? ""}`} value={sort.key} onChange={chooseSort}/><IconButton icon={sort.direction === "ascending" ? "up" : "down"} label={`Sort ${sort.direction === "ascending" ? "descending" : "ascending"}`} onClick={() => chooseSort(sort.key)}/></div><IconButton icon={showHidden ? "eye" : "eyeOff"} label={showHidden ? "Hide hidden files" : "Show hidden files"} pressed={showHidden} onClick={() => setShowHidden(value => !value)}/></div></div>
-        <div className="file-canvas" ref={canvasRef} id={activeTag ? undefined : `folder-panel-${tabWorkspace.active}`} role="tabpanel" aria-labelledby={`folder-tab-${tabWorkspace.active}`} tabIndex={inlineRenaming ? -1 : 0} onKeyDown={onCanvasKey} onContextMenu={event => { if (event.target instanceof Element && event.target.closest("button, input, .inline-rename-layer")) return; event.preventDefault(); openCanvasMenu(event.clientX, event.clientY, event.currentTarget); }} onScroll={event => { onCanvasScroll(event); if (fileMenu) closeFileMenu(); }} onPointerDown={event => {
+        <div className="content-header" inert={inlineRenaming || awaitingFolder}><h1 className="sr-only">{folder?.name || "Your files"}</h1>{!native && <span className="content-kicker">SAMPLE FILES</span>}<div className="content-actions"><div className="folder-search"><Icon name="search" size={16}/><input ref={searchRef} value={query} onChange={event => { setQuery(event.target.value); choose(""); }} placeholder="Find in folder" aria-label="Find in this folder" title={withShortcut("Find in folder", "find")}/>{query && <button className="clear-search" aria-label="Clear search" onClick={() => setQuery("")}><Icon name="close" size={13}/></button>}</div>{nativeFileManager && <button type="button" className="system-search-toggle" ref={subfolderSearchButton} disabled={!folder && !awaitingFolder}
+          title="Search this folder and its subfolders" aria-label="Search subfolders" onClick={openSubfolderSearch}><Icon name="search" size={15}/><span>Search subfolders</span></button>}<FolderTypeFilter choices={extensionChoices} selected={folderTypes} onChange={setFolderTypes}/>{!appearance.automaticFolderSizes && sizeScope && sizePaths.length > 0 &&
+          <FolderSizeAction scanning={scanningSizes} onToggle={() => { if (scanningSizes) stopSizes(); else calculateSizes(); }}/>}{fileActions.newFolder && <button type="button" className="new-folder-button folder-toolbar-action" onClick={beginNewFolder} title={withShortcut("New folder", "newFolder")}><Icon name="folder" size={15}/>New folder</button>}<div className="sort-controls"><SortMenu key={`${tabWorkspace.active}:${committedPath ?? ""}`} value={sort.key} onChange={chooseSort}/><IconButton icon={sort.direction === "ascending" ? "up" : "down"} label={`Sort ${sort.direction === "ascending" ? "descending" : "ascending"}`} onClick={() => chooseSort(sort.key)}/></div><IconButton icon={showHidden ? "eye" : "eyeOff"} label={showHidden ? "Hide hidden files" : "Show hidden files"} pressed={showHidden} onClick={() => setShowHidden(value => !value)}/></div></div>
+        <div className="file-canvas" ref={fileZoom.bind} style={fileZoom.style} id={activeTag ? undefined : `folder-panel-${tabWorkspace.active}`} role="tabpanel" aria-labelledby={`folder-tab-${tabWorkspace.active}`} tabIndex={inlineRenaming ? -1 : 0} onKeyDown={onCanvasKey} onContextMenu={event => { if (event.target instanceof Element && event.target.closest("button, input, .inline-rename-layer")) return; event.preventDefault(); openCanvasMenu(event.clientX, event.clientY, event.currentTarget); }} onScroll={event => { onCanvasScroll(event); if (fileMenu) closeFileMenu(); }} onPointerDown={event => {
           if (dragRef.current || externalDragRunning.current) return;
           marquee.start(event);
         }} onPointerMove={event => { if (marquee.move(event)) event.stopPropagation(); }}
@@ -2565,14 +3118,21 @@ function App() {
           {marquee.frame && <div className="marquee-selection" style={marquee.frame.rect} aria-hidden="true"/>}
           {inlineRenaming && <div className="inline-rename-layer" ref={renameLayerRef} onContextMenu={event => event.stopPropagation()}><input ref={renameInputRef} className="inline-rename-input" aria-label={`Rename ${actionDialog?.item.name || "file"}`} aria-invalid={Boolean(actionDialog?.error)} aria-describedby={actionDialog?.error ? "inline-rename-error" : undefined} value={actionDialog?.name || ""} readOnly={actionDialog?.pending} onChange={event => setActionDialog(current => current?.kind === "rename" ? { ...current, name: event.target.value, error: null } : current)} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); void submitAction(); } else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); if (!actionDialog?.pending) closeAction(); } }} onBlur={() => { if (!actionDialog?.pending) closeAction(); }}/>{actionDialog?.error && <span className="inline-rename-error" id="inline-rename-error" role="alert">{actionDialog.error}</span>}</div>}
         </div>
-        <div className="statusbar" data-opening={showOpeningStatus || undefined}><span role={awaitingFolder ? undefined : pinError || externalOpenError || (!inspectorOpen && openError) ? "alert" : clipboardStatus ? "status" : undefined}>{awaitingFolder ? status : externalOpenError || (!inspectorOpen && openError) || pinError || clipboardStatus || (selection.length ? `${selection.length} selected · ${status}` : status)}</span></div>
+        <div className="statusbar" data-opening={showOpeningStatus || undefined}><span role={awaitingFolder ? undefined : pinError || externalOpenError || (!inspectorOpen && openError) ? "alert" : clipboardStatus ? "status" : undefined}>{awaitingFolder ? status : externalOpenError || (!inspectorOpen && openError) || pinError || clipboardStatus || (selection.length ? `${selection.length} selected · ${status}` : status)}</span>{sizeSummary && <span className="folder-sizes-status" role="status" title={sizeSummary}>{sizeSummary}</span>}{fileZoom.percent !== 100 && <button type="button" className="folder-pane-zoom-reset" aria-label={"Reset file zoom, currently " + fileZoom.percent + "%"} title="Reset file zoom" onClick={fileZoom.reset}>{fileZoom.percent}%</button>}</div>
         <div className="sr-only" role="status" aria-atomic="true">{folderAnnouncement}</div><div className="sr-only" role="status" aria-atomic="true">{dragFeedback?.targetPath ? `Release to review ${dragFeedback.mode === "copy" ? "copying" : "moving"} ${dragFeedback.count} ${dragFeedback.icon === "folder" ? dragFeedback.count === 1 ? "folder" : "folders" : dragFeedback.count === 1 ? "file" : "files"} to ${dragFeedback.targetName}` : ""}</div>
         </div>
       </main>
         {otherFolder && <SideFolderPane start={otherFolder} primaryPath={folder?.path ?? null} native={native} hidden={Boolean(activeTag)} closing={otherFolderClosing} showHidden={showHidden}
+          sizesAvailable={nativeThumbnails} automaticFolderSizes={appearance.automaticFolderSizes}
           dock={splitDocks ? dockProps("other-folder") : undefined} dockHandle={dockHandle("other-folder")}
           transferEnabled={paneTransfersAvailable} transferBlocked={transferBlocked || externalDropOpen}
           transferDestination={primaryTransferPane} refreshVersion={refreshOtherPane} onTransferPaneChange={changeOtherTransferPane}
+          onCompare={primaryTransferPane && otherTransferPane && primaryTransferPane.path !== otherTransferPane.path && (comparison || !transferBlocked) && !otherFolderClosing
+            ? opener => {
+              if (folderRef.current !== primaryTransferPane || otherTransferRef.current !== otherTransferPane) return;
+              comparisonOpener.current = opener;
+              setComparison({ left: primaryTransferPane, right: otherTransferPane, showHidden });
+            } : undefined}
           transferTarget={dragFeedback?.pane === "other"} onSuppressClick={() => suppressDragClickRef.current}
           onDragStart={(event, source, items, current, activate) => beginGesture(event, "other", source, items, current, activate)}
           onTransfer={(mode, source, items, opener) => offerPaneTransfer(mode, source, primaryTransferPane, items,
@@ -2592,7 +3152,7 @@ function App() {
           ? <FolderSize key={JSON.stringify([tabWorkspace.active, selectedEntry.path, selectedEntry.modified])} path={selectedEntry.path}/>
           : <strong>{sizeLabel(selectedEntry.size)}</strong>}</div><div><span>Modified</span><strong>{dateLabel(selectedEntry.modified)}</strong></div><div><span>Location</span><strong title={folder ? displayPath(folder.path) : undefined}>{folder?.name}</strong></div></div></> : <div className="inspector-empty"><div className="empty-symbol"><Icon name="info" size={28}/></div><h2>Nothing selected</h2><p>Choose a file or folder to see its details here.</p></div>}</div></aside>
     </div>
-    {terminalAvailable && <TerminalDock linux={linuxNative} folderPath={loading ? undefined : committedPath} dividerResizing={dockResizing} placement={dockProps("terminal")} handle={dockHandle("terminal")} visible={terminalOpen} sessionOpen={terminalState !== "closed"} onHide={hideTerminal} onEnd={endTerminal} palette={terminalPalette} inactive={externalDropOpen || settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(zipCreate) || Boolean(editorItem) || Boolean(actionDialog) || Boolean(newFolderDialog)}/>}
+    {terminalAvailable && <TerminalDock linux={linuxNative} windowsShell={windowsNative ? terminalSessionShell : undefined} folderPath={loading ? undefined : committedPath} dividerResizing={dockResizing} placement={dockProps("terminal")} handle={dockHandle("terminal")} visible={terminalOpen} sessionOpen={terminalState !== "closed"} onHide={hideTerminal} onEnd={endTerminal} palette={terminalPalette} inactive={externalDropOpen || settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(zipCreate) || Boolean(editorItem) || Boolean(actionDialog) || Boolean(newFolderDialog)}/>}
     {splitDocks && !settingsOpen && !quickPreview && !zipItem && !zipCreate && !editorItem && !actionDialog && !newFolderDialog && !batchDialog && !externalDropOpen &&
       visibleDockShape.splitters.map(split => activeDockPlan
         ? <div key={split.id} className="dock-divider" aria-hidden="true" data-fixed="true" data-axis={split.axis}
@@ -2610,10 +3170,19 @@ function App() {
       selectionLabel={tagDialog.label} selectionError={tagLibrary.selectionError}
       onSetTag={tagLibrary.assign} onCreateTag={tagLibrary.createForSelection} onClose={closeTags}/>}
     {batchDialog && batchDialog.tabId === tabWorkspace.active && batchDialog.folderPath === folder?.path &&
-      <OrganizeDialog mode={batchDialog.mode} scopePath={batchDialog.folderPath} selected={batchDialog.items}
-        extensionChoices={extensionChoices} platform={linuxNative ? "posix" : "windows"} listFolder={listBatchFolder} prepare={prepareBatch} execute={planId => changeBatch({ planId })}
-        undo={undoId => changeBatch({ undoId })} initialUndoId={batchDialog.undoId} onClose={closeBatchDialog}/>}
+      (batchDialog.mode === "retry-rename"
+        ? <BatchRenameRetryDialog review={batchDialog.review} apply={planId => changeBatch({ planId })} close={closeBatchDialog}/>
+        : batchDialog.mode === "rename"
+        ? <BatchRenameDialog scopePath={batchDialog.folderPath} selected={batchDialog.items} windows={windowsNative}
+            listFolder={listBatchFolder} prepare={prepareBatch} execute={planId => changeBatch({ planId })}
+            undo={undoId => changeBatch({ undoId })} onClose={closeBatchDialog}/>
+        : <OrganizeDialog mode={batchDialog.mode} scopePath={batchDialog.folderPath} selected={batchDialog.items}
+            extensionChoices={extensionChoices} platform={linuxNative ? "posix" : "windows"} listFolder={listBatchFolder} prepare={prepareBatch} execute={planId => changeBatch({ planId })}
+            undo={undoId => changeBatch({ undoId })} initialUndoId={batchDialog.undoId}
+            initialUndoActivity={batchDialog.activityUndo?.record} onClose={closeBatchDialog}/>)}
     {editorItem && <TextEditor key={editorItem.path} item={editorItem} native={native} saveAsAvailable={editorSaveAsAvailable} saveOriginalAvailable={editorSaveOriginalAvailable} sessionDraft={editorDraftsRef.current.get(editorItem.path) ?? null} onKeepDraft={value => { const drafts = editorDraftsRef.current; drafts.delete(editorItem.path); drafts.set(editorItem.path, value); if (drafts.size > 12) drafts.delete(drafts.keys().next().value!); }} onDiscard={() => editorDraftsRef.current.delete(editorItem.path)} onSavedDraft={expected => { if (expected !== null && editorDraftsRef.current.get(editorItem.path) === expected) editorDraftsRef.current.delete(editorItem.path); }} onClose={() => { setEditorItem(null); requestAnimationFrame(() => (editorOpenerRef.current?.isConnected ? editorOpenerRef.current : canvasRef.current)?.focus()); }}/>}
+    {sidebarFolderMenu && sidebarFolderMenuAllowed && <SidebarFolderMenu request={sidebarFolderMenu} actions={sidebarMenuActions}
+      onChoose={chooseSidebarFolderAction} onClose={closeSidebarFolderMenu}/>}
     {fileMenu && <div className="file-context-menu" ref={fileMenuRef} role="menu" aria-label={fileMenu.scope === "canvas" ? `Actions for ${folder?.name || "current folder"}` : fileMenu.items.length > 1 ? `${fileMenu.items.length} selected items` : `Actions for ${fileMenu.items[0].name}`} onKeyDown={event => {
       if (event.key === "Tab") { event.preventDefault(); closeFileMenu(); return; }
       if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
@@ -2632,12 +3201,14 @@ function App() {
       {fileMenu.scope === "item" && fileMenu.items.length === 1 && fileMenu.items[0].kind === "folder" && nativeFileManager && <button type="button" role="menuitem" onClick={() => activateFileMenu("file-manager")}>{fileManagerLabel}</button>}
       {fileMenu.scope === "item" && fileMenu.items.length === 1 && fileMenu.items[0].kind === "file" && <button type="button" role="menuitem" onClick={() => activateFileMenu("preview")}>Quick Preview <span className="file-context-hint" aria-hidden="true">Space</span></button>}
       {fileMenu.scope === "item" && fileMenu.items.length === 1 && fileMenu.items[0].kind === "folder" && <><div className="file-context-rule" role="separator"/><button type="button" role="menuitem" disabled={!pins.some(pin => pin.path === fileMenu.items[0].path) && pins.length >= maxPins} onClick={() => activateFileMenu(pins.some(pin => pin.path === fileMenu.items[0].path) ? "unpin" : "pin")}>{pins.some(pin => pin.path === fileMenu.items[0].path) ? "Unpin folder" : "Pin folder"}</button></>}
+      {fileMenu.scope === "item" && fileMenu.items.length > 1 && nativeFileBatches && fileActions.renameMove && fileMenu.items.every(item => item.kind === "file") &&
+        <button type="button" role="menuitem" onClick={() => activateFileMenu("batch-rename")}>Batch rename <span className="file-context-hint" aria-hidden="true">F2</span></button>}
       {fileMenu.scope === "item" && fileMenu.items.every(item => item.kind === "file") && fileActions.renameMove && <><div className="file-context-rule" role="separator"/>{fileMenu.items.length === 1 && <button type="button" role="menuitem" onClick={() => activateFileMenu("rename")}>Rename <span className="file-context-hint" aria-hidden="true">F2</span></button>}<button type="button" role="menuitem" onClick={() => activateFileMenu("move")}>{fileMenu.items.length > 1 ? `Move ${fileMenu.items.length} files` : "Move"}</button></>}
       {fileMenu.scope === "item" && canCreateZip && fileMenu.items.length > 0 && fileMenu.items.every(item => item.kind === "file") && <button type="button" role="menuitem" onClick={() => activateFileMenu("compress")}>Compress</button>}
       {nativeFileBatches && fileActions.renameMove && fileMenu.scope === "canvas" && <>
         <div className="file-context-rule" role="separator"/>
         <button type="button" role="menuitem" onClick={() => activateFileMenu("organize")}>Organize</button>
-        {batchUndoId && <button type="button" role="menuitem" onClick={() => activateFileMenu("undo-batch")}>Undo previous eligible move</button>}
+        {batchUndoId && <button type="button" role="menuitem" onClick={() => activateFileMenu("undo-batch")}>Undo previous file batch</button>}
       </>}
       {nativeTags && fileMenu.scope === "item" && canTagSelection(fileMenu.items) &&
         <button type="button" role="menuitem" onClick={() => activateFileMenu("tags")}>Tags</button>}
@@ -2661,6 +3232,12 @@ function App() {
       blocked={transferBlocked}
       paneGestureActive={() => Boolean(dragRef.current || marqueeBusyRef.current || dockBusyRef.current || externalDragRunning.current)}
       onOpenChange={open => { if (!open) paneContext.current = null; setExternalDropOpen(open); }}
+      onTransferResult={(kind, folder, rows, failure) => {
+        addOperation(kind, rows.map(row => ({
+          name: row.name, status: row.skipped ? "skipped" : row.ok ? "completed" : "failed",
+          from: row.source_path ?? undefined, to: row.destination_path ?? undefined, detail: row.message,
+        })), folder, failure ? `Transfer result not verified: ${failure}` : undefined);
+      }}
       onTransferred={(path, results, source) => {
         if (source) setTreeTransferRefresh(source === path ? [path] : [source, path]);
         if (nativeTags) {
@@ -2681,11 +3258,16 @@ function App() {
           setRefreshOtherPane(version => version + 1);
         }
       }}/>}
+    {comparison && <FolderComparison {...comparison} onClose={closeComparison}/>}
+    {historyOpen && <OperationHistory records={operationRecords} saved={historySaved} onClose={closeHistory}
+      onClear={clearActivity} onFolder={path => { closeHistory(); void navigate(path); }}
+      undoRecord={historyUndoRecord} onReviewUndo={openActivityUndo}
+      retryRecord={historyRetryRecord} onReviewRetry={openActivityRetry}/>}
     {settingsOpen && <PopupBackdrop className="settings-backdrop" panel={settingsDialogRef} dismiss={closeSettings}>
       <section className="settings-dialog settings-sheet" ref={settingsDialogRef} role="dialog" aria-modal="true" aria-labelledby="settings-title" onKeyDown={onSettingsKeyDown}>
         <div className="settings-header">
-          <div className="settings-identity"><span className="settings-mark"><Icon name="settings" size={19}/></span><h2 id="settings-title">{native ? "Settings" : "Appearance"}</h2></div>
-          <IconButton icon="close" label="Close settings" onClick={closeSettings}/>
+          <div className="settings-identity"><span className="settings-mark"><Icon name="settings" size={19}/></span><h2 id="settings-title">Settings</h2></div>
+          <IconButton icon="close" label="Close settings" disabled={updateInProgress} onClick={closeSettings}/>
         </div>
         <div className="settings-content">
           <fieldset className="theme-fieldset">
@@ -2702,30 +3284,62 @@ function App() {
           {appearance.theme === "custom" && <CustomThemeSettings colors={appearance.custom} adjusted={custom.adjusted}
             onChange={(key, value) => setAppearance(current => current.custom[key] === value ? current : { ...current, custom: { ...current.custom, [key]: value } })}
             onReset={() => setAppearance(current => ({ ...current, custom: defaultCustomColors }))}/>}
+          <fieldset className="settings-logo-fieldset">
+            <legend className="settings-section-label">Logo color</legend>
+            <div className="settings-logo-options">
+              {logoColors.map(({ id, label }) => <label key={id} className="settings-logo-option" title={label}>
+                <input type="radio" name="logo-color" value={id} aria-label={label} checked={logoColor === id}
+                  onClick={() => { if (logoColor === id) chooseShortcutColor(id); }}
+                  onChange={() => { setLogoColor(id); saveLogoColor(id); chooseShortcutColor(id); }}/>
+                <span><BrandIcon color={id} size={28}/></span>
+              </label>)}
+            </div>
+            <ShortcutLogoStatus result={shortcutLogoResult}/>
+          </fieldset>
           <section className="settings-group" aria-labelledby="settings-workspace-title">
             <h3 className="settings-section-label" id="settings-workspace-title">Workspace</h3>
             <div className="settings-group-card">
               <label className="islands-setting settings-row"><span className="islands-copy"><strong>Islands</strong><span>Separated panels</span></span><input type="checkbox" role="switch" checked={appearance.islands} onChange={event => setAppearance(current => ({ ...current, islands: event.target.checked }))}/><span className="switch-track" aria-hidden="true"><span/></span></label>
               {nativeThumbnails && <label className="islands-setting settings-row"><span className="islands-copy"><strong>Thumbnails</strong><span>PNG and JPEG previews</span></span><input type="checkbox" role="switch" checked={appearance.thumbnails} onChange={event => setAppearance(current => ({ ...current, thumbnails: event.target.checked }))}/><span className="switch-track" aria-hidden="true"><span/></span></label>}
+              {nativeThumbnails && <label className="islands-setting settings-row"><span className="islands-copy">
+                <strong>Automatic folder sizes</strong><span>Visible folders in either pane</span></span>
+                <input type="checkbox" role="switch" checked={appearance.automaticFolderSizes}
+                  onChange={event => setAppearance(current => ({ ...current, automaticFolderSizes: event.target.checked }))}/>
+                <span className="switch-track" aria-hidden="true"><span/></span>
+              </label>}
               <div className="terminal-setting settings-row"><strong>Dock layout</strong><button type="button"
-                onClick={() => { updateDockTarget(null); setDockLayout(defaultDockLayout()); setSplitLayoutReset(version => version + 1); }}>Reset layout</button></div>
+                onClick={() => { updateDockTarget(null); setDockLayout(defaultDockLayout()); setFolderSplitPreference(defaultFolderSplitPreference); }}>Reset layout</button></div>
+              <div className="settings-row"><WorkspaceSettings native={native} tabs={workspaceTabs} other={workspaceOther}
+                layout={{ dock: dockLayout, folderSplit: folderSplitPreference }} disabled={workspacesBlocked} onOpen={openNamedWorkspace}/></div>
             </div>
           </section>
+          <ShortcutSettings overrides={shortcutOverrides} mac={macShortcuts} onChange={updateShortcuts}
+            available={{ newFolder: fileActions.newFolder, terminal: terminalAvailable, systemSearch: indexedSearch }}
+            systemSearchLabel={linuxNative ? "Search indexed files" : "Search this PC"}/>
           {native && <section className="settings-group" aria-labelledby="settings-system-title">
             <h3 className="settings-section-label" id="settings-system-title">System</h3>
             <div className="settings-group-card">
-              {windowsNative && terminalAvailable && <section className="settings-row" aria-labelledby="terminal-settings-title">
-                <div className="terminal-setting">
-                  <div className="islands-copy"><h4 id="terminal-settings-title">Terminal</h4><span>Windows PowerShell</span></div>
-                  <button type="button" onClick={() => {
+              {windowsNative && terminalAvailable && <section className="settings-row terminal-settings-card" aria-labelledby="terminal-settings-title">
+                <div className="terminal-settings-header">
+                  <h4 id="terminal-settings-title"><span className="terminal-settings-mark" aria-hidden="true"><Icon name="terminal" size={15}/></span>Terminal</h4>
+                  <button className="terminal-wsl-link" type="button" title="Open the WSL setup guide" onClick={() => {
                     setTerminalSetupError(null);
                     void invoke("open_wsl_setup_guide").catch(error => setTerminalSetupError(String(error)));
-                  }}>WSL setup</button>
+                  }}>WSL setup<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M8.5 3H13v4.5M13 3 6.5 9.5M13 9v3a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h3"/></svg></button>
                 </div>
-                <p className="terminal-setting-note">WSL Bash runs outside Wanderer.</p>
+                <fieldset className="terminal-shell-setting" aria-label="Shell for new terminal sessions">
+                  {([["powershell", "PowerShell"], ["cmd", "Command Prompt"]] as const).map(([shell, label]) =>
+                    <label key={shell}><input type="radio" name="windows-terminal-shell" value={shell}
+                      checked={windowsTerminalShell === shell} onChange={() => {
+                        setWindowsTerminalShell(shell);
+                        saveWindowsTerminalShell(shell);
+                      }}/><span>{label}</span></label>)}
+                </fieldset>
+                {terminalState !== "closed" && terminalSessionShell !== windowsTerminalShell &&
+                  <p className="terminal-setting-note" role="status">Applies to the next terminal session.</p>}
                 {terminalSetupError && <p className="terminal-setting-note" role="alert">{terminalSetupError}</p>}
               </section>}
-              <div className="settings-row"><UpdateSettings/></div>
+              <div className="settings-row"><UpdateSettings updater={updater} blocked={!mayInstallUpdate()} safeToInstall={mayInstallUpdate}/></div>
             </div>
           </section>}
         </div>
@@ -2739,12 +3353,13 @@ function App() {
           else closePreview();
           return;
         }
-        if (!editingPhoto && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey &&
+        if (!editingPhoto && !document.activeElement?.closest(".quick-preview-media-player")
+          && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey &&
           (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
           event.preventDefault(); event.stopPropagation(); stepPreview(event.key === "ArrowLeft" ? "previous" : "next"); return;
         }
         if (event.key !== "Tab") return;
-        const focusable = Array.from(previewDialogRef.current?.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled), .quick-preview-image-viewport") || []);
+        const focusable = Array.from(previewDialogRef.current?.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled), .quick-preview-image-viewport, .pdf-quick-preview-page, .quick-preview-media-player:not([hidden])") || []);
         if (!focusable.length) return;
         if (event.shiftKey && document.activeElement === focusable[0]) { event.preventDefault(); focusable[focusable.length - 1].focus(); }
         else if (!event.shiftKey && document.activeElement === focusable[focusable.length - 1]) { event.preventDefault(); focusable[0].focus(); }
@@ -2757,11 +3372,29 @@ function App() {
             </div>}
             {!editingPhoto && nativeFileManager && quickPreview.result?.status === "image" && quickPreview.result.dataUrl &&
               <button type="button" className="quick-preview-edit-photo" onClick={startPhotoEdit}>Edit photo</button>}
+            {nativeThumbnails && isPdfPreview(quickPreview.item.name) &&
+              <button type="button" className="quick-preview-edit-photo" onClick={() => {
+                const item = quickPreview.item;
+                closePreview();
+                openFile(item);
+              }}>Open in default app</button>}
             <IconButton icon="close" label={editingPhoto ? "Back to preview (Escape)" : "Close preview (Escape)"}
               className="preview-close" disabled={savingPhoto} onClick={editingPhoto ? endPhotoEdit : closePreview}/>
           </div>
         </div>
-        <div className="quick-preview-content" aria-busy={!quickPreview.result && !quickPreview.error}>{quickPreview.error ? <div className="quick-preview-state" role="status"><strong>Preview unavailable</strong><span>{quickPreview.error}</span></div> : !quickPreview.result ? <div className="quick-preview-state"><div className="loading-mark"/><span>Opening preview…</span></div> : quickPreview.result.status === "image" && quickPreview.result.dataUrl ? (editingPhoto ? <PhotoEditor key={quickPreview.item.path} path={quickPreview.item.path} src={quickPreview.result.dataUrl} name={quickPreview.item.name} onCancel={endPhotoEdit} onBusy={setSavingPhoto}/> : <QuickPreviewImage key={quickPreview.item.path} src={quickPreview.result.dataUrl} name={quickPreview.item.name}/>) : (quickPreview.result.status === "text" || quickPreview.result.status === "truncated") ? <>{quickPreview.result.status === "truncated" && <div className="quick-preview-limit" role="status">Showing the first 64 KB. The rest stays unopened.</div>}<pre className="quick-preview-text">{quickPreview.result.text || "This file is empty."}</pre></> : <div className="quick-preview-state" role="status"><Icon name={fileIcon(quickPreview.item)} size={36}/><strong>No preview available</strong></div>}</div>
+        <div className="quick-preview-content" aria-busy={!quickPreview.result && !quickPreview.error}>{quickPreview.error ? <div className="quick-preview-state" role="status"><strong>Preview unavailable</strong><span>{quickPreview.error}</span></div> : !quickPreview.result ? <div className="quick-preview-state"><div className="loading-mark"/><span>Opening preview…</span></div> : quickPreview.result.status === "image" && quickPreview.result.dataUrl ? (editingPhoto ? <PhotoEditor key={quickPreview.item.path} path={quickPreview.item.path} src={quickPreview.result.dataUrl} name={quickPreview.item.name} onCancel={endPhotoEdit} onBusy={setSavingPhoto}/> : <QuickPreviewImage key={quickPreview.item.path} src={quickPreview.result.dataUrl} name={quickPreview.item.name}/>) : quickPreview.result.status === "media"
+          ? <MediaQuickPreview key={quickPreview.item.path} bytes={quickPreview.result.mediaBytes} format={quickPreview.result.format}/>
+          : quickPreview.result.status === "pdf" && quickPreview.result.pdfBytes
+          ? <PdfQuickPreview key={quickPreview.item.path} bytes={quickPreview.result.pdfBytes}/>
+          : (quickPreview.result.status === "text" || quickPreview.result.status === "truncated") ? <>{quickPreview.result.status === "truncated" && <div className="quick-preview-limit" role="status">Showing the first 64 KB. The rest stays unopened.</div>}<pre className="quick-preview-text">{quickPreview.result.text || "This file is empty."}</pre></> : <div className="quick-preview-state" role="status"><Icon name={fileIcon(quickPreview.item)} size={36}/><strong>No preview available</strong></div>}</div>
+        {nativeThumbnails && ["audio", "video"].includes(fileIcon(quickPreview.item)) &&
+          <div className="quick-preview-media-footer">
+            <button type="button" className="quick-preview-edit-photo" onClick={() => {
+              const item = quickPreview.item;
+              closePreview();
+              openFile(item);
+            }}>Open in default app</button>
+          </div>}
       </section>
     </PopupBackdrop>}
     {actionDialog && !inlineRenaming && <PopupBackdrop className="action-backdrop" panel={actionDialogRef} dismiss={() => { if (!actionDialog.pending) closeAction(); }}>

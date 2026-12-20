@@ -6,6 +6,18 @@ import "@xterm/xterm/css/xterm.css";
 import { TerminalPromptState, folderFollowInput, watchTerminalUserInput } from "./terminalFollow";
 
 type Started = { id: number; shell: string };
+export type WindowsTerminalShell = "powershell" | "cmd";
+const shellStorageKey = "wanderer.terminal.windowsShell";
+
+export function readWindowsTerminalShell(): WindowsTerminalShell {
+  try { return localStorage.getItem(shellStorageKey) === "cmd" ? "cmd" : "powershell"; }
+  catch { return "powershell"; }
+}
+
+export function saveWindowsTerminalShell(shell: WindowsTerminalShell) {
+  try { localStorage.setItem(shellStorageKey, shell); }
+  catch { /* The new preference still applies for this app session. */ }
+}
 const waitingForOutput = "Waiting for shell output…";
 type Chunk = {
   bytes: number[]; dropped: boolean; ended: boolean; processExited?: boolean;
@@ -28,7 +40,7 @@ function DockButton({ action, onClick }: { action: keyof typeof dockActions; onC
   </button>;
 }
 
-type DockProps = { folderPath?: string; linux: boolean; dividerResizing: boolean; visible: boolean; onHide: () => void; onEnd: () => void; palette: string; inactive: boolean; handle?: React.ReactNode };
+type DockProps = { folderPath?: string; windowsShell?: WindowsTerminalShell; linux: boolean; dividerResizing: boolean; visible: boolean; onHide: () => void; onEnd: () => void; palette: string; inactive: boolean; handle?: React.ReactNode };
 
 export function TerminalDock({ sessionOpen, placement, ...props }: DockProps & { sessionOpen: boolean; placement: React.HTMLAttributes<HTMLDivElement> }) {
   const [height, setHeight] = useState(300);
@@ -41,10 +53,12 @@ export function TerminalDock({ sessionOpen, placement, ...props }: DockProps & {
   </div>;
 }
 
-function TerminalPanel({ folderPath, linux, dividerResizing, visible, height, onHeightChange, onHide, onEnd, palette, inactive, handle }: DockProps & { height: number; onHeightChange: (height: number) => void }) {
+function TerminalPanel({ folderPath, windowsShell, linux, dividerResizing, visible, height, onHeightChange, onHide, onEnd, palette, inactive, handle }: DockProps & { height: number; onHeightChange: (height: number) => void }) {
   // Wait for a committed folder before starting a new session. Reopening a
   // live shell keeps its process and scrollback instead of launching another.
   const [startFolder, setStartFolder] = useState(visible ? folderPath : undefined);
+  // Settings apply only to a new session, never to a hidden or running process.
+  const [sessionShell] = useState(windowsShell);
   const desiredFolder = useRef<{ path: string } | null>(null);
   const followAtPrompt = useRef<(() => void) | null>(null);
   const [followMessage, setFollowMessage] = useState("");
@@ -52,12 +66,13 @@ function TerminalPanel({ folderPath, linux, dividerResizing, visible, height, on
 
   useLayoutEffect(() => {
     const request = visible && folderPath ? { path: folderPath } : null;
-    desiredFolder.current = request;
-    setPendingFolder(request);
+    const follow = sessionShell === "cmd" ? null : request;
+    desiredFolder.current = follow;
+    setPendingFolder(follow);
     setFollowMessage("");
     if (request) setStartFolder(current => current ?? request.path);
     followAtPrompt.current?.();
-  }, [visible, folderPath]);
+  }, [visible, folderPath, sessionShell]);
 
   useEffect(() => {
     if (!pendingFolder) return;
@@ -93,6 +108,27 @@ function TerminalPanel({ folderPath, linux, dividerResizing, visible, height, on
     const fit = new FitAddon();
     terminal.loadAddon(fit);
     terminal.open(host);
+    terminal.attachCustomKeyEventHandler(event => {
+      if (event.type !== "keydown" || !event.isTrusted || event.isComposing ||
+          !event.ctrlKey || event.altKey || event.metaKey || event.key.toLowerCase() !== "c") return true;
+      // Plain Ctrl+C still interrupts the shell when there is no selection.
+      const selected = terminal.getSelection();
+      if (!selected && !event.shiftKey) return true;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!selected || event.repeat) return false;
+      // xterm handles the WebView's copy event and writes the selection as plain text.
+      // The Web Clipboard API isn't exposed by every desktop WebView.
+      if (document.execCommand("copy")) return false;
+      if (navigator.clipboard?.writeText) {
+        void navigator.clipboard.writeText(selected).catch(() => {
+          if (instance.current === terminal) setMessage("Could not copy terminal text. Try right-click → Copy.");
+        });
+      } else {
+        setMessage("Could not copy terminal text. Try right-click → Copy.");
+      }
+      return false;
+    });
     instance.current = terminal;
     fit.fit();
     if (!host.closest("[inert]")) terminal.focus();
@@ -241,7 +277,7 @@ function TerminalPanel({ folderPath, linux, dividerResizing, visible, height, on
     const start = terminalTurn.then(() => closed ? null : invoke<Started>("terminal_start", {
       folderPath: startFolder,
       promptToken,
-      ...(windowsDock ? { initialCols: initial.cols, initialRows: initial.rows } : {}),
+      ...(windowsDock ? { initialCols: initial.cols, initialRows: initial.rows, shell: sessionShell } : {}),
     }));
     terminalTurn = start.then(async started => {
       await closedSignal;
@@ -283,7 +319,7 @@ function TerminalPanel({ folderPath, linux, dividerResizing, visible, height, on
       terminal.dispose();
       releaseClose();
     };
-  }, [startFolder]);
+  }, [startFolder, sessionShell]);
 
   useLayoutEffect(() => {
     const host = mount.current;

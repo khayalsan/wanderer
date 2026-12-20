@@ -3,7 +3,7 @@
   display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
   min-width: 0; margin: 0; padding: 0; border: 0;
 }
-.photo-editor button, .photo-editor input, .photo-editor select, .quick-preview-edit-photo {
+.photo-editor button, .photo-editor input, .quick-preview-edit-photo {
   min-height: 30px; border: 1px solid var(--control-border); border-radius: 7px;
   padding: 4px 8px; background: var(--control); color: var(--ink); font: inherit; font-size: 12px;
 }

@@ -1,0 +1,78 @@
+.themed-date { display: grid; align-content: start; min-width: 0; gap: 4px; }
+.themed-date-label { color: var(--muted); font-size: 12px; }
+.themed-date-trigger {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  min-height: 32px; min-width: 0; width: 100%; padding: 4px 8px;
+  border: 1px solid var(--control-border); border-radius: 7px; background: var(--control);
+  color: var(--ink); font: inherit; font-size: 12px; text-align: start; cursor: pointer;
+}
+.themed-date-trigger:not(:disabled):is(:hover, [aria-expanded="true"]) { background: var(--control-hover); }
+.themed-date-trigger:disabled { opacity: .55; cursor: default; }
+.themed-date-trigger svg { color: var(--symbol); flex: none; }
+.themed-date-value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.themed-date-value[data-empty] { color: var(--muted); }
+.themed-date-popup {
+  box-sizing: border-box; position: fixed; z-index: 240; inset: auto; margin: 0;
+  width: min(296px, calc(100vw - 16px)); padding: 9px;
+  opacity: 0; pointer-events: none; overflow: auto; overscroll-behavior: contain;
+  border: 1px solid var(--control-border); border-radius: 10px;
+  background: var(--visual-float, var(--control)); color: var(--ink);
+  box-shadow: var(--visual-shadow-float); font-size: 12px;
+}
+.themed-date-popup[data-ready] { opacity: 1; pointer-events: auto; }
+.themed-date-popup::backdrop { pointer-events: none; background: transparent; }
+.themed-date-month {
+  display: grid; grid-template-columns: 30px minmax(0, 1fr) 30px;
+  align-items: center; gap: 4px; margin-block-end: 4px; text-align: center;
+}
+.themed-date-month strong { font-size: 13px; font-weight: 650; }
+.themed-date-popup button {
+  border: 1px solid transparent; border-radius: 5px; background: transparent;
+  color: var(--ink); font: inherit; cursor: pointer;
+}
+.themed-date-popup button:is(:disabled, [aria-disabled="true"]) { opacity: .45; cursor: default; }
+.themed-date-popup button:not(:disabled, [aria-disabled="true"]):hover { background: var(--control-hover); }
+.themed-date-arrow { display: grid; place-items: center; min-block-size: 28px; }
+.themed-date-month:dir(rtl) .themed-date-arrow svg { transform: scaleX(-1); }
+.themed-date-grid { width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 2px 2px; }
+.themed-date-grid td { padding: 0; }
+.themed-date-grid th { color: var(--muted); font-size: 10px; font-weight: 550; padding-block: 4px; overflow: hidden; text-overflow: ellipsis; }
+.themed-date-day {
+  display: grid; place-items: center; width: 100%; min-height: 27px;
+  padding: 2px 0; font-variant-numeric: tabular-nums;
+}
+.themed-date-popup .themed-date-day[data-outside] { color: var(--muted); }
+.themed-date-popup .themed-date-day[aria-current="date"] { border-color: var(--control-border); }
+.themed-date-popup td[aria-selected="true"] .themed-date-day {
+  color: var(--accent-ink, var(--ink)); font-weight: 700; background: var(--control-hover);
+  border-color: var(--focus, var(--control-border));
+}
+.themed-date-popup :is(button,input):focus-visible, .themed-date-trigger:focus-visible {
+  outline: 1px solid var(--focus); outline-offset: 1px;
+}
+.themed-date-actions {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px;
+  padding-block-start: 8px; margin-block-start: 6px; border-top: 1px solid var(--line);
+}
+.themed-date-actions input {
+  flex: 1 1 102px; width: 102px; min-width: 0; box-sizing: border-box; min-height: 28px;
+  padding: 3px 6px; border: 1px solid var(--control-border); border-radius: 5px; background: var(--control);
+  color: var(--ink); font: inherit; font-variant-numeric: tabular-nums;
+}
+.themed-date-actions button { padding-inline: 5px; min-height: 28px; }
+.themed-date-error { margin: 5px 0 0; color: var(--pdf, var(--ink)); }
+@media (prefers-reduced-motion: no-preference) {
+  .themed-date-popup[data-ready] {
+    --calendar-start: -4px;
+    animation: themed-date-enter var(--visual-state, 155ms) var(--visual-ease, ease-out) both;
+  }
+  .themed-date-popup[data-side="up"] { --calendar-start: 4px; }
+  @keyframes themed-date-enter {
+    from { opacity: .7; transform: translateY(var(--calendar-start)); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+}
+@media (forced-colors: active) {
+  .themed-date-popup td[aria-selected="true"] .themed-date-day { border-color: Highlight; color: Highlight; }
+  .themed-date-popup :is(button,input):focus-visible, .themed-date-trigger:focus-visible { outline-color: Highlight; }
+}

@@ -4,6 +4,40 @@ Before 1.0, GitHub releases are marked as prereleases.
 
 ## [Unreleased]
 
+## [1.5.0]
+- Folder tabs start wider and compress as the row fills. Dragged tabs, Places, and pins follow the pointer while neighboring items slide aside, then settle into their new spot when released. Neighboring items also slide into place when you close a tab or remove a sidebar item.
+- Use Ctrl+scroll to change file size in list, grid, or the other folder pane without zooming the rest of the app.
+- Right-click folders in Places and Pins for Wanderer’s folder actions.
+
+- Windows has a themed title bar that shares a row with folder tabs. The navigation toolbar sits directly below it.
+- Choose from 12 folder-and-W logo colors without changing your theme. On Windows, the existing Wanderer desktop shortcut can match your choice.
+- Choose Emerald, Amber, Violet, or Rose accents on Obsidian’s near-black surfaces. Settings has a tighter theme grid and a compact Windows terminal shell picker.
+
+- Windows terminals can find tools on Windows PATH by default. Settings lets you choose PowerShell or Command Prompt for new sessions.
+- Open Settings → Shortcuts to review commands, reassign them, or restore the defaults.
+- Open With uses the Windows app chooser for supported documents on the system drive.
+- Copy selected text with Ctrl+C or Ctrl+Shift+C in the terminal. Ctrl+C still interrupts when nothing is selected. The last line has more room below it.
+- Read local PDFs page by page in Quick Preview on Windows and Linux. Larger or password-protected documents can still open in the default app.
+- Play, pause, and seek in supported local audio and video files in Quick Preview without bundling codecs.
+- Save a subfolder search and reload its filters without starting a new scan.
+- Search inside local text files when you choose Contents. Name search stays the default, and Wanderer tells you when a content scan is incomplete.
+- See recognized local drives in Places, with read-only and removable drive labels where available. Open Safe removal help for the operating system’s eject steps.
+- See already-mounted network shares in Places without probing or connecting to them. Windows mapped drives are listed for reference.
+- Review Undo directly from an eligible same-session File activity entry. It never replays a saved history path.
+
+- Check for signed updates automatically. Use **Update and restart** in Settings to install updates inside Wanderer on Windows and Linux AppImage builds.
+- Choose Obsidian, Dracula, Tokyo Night, or Gruvbox Dark. The theme picker highlights only the active theme.
+- Quick Preview grows from the selected file’s icon or thumbnail and respects reduced-motion preferences.
+- Keyboard focus uses a quiet surface change or text cue instead of a bright ring. Selection highlights are unchanged.
+- Review recent file activity across restarts.
+- Preview batch renames before applying them, with per-file outcomes and Undo for eligible batches.
+- Review Retry from File activity when a batch rename was blocked by an existing filename before making changes.
+- Calculate and sort by recursive folder size in either pane. Automatic calculation is optional.
+- Compare the two folders in Split view without copying or deleting anything. The comparison uses file size and modified time, not contents.
+- Use the same type, extension, modified-date, and size filters in subfolder and indexed search. Enter multiple extensions and set a maximum file size. The Type selection slides, and the date picker follows your theme.
+- Dropdowns use Wanderer’s styling and slide open. A thin line marks the selected option while the highlight follows what you hover or reach with the keyboard.
+- Save named workspaces and reopen their folders without replacing your current tabs. Restore the saved dock layout if you choose.
+
 ## [1.4.0]
 
 - Open subfolders from the breadcrumb arrows without opening the parent first.

@@ -12,8 +12,13 @@ use std::{
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_REPARSE_POINT,
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    FILE_TRAVERSE, GetDriveTypeW, GetFinalPathNameByHandleW, GetVolumeNameForVolumeMountPointW,
+    FILE_TRAVERSE, GetDriveTypeW, GetFinalPathNameByHandleW, GetLogicalDrives, GetVolumeNameForVolumeMountPointW,
 };
+
+// Win32 OFFLINE, RECALL_ON_OPEN, and RECALL_ON_DATA_ACCESS. Keep
+// these checks at each ancestor as well as on the content search's leaves.
+pub(super) const RECALL_ATTRIBUTES: u32 = 0x0000_1000 | 0x0004_0000 | 0x0040_0000;
+pub(super) const OPEN_NO_RECALL: u32 = 0x0010_0000;
 
 const MAX_DEPTH: usize = 256;
 const MAX_ENTRIES: usize = 100_000;
@@ -162,6 +167,44 @@ fn volume_for_drive(drive: char) -> Result<String, String> {
     Ok(path)
 }
 
+pub(crate) fn listed_storage_places() -> Result<crate::drive_places::StoragePlaces, String> {
+    use crate::drive_places::{DrivePlace, SharePlace, StoragePlaces};
+    let letters = unsafe { GetLogicalDrives() };
+    if letters == 0 { return Err("Could not list drives and shares".into()); }
+    let mut inventory = StoragePlaces::default();
+    for index in 0..26 {
+        if letters & (1u32 << index) == 0 { continue; }
+        let drive = char::from(b'A' + index as u8);
+        let root: Vec<u16> = format!("{drive}:\\").encode_utf16().chain([0]).collect();
+        let detail = match unsafe { GetDriveTypeW(root.as_ptr()) } {
+            2 => "Removable drive",
+            3 => "Local drive",
+            4 => {
+                // Report the Windows drive letter only. No UNC lookup,
+                // availability probe, or open route for redirected drives.
+                inventory.shares.push(SharePlace {
+                    name: format!("{drive}:"),
+                    path: None,
+                    detail: "File Explorer only",
+                });
+                continue;
+            }
+            5 => "Optical drive",
+            6 => "RAM drive",
+            _ => continue, // No availability or metadata probes for redirected drives.
+        };
+        // Reuse the same local volume-GUID check as checked navigation. Don't
+        // open the root, query its file system, or reconnect remote letters.
+        if volume_for_drive(drive).is_err() { continue; }
+        inventory.drives.push(DrivePlace {
+            name: format!("{drive}:"),
+            path: format!(r"\\?\{drive}:\"),
+            detail,
+        });
+    }
+    Ok(inventory)
+}
+
 fn folder_access_error(error: std::io::Error, fallback: &str) -> String {
     let reason = match error.raw_os_error() {
         Some(5) => "Windows denied access to this folder or one of its parents",
@@ -176,14 +219,16 @@ fn folder_access_error(error: std::io::Error, fallback: &str) -> String {
     }
 }
 
-fn open_directory(path: &Path, share_write: bool) -> Result<File, String> {
+fn open_directory(path: &Path, share_write: bool, local_data: bool) -> Result<File, String> {
     let handle = OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES | FILE_TRAVERSE)
         .share_mode(FILE_SHARE_READ | if share_write { FILE_SHARE_WRITE } else { 0 })
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT
+            | if local_data { OPEN_NO_RECALL } else { 0 })
         .open(path).map_err(|error| folder_access_error(error, "This folder is unavailable"))?;
     let attributes = handle.metadata().map_err(|_| "This folder is unavailable")?.file_attributes();
     if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 { return Err("This folder is a link, junction, or mount point".into()); }
     if attributes & FILE_ATTRIBUTE_DIRECTORY == 0 { return Err("This item is not a folder".into()); }
+    if local_data && attributes & RECALL_ATTRIBUTES != 0 { return Err("This folder is not available locally".into()); }
     Ok(handle)
 }
 
@@ -202,7 +247,11 @@ fn observed_relative(handle: &File, volume: &str, buffer: &mut [u16]) -> Result<
 }
 
 pub(crate) fn local_scope(path: &Path) -> Result<LocalFolder, String> {
-    scoped_folder(path, None)
+    scoped_folder(path, None, false)
+}
+
+pub(crate) fn local_content_scope(path: &Path) -> Result<LocalFolder, String> {
+    scoped_folder(path, None, true)
 }
 
 // Windows opens a rename's destination directory for FILE_WRITE_DATA.
@@ -211,10 +260,10 @@ pub(crate) fn local_scope(path: &Path) -> Result<LocalFolder, String> {
 // write access: the handles still request only attributes and traversal.
 pub(crate) fn local_scope_for_publication(path: &Path, destination: &Path) -> Result<LocalFolder, String> {
     let destination = absolute(destination.to_str().ok_or("This Windows path cannot be represented")?)?;
-    scoped_folder(path, Some(destination))
+    scoped_folder(path, Some(destination), false)
 }
 
-fn scoped_folder(path: &Path, publication: Option<(char, Vec<&str>)>) -> Result<LocalFolder, String> {
+fn scoped_folder(path: &Path, publication: Option<(char, Vec<&str>)>, local_data: bool) -> Result<LocalFolder, String> {
     let text = path.to_str().ok_or("This Windows path cannot be represented")?;
     let (drive, parts) = absolute(text)?;
     let shares_write = |prefix: &[&str]| publication.as_ref().is_some_and(|(target_drive, target)| {
@@ -226,14 +275,14 @@ fn scoped_folder(path: &Path, publication: Option<(char, Vec<&str>)>) -> Result<
     let drive_root = PathBuf::from(format!("\\\\?\\{drive}:\\"));
     let mut buffer = vec![0u16; 32_768];
 
-    let volume = open_directory(volume_root, shares_write(&[]))?;
+    let volume = open_directory(volume_root, shares_write(&[]), local_data)?;
     if !observed_relative(&volume, &volume_path, &mut buffer)?.as_os_str().is_empty() {
         return Err("The selected drive did not resolve to its volume root".into());
     }
     let mut held = vec![volume];
     let mut relative = PathBuf::new();
     for (index, part) in parts.iter().enumerate() {
-        let child = open_directory(&volume_root.join(&relative).join(*part), shares_write(&parts[..=index]))?;
+        let child = open_directory(&volume_root.join(&relative).join(*part), shares_write(&parts[..=index]), local_data)?;
         let actual = observed_relative(&child, &volume_path, &mut buffer)?;
         if actual.parent() != Some(relative.as_path()) {
             return Err("A folder moved or redirected while opening the path".into());

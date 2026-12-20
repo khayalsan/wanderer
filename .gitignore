@@ -22,3 +22,9 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Local updater-release configuration and generated feed
+/.update-build.json
+/.update-preview.json
+/latest.json
+/latest.preview.json

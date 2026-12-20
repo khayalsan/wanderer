@@ -1,3 +1,4 @@
+import { StyledSelect } from "./StyledSelect";
 import { PopupBackdrop } from "./PopupBackdrop";
 import { displayPath } from "./displayPath";
 import { TransferProgress } from "./TransferProgress";
@@ -24,6 +25,7 @@ type Props = {
   paneGestureActive: () => boolean;
   onOpenChange: (open: boolean) => void;
   onTransferred: (path: string, results: Result[], source?: string) => void;
+  onTransferResult?: (kind: "move" | "copy", path: string, rows: Result[], failure?: string) => void;
 };
 
 export function ExternalDropDialog(props: Props) {
@@ -132,6 +134,7 @@ export function ExternalDropDialog(props: Props) {
     setTransferring(true);
     setProgress(null);
     let unlisten: (() => void) | undefined;
+    let started = false;
     try {
       unlisten = await listen<ItemProgress>("wanderer:clipboard-transfer-progress", ({ payload }) => {
         if (busy.current && payload.ticket === review.ticket) setProgress(payload);
@@ -143,12 +146,15 @@ export function ExternalDropDialog(props: Props) {
         setError(review.pane ? "A pane changed. Start the transfer again." : "The destination changed. Start again.");
         return;
       }
+      started = true;
       const outcome = await invoke<Result[]>("copy_external_drop", { ticket: review.ticket, conflict });
       setResults(outcome);
       activeTicket.current = null;
       latest.current.onTransferred(review.destination.path, outcome, review.pane?.source);
+      latest.current.onTransferResult?.(moving ? "move" : "copy", review.destination.path, outcome);
     } catch (failure) {
       setError(String(failure));
+      if (started) latest.current.onTransferResult?.(moving ? "move" : "copy", review.destination.path, [], String(failure));
       if (review.pane) latest.current.onTransferred(review.destination.path, [], review.pane.source);
     } finally {
       unlisten?.();
@@ -164,7 +170,7 @@ export function ExternalDropDialog(props: Props) {
       onKeyDown={event => {
         if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(); }
         if (event.key !== "Tab") return;
-        const controls = Array.from(dialog.current?.querySelectorAll<HTMLElement>("button:enabled, select:enabled") ?? []);
+        const controls = Array.from(dialog.current?.querySelectorAll<HTMLElement>("button:enabled") ?? []);
         if (!controls.length) { event.preventDefault(); return; }
         const firstControl = controls[0];
         const lastControl = controls[controls.length - 1];
@@ -188,11 +194,8 @@ export function ExternalDropDialog(props: Props) {
       </ul>}
       {!review.over_limit && !finished && <label className="transfer-conflict">
         <span>When a name is taken</span>
-        <select className="action-input" value={conflict} disabled={transferring || destinationChanged}
-          onChange={event => setConflict(event.currentTarget.value === "keepBoth" ? "keepBoth" : "skip")}>
-          <option value="skip">Skip</option>
-          <option value="keepBoth">Keep both</option>
-        </select>
+        <StyledSelect label="When a name is taken" value={conflict} disabled={transferring || destinationChanged}
+          onChange={setConflict} options={[{ value: "skip", label: "Skip" }, { value: "keepBoth", label: "Keep both" }]}/>
       </label>}
       {!prepared && !review.over_limit && !finished && <p className="action-description" role="status">Checking items…</p>}
       {transferring && <TransferProgress stage={moving ? "Moving" : "Copying"}

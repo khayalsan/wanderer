@@ -1,0 +1,33 @@
+.shortcut-section-toggle {
+  width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 11px 13px; border: 0; border-radius: inherit; background: transparent; color: var(--ink); text-align: start; font-size: 13px;
+}
+.shortcut-section-toggle[aria-expanded="true"] { border-end-start-radius: 0; border-end-end-radius: 0; }
+.shortcut-section-toggle:hover { background: var(--control-hover); }
+.shortcut-section-toggle svg { color: var(--muted); transition: transform var(--visual-state, 155ms) var(--visual-ease, ease); }
+.shortcut-section-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
+.shortcut-section-body { display: grid; gap: 9px; padding: 0 13px 11px; font-size: 12px; }
+.shortcut-section-tools { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; color: var(--muted); }
+.shortcut-group h4 { color: var(--muted); margin: 8px 0 3px; font-size: 11px; font-weight: 650; }
+.shortcut-entry + .shortcut-entry, .shortcut-fixed .shortcut-row + .shortcut-row { border-top: 1px solid var(--line); }
+.shortcut-row {
+  min-height: 37px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(105px, auto);
+  align-items: center; gap: 4px 10px; padding: 4px 0;
+}
+.shortcut-row small { display: block; margin-top: 2px; color: var(--muted); }
+.shortcut-button, .shortcut-recorder input {
+  min-height: 29px; padding: 3px 8px; border: 1px solid var(--control-border); border-radius: 7px;
+  background: var(--control); color: var(--ink); font: inherit;
+}
+.shortcut-button:hover:not(:disabled) { background: var(--control-hover); }
+.shortcut-button:disabled { opacity: .55; }
+.shortcut-key { justify-self: end; min-width: 105px; }
+.shortcut-row kbd { color: var(--ink); font: inherit; font-size: 11px; font-weight: 630; overflow-wrap: anywhere; }
+.shortcut-recorder { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 0 9px; }
+.shortcut-recorder input { flex: 1 1 145px; min-width: 0; }
+.shortcut-recorder p { flex: 1 0 100%; margin: 1px 0 0; color: var(--muted); }
+.shortcut-recorder p[role="alert"] { color: var(--danger, var(--ink)); }
+.shortcut-fixed summary { padding: 7px 0 4px; cursor: pointer; color: var(--muted); font-weight: 650; }
+.shortcut-fixed .shortcut-row { grid-template-columns: minmax(0, 1fr) minmax(0, .82fr); }
+.shortcut-fixed kbd { text-align: end; }
+@media (prefers-reduced-motion: reduce) { .shortcut-section-toggle svg { transition: none; } }

@@ -1,6 +1,6 @@
 /* Keep the title and close control in view while preferences scroll. */
 .app-shell .settings-sheet {
-  --settings-padding: clamp(16px, 4vw, 24px);
+  --settings-padding: clamp(12px, 3vw, 20px);
   display: flex;
   flex-direction: column;
   width: min(596px, 100%);
@@ -10,8 +10,8 @@
 .settings-sheet .settings-header {
   flex: none;
   align-items: center;
-  min-height: 62px;
-  padding: 12px var(--settings-padding);
+  min-height: 54px;
+  padding: 9px var(--settings-padding);
   border-bottom: 1px solid var(--visual-seam);
 }
 .settings-sheet .settings-identity { display: flex; align-items: center; gap: 10px; }
@@ -29,7 +29,9 @@
   min-height: 0;
   overflow: auto;
   scrollbar-color: var(--subtle) transparent;
-  padding: 18px var(--settings-padding) 22px;
+  scrollbar-width: thin;
+  scrollbar-gutter: stable;
+  padding: 14px var(--settings-padding) 18px;
 }
 
 .settings-sheet .settings-section-label {
@@ -40,19 +42,50 @@
   font-weight: 700;
 }
 .settings-sheet .theme-fieldset { margin: 0; }
-.settings-sheet .theme-options { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
-.settings-sheet .theme-option { min-width: 0; padding: 7px 7px 8px; gap: 4px; background: var(--visual-float); }
-.settings-sheet .theme-option.chosen { background: var(--accent-soft); border-color: var(--accent); }
-.settings-sheet .theme-swatch { height: 34px; }
-.settings-sheet .theme-label { margin: 0; font-size: 12px; line-height: 1.25; overflow-wrap: anywhere; }
+.settings-sheet .theme-options { grid-template-columns: repeat(auto-fit, minmax(min(100%, 118px), 1fr)); gap: 5px; }
+.settings-sheet .theme-option {
+  min-width: 0;
+  padding: 5px 6px 6px;
+  gap: 4px;
+  border-color: transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--muted);
+}
+.settings-sheet .theme-option:not(.chosen):hover { background: var(--control-hover); color: var(--ink); }
+.settings-sheet .theme-option.chosen {
+  background: color-mix(in srgb, var(--accent-soft) 70%, var(--visual-sheet));
+  border-color: var(--accent);
+  color: var(--ink);
+}
+.settings-sheet .theme-swatch {
+  height: auto;
+  min-height: 20px;
+  max-height: 30px;
+  aspect-ratio: 4 / 1;
+  border-color: var(--visual-seam);
+}
+.settings-sheet .theme-swatch > :is(span:first-child, span:last-child) { width: 24%; }
+.settings-sheet .theme-swatch > span:nth-child(2) {
+  flex: 0 1 35%;
+  margin: 4px auto;
+}
+.settings-sheet .theme-label {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.2;
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+.settings-sheet .theme-option.chosen .theme-label { font-weight: 690; }
 .settings-sheet .settings-theme-check {
   display: grid;
   place-items: center;
   position: absolute;
-  top: 9px;
-  right: 9px;
-  width: 17px;
-  height: 17px;
+  top: 7px;
+  right: 8px;
+  width: 16px;
+  height: 16px;
   border-radius: 50%;
   background: var(--accent);
   color: var(--canvas);
@@ -74,13 +107,61 @@
 .settings-sheet .update-settings-result { flex-wrap: wrap; }
 .settings-sheet .terminal-setting-note[role="alert"] { color: var(--danger, #cf6767); }
 
-@media (max-width: 470px) {
-  .settings-sheet .theme-options { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.terminal-settings-card { display: grid; gap: 8px; }
+.terminal-settings-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.terminal-settings-header h4 { display: flex; align-items: center; gap: 7px; }
+.terminal-settings-mark {
+  display: grid; place-items: center; width: 24px; height: 24px; border-radius: 7px;
+  background: var(--accent-soft); color: var(--accent-ink);
 }
-@media (max-width: 340px) {
-  .settings-sheet .theme-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.terminal-wsl-link {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-height: 28px;
+  padding: 3px 6px; border: 0; border-radius: 6px; background: transparent;
+  color: var(--muted); font-size: 11px; cursor: pointer;
 }
+.terminal-wsl-link:hover { color: var(--ink); background: var(--control-hover); }
+.terminal-shell-setting {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 126px), 1fr)); gap: 3px;
+  min-inline-size: 0; margin: 0; padding: 3px; border: 1px solid var(--visual-seam);
+  border-radius: 9px; background: var(--visual-sheet);
+}
+.terminal-shell-setting label { display: grid; position: relative; cursor: pointer; min-width: 0; }
+.terminal-shell-setting input {
+  position: absolute; width: 1px; height: 1px; margin: 0; opacity: 0;
+}
+.terminal-shell-setting label > span {
+  display: grid; place-items: center; min-height: 30px; padding: 3px 7px;
+  border: 1px solid transparent; border-radius: 6px; text-align: center;
+  color: var(--muted); font-size: 12px; line-height: 1.2; overflow-wrap: anywhere;
+}
+.terminal-shell-setting label:hover > span { background: var(--control-hover); color: var(--ink); }
+.terminal-shell-setting input:checked + span {
+  border-color: var(--visual-seam); background: var(--control);
+  box-shadow: inset 0 -2px var(--accent); color: var(--ink); font-weight: 650;
+}
+.terminal-shell-setting input:focus-visible + span { text-decoration: underline dotted 1px var(--muted); text-underline-offset: .2em; }
+.terminal-settings-card .terminal-setting-note { margin: 0; }
 @media (forced-colors: active) {
   .settings-sheet .theme-option.chosen { border-color: Highlight; }
+  .settings-sheet .theme-swatch { border-color: CanvasText; forced-color-adjust: none; }
+  .terminal-shell-setting input:checked + span { border-color: Highlight; }
+  .terminal-shell-setting input:focus-visible + span { text-decoration-color: Highlight; }
   .settings-sheet .settings-theme-check { background: Highlight; color: HighlightText; forced-color-adjust: none; }
+}
+
+.settings-logo-fieldset { margin: 14px 0 0; padding: 0; border: 0; min-width: 0; }
+.settings-sheet .settings-shortcut-logo-status { margin: 6px 0 0; }
+.settings-logo-options { display: flex; flex-wrap: wrap; gap: 5px; }
+.settings-logo-option { position: relative; display: grid; cursor: pointer; }
+.settings-logo-option input { position: absolute; width: 1px; height: 1px; opacity: 0; margin: 0; }
+.settings-logo-option span {
+  width: 40px; height: 36px; display: grid; place-items: center;
+  border: 1px solid transparent; border-radius: 8px;
+}
+.settings-logo-option:hover span { background: var(--control-hover); }
+.settings-logo-option input:checked + span { border-color: var(--accent); background: var(--accent-soft); }
+.settings-logo-option input:focus-visible + span { outline: 1px dotted var(--muted); outline-offset: -3px; }
+@media (forced-colors: active) {
+  .settings-logo-option input:checked + span { border-color: Highlight; }
+  .settings-logo-option input:focus-visible + span { outline-color: Highlight; }
 }

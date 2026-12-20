@@ -1,13 +1,13 @@
-//! Explicit filename search rooted in one checked directory. Never opens a
-//! file for content, invokes an external search, or crosses a mount below it.
+//! Explicit local search rooted in one checked directory. Only Contents
+//! reads files. Neither mode invokes a service or crosses a nested mount.
 use crate::{
-    folder_search::{MAX_HITS, MAX_VISITED, SearchHit, SearchResult},
+    folder_search::{ContentBudget, MAX_HITS, MAX_VISITED, SearchFilterInput, SearchFilters, SearchHit, SearchMode, SearchResult, text_name},
     operation_linux_io::mount_id,
     workspace_paths_linux as paths,
 };
 use std::{
     ffi::{CString, OsStr},
-    fs::{self, File, ReadDir},
+    fs::{self, File, Metadata, ReadDir},
     io,
     os::{fd::{AsRawFd, FromRawFd}, unix::{ffi::OsStrExt, fs::MetadataExt}},
     path::{Path, PathBuf},
@@ -83,13 +83,38 @@ pub(super) fn key(file: &File) -> io::Result<(u64, u64, bool)> {
 }
 
 struct Frame { path: PathBuf, directory: File, entries: ReadDir }
-struct Match { hit: SearchHit, handle: File }
+type ContentStamp = (u64, u64, u64, i64, i64, i64, i64);
 
-fn walk(folder: &str, term: &str, show_hidden: bool) -> Result<SearchResult, String> {
+fn content_stamp(metadata: &Metadata) -> ContentStamp {
+    (metadata.dev(), metadata.ino(), metadata.len(), metadata.mtime(), metadata.mtime_nsec(),
+        metadata.ctime(), metadata.ctime_nsec())
+}
+
+struct Match { hit: SearchHit, handle: File, content: Option<ContentStamp> }
+
+fn match_contents(file: &File, path: &Path, metadata: &Metadata, term: &str, deadline: Instant,
+    budget: &mut ContentBudget) -> Result<bool, ()> {
+    if !metadata.is_file() || !budget.can_read(metadata.len()) || Instant::now() >= deadline {
+        return Err(());
+    }
+    // O_PATH opened the checked, non-link descendant without read access.
+    // Reopen the held inode, not an attacker-replaceable pathname.
+    let reader = File::open(format!("/proc/self/fd/{}", file.as_raw_fd())).map_err(|_| ())?;
+    let expected = content_stamp(metadata);
+    let current = || reader.metadata().ok().is_some_and(|actual| actual.is_file() && content_stamp(&actual) == expected)
+        && paths::checked_path(&reader, path).is_ok();
+    if !current() { return Err(()); }
+    let matched = budget.matches(&reader, metadata.len(), term, deadline)?;
+    if !current() { return Err(()); }
+    Ok(matched)
+}
+
+fn walk(folder: &str, term: &str, show_hidden: bool, filters: &SearchFilters, mode: SearchMode) -> Result<SearchResult, String> {
     let (root_path, root) = checked_root(folder)?;
     let root_key = key(&root).map_err(|_| CHANGED_ROOT)?;
     let root_mount = mount_id(&root)?;
     let mut matches = Vec::new();
+    let mut content = ContentBudget::default();
     let mut visited = 0usize;
     let mut incomplete = false;
     let deadline = Instant::now() + WALK_BUDGET;
@@ -127,13 +152,24 @@ fn walk(folder: &str, term: &str, show_hidden: bool) -> Result<SearchResult, Str
         let Ok(metadata) = file.metadata() else { incomplete = true; continue; };
         let directory = metadata.is_dir();
         if !(directory || metadata.is_file()) { continue; }
-        let matched = text.to_lowercase().contains(term);
-        if !(matched || directory) { continue; }
+        let candidate = filters.matches_kind(text, directory)
+            && match mode {
+                SearchMode::Names => text.to_lowercase().contains(term),
+                SearchMode::Contents => !directory && text_name(text),
+            }
+            && filters.matches_metadata(metadata.is_file().then_some(metadata.len()), Some(metadata.mtime())).unwrap_or(false);
+        if !(candidate || directory) { continue; }
         if paths::checked_path(&file, &path).is_err() ||
             paths::checked_path(&frame.directory, &frame.path).is_err() {
             incomplete = true;
             continue;
         }
+        let matched = if candidate && mode == SearchMode::Contents {
+            match match_contents(&file, &path, &metadata, term, deadline, &mut content) {
+                Ok(matched) => matched,
+                Err(()) => { incomplete = true; false }
+            }
+        } else { candidate };
         if matched {
             if matches.len() == MAX_HITS { incomplete = true; break; }
             let handle = match file.try_clone() {
@@ -144,7 +180,7 @@ fn walk(folder: &str, term: &str, show_hidden: bool) -> Result<SearchResult, Str
             let Some(parent) = frame.path.to_str() else { incomplete = true; continue; };
             matches.push(Match { hit: SearchHit {
                 name: text.to_owned(), path: display_path.to_owned(), parent: parent.to_owned(), directory,
-            }, handle });
+            }, handle, content: (mode == SearchMode::Contents).then(|| content_stamp(&metadata)) });
         }
         if directory {
             if stack.len() == MAX_DEPTH {
@@ -165,12 +201,26 @@ fn walk(folder: &str, term: &str, show_hidden: bool) -> Result<SearchResult, Str
         return Err(CHANGED_ROOT.into());
     }
     let mut hits = Vec::with_capacity(matches.len());
-    for Match { hit, handle } in matches {
+    for Match { hit, handle, content } in matches {
         let path = Path::new(&hit.path);
         let relative = path.strip_prefix(&root_path).map_err(|_| CHANGED_ROOT)?;
         let checked = open_item(&root, relative.as_os_str()).and_then(|file| key(&file));
         if key(&handle).ok().zip(checked.ok()).is_some_and(|(expected, current)| expected == current)
             && paths::checked_path(&handle, path).is_ok() {
+            // An unchanged path may still have been edited during the walk.
+            // Recheck filter data on the held, path-verified object.
+            if filters.needs_metadata() && !handle.metadata().ok().is_some_and(|metadata| {
+                filters.matches_metadata(metadata.is_file().then_some(metadata.len()), Some(metadata.mtime())) == Ok(true)
+            }) {
+                incomplete = true;
+                continue;
+            }
+            if content.is_some_and(|expected| {
+                handle.metadata().ok().is_none_or(|metadata| !metadata.is_file() || content_stamp(&metadata) != expected)
+            }) {
+                incomplete = true;
+                continue;
+            }
             hits.push(hit);
         } else {
             incomplete = true;
@@ -181,17 +231,18 @@ fn walk(folder: &str, term: &str, show_hidden: bool) -> Result<SearchResult, Str
 }
 
 #[tauri::command]
-pub(crate) async fn search_folder_tree(window: tauri::Window, folder: String, query: String, show_hidden: Option<bool>) -> Result<SearchResult, String> {
+pub(crate) async fn search_folder_tree(window: tauri::Window, folder: String, query: String, show_hidden: Option<bool>, filters: Option<SearchFilterInput>, mode: Option<SearchMode>) -> Result<SearchResult, String> {
     if window.label() != "main" { return Err("Use the main window to search a folder.".into()); }
-    let term = query.trim();
-    if !(2..=128).contains(&term.encode_utf16().count()) ||
-        term.chars().any(char::is_control) || term.contains('/') {
-        return Err("Enter 2–128 characters from a file or folder name.".into());
+    let mode = mode.unwrap_or_default();
+    let term = mode.query(&query)?;
+    if mode == SearchMode::Names && term.contains('/') {
+        return Err("Enter a file or folder name, not a path.".into());
     }
-    let term = term.to_lowercase();
+    let filters = SearchFilters::validate(filters)?;
+    filters.validate_mode(mode)?;
     let slot = SearchSlot::begin()?;
     tauri::async_runtime::spawn_blocking(move || {
         let _slot = slot;
-        walk(&folder, &term, show_hidden.unwrap_or(false))
+        walk(&folder, &term, show_hidden.unwrap_or(false), &filters, mode)
     }).await.map_err(|_| "Folder search was interrupted.")?
 }

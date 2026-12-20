@@ -1,6 +1,8 @@
 import { useBackdropDismiss } from "./PopupBackdrop";
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { emptyFilters, prepareSearchFilters } from "./folderSearchFilters";
+import { SearchFiltersPanel } from "./SearchFiltersPanel";
 import type { TagIdentity } from "./tagModel";
 import { displayPath } from "./displayPath";
 import { useFileThumbnails, type SearchThumbnailIdentity } from "./useFileThumbnails";
@@ -12,6 +14,8 @@ export type SystemSearchHit = {
   kind: "file" | "folder";
   identity: TagIdentity | SearchThumbnailIdentity;
 };
+
+type IndexedSearchResult = { hits: SystemSearchHit[]; incomplete: boolean };
 
 function ResultVisual({ kind, thumbnail }: { kind: SystemSearchHit["kind"]; thumbnail?: string }) {
   const [failed, setFailed] = useState<string>();
@@ -42,6 +46,9 @@ export function SystemSearch({ linux, thumbnailsEnabled, onClose, onReveal }: {
   const [hits, setHits] = useState<SystemSearchHit[] | null>(null);
   const [visible, setVisible] = useState<{ hits: SystemSearchHit[]; paths: string[] } | null>(null);
   const [lastQuery, setLastQuery] = useState("");
+  const [draft, setDraft] = useState(emptyFilters);
+  const [appliedFilters, setAppliedFilters] = useState("");
+  const [incomplete, setIncomplete] = useState(false);
   const [error, setError] = useState("");
   const [status, setStatus] = useState<"searching" | "opening" | null>(null);
   useLayoutEffect(() => {
@@ -94,14 +101,21 @@ export function SystemSearch({ linux, thumbnailsEnabled, onClose, onReveal }: {
   const clean = query.trim();
   async function run() {
     if (busy.current || clean.length < 2 || clean.length > 128) return;
+    let applied: ReturnType<typeof prepareSearchFilters>;
+    try { applied = prepareSearchFilters(draft); }
+    catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Check the search filters.");
+      return;
+    }
     busy.current = true;
     setLastQuery(clean);
+    setAppliedFilters(applied.description);
     setHits(null);
     setError("");
     setStatus("searching");
     try {
-      const items = await invoke<SystemSearchHit[]>("search_system_files", { query: clean });
-      if (live.current) setHits(items);
+      const result = await invoke<IndexedSearchResult>("search_system_files", { query: clean, filters: applied.filters });
+      if (live.current) { setHits(result.hits); setIncomplete(result.incomplete); }
     } catch (reason) {
       if (live.current) setError(typeof reason === "string" ? reason : "Indexed search is unavailable.");
     } finally {
@@ -134,12 +148,17 @@ export function SystemSearch({ linux, thumbnailsEnabled, onClose, onReveal }: {
         autoComplete="off" spellCheck={false} value={query} readOnly={Boolean(status)}
         onChange={event => setQuery(event.currentTarget.value)}/>
       <button type="submit" className="action-submit" disabled={Boolean(status) || clean.length < 2}>Search</button>
+      <SearchFiltersPanel draft={draft} onChange={next => { setDraft(next); setError(""); }}
+        disabled={Boolean(status)}/>
     </form>
     {error && <p className="system-search-status" role="alert">{error}</p>}
     {status === "searching" && <p className="system-search-status" role="status">Searching…</p>}
     {hits && <p className="system-search-status" role="status">{hits.length === 0
       ? `No indexed matches for “${lastQuery}”`
-      : `${hits.length === 50 ? "First " : ""}${hits.length} ${hits.length === 1 ? "match" : "matches"} for “${lastQuery}”`}</p>}
+      : (hits.length === 50 ? "First " : "") + hits.length + (hits.length === 1 ? " match" : " matches") + " for “" + lastQuery + "”"}
+      {incomplete && " · Search incomplete. Try a more specific name."}
+      {appliedFilters && <small className="folder-search-applied">{appliedFilters}</small>}
+    </p>}
     {hits && hits.length > 0 && <ul ref={results} className="system-search-results">
       {hits.map(hit => <li key={hit.path}>
         <button type="button" className="system-search-row" disabled={Boolean(status)} onClick={() => void reveal(hit)}

@@ -19,11 +19,7 @@
 .custom-color-footer button { border: 0; border-radius: 6px; padding: 5px 7px; background: none; color: var(--ink); }
 .custom-color-footer button:hover { background: var(--control-hover); }
 .app-shell[data-theme="custom"] :is(.file-item.selected, .place.active) { box-shadow: inset 2px 0 var(--focus); }
-.app-shell[data-theme="custom"] :is(.theme-option:has(input:focus-visible), .custom-color input:focus-visible, .custom-color-footer button:focus-visible) {
-  outline: 2px solid var(--focus); outline-offset: 2px;
-}
 @media (prefers-contrast: more) { .app-shell[data-theme="custom"] { --line: var(--subtle); } }
 @media (forced-colors: active) {
-  .app-shell[data-theme="custom"] :is(.theme-option:has(input:focus-visible), .custom-color input:focus-visible, .custom-color-footer button:focus-visible) { outline-color: Highlight; }
   .app-shell[data-theme="custom"] :is(.file-item.selected, .place.active) { outline: 1px solid Highlight; outline-offset: -1px; }
 }

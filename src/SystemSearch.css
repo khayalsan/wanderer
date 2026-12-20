@@ -22,7 +22,6 @@
   min-width: 0; padding: 7px 10px; border: 1px solid var(--control-border); border-radius: 8px;
   background: var(--control); color: var(--ink);
 }
-.system-search-form input:focus { border-color: var(--focus); }
 .system-search-results { list-style: none; margin: 0; padding: 0; overflow: auto; min-height: 0; }
 .system-search-row {
   display: flex; align-items: center; gap: 9px; width: 100%; text-align: start; min-height: 42px;

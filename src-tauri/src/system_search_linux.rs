@@ -1,13 +1,14 @@
 //! Read the installed plocate index. Never crawl mounted directories or
 //! launch a shell, request elevation, or create/refresh an index.
-use crate::{editor_save_as::{open_beneath, open_home}, filesystem, workspace_paths_linux};
+use crate::{editor_save_as::{open_beneath, open_home}, filesystem,
+    folder_search::{INDEXED_CANDIDATE_LIMIT, INDEXED_HIT_LIMIT, INDEXED_INSPECTION_LIMIT,
+        IndexedSearchResult, SearchFilterInput, SearchFilters}, workspace_paths_linux};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, fs::File, io::{self, Read}, os::unix::fs::MetadataExt,
     path::{Component, Path}, process::{Command, Stdio},
     sync::atomic::{AtomicBool, Ordering}, thread, time::{Duration, Instant}};
 
-const LIMIT: usize = 50;
-const MAX_RESPONSE: u64 = 256 * 1024;
+const MAX_RESPONSE: u64 = 2 * 1024 * 1024;
 const UNAVAILABLE: &str = "This search result is no longer available.";
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
@@ -35,8 +36,9 @@ fn indexed_paths(term: &str) -> Result<Vec<u8>, String> {
         pattern.push(character);
     }
     pattern.push('*');
+    let limit = (INDEXED_CANDIDATE_LIMIT + 1).to_string();
     let mut child = Command::new(program)
-        .args(["--basename", "--ignore-case", "--null", "--literal", "--limit", "50", "--"])
+        .args(["--basename", "--ignore-case", "--null", "--literal", "--limit", limit.as_str(), "--"])
         .arg(pattern).current_dir("/")
         .env_remove("LOCATE_PATH").env_remove("LD_LIBRARY_PATH")
         .env_remove("LD_PRELOAD").env_remove("LD_AUDIT")
@@ -116,11 +118,12 @@ pub(crate) fn check_thumbnail_handle(file: &File, path: &Path, identity: &Identi
     Ok(())
 }
 
-pub(crate) fn search(query: &str) -> Result<Vec<Hit>, String> {
+pub(crate) fn search(query: &str, input: Option<SearchFilterInput>) -> Result<IndexedSearchResult<Hit>, String> {
     let term = query.trim();
     if !(2..=128).contains(&term.encode_utf16().count()) || term.chars().any(char::is_control) || term.contains('/') {
         return Err("Enter 2–128 characters from a file or folder name.".into());
     }
+    let filters = SearchFilters::validate(input)?;
     ACTIVE.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
         .map_err(|_| "An indexed search is still running.")?;
     let _slot = SearchSlot;
@@ -128,15 +131,32 @@ pub(crate) fn search(query: &str) -> Result<Vec<Hit>, String> {
     if !bytes.is_empty() && !bytes.ends_with(&[0]) { return Err("The file index returned unreadable results.".into()); }
     let root = open_home(Path::new("/"))?;
     let mut seen = HashSet::new();
-    Ok(bytes.split(|&byte| byte == 0).take(LIMIT).filter_map(|entry| {
-        let path = std::str::from_utf8(entry).ok()?;
-        let (_, identity) = check_path(&root, path).ok()?;
-        if !seen.insert(path) { return None; }
+    let mut incomplete = false;
+    let candidates_truncated = bytes.iter().filter(|&&byte| byte == 0).count() > INDEXED_CANDIDATE_LIMIT;
+    let start = Instant::now();
+    let mut hits = Vec::new();
+    for entry in bytes.split(|&byte| byte == 0).filter(|entry| !entry.is_empty()).take(INDEXED_CANDIDATE_LIMIT) {
+        if start.elapsed() >= INDEXED_INSPECTION_LIMIT { incomplete = true; break; }
+        let Ok(path) = std::str::from_utf8(entry) else { continue; };
+        let Ok((file, identity)) = check_path(&root, path) else { continue; };
         let os_path = Path::new(path);
-        Some(Hit { path: path.to_owned(), parent: os_path.parent()?.to_str()?.to_owned(),
-            name: os_path.file_name()?.to_str()?.to_owned(),
-            kind: if identity.is_directory { "folder" } else { "file" }, identity })
-    }).collect())
+        let (Some(parent), Some(name)) = (os_path.parent().and_then(Path::to_str), os_path.file_name().and_then(|part| part.to_str())) else { continue; };
+        if !filters.matches_kind(name, identity.is_directory) { continue; }
+        if filters.needs_metadata() {
+            let Ok(metadata) = file.metadata() else { incomplete = true; continue; };
+            match filters.matches_metadata((!identity.is_directory).then_some(metadata.len()), Some(metadata.mtime())) {
+                Ok(true) => {},
+                Ok(false) => continue,
+                Err(()) => { incomplete = true; continue; },
+            }
+        }
+        if !seen.insert(path) { continue; }
+        hits.push(Hit { path: path.to_owned(), parent: parent.to_owned(), name: name.to_owned(),
+            kind: if identity.is_directory { "folder" } else { "file" }, identity });
+        if hits.len() == INDEXED_HIT_LIMIT { break; }
+    }
+    incomplete |= candidates_truncated && hits.len() < INDEXED_HIT_LIMIT;
+    Ok(IndexedSearchResult { hits, incomplete })
 }
 
 pub(crate) fn reveal(identity: &Identity) -> Result<(filesystem::Folder, Option<String>), String> {

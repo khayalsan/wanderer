@@ -4,6 +4,8 @@ import type { FormEvent } from "react";
 import { normalizeExtension, previewMerge, previewOrganize, suggestMergeDestination } from "./operationPlan";
 import type { MergeInput, OperationPreview, OrganizeRule, PlanDestination, PlanEntry } from "./operationPlan";
 import { displayPath } from "./displayPath";
+import type { OperationRecord } from "./fileActivityLog";
+import { StyledSelect } from "./StyledSelect";
 import "./OrganizeDialog.css";
 
 type Output = { kind: "new" | "existing"; value: string };
@@ -26,12 +28,12 @@ type BatchDestination = { id: string; kind: "new"; parentPath: string; name: str
   | { id: string; kind: "existing"; path: string };
 
 export type BatchRequest = {
-  mode: Exclude<Mode, "undo"> | "move";
+  mode: Exclude<Mode, "undo"> | "move" | "rename";
   scopePath: string;
   selectedPaths: string[];
   destinations: BatchDestination[];
   /** Execute only this explicit list. Never expand it from rules or a new listing. */
-  moves: ReadonlyArray<{ sourcePath: string; destinationId: string; directory: boolean }>;
+  moves: ReadonlyArray<{ sourcePath: string; destinationId: string; directory: boolean; destinationName?: string }>;
 };
 
 export type OperationResult = {
@@ -44,7 +46,7 @@ export type OperationResult = {
 
 type FolderCleanup = { path: string; removed: boolean; message?: string | null };
 export type PreparedBatch = { planId: string; cleanupPaths?: string[] };
-export type BatchResult = { items: OperationResult[]; folderCleanup?: FolderCleanup[]; undoId: string | null; warning: string | null; moveNotStarted?: boolean };
+export type BatchResult = { items: OperationResult[]; folderCleanup?: FolderCleanup[]; undoId: string | null; renameRetry?: { id: string; count: number } | null; warning: string | null; moveNotStarted?: boolean };
 
 type Props = {
   mode: Mode;
@@ -60,6 +62,7 @@ type Props = {
   execute: (planId: string) => Promise<BatchResult>;
   undo: (undoId: string) => Promise<BatchResult>;
   initialUndoId?: string;
+  initialUndoActivity?: OperationRecord;
 };
 
 type Review = { preview: OperationPreview; destinations: PlanDestination[]; planId: string | null; cleanupPaths?: string[] };
@@ -132,10 +135,11 @@ async function loadMergeSources(selected: PlanEntry[], listFolder: Props["listFo
 
 function OutputFields({ label, output, onChange }: { label: string; output: Output; onChange: (output: Output) => void }) {
   return <div className="organize-output">
-    <label><span>Destination</span><select aria-label={`${label} destination`} value={output.kind}
-      onChange={event => onChange({ kind: event.target.value === "existing" ? "existing" : "new", value: "" })}>
-      <option value="new">New folder</option><option value="existing">Existing folder</option>
-    </select></label>
+    <label><span>Destination</span>
+      <StyledSelect label={`${label} destination`} value={output.kind}
+        onChange={kind => onChange({ kind, value: "" })}
+        options={[{ value: "new", label: "New folder" }, { value: "existing", label: "Existing folder" }]}/>
+    </label>
     <label><span>{output.kind === "new" ? "Folder name" : "Absolute path"}</span>
       <input aria-label={`${label} ${output.kind === "new" ? "folder name" : "absolute path"}`}
         type="text" maxLength={output.kind === "new" ? 255 : 1024} spellCheck={false} value={output.value} onChange={event => onChange({ ...output, value: event.target.value })} />
@@ -144,7 +148,7 @@ function OutputFields({ label, output, onChange }: { label: string; output: Outp
 }
 
 /** Mount a fresh modal for one tab and one captured folder/selection. */
-export function OrganizeDialog({ mode, scopePath, selected, extensionChoices = [], platform, onClose, listFolder, prepare, execute, undo, initialUndoId }: Props) {
+export function OrganizeDialog({ mode, scopePath, selected, extensionChoices = [], platform, onClose, listFolder, prepare, execute, undo, initialUndoId, initialUndoActivity }: Props) {
   const titleId = useId();
   const dialog = useRef<HTMLDialogElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -318,7 +322,7 @@ export function OrganizeDialog({ mode, scopePath, selected, extensionChoices = [
     onCancel={event => { event.preventDefault(); if (!lock.current) onClose(); }}
     onKeyDown={event => event.stopPropagation()}>
     <header className="organize-heading"><h2 id={titleId} ref={heading} tabIndex={-1}>
-      {result ? showingUndo ? "Undo results" : "Move results" : mode === "undo" ? "Undo last move" : review ? `Review ${name.toLowerCase()}` : name}
+      {result ? showingUndo ? "Undo results" : "Move results" : mode === "undo" ? "Undo file batch" : review ? `Review ${name.toLowerCase()}` : name}
     </h2></header>
     {error && <p className="action-error organize-error" role="alert">{error}</p>}
     {result ? <>
@@ -346,7 +350,16 @@ export function OrganizeDialog({ mode, scopePath, selected, extensionChoices = [
         <button type="button" className="action-submit" disabled={Boolean(busy)} onClick={onClose}>Done</button>
       </footer>
     </> : mode === "undo" ? <>
-      <div className="organize-content"><p className="organize-status">Only unchanged items with an available original name can be restored.</p></div>
+      <div className="organize-content">
+        {initialUndoActivity && <section className="organize-review-section" aria-label="Original operation">
+          <h3>{initialUndoActivity.kind === "rename" ? "Batch rename" : initialUndoActivity.kind === "merge" ? "Merge" : "Organize"}</h3>
+          <p className="organize-status">{initialUndoActivity.counts.completed} completed in the original operation.</p>
+          <ul className="organize-list">{initialUndoActivity.items.map((item, index) => item.status === "completed" && item.from && item.to ? <li key={index}>
+            <PathLabel path={item.to}/><span className="organize-row-detail">Original: {displayPath(item.from)}</span>
+          </li> : null)}</ul>
+        </section>}
+        <p className="organize-status">Only unchanged items with an available original name can be restored.</p>
+      </div>
       <footer className="organize-footer">
         <button type="button" className="action-cancel" disabled={Boolean(busy)} onClick={onClose}>Cancel</button>
         <button type="button" className="action-submit" disabled={Boolean(busy)} onClick={() => void restore()}>{busy === "undoing" ? "Undoing…" : "Undo"}</button>

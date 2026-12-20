@@ -1,3 +1,5 @@
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+mod drive_places;
 mod filesystem;
 mod file_actions;
 mod path_navigation;
@@ -30,7 +32,6 @@ mod zip_extract_all_windows;
 mod terminal;
 #[cfg(target_os = "linux")]
 mod open_terminal_linux;
-#[cfg(any(target_os = "linux", target_os = "windows"))]
 use tauri::Manager;
 #[cfg(target_os = "linux")]
 mod editor_save_as;
@@ -46,6 +47,8 @@ mod selected_roots;
 mod workspace_paths_windows;
 #[cfg(target_os = "windows")]
 mod desktop_open_windows;
+#[cfg(target_os = "windows")]
+mod shortcut_icon_windows;
 #[cfg(target_os = "linux")]
 mod desktop_open_linux;
 #[cfg(target_os = "windows")]
@@ -76,6 +79,8 @@ mod image_preview;
 mod image_preview_linux;
 #[cfg(target_os = "windows")]
 mod image_preview_windows;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+mod pdf_preview;
 #[cfg(target_os = "windows")]
 mod thumbnail_windows;
 #[cfg(target_os = "windows")]
@@ -168,6 +173,7 @@ struct FileActionCapabilities {
 struct Place {
     name: String,
     path: String,
+    mount: bool,
 }
 
 #[tauri::command]
@@ -176,6 +182,7 @@ fn list_places() -> Result<Vec<Place>, String> {
     let mut places = vec![Place {
         name: "Home".into(),
         path: root.to_string_lossy().into_owned(),
+        mount: false,
     }];
     for name in ["Desktop", "Documents", "Downloads", "Pictures", "Music"] {
         let path = root.join(name);
@@ -183,18 +190,19 @@ fn list_places() -> Result<Vec<Place>, String> {
             places.push(Place {
                 name: name.into(),
                 path: path.to_string_lossy().into_owned(),
+                mount: false,
             });
         }
     }
     #[cfg(target_os = "linux")]
     if root != Path::new(workspace_paths_linux::ROOT) {
-        places.push(Place { name: "File System".into(), path: workspace_paths_linux::ROOT.into() });
+        places.push(Place { name: "File System".into(), path: workspace_paths_linux::ROOT.into(), mount: false });
     }
     #[cfg(target_os = "linux")]
     for path in workspace_paths_linux::mounted_locations(&root) {
         if places.iter().any(|place| place.path == path) { continue; }
         let name = Path::new(&path).file_name().and_then(|name| name.to_str()).unwrap_or(&path).to_owned();
-        places.push(Place { name, path });
+        places.push(Place { name, path, mount: true });
     }
     Ok(places)
 }
@@ -394,15 +402,17 @@ async fn thumbnail_file(path: String, detail: Option<bool>, tag: Option<tag_iden
 
 #[cfg(target_os = "windows")]
 #[tauri::command]
-async fn search_system_files(query: String) -> Result<Vec<system_search_windows::Hit>, String> {
-    tauri::async_runtime::spawn_blocking(move || system_search_windows::search(&query))
+async fn search_system_files(query: String, filters: Option<folder_search::SearchFilterInput>)
+    -> Result<folder_search::IndexedSearchResult<system_search_windows::Hit>, String> {
+    tauri::async_runtime::spawn_blocking(move || system_search_windows::search(&query, filters))
         .await.map_err(|_| "Windows Search was interrupted.")?
 }
 
 #[cfg(target_os = "linux")]
 #[tauri::command]
-async fn search_system_files(query: String) -> Result<Vec<system_search_linux::Hit>, String> {
-    tauri::async_runtime::spawn_blocking(move || system_search_linux::search(&query))
+async fn search_system_files(query: String, filters: Option<folder_search::SearchFilterInput>)
+    -> Result<folder_search::IndexedSearchResult<system_search_linux::Hit>, String> {
+    tauri::async_runtime::spawn_blocking(move || system_search_linux::search(&query, filters))
         .await.map_err(|_| "Indexed search was interrupted.".to_owned())?
 }
 
@@ -994,6 +1004,9 @@ fn duplicate_file(path: String) -> Result<String, String> {
 }
 
 #[cfg(any(target_os = "windows", target_os = "linux"))]
+mod media_preview;
+
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 mod clipboard_transfer_progress;
 
 #[cfg(any(target_os = "windows", target_os = "linux"))]
@@ -1017,9 +1030,29 @@ async fn cut_selection_to_clipboard(window: tauri::Window, paths: Vec<String>) -
     return file_clipboard_linux::file_clipboard_publish(window, paths, file_clipboard_linux::Operation::Cut).await;
 }
 
+#[tauri::command]
+fn in_app_updates_available(window: tauri::Window) -> bool {
+    if window.label() != "main" || cfg!(debug_assertions) {
+        return false;
+    }
+    #[cfg(target_os = "linux")]
+    if window.env().appimage.is_none() {
+        return false;
+    }
+    cfg!(any(target_os = "linux", target_os = "windows"))
+        && window.app_handle().config().plugins.0.get("updater")
+            .and_then(|config| config.get("pubkey"))
+            .and_then(|key| key.as_str())
+            .is_some_and(|key| !key.trim().is_empty())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    let builder = builder
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init());
     #[cfg(target_os = "linux")]
     let builder = builder.manage(terminal::TerminalState::default())
         .manage(external_drop_linux::DropInbox::default())
@@ -1049,54 +1082,56 @@ pub fn run() {
         });
     #[cfg(all(target_os = "windows", feature = "dev-windows-terminal"))]
     let builder = builder.invoke_handler(tauri::generate_handler![
-        thumbnail_file, search_system_files, folder_search_windows::search_folder_tree, folder_size::folder_size,
-        list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, save_image_copy, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, open_folder_in_file_manager, move_folder_available, move_folder,
+        media_preview::read_media_preview,
+        thumbnail_file, search_system_files, folder_search_windows::search_folder_tree, folder_size::folder_size, folder_size::cancel_folder_size,
+        list_places, drive_places::list_storage_places, list_folder, resolve_folder_path, preview_file, pdf_preview::read_pdf_preview, browse_zip, open_file, editor_save_as_available, save_text_as, save_image_copy, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, open_folder_in_file_manager, move_folder_available, move_folder,
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member, zip_extract_all_available, extract_zip_all,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
         move_file_across_drives, move_folder_across_drives, cross_drive_progress::cancel_cross_drive_move,
         capture_tag_item, check_tag_items, reveal_tag_item, relink_tag_item,
-        file_batches::prepare_file_batch, file_batches::execute_file_batch, file_batches::undo_file_batch,
-        open_file_with, external_drag_windows::start_external_drag,
+        file_batches::prepare_file_batch, file_batches::prepare_batch_rename_retry, file_batches::execute_file_batch, file_batches::undo_file_batch,
+        open_file_with, external_drag_windows::start_external_drag, shortcut_icon_windows::apply_desktop_shortcut_icon,
         copy_selection_to_clipboard, cut_selection_to_clipboard, external_drop_windows::offer_clipboard_paste, external_drop_windows::offer_pane_transfer,
         external_drop_windows::prepare_external_drop, external_drop_windows::copy_external_drop, external_drop_windows::discard_external_drop,
         selected_roots::choose_read_root, selected_roots::list_selected_folder,
-        open_wsl_setup_guide, open_update_release, terminal_windows::terminal_start, terminal_windows::terminal_input, terminal_windows::terminal_resize,
+        open_wsl_setup_guide, open_update_release, in_app_updates_available, terminal_windows::terminal_start, terminal_windows::terminal_input, terminal_windows::terminal_resize,
         terminal_windows::terminal_take_output, terminal_windows::terminal_close,
     ]);
     #[cfg(all(target_os = "windows", not(feature = "dev-windows-terminal")))]
     let builder = builder.invoke_handler(tauri::generate_handler![
-        thumbnail_file, search_system_files, folder_search_windows::search_folder_tree, folder_size::folder_size,
-        list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, save_image_copy, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, open_folder_in_file_manager, move_folder_available, move_folder,
+        media_preview::read_media_preview,
+        thumbnail_file, search_system_files, folder_search_windows::search_folder_tree, folder_size::folder_size, folder_size::cancel_folder_size,
+        list_places, drive_places::list_storage_places, list_folder, resolve_folder_path, preview_file, pdf_preview::read_pdf_preview, browse_zip, open_file, editor_save_as_available, save_text_as, save_image_copy, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, open_folder_in_file_manager, move_folder_available, move_folder,
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member, zip_extract_all_available, extract_zip_all,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
         move_file_across_drives, move_folder_across_drives, cross_drive_progress::cancel_cross_drive_move,
         capture_tag_item, check_tag_items, reveal_tag_item, relink_tag_item,
-        file_batches::prepare_file_batch, file_batches::execute_file_batch, file_batches::undo_file_batch,
-        open_file_with, external_drag_windows::start_external_drag,
+        file_batches::prepare_file_batch, file_batches::prepare_batch_rename_retry, file_batches::execute_file_batch, file_batches::undo_file_batch,
+        open_file_with, external_drag_windows::start_external_drag, shortcut_icon_windows::apply_desktop_shortcut_icon,
         copy_selection_to_clipboard, cut_selection_to_clipboard, external_drop_windows::offer_clipboard_paste, external_drop_windows::offer_pane_transfer,
         external_drop_windows::prepare_external_drop, external_drop_windows::copy_external_drop, external_drop_windows::discard_external_drop,
-        selected_roots::choose_read_root, selected_roots::list_selected_folder, selected_roots::release_read_root, open_update_release,
+        selected_roots::choose_read_root, selected_roots::list_selected_folder, selected_roots::release_read_root, open_update_release, in_app_updates_available,
     ]);
     #[cfg(target_os = "linux")]
     let builder = builder.invoke_handler(tauri::generate_handler![
-        thumbnail_file,
-        capture_tag_item, check_tag_items, reveal_tag_item, search_system_files, reveal_system_search_item, folder_search_linux::search_folder_tree, folder_size::folder_size,
+        thumbnail_file, media_preview::read_media_preview,
+        capture_tag_item, check_tag_items, reveal_tag_item, search_system_files, reveal_system_search_item, folder_search_linux::search_folder_tree, folder_size::folder_size, folder_size::cancel_folder_size,
         desktop_open_linux::open_file_with, native_drag_out_linux::start_external_drag,
         copy_selection_to_clipboard, cut_selection_to_clipboard, external_drop_linux::offer_clipboard_paste, external_drop_linux::offer_pane_transfer,
         external_drop_linux::prepare_external_drop, external_drop_linux::copy_external_drop, external_drop_linux::discard_external_drop,
         operation_linux_io::linux_batch_destination, linux_move_mounts_differ, move_file_across_drives, move_folder_across_drives, cross_drive_progress::cancel_cross_drive_move,
-        file_batches::prepare_file_batch, file_batches::execute_file_batch, file_batches::undo_file_batch,
-        list_places, list_folder, resolve_folder_path, preview_file, browse_zip, desktop_open_linux::open_file, editor_save_as_available, save_text_as, save_image_copy, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, open_folder_in_file_manager, move_folder_available, move_folder,
+        file_batches::prepare_file_batch, file_batches::prepare_batch_rename_retry, file_batches::execute_file_batch, file_batches::undo_file_batch,
+        list_places, drive_places::list_storage_places, list_folder, resolve_folder_path, preview_file, pdf_preview::read_pdf_preview, browse_zip, desktop_open_linux::open_file, editor_save_as_available, save_text_as, save_image_copy, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, open_folder_in_file_manager, move_folder_available, move_folder,
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member, zip_extract_all_available, extract_zip_all,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
-        open_update_release, terminal::terminal_start, terminal::terminal_input, terminal::terminal_resize,
+        open_update_release, in_app_updates_available, terminal::terminal_start, terminal::terminal_input, terminal::terminal_resize,
         terminal::terminal_take_output, terminal::terminal_close,
     ]);
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     let builder = builder.invoke_handler(tauri::generate_handler![
         list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, open_folder_in_file_manager, move_folder_available, move_folder,
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member, zip_extract_all_available, extract_zip_all,
-        file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file, open_update_release,
+        file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file, open_update_release, in_app_updates_available,
     ]);
     let context = tauri::generate_context!();
     #[cfg(target_os = "linux")]
