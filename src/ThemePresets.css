@@ -76,7 +76,13 @@
   --focus: #ffd1aa; --scrim: #15100fbc;
   color-scheme: dark;
 }
-[data-theme-preset="obsidian"] {
+/* The Obsidian family shares one near-black frame and file/status palette.
+   Accents change highlights and pressed states, not the panel surfaces. */
+[data-theme-preset="obsidian"],
+[data-theme-preset="obsidian-emerald"],
+[data-theme-preset="obsidian-amber"],
+[data-theme-preset="obsidian-violet"],
+[data-theme-preset="obsidian-rose"] {
   --ink: #f0f1f4; --muted: #b5b8c4; --subtle: #a5a9b7; --line: #343740;
   --accent: #9ab8ee; --accent-soft: #26334a; --accent-ink: #d6e5ff;
   --backdrop: #050506; --toolbar: #101114; --sidebar: #121316;
@@ -87,6 +93,22 @@
   --code: #afcb9d; --pdf: #efa3ae; --archive: #c4acea; --danger: #efa3ae;
   --focus: #bdd4ff; --scrim: #000000bf;
   color-scheme: dark;
+}
+[data-theme-preset="obsidian-emerald"] {
+  --accent: #79bca2; --accent-soft: #20382f; --accent-ink: #d0f1e4;
+  --control-pressed: #244137; --folder: #a1d1bb; --focus: #9de0c4;
+}
+[data-theme-preset="obsidian-amber"] {
+  --accent: #d6aa6e; --accent-soft: #3c2d1e; --accent-ink: #f9e7cd;
+  --control-pressed: #483724; --folder: #e7c18c; --focus: #efc991;
+}
+[data-theme-preset="obsidian-violet"] {
+  --accent: #b59bdd; --accent-soft: #322742; --accent-ink: #eaddf8;
+  --control-pressed: #3b2e4d; --folder: #c1abec; --focus: #d5bcfa;
+}
+[data-theme-preset="obsidian-rose"] {
+  --accent: #d59aae; --accent-soft: #3b272f; --accent-ink: #f6e1e9;
+  --control-pressed: #463039; --folder: #e7afc1; --focus: #f0bace;
 }
 [data-theme-preset="dracula"] {
   --ink: #f8f8f2; --muted: #d0d1e5; --subtle: #bdc1dc; --line: #49516c;

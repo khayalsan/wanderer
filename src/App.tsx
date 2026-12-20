@@ -341,9 +341,14 @@ function App() {
   }, []);
   const [terminalAvailable, setTerminalAvailable] = useState(false);
   const [windowsTerminalShell, setWindowsTerminalShell] = useState(readWindowsTerminalShell);
+  const [terminalSessionShell, setTerminalSessionShell] = useState(windowsTerminalShell);
   const [terminalSetupError, setTerminalSetupError] = useState<string | null>(null);
   const [terminalState, setTerminalState] = useState<"closed" | "hidden" | "open">("closed");
   const terminalOpen = terminalState === "open";
+  const showTerminal = useCallback(() => {
+    if (terminalState === "closed") setTerminalSessionShell(windowsTerminalShell);
+    setTerminalState("open");
+  }, [terminalState, windowsTerminalShell]);
   const [places, setPlaces] = useState<Place[]>(native ? [] : demoPlaces);
   const [drivePathsSeen, setDrivePathsSeen] = useState<Set<string>>(() => new Set());
   const noteDrivePaths = useCallback((paths: string[]) => {
@@ -2346,11 +2351,11 @@ function App() {
       event.preventDefault();
       event.stopPropagation();
       if (event.repeat) return;
-      if (terminalOpen) hideTerminal(); else setTerminalState("open");
+      if (terminalOpen) hideTerminal(); else showTerminal();
     };
     window.addEventListener("keydown", toggle, true);
     return () => window.removeEventListener("keydown", toggle, true);
-  }, [terminalAvailable, terminalOpen, hideTerminal, settingsOpen, quickPreview, actionDialog, newFolderDialog, editorItem, zipItem, zipCreate, fileMenu, pathEditing, externalDropOpen, batchDialog, tagDialog, systemSearchOpen]);
+  }, [terminalAvailable, terminalOpen, hideTerminal, showTerminal, settingsOpen, quickPreview, actionDialog, newFolderDialog, editorItem, zipItem, zipCreate, fileMenu, pathEditing, externalDropOpen, batchDialog, tagDialog, systemSearchOpen]);
 
   const onSettingsKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
     if (event.key !== "Tab") return;
@@ -2733,7 +2738,7 @@ function App() {
             setOtherFolder(other?.folder?.path ?? folder.path);
           }}/>}
         <IconButton icon="info" buttonRef={inspectorToggleRef} label={`${inspectorOpen ? "Hide" : "Show"} details (${keyModifier}I)`} pressed={inspectorOpen} onClick={toggleInspector}/>
-        {terminalAvailable && <IconButton icon="terminal" buttonRef={terminalButtonRef} label="Terminal (Ctrl+`)" pressed={terminalOpen} onClick={() => terminalOpen ? hideTerminal() : setTerminalState("open")} className="terminal-toggle"/>}
+        {terminalAvailable && <IconButton icon="terminal" buttonRef={terminalButtonRef} label="Terminal (Ctrl+`)" pressed={terminalOpen} onClick={() => terminalOpen ? hideTerminal() : showTerminal()} className="terminal-toggle"/>}
         {(windowsNative || linuxNative) && <IconButton icon="history" buttonRef={historyButton} label="File activity" onClick={() => setHistoryOpen(true)} disabled={Boolean(externalDropOpen || batchDialog || tagDialog || systemSearchOpen || fileMenu || pathEditing || pathPending)}/> }
         <button type="button" className="icon-button settings-button" ref={settingsButtonRef} aria-haspopup="dialog" aria-expanded={settingsOpen} aria-label={`${settingsLabel} (${shortcut})`} title={`${settingsLabel} (${shortcut})`} onClick={() => setSettingsOpen(true)}><Icon name="settings" size={17}/>{updater.version && <span className="settings-update-dot" aria-hidden="true"/>}</button>
       </div>
@@ -2874,7 +2879,7 @@ function App() {
           ? <FolderSize key={JSON.stringify([tabWorkspace.active, selectedEntry.path, selectedEntry.modified])} path={selectedEntry.path}/>
           : <strong>{sizeLabel(selectedEntry.size)}</strong>}</div><div><span>Modified</span><strong>{dateLabel(selectedEntry.modified)}</strong></div><div><span>Location</span><strong title={folder ? displayPath(folder.path) : undefined}>{folder?.name}</strong></div></div></> : <div className="inspector-empty"><div className="empty-symbol"><Icon name="info" size={28}/></div><h2>Nothing selected</h2><p>Choose a file or folder to see its details here.</p></div>}</div></aside>
     </div>
-    {terminalAvailable && <TerminalDock linux={linuxNative} windowsShell={windowsNative ? windowsTerminalShell : undefined} folderPath={loading ? undefined : committedPath} dividerResizing={dockResizing} placement={dockProps("terminal")} handle={dockHandle("terminal")} visible={terminalOpen} sessionOpen={terminalState !== "closed"} onHide={hideTerminal} onEnd={endTerminal} palette={terminalPalette} inactive={externalDropOpen || settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(zipCreate) || Boolean(editorItem) || Boolean(actionDialog) || Boolean(newFolderDialog)}/>}
+    {terminalAvailable && <TerminalDock linux={linuxNative} windowsShell={windowsNative ? terminalSessionShell : undefined} folderPath={loading ? undefined : committedPath} dividerResizing={dockResizing} placement={dockProps("terminal")} handle={dockHandle("terminal")} visible={terminalOpen} sessionOpen={terminalState !== "closed"} onHide={hideTerminal} onEnd={endTerminal} palette={terminalPalette} inactive={externalDropOpen || settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(zipCreate) || Boolean(editorItem) || Boolean(actionDialog) || Boolean(newFolderDialog)}/>}
     {splitDocks && !settingsOpen && !quickPreview && !zipItem && !zipCreate && !editorItem && !actionDialog && !newFolderDialog && !batchDialog && !externalDropOpen &&
       visibleDockShape.splitters.map(split => activeDockPlan
         ? <div key={split.id} className="dock-divider" aria-hidden="true" data-fixed="true" data-axis={split.axis}
@@ -3024,26 +3029,24 @@ function App() {
           {native && <section className="settings-group" aria-labelledby="settings-system-title">
             <h3 className="settings-section-label" id="settings-system-title">System</h3>
             <div className="settings-group-card">
-              {windowsNative && terminalAvailable && <section className="settings-row" aria-labelledby="terminal-settings-title">
-                <div className="terminal-setting">
-                  <h4 id="terminal-settings-title">Terminal</h4>
-                  <button type="button" onClick={() => {
+              {windowsNative && terminalAvailable && <section className="settings-row terminal-settings-card" aria-labelledby="terminal-settings-title">
+                <div className="terminal-settings-header">
+                  <h4 id="terminal-settings-title"><span className="terminal-settings-mark" aria-hidden="true"><Icon name="terminal" size={15}/></span>Terminal</h4>
+                  <button className="terminal-wsl-link" type="button" title="Open the WSL setup guide" onClick={() => {
                     setTerminalSetupError(null);
                     void invoke("open_wsl_setup_guide").catch(error => setTerminalSetupError(String(error)));
-                  }}>WSL setup</button>
+                  }}>WSL setup<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M8.5 3H13v4.5M13 3 6.5 9.5M13 9v3a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h3"/></svg></button>
                 </div>
-                <fieldset className="terminal-shell-setting" aria-describedby="terminal-shell-note">
-                  <legend>Shell for new sessions</legend>
-                  {([["powershell", "Windows PowerShell"], ["cmd", "Command Prompt"]] as const).map(([shell, label]) =>
+                <fieldset className="terminal-shell-setting" aria-label="Shell for new terminal sessions">
+                  {([["powershell", "PowerShell"], ["cmd", "Command Prompt"]] as const).map(([shell, label]) =>
                     <label key={shell}><input type="radio" name="windows-terminal-shell" value={shell}
                       checked={windowsTerminalShell === shell} onChange={() => {
                         setWindowsTerminalShell(shell);
                         saveWindowsTerminalShell(shell);
                       }}/><span>{label}</span></label>)}
                 </fieldset>
-                <p className="terminal-setting-note" id="terminal-shell-note">Command Prompt starts in this folder and stays there when you browse elsewhere.</p>
-                {terminalState !== "closed" && <p className="terminal-setting-note">End the current terminal session to switch shells.</p>}
-                <p className="terminal-setting-note">WSL Bash runs outside Wanderer.</p>
+                {terminalState !== "closed" && terminalSessionShell !== windowsTerminalShell &&
+                  <p className="terminal-setting-note" role="status">Applies to the next terminal session.</p>}
                 {terminalSetupError && <p className="terminal-setting-note" role="alert">{terminalSetupError}</p>}
               </section>}
               <div className="settings-row"><UpdateSettings updater={updater} blocked={!mayInstallUpdate()} safeToInstall={mayInstallUpdate}/></div>
