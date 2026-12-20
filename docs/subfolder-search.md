@@ -25,6 +25,22 @@ apply. A search marked incomplete may have more matches. Editing controls
 does not change the shown result list until Search is pressed again; the
 labels below the result count show the applied filters.
 
+## Save and reuse a search
+
+After a submitted search returns, use **Save search** and name it. Wanderer
+stores the folder path, name text, filters and hidden-item choice locally, not
+the result list. Editing a draft after running a search does not change what
+**Save search** captures.
+
+Open **Saved searches** to load the criteria back into the controls. A saved
+search is loadable only if the open folder is its original scope. The picker
+shows where to go for entries saved elsewhere; it never navigates to them.
+Loading does not run the search. Select **Search** to read that folder again;
+the same checked native walk applies. The saved hidden-item choice affects
+search only, not the file pane. If you want to reveal a hidden hit, turn on
+hidden items in the file pane first. **Remove search** deletes only that
+saved setup, not any files.
+
 ## Native review
 
 - Make more than 100 name matches with the wrong extension and a few with
@@ -44,3 +60,12 @@ labels below the result count show the applied filters.
 - On Windows and Linux, repeat with local links, nested mounts, an
   unreadable folder and a tree large enough to reach the walk budget.
   Confirm linked paths stay out of scope and incomplete search is labeled.
+
+- Run a search, edit the query and filters without submitting, then save and
+  load it. The submitted values and hidden choice, not the unsubmitted draft,
+  must be restored. Neither loading nor opening the picker should run a scan.
+- Save two searches with the same name in different folders; duplicate names
+  within a folder should be refused. Reopen the dialog in another folder and
+  verify the other root is shown but Load stays disabled. Press Search only
+  after explicitly returning to the correct folder. Remove a saved entry and
+  confirm no files or other saved entries change.
