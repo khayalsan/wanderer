@@ -11,6 +11,7 @@
   overscroll-behavior: contain; display: grid; gap: 2px; border: 1px solid var(--line);
   border-radius: 9px; background: var(--control); box-shadow: 0 8px 24px #17263830;
 }
+.dock-placement-menu[data-open-above] { --menu-travel: 6px; }
 .dock-placement-menu button {
   padding: 7px 9px; border: 0; border-radius: 6px; background: transparent;
   color: var(--ink); text-align: left; font-size: 12px;

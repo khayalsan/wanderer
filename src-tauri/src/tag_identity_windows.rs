@@ -9,7 +9,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    fs::{File, OpenOptions},
+    fs::{File, Metadata, OpenOptions},
     mem::{size_of, MaybeUninit},
     os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
     path::Path,
@@ -96,7 +96,7 @@ pub(crate) fn check_image_handle(file: &File, path: &Path, volume: &Path, tag: &
 /// Capture an ordinary entry by its checked DOS path. Ancestor handles are held
 /// against rename while the child is opened; the child is checked by its own
 /// handle rather than by a second path lookup. No contents are read.
-fn with_identity<T>(path: &Path, action: impl FnOnce(TagIdentity) -> Result<T, String>) -> Result<T, String> {
+fn with_identity<T>(path: &Path, action: impl FnOnce(TagIdentity, &File) -> Result<T, String>) -> Result<T, String> {
     let parent = path.parent().ok_or("Choose a file or folder")?;
     let bound = BoundWrite::new(&[parent], None)?;
     let io_path = bound.child(0, path)?;
@@ -115,16 +115,22 @@ fn with_identity<T>(path: &Path, action: impl FnOnce(TagIdentity) -> Result<T, S
     action(TagIdentity {
         path, volume_guid, volume_serial: volume_serial.to_string(), file_id,
         creation_time: creation_time.to_string(), is_directory,
-    })
+    }, &file)
 }
 
-pub(crate) fn capture(path: &Path) -> Result<TagIdentity, String> { with_identity(path, Ok) }
+pub(crate) fn capture(path: &Path) -> Result<TagIdentity, String> { with_identity(path, |identity, _| Ok(identity)) }
+
+/// Read filter metadata from the same held file that supplied the identity.
+pub(super) fn capture_with_metadata(path: &Path) -> Result<(TagIdentity, Metadata), String> {
+    with_identity(path, |identity, file| file.metadata().map(|meta| (identity, meta))
+        .map_err(|_| "The item's metadata is unavailable".into()))
+}
 
 /// Reveal in Wanderer rather than hand the path to an external app. Keep the
 /// checked item and ancestor handles alive through the folder read.
 pub(crate) fn reveal(identity: &TagIdentity) -> Result<(crate::filesystem::Folder, Option<String>), String> {
     let path = Path::new(&identity.path);
-    with_identity(path, |current| {
+    with_identity(path, |current, _| {
         if current != *identity { return Err("The tagged item is unavailable".into()); }
         let folder_path = path.parent().ok_or("The tagged item’s parent folder is unavailable")?;
         let selected = Some(identity.path.clone());

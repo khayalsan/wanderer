@@ -4,7 +4,7 @@
 
 use crate::{
     editor_save_as_windows::same_bound_volume_path,
-    folder_search::{ContentBudget, MAX_HITS, MAX_VISITED, SearchFilterInput, SearchFilters, SearchHit, SearchMode, SearchResult, text_name},
+    folder_search::{ContentBudget, MAX_HITS, MAX_VISITED, SearchFilterInput, SearchFilters, SearchHit, SearchMode, SearchResult, text_name, unix_write_time},
     workspace_paths_windows::{OPEN_NO_RECALL, RECALL_ATTRIBUTES, check_component, local_content_scope, local_scope},
 };
 use std::{
@@ -275,13 +275,6 @@ impl Search<'_> {
         }
         scanned
     }
-}
-
-fn unix_write_time(ticks: u64) -> Option<i64> {
-    // Windows FILETIME is counted in 100 ns ticks since 1601; 0 is missing.
-    const SECONDS_TO_UNIX_EPOCH: i64 = 11_644_473_600;
-    if ticks == 0 { return None; }
-    i64::try_from(ticks / 10_000_000).ok()?.checked_sub(SECONDS_TO_UNIX_EPOCH)
 }
 
 fn search(folder: &Path, query: &str, show_hidden: bool, filters: &SearchFilters, mode: SearchMode) -> Result<SearchResult, String> {

@@ -3,6 +3,7 @@ import type { Entry, Folder } from "./demo";
 import { displayPath } from "./displayPath";
 import { compareFolderEntries, type ComparisonStatus } from "./comparisonModel";
 import { useBackdropDismiss } from "./PopupBackdrop";
+import { StyledSelect } from "./StyledSelect";
 import "./FolderComparison.css";
 
 const labels: Record<ComparisonStatus, string> = {
@@ -59,9 +60,12 @@ export function FolderComparison({ left, right, showHidden, onClose }: Props) {
       <p>Snapshot of these folders. Matches use size and modified time, not file contents. Subfolders aren’t opened.{!showHidden && " Hidden items are excluded."}</p>
     </div>
     <div className="folder-compare-controls">
-      <label>Show <select value={filter} onChange={event => { setFilter(event.currentTarget.value as Filter); setPage(0); }}>
-        {choices.map(choice => <option key={choice} value={choice}>{choice === "all" ? "All names" : choice === "differences" ? "Differences" : labels[choice]} ({count[choice]})</option>)}
-      </select></label>
+      <StyledSelect label="Show" prefix="Show" value={filter}
+        onChange={value => { setFilter(value); setPage(0); }}
+        options={choices.map(value => ({
+          value,
+          label: `${value === "all" ? "All names" : value === "differences" ? "Differences" : labels[value]} (${count[value]})`,
+        }))}/>
       {count.notCompared > 0 && <span>{count.notCompared} not compared</span>}
     </div>
     <div className="folder-compare-scroll">

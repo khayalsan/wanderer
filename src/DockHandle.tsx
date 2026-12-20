@@ -32,7 +32,7 @@ export function DockHandle<Id extends HandleId>({ id, overlayHost, placements, g
   const suppressClick = useRef(false);
   const callbacks = useRef({ resolve, onTarget, onMove });
   callbacks.current = { resolve, onTarget, onMove };
-  const [menu, setMenu] = useState<{ left: number; top: number; maxHeight: number } | null>(null);
+  const [menu, setMenu] = useState<{ left: number; top: number; maxHeight: number; above: boolean } | null>(null);
   const menuId = useId();
   const label = `Move ${handleLabel(id)}`;
 
@@ -80,7 +80,7 @@ export function DockHandle<Id extends HandleId>({ id, overlayHost, placements, g
   }, [menu, overlayHost]);
 
   const menuContent = menu && <div ref={menuNode} className="dock-placement-menu" id={menuId} role="group" aria-label={label}
-    style={{ left: menu.left, top: menu.top, maxHeight: menu.maxHeight }}>
+    data-open-above={menu.above || undefined} style={{ left: menu.left, top: menu.top, maxHeight: menu.maxHeight }}>
     {placements.map(({ placement, label: optionLabel }, index) => <button key={`${placement.target}-${placement.edge}-${index}`}
       type="button" onClick={() => {
         callbacks.current.onMove(placement);
@@ -117,11 +117,11 @@ export function DockHandle<Id extends HandleId>({ id, overlayHost, placements, g
         if (suppressClick.current && event.detail > 0) { suppressClick.current = false; return; }
         const rect = event.currentTarget.getBoundingClientRect();
         const visibleHeight = Math.min(304, window.innerHeight - 16);
-        const top = rect.bottom + 6 + visibleHeight < window.innerHeight
-          ? rect.bottom + 6 : Math.max(8, rect.top - visibleHeight - 6);
+        const above = rect.bottom + 6 + visibleHeight >= window.innerHeight;
+        const top = above ? Math.max(8, rect.top - visibleHeight - 6) : rect.bottom + 6;
         setMenu(current => current ? null : {
           left: Math.max(8, Math.min(rect.left, window.innerWidth - 212)),
-          top, maxHeight: Math.max(80, window.innerHeight - top - 8),
+          top, above, maxHeight: Math.max(80, window.innerHeight - top - 8),
         });
       }}>
       <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
