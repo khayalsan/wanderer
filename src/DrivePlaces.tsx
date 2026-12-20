@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { displayPath } from "./displayPath";
+import { sidebarFolderMenuTrigger, type SidebarFolderRequest } from "./SidebarFolderMenu";
 import "./DrivePlaces.css";
 
 type DrivePlace = { name: string; path: string; detail: string };
@@ -16,13 +17,14 @@ function StorageGlyph({ share = false }: { share?: boolean }) {
   </svg>;
 }
 
-export function DrivePlaces({ visible, activePath, exclude, notePaths, onOpen, windows }: {
+export function DrivePlaces({ visible, activePath, exclude, notePaths, onOpen, onFolderMenu, windows }: {
   visible: boolean;
   windows: boolean;
   activePath: string | undefined;
   exclude: string[];
   notePaths: (paths: string[]) => void;
   onOpen: (path: string) => void;
+  onFolderMenu: (request: SidebarFolderRequest) => void;
 }) {
   const [inventory, setInventory] = useState<Inventory>({ kind: "checking", data: empty });
   const [removalHelpOpen, setRemovalHelpOpen] = useState(false);
@@ -55,6 +57,7 @@ export function DrivePlaces({ visible, activePath, exclude, notePaths, onOpen, w
     const active = activePath === row.path;
     return <button className={`place drive-place ${active ? "active" : ""}`} type="button"
       key={row.path} aria-label={`${row.name}, ${row.detail}`} aria-current={active ? "location" : undefined}
+      {...sidebarFolderMenuTrigger({ kind: share ? "share" : "drive", path: row.path, label: row.name }, onFolderMenu)}
       title={`${displayPath(row.path)} · ${row.detail}`} tabIndex={visible ? 0 : -1} onClick={() => onOpen(row.path)}>
       <StorageGlyph share={share}/>
       <span className="drive-place-copy"><span>{row.name}</span><small>{row.detail}</small></span>
