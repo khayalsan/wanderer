@@ -184,6 +184,14 @@
 .app-shell :is(.action-submit, .action-cancel, .file-action, .new-folder-button, .selection-types-trigger):active:not(:disabled) {
   transform: translateY(1px);
 }
+.app-shell .folder-toolbar-action.new-folder-button {
+  background: var(--control);
+  border-color: var(--control-border);
+  color: var(--ink);
+}
+.app-shell .folder-toolbar-action.new-folder-button:hover:not(:disabled) {
+  background: var(--control-hover);
+}
 .app-shell .islands-setting input:checked + .switch-track { background: var(--accent); }
 .app-shell .islands-setting input:checked + .switch-track span { background: var(--canvas); }
 .app-shell .switch-track { transition-duration: var(--visual-state); transition-timing-function: var(--visual-ease); }
