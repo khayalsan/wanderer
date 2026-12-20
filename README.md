@@ -45,11 +45,22 @@ No account or cloud sync is required. Themes, pins, and session preferences stay
 
 ## Build from source
 
-Install Git, Node.js 24, Rust, and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your OS. Then clone the 1.4.0 source and install the JavaScript dependencies:
+Install Git, Node.js 24, Rust, and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your OS. Then check out the source for your platform and install the JavaScript dependencies.
+
+**Windows:** Use the published `v1.4.0` tag.
 
 ```sh
 git clone --branch v1.4.0 --depth 1 https://github.com/khayalsan/wanderer.git
 cd wanderer
+npm ci
+```
+
+**Linux:** Use the [1.4.0 source with the Linux build fix](https://github.com/khayalsan/wanderer/commit/93e4368072048a94f93bc7082e619655fe320b49). The published `v1.4.0` tag predates that fix.
+
+```sh
+git clone https://github.com/khayalsan/wanderer.git
+cd wanderer
+git switch --detach 93e4368072048a94f93bc7082e619655fe320b49
 npm ci
 ```
 
