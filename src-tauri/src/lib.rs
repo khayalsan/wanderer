@@ -46,6 +46,8 @@ mod selected_roots;
 #[cfg(target_os = "windows")]
 mod workspace_paths_windows;
 #[cfg(target_os = "windows")]
+mod windows_streams;
+#[cfg(target_os = "windows")]
 mod desktop_open_windows;
 #[cfg(target_os = "windows")]
 mod shortcut_icon_windows;

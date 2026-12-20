@@ -271,11 +271,16 @@ pub fn move_file_no_replace(
 #[cfg(target_os = "windows")]
 mod windows_move {
     use super::*;
-    use std::{fs::OpenOptions, io::{Read, Write}, mem::{offset_of, size_of}, os::windows::{fs::{MetadataExt, OpenOptionsExt}, io::AsRawHandle, ffi::OsStrExt}};
+    use std::{
+        fs::OpenOptions, io::{self, Read, Write}, mem::{offset_of, size_of},
+        os::windows::{fs::{MetadataExt, OpenOptionsExt}, io::AsRawHandle, ffi::OsStrExt},
+        sync::atomic::{AtomicU64, Ordering}, time::{SystemTime, UNIX_EPOCH},
+    };
     use windows_sys::Win32::{
         Foundation::{ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_LOCK_VIOLATION, ERROR_NOT_SAME_DEVICE, ERROR_SHARING_VIOLATION},
         Storage::FileSystem::{
-            SetFileInformationByHandle, FileRenameInfo, FILE_RENAME_INFO, FILE_RENAME_INFO_0,
+            SetFileInformationByHandle, FileDispositionInfo, FileRenameInfo, FILE_DISPOSITION_INFO,
+            FILE_GENERIC_WRITE, FILE_RENAME_INFO, FILE_RENAME_INFO_0,
             FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
             FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
             FILE_TRAVERSE,
@@ -343,13 +348,76 @@ mod windows_move {
         Ok(wide)
     }
 
+    // Stage under a harmless, exclusive name in the checked destination
+    // directory. A failure must not expose an incomplete or unchecked copy
+    // under the name the user asked to create.
+    static COPY_NONCE: AtomicU64 = AtomicU64::new(0);
+    const COPY_LIMIT: u64 = 1024 * 1024 * 1024;
+
+    fn copy_stage(parent: &Path) -> Result<(fs::File, PathBuf), String> {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH)
+            .map_err(|_| "Could not prepare the copy")?.as_nanos();
+        for _ in 0..16 {
+            let nonce = COPY_NONCE.fetch_add(1, Ordering::Relaxed);
+            let name = format!(".wanderer-copy-{:x}-{stamp:x}-{nonce:x}.tmp", std::process::id());
+            let path = parent.join(name);
+            match OpenOptions::new().write(true).access_mode(FILE_GENERIC_WRITE | DELETE)
+                .create_new(true).share_mode(0).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(&path)
+            {
+                Ok(file) => return Ok((file, path)),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied =>
+                    return Err("Destination is locked or access is denied".into()),
+                Err(error) => return Err(format!("Could not prepare the copy: {error}")),
+            }
+        }
+        Err("Could not reserve a staging file for the copy".into())
+    }
+
+    fn abandon_copy(stage: &fs::File, path: &Path, reason: String) -> String {
+        let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+        let removed = unsafe { SetFileInformationByHandle(stage.as_raw_handle(), FileDispositionInfo,
+            (&disposition as *const FILE_DISPOSITION_INFO).cast(), size_of::<FILE_DISPOSITION_INFO>() as u32) };
+        if removed == 0 {
+            format!("{reason} An incomplete temporary file may remain at {}", path.display())
+        } else {
+            reason
+        }
+    }
+
+    fn publish_copy(stage: &fs::File, leaf: &[u16]) -> Result<(), String> {
+        // The exact stage handle pins the containing directory. Like
+        // same-directory Move, ask NT to resolve the leaf in that directory.
+        let bytes = size_of::<FILE_RENAME_INFO>() + (leaf.len() + 1) * size_of::<u16>();
+        let mut storage = vec![0u64; bytes.div_ceil(size_of::<u64>())];
+        let info = storage.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+        let mut status = RenameIoStatus { status_or_pointer: 0, information: 0 };
+        let renamed = unsafe {
+            std::ptr::write(info, FILE_RENAME_INFO {
+                Anonymous: FILE_RENAME_INFO_0 { ReplaceIfExists: false },
+                RootDirectory: std::ptr::null_mut(),
+                FileNameLength: (leaf.len() * size_of::<u16>()) as u32,
+                FileName: [0],
+            });
+            std::ptr::copy_nonoverlapping(leaf.as_ptr(), std::ptr::addr_of_mut!((*info).FileName).cast::<u16>(), leaf.len());
+            NtSetInformationFile(stage.as_raw_handle(), &mut status, info.cast(), bytes as u32, FILE_RENAME_INFORMATION)
+        };
+        if renamed < 0 {
+            let code = unsafe { RtlNtStatusToDosError(renamed) };
+            if matches!(code, ERROR_ALREADY_EXISTS | ERROR_FILE_EXISTS) {
+                return Err("A file or folder with that name already exists".into());
+            }
+            return Err(format!("Could not publish the copy. No existing file was replaced. ({})", io::Error::from_raw_os_error(code as i32)));
+        }
+        Ok(())
+    }
+
     pub(super) fn copy_no_replace(home: &Path, source: &Path, target: &Path) -> Result<(), String> {
         safe_name(source.file_name().ok_or("Source name is unavailable")?)?;
-        safe_name(target.file_name().ok_or("Destination name is unavailable")?)?;
+        let leaf = safe_name(target.file_name().ok_or("Destination name is unavailable")?)?;
         let source_parent = source.parent().ok_or("Source folder is unavailable")?;
         let target_parent = target.parent().ok_or("Destination folder is unavailable")?;
-        // These ancestor handles deny FILE_SHARE_DELETE, so neither path can
-        // be redirected by renaming a checked parent while the copy runs.
+        // Keep both checked directory chains stable through publication.
         let _source_dirs = guarded_path(home, source_parent, true)?;
         let _target_dirs = guarded_path(home, target_parent, true)?;
         let mut input = OpenOptions::new().read(true)
@@ -360,28 +428,31 @@ mod windows_move {
         if before.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 || !before.is_file() {
             return Err("Choose a regular file, not a link or reparse point".into());
         }
-        if before.len() > 1024 * 1024 * 1024 { return Err("Choose a regular file smaller than 1 GB".into()); }
-        // create_new maps to CREATE_NEW: the existence decision belongs to
-        // the OS, not a preflight check. No existing entry can be truncated.
-        let mut output = OpenOptions::new().write(true).create_new(true)
-            .share_mode(0)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(target).map_err(|error| -> String { match error.kind() {
-                std::io::ErrorKind::AlreadyExists => "A file or folder with that name already exists".into(),
-                std::io::ErrorKind::PermissionDenied => "Destination is locked or access is denied".into(),
-                _ => "The destination could not be created".into(),
-            } })?;
-        let work = (|| -> std::io::Result<()> {
-            let copied = std::io::copy(&mut (&mut input).take(1024 * 1024 * 1024 + 1), &mut output)?;
-            if copied != before.len() || copied > 1024 * 1024 * 1024 || input.metadata()?.modified()? != before.modified()? {
-                return Err(std::io::Error::other("Source changed while copying"));
+        if before.len() > COPY_LIMIT { return Err("Choose a regular file smaller than 1 GB".into()); }
+        crate::windows_streams::check_plain_file_transfer(&input, "copy")?;
+        // Helpful early rejection only. Publication still decides collisions.
+        if fs::symlink_metadata(target).is_ok() {
+            return Err("A file or folder with that name already exists".into());
+        }
+
+        let (mut stage, stage_path) = copy_stage(target_parent)?;
+        let result = (|| -> Result<(), String> {
+            let copied = io::copy(&mut (&mut input).take(COPY_LIMIT + 1), &mut stage)
+                .map_err(|error| format!("Could not write the copy: {error}"))?;
+            stage.flush().and_then(|_| stage.sync_all())
+                .map_err(|error| format!("Could not finish writing the copy: {error}"))?;
+            let after = input.metadata().map_err(|_| "Could not verify the original file")?;
+            if copied != before.len() || copied > COPY_LIMIT || after.len() != before.len()
+                || after.last_write_time() != before.last_write_time()
+            {
+                return Err("The source changed while copying. The copy was not published.".into());
             }
-            output.flush()?;
-            output.sync_all()?;
-            Ok(())
+            // Sharing on the unnamed stream does not lock independent NTFS
+            // streams. Recheck the held source immediately before publication.
+            crate::windows_streams::check_plain_file_transfer(&input, "copy")?;
+            publish_copy(&stage, &leaf)
         })();
-        if work.is_err() { return Err(format!("Copy failed. A partial file may remain at {}", target.display())); }
-        Ok(())
+        result.map_err(|reason| abandon_copy(&stage, &stage_path, reason))
     }
 
     pub(super) fn move_no_replace(home: &Path, source: &Path, target: &Path) -> Result<(), String> {
@@ -763,6 +834,7 @@ mod tests {
         assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
         let winner = fs::read(home.join("To/winner.txt")).unwrap();
         assert!(winner == b"AAAA" || winner == b"BBBB");
+        assert_eq!(fs::read_dir(home.join("To")).unwrap().count(), 1);
         let loser = if winner == b"AAAA" { b } else { a };
         assert_eq!(fs::read(loser).unwrap(), if winner == b"AAAA" { b"BBBB" } else { b"AAAA" });
         fs::remove_dir_all(home).unwrap();
@@ -903,6 +975,47 @@ mod tests {
         assert_eq!(fs::read(&target).unwrap(), b"source payload");
         assert!(copy_file_no_replace(&home, &source, home.parent().unwrap(), "outside.txt").is_err());
         assert_eq!(fs::read(&source).unwrap(), b"new source payload");
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_copy_refuses_download_metadata_without_creating_output() {
+        let home = fixture();
+        let source = home.join("From/download-note.txt");
+        fs::write(&source, b"harmless text fixture").unwrap();
+        let input = fs::File::open(&source).unwrap();
+        // Honour filesystems that don't support NTFS-style named streams.
+        if !crate::windows_streams::supports_named_streams(&input).unwrap() {
+            drop(input);
+            fs::remove_dir_all(home).unwrap();
+            return;
+        }
+        drop(input);
+        let mut stream = source.as_os_str().to_os_string();
+        stream.push(":Zone.Identifier");
+        let stream = PathBuf::from(stream);
+        let mark = b"[ZoneTransfer]\r\nZoneId=3\r\n";
+        fs::write(&stream, mark).unwrap();
+
+        let destination = home.join("To");
+        let error = copy_file_no_replace(&home, &source, &destination, "note-copy.txt").unwrap_err();
+        assert!(error.contains("Windows download or other stream metadata"), "{error}");
+        assert!(fs::read_dir(&destination).unwrap().next().is_none());
+        assert_eq!(fs::read(&source).unwrap(), b"harmless text fixture");
+        assert_eq!(fs::read(&stream).unwrap(), mark);
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_copy_preserves_an_empty_file() {
+        let home = fixture();
+        let source = home.join("From/empty.txt");
+        fs::write(&source, b"").unwrap();
+        let target = copy_file_no_replace(&home, &source, &home.join("To"), "copy-empty.txt").unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"");
+        assert_eq!(fs::read_dir(home.join("To")).unwrap().count(), 1);
         fs::remove_dir_all(home).unwrap();
     }
 
