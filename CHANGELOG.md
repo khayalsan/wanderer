@@ -5,6 +5,7 @@ Before 1.0, GitHub releases are marked as prereleases.
 ## [Unreleased]
 
 ## [1.5.0]
+- Choose Emerald, Amber, Violet, or Rose accents on Obsidian’s near-black surfaces. Settings has a tighter theme grid and a compact Windows terminal shell picker.
 
 - Windows terminals can find tools on Windows PATH by default. Settings lets you choose PowerShell or Command Prompt for new sessions.
 - Copy selected text with Ctrl+C or Ctrl+Shift+C in the terminal. Ctrl+C still interrupts when nothing is selected. The last line has more room below it.
