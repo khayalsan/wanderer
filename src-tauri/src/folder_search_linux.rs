@@ -180,6 +180,7 @@ fn walk(folder: &str, term: &str, show_hidden: bool) -> Result<SearchResult, Str
     Ok(SearchResult { hits, incomplete })
 }
 
+#[tauri::command]
 pub(crate) async fn search_folder_tree(window: tauri::Window, folder: String, query: String, show_hidden: Option<bool>) -> Result<SearchResult, String> {
     if window.label() != "main" { return Err("Use the main window to search a folder.".into()); }
     let term = query.trim();
