@@ -23,6 +23,8 @@ import { SideFolderPane } from "./SideFolderPane";
 import { FolderSize } from "./FolderSize";
 import { FolderSplitLayout } from "./FolderSplitLayout";
 import { TransferProgress } from "./TransferProgress";
+import { OperationHistory } from "./OperationHistory";
+import { useOperationHistory, type OperationItem } from "./fileActivityLog";
 import { UpdateSettings } from "./UpdateSettings";
 import { SystemSearch, type SystemSearchHit } from "./SystemSearch";
 import { SubfolderSearch, type FolderSearchHit } from "./SubfolderSearch";
@@ -50,7 +52,7 @@ import "./ThemePresets.css";
 import "./WorkspaceVisual.css";
 import "./SettingsSheet.css";
 
-type IconName = "sidebar" | "split-folders" | "back" | "forward" | "down" | "up" | "pin" | "search" | "list" | "grid" | "tree" | "info" | "settings" | "terminal" | "folder" | "file" | "image" | "video" | "audio" | "tag" | "pdf" | "code" | "archive" | "home" | "documents" | "downloads" | "close" | "eye" | "eyeOff" | "link" | "copy" | "trash";
+type IconName = "sidebar" | "split-folders" | "back" | "forward" | "down" | "up" | "pin" | "search" | "list" | "grid" | "tree" | "info" | "settings" | "terminal" | "folder" | "file" | "image" | "video" | "audio" | "tag" | "pdf" | "code" | "archive" | "home" | "documents" | "downloads" | "close" | "eye" | "eyeOff" | "link" | "copy" | "trash" | "history";
 type ActionKind = "rename" | "move" | "trash" | "copy" | "duplicate";
 type FileActionCapabilities = { renameMove: boolean; trash: boolean; newFolder: boolean; copy: boolean };
 type ActionResult = { name: string; ok: boolean; message: string };
@@ -292,6 +294,14 @@ function App() {
   }, [updateDockTarget]);
   const [systemDark, setSystemDark] = useState(() => window.matchMedia("(prefers-color-scheme: dark)").matches);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const { records: operationRecords, add: addOperation, clear: clearOperations, saved: historySaved } =
+    useOperationHistory(windowsNative || linuxNative);
+  const historyButton = useRef<HTMLButtonElement>(null);
+  const closeHistory = useCallback(() => {
+    setHistoryOpen(false);
+    requestAnimationFrame(() => historyButton.current?.focus({ preventScroll: true }));
+  }, []);
   const [terminalAvailable, setTerminalAvailable] = useState(false);
   const [terminalSetupError, setTerminalSetupError] = useState<string | null>(null);
   const [terminalState, setTerminalState] = useState<"closed" | "hidden" | "open">("closed");
@@ -466,7 +476,7 @@ function App() {
   const interactionEpochRef = useRef(0);
   const interactionBusyRef = useRef(false);
   const marqueeBusyRef = useRef(false);
-  interactionBusyRef.current = Boolean(systemSearchOpen || tagView || externalDropOpen || fileMenu || settingsOpen || quickPreview || zipItem || zipCreate || editorItem || actionDialog || newFolderDialog || batchDialog || tagDialog || pathEditing || pathPending);
+  interactionBusyRef.current = Boolean(historyOpen || systemSearchOpen || tagView || externalDropOpen || fileMenu || settingsOpen || quickPreview || zipItem || zipCreate || editorItem || actionDialog || newFolderDialog || batchDialog || tagDialog || pathEditing || pathPending);
   const shownEntries = useMemo(() => (folder?.entries || []).filter(item => showHidden || !item.hidden), [folder, showHidden]);
   const searchTerm = query.trim().toLocaleLowerCase();
   const visible = useMemo(() => sortEntries(shownEntries.filter(item =>
@@ -802,7 +812,16 @@ function App() {
     if (!batchContextMatches()) throw new Error("The current folder changed. Open the action again.");
     // Refresh the visible folder even if command delivery failed after a move.
     try {
-      const outcome = await invoke<BatchResult>("planId" in args ? "execute_file_batch" : "undo_file_batch", args);
+      const mode = "undoId" in args ? "undo" : batchDialog?.mode === "merge" ? "merge" : "organize";
+      const outcome = await invoke<BatchResult>("planId" in args ? "execute_file_batch" : "undo_file_batch", args).catch(cause => {
+        addOperation(mode, [{ name: "Batch operation", status: "unverified", detail: String(cause) }]);
+        throw cause;
+      });
+      addOperation(mode, outcome.items.map(item => ({
+        name: displayPath(item.sourcePath).split(/[/\\]/).filter(Boolean).at(-1) ?? "Item",
+        status: item.status === "moved" ? "completed" : item.status === "notAttempted" ? "notStarted" : item.status,
+        from: item.sourcePath, to: item.destinationPath ?? undefined, detail: item.message ?? undefined,
+      })), undefined, outcome.warning);
       setBatchUndoId(outcome.undoId);
       if (nativeTags) {
         const tracking = tagLibrary.noteMoves(outcome.items.flatMap(item =>
@@ -817,7 +836,7 @@ function App() {
   }
   useEffect(() => {
     // Foreground checks are hints. The existing scoped list_folder command remains the authority.
-    if (!native || !folder?.path || externalDropOpen || settingsOpen || quickPreview || zipItem || zipCreate || editorItem || actionDialog || fileMenu || pathEditing || pathPending || dragFeedback) return;
+    if (!native || !folder?.path || historyOpen || externalDropOpen || settingsOpen || quickPreview || zipItem || zipCreate || editorItem || actionDialog || fileMenu || pathEditing || pathPending || dragFeedback) return;
     const tabId = tabWorkspace.active;
     const path = folder.path;
     let stopped = false;
@@ -846,7 +865,7 @@ function App() {
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onFocus);
     return () => { stopped = true; window.clearTimeout(timer); window.removeEventListener("focus", onFocus); document.removeEventListener("visibilitychange", onFocus); };
-  }, [folder?.path, tabWorkspace.active, externalDropOpen, settingsOpen, quickPreview, zipItem, editorItem, actionDialog, fileMenu, pathEditing, pathPending, dragFeedback, navigateTab]);
+  }, [folder?.path, tabWorkspace.active, historyOpen, externalDropOpen, settingsOpen, quickPreview, zipItem, editorItem, actionDialog, fileMenu, pathEditing, pathPending, dragFeedback, navigateTab]);
   const navigate = useCallback((path: string, mode: "push" | "back" | "forward" = "push") => {
     if (tagView) closeTagView(false);
     ++sessionRevisionRef.current;
@@ -1702,6 +1721,7 @@ function App() {
       const run: CrossDriveRun = { operationId: null, stopping: false, cancelSent: false };
       crossDriveRun.current = run;
       const results: ActionResult[] = [];
+      const history: OperationItem[] = [];
       let unsubscribe: (() => void) | undefined;
       setCrossDriveView({ name: item.name, index: 1, total: items.length, stopping: false });
       try {
@@ -1713,6 +1733,7 @@ function App() {
         for (const [index, source] of items.entries()) {
           if (run.stopping) {
             results.push({ name: source.name, ok: false, message: "Not started" });
+            history.push({ name: source.name, from: source.path, status: "notStarted" });
             continue;
           }
           const operationId = newTagId();
@@ -1732,8 +1753,11 @@ function App() {
             const detail = [moved.warning, tagWarning, `Destination: ${displayPath(moved.destinationPath)}`,
               moved.recoveryPath && `Recovery: ${displayPath(moved.recoveryPath)}`].filter(Boolean).join(" · ");
             results.push({ name: source.name, ok: moved.status === "moved_recoverable", message: detail });
+            history.push({ name: source.name, from: source.path, to: moved.destinationPath,
+              status: moved.status === "moved_recoverable" ? "completed" : "review", detail });
           } catch (cause) {
             results.push({ name: source.name, ok: false, message: String(cause) });
+            history.push({ name: source.name, from: source.path, status: "unverified", detail: String(cause) });
           } finally {
             run.operationId = null;
           }
@@ -1748,6 +1772,7 @@ function App() {
       } catch (cause) {
         setActionDialog(current => current ? { ...current, pending: false, error: String(cause) } : null);
       } finally {
+        addOperation("move", history, destination.path);
         unsubscribe?.();
         crossDriveRun.current = null;
         setCrossDriveView(null);
@@ -1756,10 +1781,12 @@ function App() {
     }
     if (items.length > 1) {
       const results: ActionResult[] = [];
+      const history: OperationItem[] = [];
       for (const [index, source] of items.entries()) {
+        let output: string | undefined;
         try {
           if (kind === "move") {
-            const output = await invoke<string>(source.kind === "folder" ? "move_folder" : "move_file", { path: source.path, targetFolder: destination?.path });
+            output = await invoke<string>(source.kind === "folder" ? "move_folder" : "move_file", { path: source.path, targetFolder: destination?.path });
             if (nativeTags) {
               const tracking = noteTaggedMove(source.path, output, source.kind === "folder");
               if (linuxNative) await tracking;
@@ -1767,7 +1794,11 @@ function App() {
           }
           else await putInTrash(source, index);
           results.push({ name: source.name, ok: true, message: kind === "move" ? "Moved" : `In ${trashName}` });
-        } catch (cause) { results.push({ name: source.name, ok: false, message: String(cause) }); }
+          history.push({ name: source.name, from: source.path, to: output, status: "completed" });
+        } catch (cause) {
+          results.push({ name: source.name, ok: false, message: String(cause) });
+          history.push({ name: source.name, from: source.path, to: output, status: output ? "completed" : "unverified", detail: String(cause) });
+        }
         setActionDialog(current => current ? { ...current, results: [...results] } : null);
       }
       const currentFolder = folderRef.current;
@@ -1777,6 +1808,7 @@ function App() {
           if (tabWorkspaceRef.current.active === originTabId && folderRef.current?.path === currentFolder.path) { folderRef.current = next; setFolder(next); }
         } catch { if (tabWorkspaceRef.current.active === originTabId) setError("The file actions completed, but this folder could not refresh."); }
       }
+      addOperation(kind, history, destination?.path);
       const failed = items.filter((_, index) => !results[index].ok).map(source => source.path);
       if (tabWorkspaceRef.current.active === originTabId) selectPaths(failed, failed[0] || null, failed[0] || null);
       setActionDialog(current => current ? { ...current, pending: false, results } : null);
@@ -1806,6 +1838,7 @@ function App() {
               batch = await invoke<BatchResult>("execute_file_batch", { planId: plan.planId });
             } catch {
               setBatchUndoId(null);
+              addOperation("move", [{ name: item.name, from: item.path, status: "unverified", detail: String(cause) }], destination.path);
               setActionDialog(current => current ? { ...current, pending: false, results: [{
                 name: item.name, ok: false,
                 message: `Move not verified. Check ${displayPath(sourceFolder)} and ${displayPath(destination.path)}.`,
@@ -1819,6 +1852,7 @@ function App() {
               const entry = batch.items[0];
               if (entry?.status !== "moved" || !entry.destinationPath) {
                 if (!entry || entry.status === "unverified" || entry.status === "moved") {
+                  addOperation("move", [{ name: item.name, from: item.path, to: entry?.destinationPath ?? undefined, status: "unverified", detail: entry?.message ?? batch.warning ?? undefined }], destination.path);
                   setActionDialog(current => current ? { ...current, pending: false, results: [{
                     name: item.name, ok: false,
                     message: `Location not verified. From: ${displayPath(entry?.sourcePath ?? item.path)} · Expected at: ${displayPath(entry?.destinationPath ?? destination.path)}`,
@@ -1830,6 +1864,7 @@ function App() {
               }
               resultingPath = entry.destinationPath;
               if (batch.warning) {
+                addOperation("move", [{ name: item.name, from: item.path, to: resultingPath, status: "completed", detail: batch.warning }], destination.path);
                 if (nativeTags) {
                   const tracking = noteTaggedMove(item.path, resultingPath, false);
                   try { if (linuxNative) await tracking; } catch { /* The confirmed move still stands. */ }
@@ -1854,9 +1889,11 @@ function App() {
       else if (kind === "duplicate") resultingPath = await invoke<string>("duplicate_file", { path: item.path });
       else await putInTrash(item, 0);
     } catch (cause) {
+      addOperation(kind, [{ name: item.name, from: item.path, status: "unverified", detail: String(cause) }], destination?.path);
       setActionDialog(current => current ? { ...current, pending: false, error: String(cause) } : null);
       return;
     }
+    addOperation(kind, [{ name: item.name, from: item.path, to: resultingPath ?? undefined, status: "completed" }], destination?.path);
     if (nativeTags && resultingPath && (kind === "rename" || kind === "move")) {
       const tracking = noteTaggedMove(item.path, resultingPath, item.kind === "folder");
       if (linuxNative) await tracking;
@@ -1900,7 +1937,7 @@ function App() {
         tabUiRef.current.set(originTabId, { selection: [], focusPath: null, anchor: null, query: saved?.query || "", types: saved?.types, scroll: saved?.scroll || 0, sort: saved?.sort || defaultSort });
       }
     }
-  }, [actionDialog, choose, closeAction, selectPaths, commitTabs, folderMoveAvailable, navigateTab, noteTaggedMove, currentMountReview, moveTagIdentities, noteCrossDriveTags]);
+  }, [actionDialog, addOperation, choose, closeAction, selectPaths, commitTabs, folderMoveAvailable, navigateTab, noteTaggedMove, currentMountReview, moveTagIdentities, noteCrossDriveTags]);
 
   useEffect(() => {
     if (newFolderDialog) requestAnimationFrame(() => newFolderDialogRef.current?.querySelector<HTMLInputElement>(".action-input")?.focus());
@@ -2282,7 +2319,7 @@ function App() {
   const showOpeningStatus = openingRequest !== null && delayedOpeningRequest === openingRequest;
   const status = awaitingFolder ? (showOpeningStatus ? "Opening folder" : "") : error ? error : searchTerm || folderTypes.size ? `${visible.length} of ${shownEntries.length} items` : `${visible.length} ${visible.length === 1 ? "item" : "items"}`;
   const primaryTransferPane = !activeTag && !loading && !error && folder && folder.path === committedPath ? folder : null;
-  const transferBlocked = Boolean(systemSearchOpen || activeTag || settingsOpen || quickPreview || zipItem || zipCreate ||
+  const transferBlocked = Boolean(historyOpen || systemSearchOpen || activeTag || settingsOpen || quickPreview || zipItem || zipCreate ||
     editorItem || actionDialog || newFolderDialog || batchDialog || tagDialog || pathEditing || pathPending ||
     fileMenu || marqueeBusyRef.current || dockBusyRef.current);
   const paneTransfersAvailable = desktopClipboard && fileActions.copy && fileActions.renameMove;
@@ -2468,6 +2505,7 @@ function App() {
           }}/>}
         <IconButton icon="info" buttonRef={inspectorToggleRef} label={`${inspectorOpen ? "Hide" : "Show"} details (${keyModifier}I)`} pressed={inspectorOpen} onClick={toggleInspector}/>
         {terminalAvailable && <IconButton icon="terminal" buttonRef={terminalButtonRef} label="Terminal (Ctrl+`)" pressed={terminalOpen} onClick={() => terminalOpen ? hideTerminal() : setTerminalState("open")} className="terminal-toggle"/>}
+        {(windowsNative || linuxNative) && <IconButton icon="history" buttonRef={historyButton} label="File activity" onClick={() => setHistoryOpen(true)} disabled={Boolean(externalDropOpen || batchDialog || tagDialog || systemSearchOpen || fileMenu || pathEditing || pathPending)}/> }
         <button type="button" className="icon-button settings-button" ref={settingsButtonRef} aria-haspopup="dialog" aria-expanded={settingsOpen} aria-label={`Settings (${shortcut})`} title={`Settings (${shortcut})`} onClick={() => setSettingsOpen(true)}><Icon name="settings" size={17}/></button>
       </div>
     </header>
@@ -2661,6 +2699,12 @@ function App() {
       blocked={transferBlocked}
       paneGestureActive={() => Boolean(dragRef.current || marqueeBusyRef.current || dockBusyRef.current || externalDragRunning.current)}
       onOpenChange={open => { if (!open) paneContext.current = null; setExternalDropOpen(open); }}
+      onTransferResult={(kind, folder, rows, failure) => {
+        addOperation(kind, rows.map(row => ({
+          name: row.name, status: row.skipped ? "skipped" : row.ok ? "completed" : "failed",
+          from: row.source_path ?? undefined, to: row.destination_path ?? undefined, detail: row.message,
+        })), folder, failure ? `Transfer result not verified: ${failure}` : undefined);
+      }}
       onTransferred={(path, results, source) => {
         if (source) setTreeTransferRefresh(source === path ? [path] : [source, path]);
         if (nativeTags) {
@@ -2681,6 +2725,8 @@ function App() {
           setRefreshOtherPane(version => version + 1);
         }
       }}/>}
+    {historyOpen && <OperationHistory records={operationRecords} saved={historySaved} onClose={closeHistory}
+      onClear={clearOperations} onFolder={path => { closeHistory(); void navigate(path); }}/>}
     {settingsOpen && <PopupBackdrop className="settings-backdrop" panel={settingsDialogRef} dismiss={closeSettings}>
       <section className="settings-dialog settings-sheet" ref={settingsDialogRef} role="dialog" aria-modal="true" aria-labelledby="settings-title" onKeyDown={onSettingsKeyDown}>
         <div className="settings-header">
