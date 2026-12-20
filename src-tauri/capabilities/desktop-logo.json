@@ -1,0 +1,12 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "desktop-logo",
+  "description": "Apply the chosen Wanderer logo color to the current window",
+  "windows": ["main"],
+  "platforms": ["linux", "windows"],
+  "permissions": [
+    "core:app:allow-default-window-icon",
+    "core:image:allow-new",
+    "core:window:allow-set-icon"
+  ]
+}
