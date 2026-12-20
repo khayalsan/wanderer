@@ -6,6 +6,7 @@ Before 1.0, GitHub releases are marked as prereleases.
 
 ## [1.5.0]
 - Folder tabs start wider and compress as the row fills. Dragged tabs, Places, and pins follow the pointer while neighboring items slide aside, then settle into their new spot when released.
+- Use Ctrl+scroll to change file size in list, grid, or the other folder pane without zooming the rest of the app.
 - Right-click folders in Places and Pins for Wanderer’s folder actions.
 
 - Windows has a themed title bar that shares a row with folder tabs. The navigation toolbar sits directly below it.
@@ -13,6 +14,7 @@ Before 1.0, GitHub releases are marked as prereleases.
 - Choose Emerald, Amber, Violet, or Rose accents on Obsidian’s near-black surfaces. Settings has a tighter theme grid and a compact Windows terminal shell picker.
 
 - Windows terminals can find tools on Windows PATH by default. Settings lets you choose PowerShell or Command Prompt for new sessions.
+- Open Settings → Shortcuts to review commands, reassign them, or restore the defaults.
 - Open With uses the Windows app chooser for supported documents on the system drive.
 - Copy selected text with Ctrl+C or Ctrl+Shift+C in the terminal. Ctrl+C still interrupts when nothing is selected. The last line has more room below it.
 - Read local PDFs page by page in Quick Preview on Windows and Linux. Larger or password-protected documents can still open in the default app.
@@ -26,7 +28,7 @@ Before 1.0, GitHub releases are marked as prereleases.
 - Check for signed updates automatically. Use **Update and restart** in Settings to install updates inside Wanderer on Windows and Linux AppImage builds.
 - Choose Obsidian, Dracula, Tokyo Night, or Gruvbox Dark. The theme picker highlights only the active theme.
 - Quick Preview grows from the selected file’s icon or thumbnail and respects reduced-motion preferences.
-- Use subtle indicators for keyboard focus instead of rings, without changing selection highlights.
+- Keyboard focus uses a quiet surface change or text cue instead of a bright ring. Selection highlights are unchanged.
 - Review recent file activity across restarts.
 - Preview batch renames before applying them, with per-file outcomes and Undo for eligible batches.
 - Review Retry from File activity when a batch rename was blocked by an existing filename before making changes.

@@ -139,7 +139,7 @@
   border-color: var(--visual-seam); background: var(--control);
   box-shadow: inset 0 -2px var(--accent); color: var(--ink); font-weight: 650;
 }
-.terminal-shell-setting input:focus-visible + span { text-decoration: underline 2px var(--focus); text-underline-offset: .2em; }
+.terminal-shell-setting input:focus-visible + span { text-decoration: underline dotted 1px var(--muted); text-underline-offset: .2em; }
 .terminal-settings-card .terminal-setting-note { margin: 0; }
 @media (forced-colors: active) {
   .settings-sheet .theme-option.chosen { border-color: Highlight; }
@@ -159,8 +159,8 @@
 }
 .settings-logo-option:hover span { background: var(--control-hover); }
 .settings-logo-option input:checked + span { border-color: var(--accent); background: var(--accent-soft); }
-.settings-logo-option input:focus-visible + span { box-shadow: inset 0 -2px var(--focus); }
+.settings-logo-option input:focus-visible + span { outline: 1px dotted var(--muted); outline-offset: -3px; }
 @media (forced-colors: active) {
   .settings-logo-option input:checked + span { border-color: Highlight; }
-  .settings-logo-option input:focus-visible + span { border-block-end: 2px solid Highlight; }
+  .settings-logo-option input:focus-visible + span { outline-color: Highlight; }
 }

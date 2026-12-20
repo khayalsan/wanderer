@@ -12,6 +12,7 @@ import { beginRead, createWorkspace, finishRead } from "./tabNavigation";
 import { PaneTransferMenu, type PaneTransferMode, type TransferPane } from "./PaneTransferControls";
 import type { FolderLocation } from "./pathPlaces";
 import { FolderSplitHandle } from "./FolderSplitLayout";
+import { useFolderPaneZoom } from "./useFolderPaneZoom";
 import "./SideFolderPane.css";
 
 type Intent = { mode: "push" | "refresh"; path: string } | { mode: "back" | "forward" };
@@ -43,7 +44,6 @@ type Props = {
   icon: (name: GlyphName, size: number) => ReactNode;
 };
 
-const rowHeight = 36;
 const overscan = 10;
 
 export function SideFolderPane({ dock, dockHandle, start, primaryPath, native, hidden, closing, showHidden, sizesAvailable, automaticFolderSizes, transferEnabled, transferBlocked, transferDestination, refreshVersion, onTransferPaneChange, onTransfer, transferTarget, onSuppressClick, onDragStart, resolve, onClose, onCompare, icon }: Props) {
@@ -65,6 +65,8 @@ export function SideFolderPane({ dock, dockHandle, start, primaryPath, native, h
   const pathTicket = useRef(0);
   const alive = useRef(false);
   const list = useRef<HTMLDivElement>(null);
+  const fileZoom = useFolderPaneZoom("split", list);
+  const rowHeight = fileZoom.layout.sideHeight;
   const [menu, setMenu] = useState<{ x: number; y: number; source: Folder; target: string; items: Entry[] } | null>(null);
   const currentPane = useRef<Folder | null>(null);
   const pathInput = useRef<HTMLInputElement>(null);
@@ -119,16 +121,6 @@ export function SideFolderPane({ dock, dockHandle, start, primaryPath, native, h
     return () => { alive.current = false; ++pathTicket.current; };
   }, [start, native]);
 
-  useLayoutEffect(() => {
-    const node = list.current;
-    if (!node) return;
-    const measure = () => setViewport({ top: node.scrollTop, height: node.clientHeight });
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, []);
-
   const matches = useMemo(() => {
     const filter = query.trim().toLocaleLowerCase();
     return (folder?.entries ?? []).filter(entry =>
@@ -155,6 +147,20 @@ export function SideFolderPane({ dock, dockHandle, start, primaryPath, native, h
   const entries = useMemo(() => sort.key === "size" && sorted.size
     ? sortEntries(matches, sort, sorted) : baseRows,
   [baseRows, matches, sort, sorted]);
+  const { node: zoomList, reconcile: reconcileZoom } = fileZoom;
+  useLayoutEffect(() => {
+    if (!zoomList) return;
+    const measure = () => {
+      reconcileZoom({ selector: ".side-folder-rows", count: entries.length, columns: 1, rowHeight, inset: 0 });
+      setViewport(current => current.top === zoomList.scrollTop && current.height === zoomList.clientHeight
+        ? current : { top: zoomList.scrollTop, height: zoomList.clientHeight });
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(zoomList);
+    return () => observer.disconnect();
+  }, [zoomList, reconcileZoom, rowHeight, entries.length]);
+  fileZoom.canZoom.current = () => !hidden && !closing && !transferBlocked && !transferTarget && !menu;
   function changeSort(key: SortKey) {
     setSort(current => nextSort(current, key));
   }
@@ -305,7 +311,7 @@ export function SideFolderPane({ dock, dockHandle, start, primaryPath, native, h
       <button ref={canUsePrimary ? undefined : recoveryButton} type="button" className="new-folder-button"
         onClick={() => recover(initialTarget)}>Retry</button>
     </div>}
-    <div ref={list} className="side-folder-list" role="listbox" aria-label="Files and folders in other pane" tabIndex={0}
+    <div ref={fileZoom.bind} style={fileZoom.style} className="side-folder-list" role="listbox" aria-label="Files and folders in other pane" tabIndex={0}
       aria-activedescendant={activeElement} aria-multiselectable="true" aria-busy={waiting} onScroll={event => {
         const view = event.currentTarget; setViewport({ top: view.scrollTop, height: view.clientHeight });
       }} onKeyDown={event => {
@@ -379,7 +385,7 @@ export function SideFolderPane({ dock, dockHandle, start, primaryPath, native, h
       {!entries.length && !canRecover && <p className="side-folder-empty">{waiting ? "Opening folder" : folder ? query ? "No matching files" : "This folder is empty" : "Folder unavailable"}</p>}
     </div>
     <footer className="statusbar" role="status"><span>{`${selection.length ? `${selection.length} selected · ` : ""}${entries.length} ${entries.length === 1 ? "item" : "items"}`}</span>
-      {summary && <span className="folder-sizes-status" title={summary}>{summary}</span>}
+      {summary && <span className="folder-sizes-status" title={summary}>{summary}</span>}{fileZoom.percent !== 100 && <button type="button" className="folder-pane-zoom-reset" aria-label={"Reset other pane file zoom, currently " + fileZoom.percent + "%"} title="Reset file zoom" onClick={fileZoom.reset}>{fileZoom.percent}%</button>}
     </footer>
   </section>;
 }

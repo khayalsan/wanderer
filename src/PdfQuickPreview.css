@@ -26,9 +26,9 @@
 .pdf-quick-preview-controls button[aria-disabled="true"] { color: var(--muted); cursor: default; }
 .pdf-quick-preview-page { padding: 12px; text-align: center; }
 .pdf-quick-preview-page:focus { outline: none; }
-.pdf-quick-preview-page:focus-visible { box-shadow: inset 3px 0 var(--focus); }
+.pdf-quick-preview-page:focus-visible { outline: 1px dotted var(--muted); outline-offset: -2px; }
 @media (forced-colors: active) {
-  .pdf-quick-preview-page:focus-visible { border-inline-start: 2px solid Highlight; }
+  .pdf-quick-preview-page:focus-visible { outline-color: Highlight; }
 }
 .pdf-quick-preview-page canvas:not([hidden]) {
   display: block;
