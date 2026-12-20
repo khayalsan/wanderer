@@ -30,7 +30,6 @@ mod zip_extract_all_windows;
 mod terminal;
 #[cfg(target_os = "linux")]
 mod open_terminal_linux;
-#[cfg(any(target_os = "linux", target_os = "windows"))]
 use tauri::Manager;
 #[cfg(target_os = "linux")]
 mod editor_save_as;
@@ -1017,9 +1016,29 @@ async fn cut_selection_to_clipboard(window: tauri::Window, paths: Vec<String>) -
     return file_clipboard_linux::file_clipboard_publish(window, paths, file_clipboard_linux::Operation::Cut).await;
 }
 
+#[tauri::command]
+fn in_app_updates_available(window: tauri::Window) -> bool {
+    if window.label() != "main" || cfg!(debug_assertions) {
+        return false;
+    }
+    #[cfg(target_os = "linux")]
+    if window.env().appimage.is_none() {
+        return false;
+    }
+    cfg!(any(target_os = "linux", target_os = "windows"))
+        && window.app_handle().config().plugins.0.get("updater")
+            .and_then(|config| config.get("pubkey"))
+            .and_then(|key| key.as_str())
+            .is_some_and(|key| !key.trim().is_empty())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    let builder = builder
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init());
     #[cfg(target_os = "linux")]
     let builder = builder.manage(terminal::TerminalState::default())
         .manage(external_drop_linux::DropInbox::default())
@@ -1060,7 +1079,7 @@ pub fn run() {
         copy_selection_to_clipboard, cut_selection_to_clipboard, external_drop_windows::offer_clipboard_paste, external_drop_windows::offer_pane_transfer,
         external_drop_windows::prepare_external_drop, external_drop_windows::copy_external_drop, external_drop_windows::discard_external_drop,
         selected_roots::choose_read_root, selected_roots::list_selected_folder,
-        open_wsl_setup_guide, open_update_release, terminal_windows::terminal_start, terminal_windows::terminal_input, terminal_windows::terminal_resize,
+        open_wsl_setup_guide, open_update_release, in_app_updates_available, terminal_windows::terminal_start, terminal_windows::terminal_input, terminal_windows::terminal_resize,
         terminal_windows::terminal_take_output, terminal_windows::terminal_close,
     ]);
     #[cfg(all(target_os = "windows", not(feature = "dev-windows-terminal")))]
@@ -1075,7 +1094,7 @@ pub fn run() {
         open_file_with, external_drag_windows::start_external_drag,
         copy_selection_to_clipboard, cut_selection_to_clipboard, external_drop_windows::offer_clipboard_paste, external_drop_windows::offer_pane_transfer,
         external_drop_windows::prepare_external_drop, external_drop_windows::copy_external_drop, external_drop_windows::discard_external_drop,
-        selected_roots::choose_read_root, selected_roots::list_selected_folder, selected_roots::release_read_root, open_update_release,
+        selected_roots::choose_read_root, selected_roots::list_selected_folder, selected_roots::release_read_root, open_update_release, in_app_updates_available,
     ]);
     #[cfg(target_os = "linux")]
     let builder = builder.invoke_handler(tauri::generate_handler![
@@ -1089,14 +1108,14 @@ pub fn run() {
         list_places, list_folder, resolve_folder_path, preview_file, browse_zip, desktop_open_linux::open_file, editor_save_as_available, save_text_as, save_image_copy, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, open_folder_in_file_manager, move_folder_available, move_folder,
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member, zip_extract_all_available, extract_zip_all,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
-        open_update_release, terminal::terminal_start, terminal::terminal_input, terminal::terminal_resize,
+        open_update_release, in_app_updates_available, terminal::terminal_start, terminal::terminal_input, terminal::terminal_resize,
         terminal::terminal_take_output, terminal::terminal_close,
     ]);
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     let builder = builder.invoke_handler(tauri::generate_handler![
         list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, open_folder_in_file_manager, move_folder_available, move_folder,
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member, zip_extract_all_available, extract_zip_all,
-        file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file, open_update_release,
+        file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file, open_update_release, in_app_updates_available,
     ]);
     let context = tauri::generate_context!();
     #[cfg(target_os = "linux")]

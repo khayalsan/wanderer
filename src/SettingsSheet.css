@@ -40,16 +40,44 @@
   font-weight: 700;
 }
 .settings-sheet .theme-fieldset { margin: 0; }
-.settings-sheet .theme-options { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
-.settings-sheet .theme-option { min-width: 0; padding: 7px 7px 8px; gap: 4px; background: var(--visual-float); }
-.settings-sheet .theme-option.chosen { background: var(--accent-soft); border-color: var(--accent); }
-.settings-sheet .theme-swatch { height: 34px; }
-.settings-sheet .theme-label { margin: 0; font-size: 12px; line-height: 1.25; overflow-wrap: anywhere; }
+.settings-sheet .theme-options { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.settings-sheet .theme-option {
+  min-width: 0;
+  padding: 6px 7px 7px;
+  gap: 5px;
+  border-color: transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--muted);
+}
+.settings-sheet .theme-option:not(.chosen):hover { background: var(--control-hover); color: var(--ink); }
+.settings-sheet .theme-option.chosen {
+  background: color-mix(in srgb, var(--accent-soft) 70%, var(--visual-sheet));
+  border-color: var(--accent);
+  color: var(--ink);
+}
+.settings-sheet .theme-option:has(input:focus-visible) {
+  outline-offset: 1px;
+}
+.settings-sheet .theme-swatch { height: 26px; border-color: var(--visual-seam); }
+.settings-sheet .theme-swatch > span:nth-child(2) {
+  flex: 0 1 36%;
+  margin: 5px auto;
+}
+.settings-sheet .theme-option:not(.chosen):not(:hover) .theme-swatch { opacity: .78; }
+.settings-sheet .theme-label {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.25;
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+.settings-sheet .theme-option.chosen .theme-label { font-weight: 690; }
 .settings-sheet .settings-theme-check {
   display: grid;
   place-items: center;
   position: absolute;
-  top: 9px;
+  top: 8px;
   right: 9px;
   width: 17px;
   height: 17px;
@@ -82,5 +110,7 @@
 }
 @media (forced-colors: active) {
   .settings-sheet .theme-option.chosen { border-color: Highlight; }
+  .settings-sheet .theme-swatch { border-color: CanvasText; forced-color-adjust: none; }
+  .settings-sheet .theme-option:not(.chosen):not(:hover) .theme-swatch { opacity: 1; }
   .settings-sheet .settings-theme-check { background: Highlight; color: HighlightText; forced-color-adjust: none; }
 }

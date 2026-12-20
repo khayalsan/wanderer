@@ -6,4 +6,8 @@ export const themePresets = [
   { id: "catppuccin-mocha", label: "Catppuccin Mocha" },
   { id: "nord", label: "Nord" },
   { id: "ember", label: "Ember" },
+  { id: "obsidian", label: "Obsidian" },
+  { id: "dracula", label: "Dracula" },
+  { id: "tokyo-night", label: "Tokyo Night" },
+  { id: "gruvbox-dark", label: "Gruvbox Dark" },
 ] as const;

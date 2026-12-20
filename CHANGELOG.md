@@ -4,6 +4,11 @@ Before 1.0, GitHub releases are marked as prereleases.
 
 ## [Unreleased]
 
+## [1.5.0]
+
+- Check for signed updates automatically. Use **Update and restart** in Settings to install updates inside Wanderer on Windows and Linux AppImage builds.
+- Choose Obsidian, Dracula, Tokyo Night, or Gruvbox Dark. The theme picker highlights only the active theme.
+
 ## [1.4.0]
 
 - Open subfolders from the breadcrumb arrows without opening the parent first.

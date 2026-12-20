@@ -6,3 +6,7 @@
 .update-settings p { color: var(--muted); font-size: 12px; line-height: 1.4; margin: 8px 0 0; }
 .update-settings p[role="alert"] { color: var(--danger, #cf6767); }
 .update-settings-result { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--muted); font-size: 12px; margin-top: 10px; }
+.update-settings-auto { display: flex; align-items: center; gap: 8px; margin-top: 8px; color: var(--muted); font-size: 12px; }
+.update-settings-result progress { width: min(45%, 128px); accent-color: var(--accent-ink); }
+.settings-button { position: relative; }
+.settings-update-dot { position: absolute; top: 5px; right: 5px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent-ink); box-shadow: 0 0 0 2px var(--control-pressed); pointer-events: none; }

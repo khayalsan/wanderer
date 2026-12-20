@@ -1,5 +1,8 @@
 /* Palette references: https://catppuccin.com/palette/ and
    https://www.nordtheme.com/docs/colors-and-palettes/.
+   Additional palette references: https://draculatheme.com/contribute,
+   https://github.com/folke/tokyonight.nvim and https://github.com/morhetz/gruvbox.
+   Obsidian is a Wanderer palette.
    Roles and interaction shades are tuned for Wanderer's panels. */
 [data-theme-preset="catppuccin-latte"] {
   --ink: #4c4f69; --muted: #565970; --subtle: #5c5f77; --line: #c4c9d7;
@@ -71,6 +74,54 @@
   --symbol: #d2b7a6; --folder: #edb684; --image: #c1c18f;
   --code: #b6c6a5; --pdf: #f3a499; --archive: #e1b8ca; --danger: #f3a499;
   --focus: #ffd1aa; --scrim: #15100fbc;
+  color-scheme: dark;
+}
+[data-theme-preset="obsidian"] {
+  --ink: #f0f1f4; --muted: #b5b8c4; --subtle: #a5a9b7; --line: #343740;
+  --accent: #9ab8ee; --accent-soft: #26334a; --accent-ink: #d6e5ff;
+  --backdrop: #050506; --toolbar: #101114; --sidebar: #121316;
+  --canvas: #0a0a0c; --inspector: #141519; --control: #1a1c21;
+  --control-border: #666e81; --control-hover: #262932; --control-pressed: #283750;
+  --switch-bg: #6f788c; --file-hover: #1a1d23; --preview: #191b20;
+  --symbol: #afb6c8; --folder: #a8bef0; --image: #91d1c0;
+  --code: #afcb9d; --pdf: #efa3ae; --archive: #c4acea; --danger: #efa3ae;
+  --focus: #bdd4ff; --scrim: #000000bf;
+  color-scheme: dark;
+}
+[data-theme-preset="dracula"] {
+  --ink: #f8f8f2; --muted: #d0d1e5; --subtle: #bdc1dc; --line: #49516c;
+  --accent: #bd93f9; --accent-soft: #473960; --accent-ink: #e8d8ff;
+  --backdrop: #191a21; --toolbar: #22232e; --sidebar: #2c2e3c;
+  --canvas: #282a36; --inspector: #2e3040; --control: #353749;
+  --control-border: #7780a1; --control-hover: #404459; --control-pressed: #4c3f68;
+  --switch-bg: #8189a6; --file-hover: #343648; --preview: #353849;
+  --symbol: #c3c7df; --folder: #bd93f9; --image: #8be9fd;
+  --code: #50fa7b; --pdf: #ff9b9b; --archive: #ff79c6; --danger: #ff9b9b;
+  --focus: #d7b7ff; --scrim: #14141ebc;
+  color-scheme: dark;
+}
+[data-theme-preset="tokyo-night"] {
+  --ink: #c0caf5; --muted: #b1bce5; --subtle: #a2add9; --line: #3a4563;
+  --accent: #7aa2f7; --accent-soft: #303f62; --accent-ink: #cfdeff;
+  --backdrop: #101117; --toolbar: #16161e; --sidebar: #202230;
+  --canvas: #1a1b26; --inspector: #212433; --control: #282e42;
+  --control-border: #69779f; --control-hover: #343f59; --control-pressed: #344873;
+  --switch-bg: #737fa3; --file-hover: #282e44; --preview: #282d3f;
+  --symbol: #b5bee4; --folder: #89aaf9; --image: #7dcfff;
+  --code: #9ece6a; --pdf: #ffa5b5; --archive: #bb9af7; --danger: #ffa5b5;
+  --focus: #b3cbff; --scrim: #0e101abd;
+  color-scheme: dark;
+}
+[data-theme-preset="gruvbox-dark"] {
+  --ink: #ebdbb2; --muted: #d5c4a1; --subtle: #c8b593; --line: #504945;
+  --accent: #fabd2f; --accent-soft: #514024; --accent-ink: #ffe1a6;
+  --backdrop: #151616; --toolbar: #1d2021; --sidebar: #282828;
+  --canvas: #1d2021; --inspector: #292828; --control: #32302f;
+  --control-border: #7f7368; --control-hover: #403a36; --control-pressed: #51402d;
+  --switch-bg: #8c7b69; --file-hover: #32302f; --preview: #302d2b;
+  --symbol: #d5c4a1; --folder: #fabd2f; --image: #8ec07c;
+  --code: #b8bb26; --pdf: #fb9986; --archive: #d3869b; --danger: #fb9986;
+  --focus: #ffd478; --scrim: #151412b8;
   color-scheme: dark;
 }
 .theme-swatch[data-theme-preset] { background: var(--canvas); border-color: var(--line); }

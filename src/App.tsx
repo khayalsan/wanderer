@@ -24,6 +24,7 @@ import { FolderSize } from "./FolderSize";
 import { FolderSplitLayout } from "./FolderSplitLayout";
 import { TransferProgress } from "./TransferProgress";
 import { UpdateSettings } from "./UpdateSettings";
+import { useAppUpdater } from "./useAppUpdater";
 import { SystemSearch, type SystemSearchHit } from "./SystemSearch";
 import { SubfolderSearch, type FolderSearchHit } from "./SubfolderSearch";
 import { displayPath } from "./displayPath";
@@ -292,6 +293,8 @@ function App() {
   }, [updateDockTarget]);
   const [systemDark, setSystemDark] = useState(() => window.matchMedia("(prefers-color-scheme: dark)").matches);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const updater = useAppUpdater(native);
+  const updaterBusy = updater.busy;
   const [terminalAvailable, setTerminalAvailable] = useState(false);
   const [terminalSetupError, setTerminalSetupError] = useState<string | null>(null);
   const [terminalState, setTerminalState] = useState<"closed" | "hidden" | "open">("closed");
@@ -642,9 +645,10 @@ function App() {
     if (settingsOpen) requestAnimationFrame(() => settingsDialogRef.current?.querySelector<HTMLInputElement>('input[name="appearance-theme"]:checked')?.focus());
   }, [settingsOpen]);
   const closeSettings = useCallback(() => {
+    if (updaterBusy()) return;
     setSettingsOpen(false);
     requestAnimationFrame(() => settingsButtonRef.current?.focus());
-  }, []);
+  }, [updaterBusy]);
   const toggleSidebar = useCallback(() => {
     if (sidebarRef.current?.contains(document.activeElement)) requestAnimationFrame(() => sidebarToggleRef.current?.focus());
     setSidebarOpen(value => !value);
@@ -2285,6 +2289,16 @@ function App() {
   const transferBlocked = Boolean(systemSearchOpen || activeTag || settingsOpen || quickPreview || zipItem || zipCreate ||
     editorItem || actionDialog || newFolderDialog || batchDialog || tagDialog || pathEditing || pathPending ||
     fileMenu || marqueeBusyRef.current || dockBusyRef.current);
+  const installBlocked = useRef(false);
+  installBlocked.current = Boolean(
+    terminalState !== "closed" || editorItem || editorDraftsRef.current.size || editingPhoto || savingPhoto
+    || actionDialog || newFolderDialog || batchDialog || zipItem || zipCreate || externalDropOpen
+    || crossDriveRun.current || clipboardBusy.current || paneOfferBusy.current || externalDragRunning.current
+  );
+  const mayInstallUpdate = () => !installBlocked.current && !crossDriveRun.current
+    && !clipboardBusy.current && !paneOfferBusy.current && !externalDragRunning.current;
+  const updateInProgress = updater.state.kind === "downloading" || updater.state.kind === "installing";
+  const settingsLabel = updater.version ? "Settings, update available" : "Settings";
   const paneTransfersAvailable = desktopClipboard && fileActions.copy && fileActions.renameMove;
   function getPrimaryTransferFolder() {
     const workspace = tabWorkspaceRef.current;
@@ -2468,7 +2482,7 @@ function App() {
           }}/>}
         <IconButton icon="info" buttonRef={inspectorToggleRef} label={`${inspectorOpen ? "Hide" : "Show"} details (${keyModifier}I)`} pressed={inspectorOpen} onClick={toggleInspector}/>
         {terminalAvailable && <IconButton icon="terminal" buttonRef={terminalButtonRef} label="Terminal (Ctrl+`)" pressed={terminalOpen} onClick={() => terminalOpen ? hideTerminal() : setTerminalState("open")} className="terminal-toggle"/>}
-        <button type="button" className="icon-button settings-button" ref={settingsButtonRef} aria-haspopup="dialog" aria-expanded={settingsOpen} aria-label={`Settings (${shortcut})`} title={`Settings (${shortcut})`} onClick={() => setSettingsOpen(true)}><Icon name="settings" size={17}/></button>
+        <button type="button" className="icon-button settings-button" ref={settingsButtonRef} aria-haspopup="dialog" aria-expanded={settingsOpen} aria-label={`${settingsLabel} (${shortcut})`} title={`${settingsLabel} (${shortcut})`} onClick={() => setSettingsOpen(true)}><Icon name="settings" size={17}/>{updater.version && <span className="settings-update-dot" aria-hidden="true"/>}</button>
       </div>
     </header>
     <div className="tab-strip" role="tablist" aria-label="Folder tabs" inert={settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(zipCreate) || Boolean(editorItem) || Boolean(actionDialog) || Boolean(newFolderDialog)} onKeyDown={event => {
@@ -2685,7 +2699,7 @@ function App() {
       <section className="settings-dialog settings-sheet" ref={settingsDialogRef} role="dialog" aria-modal="true" aria-labelledby="settings-title" onKeyDown={onSettingsKeyDown}>
         <div className="settings-header">
           <div className="settings-identity"><span className="settings-mark"><Icon name="settings" size={19}/></span><h2 id="settings-title">{native ? "Settings" : "Appearance"}</h2></div>
-          <IconButton icon="close" label="Close settings" onClick={closeSettings}/>
+          <IconButton icon="close" label="Close settings" disabled={updateInProgress} onClick={closeSettings}/>
         </div>
         <div className="settings-content">
           <fieldset className="theme-fieldset">
@@ -2725,7 +2739,7 @@ function App() {
                 <p className="terminal-setting-note">WSL Bash runs outside Wanderer.</p>
                 {terminalSetupError && <p className="terminal-setting-note" role="alert">{terminalSetupError}</p>}
               </section>}
-              <div className="settings-row"><UpdateSettings/></div>
+              <div className="settings-row"><UpdateSettings updater={updater} blocked={!mayInstallUpdate()} safeToInstall={mayInstallUpdate}/></div>
             </div>
           </section>}
         </div>
