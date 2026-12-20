@@ -4,6 +4,8 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { DrivePlaces } from "./DrivePlaces";
 import { SidebarOrder } from "./SidebarOrder";
+import { SidebarFolderMenu, sidebarFolderActions, sidebarFolderMenuTrigger, sidebarFolderTargetStillPresent,
+  type SidebarFolderAction, type SidebarFolderRequest } from "./SidebarFolderMenu";
 import { startPointerReorder, type PointerReorderMotion } from "./pointerReorderMotion";
 import { orderPlaces, readPlacesOrder, reorderSidebarItems, savePlacesOrder, type SidebarOrderTarget } from "./sidebarOrderModel";
 import { demoFolder, demoPlaces, demoStart, type Entry, type Folder, type Place } from "./demo";
@@ -561,6 +563,7 @@ function App() {
   const dragRef = useRef<InternalDrag | null>(null);
   const externalDragRunning = useRef(false);
   const [fileMenu, setFileMenu] = useState<FileMenu | null>(null);
+  const [sidebarFolderMenu, setSidebarFolderMenu] = useState<SidebarFolderRequest | null>(null);
   const fileMenuRef = useRef<HTMLDivElement>(null);
   const fileMenuOpenerRef = useRef<HTMLElement | null>(null);
   const suppressDragClickRef = useRef(false);
@@ -568,7 +571,7 @@ function App() {
   const interactionEpochRef = useRef(0);
   const interactionBusyRef = useRef(false);
   const marqueeBusyRef = useRef(false);
-  interactionBusyRef.current = Boolean(comparison || historyOpen || systemSearchOpen || tagView || externalDropOpen || fileMenu || settingsOpen || quickPreview || zipItem || zipCreate || editorItem || actionDialog || newFolderDialog || batchDialog || tagDialog || pathEditing || pathPending);
+  interactionBusyRef.current = Boolean(comparison || historyOpen || systemSearchOpen || tagView || externalDropOpen || fileMenu || sidebarFolderMenu || settingsOpen || quickPreview || zipItem || zipCreate || editorItem || actionDialog || newFolderDialog || batchDialog || tagDialog || pathEditing || pathPending);
   const shownEntries = useMemo(() => (folder?.entries || []).filter(item => showHidden || !item.hidden), [folder, showHidden]);
   const searchTerm = query.trim().toLocaleLowerCase();
   const matchingEntries = useMemo(() => shownEntries.filter(item =>
@@ -1156,17 +1159,17 @@ function App() {
       (item || canvasRef.current)?.focus();
     });
   }, [settingsOpen, quickPreview, zipCreate, actionDialog, newFolderDialog, pathEditing, closePath, saveTabUi, commitTabs, loadTabUi, navigateTab]);
-  const newTab = useCallback(() => {
+  const openFolderTab = useCallback((path?: string) => {
     if (settingsOpen || quickPreview || zipCreate || actionDialog || newFolderDialog || native && !places.length) return;
     ++sessionRevisionRef.current;
     if (pathEditing) closePath(false);
     saveTabUi(tabWorkspaceRef.current.active);
     const next = addTab(tabWorkspaceRef.current); commitTabs(next); loadTabUi(next.active);
     folderRef.current = null; setFolder(null); setError(null);
-    const home = places[0]?.path || demoStart;
-    void navigateTab(next.active, { mode: "push", path: home });
+    void navigateTab(next.active, { mode: "push", path: path ?? places[0]?.path ?? demoStart });
     requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(`[data-tab-id="${next.active}"]`)?.focus());
   }, [settingsOpen, quickPreview, zipCreate, actionDialog, newFolderDialog, pathEditing, closePath, saveTabUi, commitTabs, loadTabUi, navigateTab, places]);
+  const newTab = useCallback(() => openFolderTab(), [openFolderTab]);
   const removeTab = useCallback((id: TabId) => {
     if (settingsOpen || quickPreview || zipCreate || actionDialog || newFolderDialog) return;
     const current = tabWorkspaceRef.current;
@@ -1263,6 +1266,15 @@ function App() {
     const next = pins.filter(pin => pin.path !== path);
     setPins(next); savePinPaths(next.map(pin => pin.path), native); setPinError(null);
   }, [pins]);
+  const addResolvedPin = useCallback((target: FolderLocation) => {
+    setPins(current => {
+      if (current.some(pin => pin.path === target.path) || current.length >= maxPins) return current;
+      const next = [...current, { path: target.path, label: target.ancestors[target.ancestors.length - 1]?.label || "Home", available: true }];
+      savePinPaths(next.map(pin => pin.path), native);
+      return next;
+    });
+    setPinError(null);
+  }, []);
   const pinFolder = useCallback(async (path: string, originTabId: TabId, originFolder: Folder, revision: number) => {
     const home = places[0]?.path;
     if (!home) return;
@@ -1270,15 +1282,9 @@ function App() {
       const target = await resolveLocation(home, path);
       if (target.path !== path || sessionRevisionRef.current !== revision || tabWorkspaceRef.current.active !== originTabId || folderRef.current !== originFolder
         || !originFolder.entries.some(item => item.path === path && item.kind === "folder") || !visibleRef.current.some(item => item.path === path && item.kind === "folder")) return;
-      setPins(current => {
-        if (current.some(pin => pin.path === target.path) || current.length >= maxPins) return current;
-        const next = [...current, { path: target.path, label: target.ancestors[target.ancestors.length - 1]?.label || "Home", available: true }];
-        savePinPaths(next.map(pin => pin.path), native);
-        return next;
-      });
-      setPinError(null);
+      addResolvedPin(target);
     } catch { if (sessionRevisionRef.current === revision && tabWorkspaceRef.current.active === originTabId && folderRef.current === originFolder) setPinError("This folder is unavailable to pin."); }
-  }, [places, resolveLocation]);
+  }, [places, resolveLocation, addResolvedPin]);
   const openPin = useCallback(async (pin: Pin) => {
     const base = folderRef.current?.path;
     if (!base) return;
@@ -1625,6 +1631,59 @@ function App() {
     setExternalOpenError(null);
     const command = action === "terminal" ? "open_folder_in_terminal" : "open_folder_in_file_manager";
     void invoke<void>(command, { path }).catch(reason => onError(String(reason)));
+  };
+  const sidebarFolderMenuAllowed = sidebarOpen && !tagsOpen && !historyOpen && !systemSearchOpen && !externalDropOpen
+    && !settingsOpen && !quickPreview && !zipItem && !zipCreate && !editorItem && !actionDialog && !newFolderDialog
+    && !batchDialog && !tagDialog && !comparison;
+  const openSidebarFolderMenu = (request: SidebarFolderRequest) => {
+    if (!sidebarFolderMenuAllowed || !sidebarFolderTargetStillPresent(request)) return;
+    cancelInternalDrag();
+    closeFileMenu(false);
+    setSidebarFolderMenu(request);
+  };
+  const closeSidebarFolderMenu = (restoreFocus: boolean) => {
+    const opener = sidebarFolderMenu?.opener;
+    setSidebarFolderMenu(null);
+    if (restoreFocus) requestAnimationFrame(() => {
+      if (document.activeElement !== document.body) return;
+      (opener?.isConnected && !opener.closest("[inert]") ? opener : sidebarToggleRef.current)?.focus({ preventScroll: true });
+    });
+  };
+  useEffect(() => { setSidebarFolderMenu(null); }, [tabWorkspace.active, folder?.path, sidebarFolderMenuAllowed]);
+  const menuPin = sidebarFolderMenu ? pins.find(pin => pin.path === sidebarFolderMenu.target.path) : undefined;
+  const sidebarMenuActions = sidebarFolderMenu ? sidebarFolderActions(sidebarFolderMenu.target, {
+    available: sidebarFolderMenu.target.kind !== "pin" || menuPin?.available === true,
+    pinned: Boolean(menuPin),
+    atPinLimit: pins.length >= maxPins,
+    fileManagerLabel: nativeFileManager ? fileManagerLabel : null,
+    terminal: native && externalTerminalAvailable,
+  }) : [];
+  const chooseSidebarFolderAction = (action: SidebarFolderAction) => {
+    const request = sidebarFolderMenu;
+    if (!request || !sidebarFolderMenuAllowed || !sidebarFolderTargetStillPresent(request)
+      || !sidebarMenuActions.some(item => item.key === action && !item.disabled)) { closeSidebarFolderMenu(true); return; }
+    const { target } = request;
+    if (target.kind === "pin" && !menuPin) { closeSidebarFolderMenu(true); return; }
+    closeSidebarFolderMenu(action !== "new-tab");
+    if (action === "open") {
+      if (target.kind === "pin") { if (menuPin) void openPin(menuPin); }
+      else void navigate(target.path);
+    } else if (action === "new-tab") openFolderTab(target.path);
+    else if (action === "unpin" && menuPin) removePin(menuPin.path);
+    else if (action === "terminal" || action === "file-manager") {
+      const revision = sessionRevisionRef.current;
+      openExternalFolder(action, target.path, message => { if (revision === sessionRevisionRef.current) setExternalOpenError(message); });
+    } else if (action === "pin") {
+      const base = places[0]?.path;
+      if (!base) return;
+      const revision = sessionRevisionRef.current;
+      const stillHere = () => revision === sessionRevisionRef.current && sidebarFolderTargetStillPresent(request);
+      void resolveLocation(base, target.path).then(location => {
+        if (!stillHere()) return;
+        if (location.path !== target.path) throw new Error("This folder changed.");
+        addResolvedPin(location);
+      }).catch(() => { if (stillHere()) setPinError("This folder is unavailable to pin."); });
+    }
   };
   const desktopClipboard = windowsNative || linuxNative;
   const runClipboardAction = (operation: "cut" | "copy" | "paste", items: Entry[] = []) => {
@@ -2894,7 +2953,13 @@ function App() {
     {tabWorkspace.tabs.filter(tab => tab.id !== tabWorkspace.active).map(tab => <div key={tab.id} id={`folder-panel-${tab.id}`} role="tabpanel" aria-labelledby={`folder-tab-${tab.id}`} hidden/>)}
     <div className="split-dock-frame" ref={dockFrame} data-resizing={dockResizing} data-linux-resizing={linuxNative && dockResizing}>
     <div className="workspace" inert={settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(zipCreate) || Boolean(editorItem) || Boolean(actionDialog && !inlineRenaming) || Boolean(newFolderDialog)}>
-      <aside className="sidebar" {...dockProps("places")} ref={sidebarRef} aria-label="Folder navigation" aria-hidden={!sidebarOpen} inert={!sidebarOpen || inlineRenaming}>
+      <aside className="sidebar" {...dockProps("places")} ref={sidebarRef} aria-label="Folder navigation" aria-hidden={!sidebarOpen} inert={!sidebarOpen || inlineRenaming}
+        onContextMenu={event => {
+          if (event.defaultPrevented || !(event.target instanceof Element)
+            || event.target.closest("input, textarea, [contenteditable]:not([contenteditable=false])")) return;
+          event.preventDefault();
+          closeSidebarFolderMenu(false);
+        }}>
         <div className="sidebar-inner">
           <div className="sidebar-heading"><span>{tagsOpen ? "Navigation" : "Places"}</span><span className="sidebar-rule"/>{dockHandle("places")}</div>
           {nativeTags && <button type="button" className="place tag-pane-toggle"
@@ -2918,16 +2983,20 @@ function App() {
             }} onCreateTag={tagLibrary.add}/> : <>
           <SidebarOrder label="Places" visible={sidebarOpen} onReorder={reorderPlace}
             items={orderedPlaces.filter(place => !place.mount || !drivePathsSeen.has(place.path)).map(place => ({ ...place, label: place.name }))}>
-            {place => <button type="button" className={`place ${folder?.path === place.path ? "active" : ""} ${dragFeedback?.targetPath === place.path ? "drop-target" : ""}`} data-drop-folder={native ? place.path : undefined} data-drop-kind="place" onClick={() => void navigate(place.path)} title={place.path} aria-label={place.name} tabIndex={sidebarOpen ? 0 : -1}><Icon name={place.name === "Home" ? "home" : place.name === "Documents" ? "documents" : place.name === "Downloads" ? "downloads" : "folder"} size={18}/><span>{place.name}</span></button>}
+            {place => <button type="button" className={`place ${folder?.path === place.path ? "active" : ""} ${dragFeedback?.targetPath === place.path ? "drop-target" : ""}`} data-drop-folder={native ? place.path : undefined} data-drop-kind="place"
+              {...sidebarFolderMenuTrigger({ kind: "place", path: place.path, label: place.name }, openSidebarFolderMenu)}
+              onClick={() => void navigate(place.path)} title={place.path} aria-label={place.name} tabIndex={sidebarOpen ? 0 : -1}><Icon name={place.name === "Home" ? "home" : place.name === "Documents" ? "documents" : place.name === "Downloads" ? "downloads" : "folder"} size={18}/><span>{place.name}</span></button>}
           </SidebarOrder>
           {(windowsNative || linuxNative) && <DrivePlaces visible={sidebarOpen} activePath={folder?.path} windows={windowsNative}
             exclude={places.filter(place => !place.mount).map(place => place.path)} notePaths={noteDrivePaths}
-            onOpen={path => void navigate(path)}/>}
+            onOpen={path => void navigate(path)} onFolderMenu={openSidebarFolderMenu}/>}
           <div className="sidebar-heading pins-heading"><span>Pinned</span><span className="sidebar-rule"/><button type="button" className="pin-add" onClick={pinCurrent} disabled={!location || location.path !== folder?.path || pins.some(pin => pin.path === location?.path) || pins.length >= maxPins} title="Pin current folder" aria-label="Pin current folder" tabIndex={sidebarOpen ? 0 : -1}>+</button></div>
           <SidebarOrder label="Pinned folders" visible={sidebarOpen} items={pins} onReorder={reorderPin}
             empty={<p className="pins-empty">Pin a folder to keep it here.</p>}>
             {pin => <div className={`pin-row ${pin.available ? "" : "unavailable"}`}>
-              <button type="button" className={`place pin-place ${folder?.path === pin.path ? "active" : ""} ${dragFeedback?.targetPath === pin.path ? "drop-target" : ""}`} data-drop-folder={native && pin.available ? pin.path : undefined} data-drop-kind="pin" onClick={() => void openPin(pin)} title={pin.label} aria-label={`${pin.label}${pin.available ? "" : ", unavailable"}`} tabIndex={sidebarOpen ? 0 : -1}><Icon name="pin" size={16}/><span>{pin.label}</span></button>
+              <button type="button" className={`place pin-place ${folder?.path === pin.path ? "active" : ""} ${dragFeedback?.targetPath === pin.path ? "drop-target" : ""}`} data-drop-folder={native && pin.available ? pin.path : undefined} data-drop-kind="pin"
+                {...sidebarFolderMenuTrigger({ kind: "pin", path: pin.path, label: pin.label }, openSidebarFolderMenu)}
+                onClick={() => void openPin(pin)} title={pin.label} aria-label={`${pin.label}${pin.available ? "" : ", unavailable"}`} tabIndex={sidebarOpen ? 0 : -1}><Icon name="pin" size={16}/><span>{pin.label}</span></button>
               <button type="button" className="pin-remove" aria-label={`Remove ${pin.label} pin`} title="Remove pin" onClick={() => removePin(pin.path)} tabIndex={sidebarOpen ? 0 : -1}><Icon name="close" size={12}/></button>
             </div>}
           </SidebarOrder>
@@ -3036,6 +3105,8 @@ function App() {
             undo={undoId => changeBatch({ undoId })} initialUndoId={batchDialog.undoId}
             initialUndoActivity={batchDialog.activityUndo?.record} onClose={closeBatchDialog}/>)}
     {editorItem && <TextEditor key={editorItem.path} item={editorItem} native={native} saveAsAvailable={editorSaveAsAvailable} saveOriginalAvailable={editorSaveOriginalAvailable} sessionDraft={editorDraftsRef.current.get(editorItem.path) ?? null} onKeepDraft={value => { const drafts = editorDraftsRef.current; drafts.delete(editorItem.path); drafts.set(editorItem.path, value); if (drafts.size > 12) drafts.delete(drafts.keys().next().value!); }} onDiscard={() => editorDraftsRef.current.delete(editorItem.path)} onSavedDraft={expected => { if (expected !== null && editorDraftsRef.current.get(editorItem.path) === expected) editorDraftsRef.current.delete(editorItem.path); }} onClose={() => { setEditorItem(null); requestAnimationFrame(() => (editorOpenerRef.current?.isConnected ? editorOpenerRef.current : canvasRef.current)?.focus()); }}/>}
+    {sidebarFolderMenu && sidebarFolderMenuAllowed && <SidebarFolderMenu request={sidebarFolderMenu} actions={sidebarMenuActions}
+      onChoose={chooseSidebarFolderAction} onClose={closeSidebarFolderMenu}/>}
     {fileMenu && <div className="file-context-menu" ref={fileMenuRef} role="menu" aria-label={fileMenu.scope === "canvas" ? `Actions for ${folder?.name || "current folder"}` : fileMenu.items.length > 1 ? `${fileMenu.items.length} selected items` : `Actions for ${fileMenu.items[0].name}`} onKeyDown={event => {
       if (event.key === "Tab") { event.preventDefault(); closeFileMenu(); return; }
       if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
