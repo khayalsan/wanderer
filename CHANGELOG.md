@@ -6,6 +6,7 @@ Before 1.0, GitHub releases are marked as prereleases.
 
 ## [1.5.0]
 
+- Windows terminals can find tools on Windows PATH by default. Settings lets you choose PowerShell or Command Prompt for new sessions.
 - Copy selected text with Ctrl+C or Ctrl+Shift+C in the terminal. Ctrl+C still interrupts when nothing is selected. The last line has more room below it.
 - Read local PDFs page by page in Quick Preview on Windows and Linux. Larger or password-protected documents can still open in the default app.
 - Play, pause, and seek in supported local audio and video files in Quick Preview without bundling codecs.

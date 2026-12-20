@@ -17,7 +17,7 @@ import { listedFolderLocation, maxPins, readPinPaths, resolveDemoInput, savePinP
 import { ZipBrowser } from "./ZipBrowser";
 import { ZipCreateDialog } from "./ZipCreateDialog";
 import { TextEditor, type KeptEditorDraft } from "./TextEditor";
-import { TerminalDock } from "./TerminalPanel";
+import { readWindowsTerminalShell, saveWindowsTerminalShell, TerminalDock } from "./TerminalPanel";
 import { ExternalDropDialog } from "./ExternalDropDialog";
 import type { PaneTransferMode, TransferPane } from "./PaneTransferControls";
 import type { PaneOffer } from "./ExternalDropDialog";
@@ -340,6 +340,7 @@ function App() {
     requestAnimationFrame(() => historyButton.current?.focus({ preventScroll: true }));
   }, []);
   const [terminalAvailable, setTerminalAvailable] = useState(false);
+  const [windowsTerminalShell, setWindowsTerminalShell] = useState(readWindowsTerminalShell);
   const [terminalSetupError, setTerminalSetupError] = useState<string | null>(null);
   const [terminalState, setTerminalState] = useState<"closed" | "hidden" | "open">("closed");
   const terminalOpen = terminalState === "open";
@@ -2873,7 +2874,7 @@ function App() {
           ? <FolderSize key={JSON.stringify([tabWorkspace.active, selectedEntry.path, selectedEntry.modified])} path={selectedEntry.path}/>
           : <strong>{sizeLabel(selectedEntry.size)}</strong>}</div><div><span>Modified</span><strong>{dateLabel(selectedEntry.modified)}</strong></div><div><span>Location</span><strong title={folder ? displayPath(folder.path) : undefined}>{folder?.name}</strong></div></div></> : <div className="inspector-empty"><div className="empty-symbol"><Icon name="info" size={28}/></div><h2>Nothing selected</h2><p>Choose a file or folder to see its details here.</p></div>}</div></aside>
     </div>
-    {terminalAvailable && <TerminalDock linux={linuxNative} folderPath={loading ? undefined : committedPath} dividerResizing={dockResizing} placement={dockProps("terminal")} handle={dockHandle("terminal")} visible={terminalOpen} sessionOpen={terminalState !== "closed"} onHide={hideTerminal} onEnd={endTerminal} palette={terminalPalette} inactive={externalDropOpen || settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(zipCreate) || Boolean(editorItem) || Boolean(actionDialog) || Boolean(newFolderDialog)}/>}
+    {terminalAvailable && <TerminalDock linux={linuxNative} windowsShell={windowsNative ? windowsTerminalShell : undefined} folderPath={loading ? undefined : committedPath} dividerResizing={dockResizing} placement={dockProps("terminal")} handle={dockHandle("terminal")} visible={terminalOpen} sessionOpen={terminalState !== "closed"} onHide={hideTerminal} onEnd={endTerminal} palette={terminalPalette} inactive={externalDropOpen || settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(zipCreate) || Boolean(editorItem) || Boolean(actionDialog) || Boolean(newFolderDialog)}/>}
     {splitDocks && !settingsOpen && !quickPreview && !zipItem && !zipCreate && !editorItem && !actionDialog && !newFolderDialog && !batchDialog && !externalDropOpen &&
       visibleDockShape.splitters.map(split => activeDockPlan
         ? <div key={split.id} className="dock-divider" aria-hidden="true" data-fixed="true" data-axis={split.axis}
@@ -3025,12 +3026,23 @@ function App() {
             <div className="settings-group-card">
               {windowsNative && terminalAvailable && <section className="settings-row" aria-labelledby="terminal-settings-title">
                 <div className="terminal-setting">
-                  <div className="islands-copy"><h4 id="terminal-settings-title">Terminal</h4><span>Windows PowerShell</span></div>
+                  <h4 id="terminal-settings-title">Terminal</h4>
                   <button type="button" onClick={() => {
                     setTerminalSetupError(null);
                     void invoke("open_wsl_setup_guide").catch(error => setTerminalSetupError(String(error)));
                   }}>WSL setup</button>
                 </div>
+                <fieldset className="terminal-shell-setting" aria-describedby="terminal-shell-note">
+                  <legend>Shell for new sessions</legend>
+                  {([["powershell", "Windows PowerShell"], ["cmd", "Command Prompt"]] as const).map(([shell, label]) =>
+                    <label key={shell}><input type="radio" name="windows-terminal-shell" value={shell}
+                      checked={windowsTerminalShell === shell} onChange={() => {
+                        setWindowsTerminalShell(shell);
+                        saveWindowsTerminalShell(shell);
+                      }}/><span>{label}</span></label>)}
+                </fieldset>
+                <p className="terminal-setting-note" id="terminal-shell-note">Command Prompt starts in this folder and stays there when you browse elsewhere.</p>
+                {terminalState !== "closed" && <p className="terminal-setting-note">End the current terminal session to switch shells.</p>}
                 <p className="terminal-setting-note">WSL Bash runs outside Wanderer.</p>
                 {terminalSetupError && <p className="terminal-setting-note" role="alert">{terminalSetupError}</p>}
               </section>}
