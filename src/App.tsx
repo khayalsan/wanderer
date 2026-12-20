@@ -6,7 +6,7 @@ import { demoFolder, demoPlaces, demoStart, type Entry, type Folder, type Place 
 import { defaultCustomColors, readAppearance, saveAppearance, type Theme } from "./appearance";
 import { customPalette } from "./customPalette";
 import { CustomThemeSettings } from "./CustomThemeSettings";
-import { demoPreview, previewNeighbors, type PreviewResult } from "./preview";
+import { demoPreview, isPdfPreview, previewNeighbors, type PreviewResult } from "./preview";
 import { animatePreviewEntrance, capturePreviewOrigin } from "./previewEntrance";
 import { createWorkspace, restoreWorkspace, addTab, appendFolderTabs, activateTab, closeTab, beginRead, finishRead, type Workspace, type TabId } from "./tabNavigation";
 import { maxSessionTabs, nearestSurvivingIndex, readSession, saveSession } from "./sessionRestore";
@@ -54,6 +54,7 @@ import { containsDockPoint, createDockTargetStore, dockTargetAt, planDockDrag, s
 import { fileExtension, foldersType, matchesFolderType } from "./folderViewFilter";
 import { themePresets } from "./themePresets";
 import { QuickPreviewImage } from "./QuickPreviewImage";
+import { PdfQuickPreview } from "./PdfQuickPreview";
 import { PhotoEditor } from "./PhotoEditor";
 import "./App.css";
 import "./ThemePresets.css";
@@ -227,7 +228,7 @@ const native = isTauri();
 const windowsNative = native && /\bWindows\b/i.test(navigator.userAgent);
 const linuxNative = native && /\bLinux\b/i.test(navigator.userAgent) && !/\bAndroid\b/i.test(navigator.userAgent);
 const nativeThumbnails = windowsNative || linuxNative;
-const previewMode = !native ? "demo" : nativeThumbnails ? "text-and-image" : "text";
+const previewMode = !native ? "demo" : nativeThumbnails ? "text-image-pdf" : "text";
 const nativeFileBatches = windowsNative || linuxNative;
 const nativeTags = windowsNative || linuxNative;
 const executableOpenTypes = new Set(["exe", "com", "dll", "scr", "pif", "lnk", "url", "appref-ms", "desktop", "appimage",
@@ -1216,8 +1217,11 @@ function App() {
     previewPendingRef.current = null;
     if (!previewContextCurrent(cursor)) return;
     previewReadingRef.current = true;
-    const work = native ? invoke<PreviewResult>("preview_file", { path: cursor.item.path, includeImage: true })
-      : Promise.resolve(demoPreview(cursor.item));
+    const path = cursor.item.path;
+    const work: Promise<PreviewResult> = nativeThumbnails && isPdfPreview(cursor.item.name)
+      ? invoke<ArrayBuffer>("read_pdf_preview", { path }).then(pdfBytes => ({ status: "pdf", text: null, pdfBytes }))
+      : native ? invoke<PreviewResult>("preview_file", { path, includeImage: true })
+        : Promise.resolve(demoPreview(cursor.item));
     const publish = (result: PreviewResult | null, error: string | null) => {
       if (previewCursorRef.current === cursor && previewContextCurrent(cursor)) setQuickPreview({ ...cursor, result, error });
     };
@@ -2925,7 +2929,7 @@ function App() {
           event.preventDefault(); event.stopPropagation(); stepPreview(event.key === "ArrowLeft" ? "previous" : "next"); return;
         }
         if (event.key !== "Tab") return;
-        const focusable = Array.from(previewDialogRef.current?.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled), .quick-preview-image-viewport") || []);
+        const focusable = Array.from(previewDialogRef.current?.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled), .quick-preview-image-viewport, .pdf-quick-preview-page") || []);
         if (!focusable.length) return;
         if (event.shiftKey && document.activeElement === focusable[0]) { event.preventDefault(); focusable[focusable.length - 1].focus(); }
         else if (!event.shiftKey && document.activeElement === focusable[focusable.length - 1]) { event.preventDefault(); focusable[0].focus(); }
@@ -2938,11 +2942,19 @@ function App() {
             </div>}
             {!editingPhoto && nativeFileManager && quickPreview.result?.status === "image" && quickPreview.result.dataUrl &&
               <button type="button" className="quick-preview-edit-photo" onClick={startPhotoEdit}>Edit photo</button>}
+            {nativeThumbnails && isPdfPreview(quickPreview.item.name) &&
+              <button type="button" className="quick-preview-edit-photo" onClick={() => {
+                const item = quickPreview.item;
+                closePreview();
+                openFile(item);
+              }}>Open in default app</button>}
             <IconButton icon="close" label={editingPhoto ? "Back to preview (Escape)" : "Close preview (Escape)"}
               className="preview-close" disabled={savingPhoto} onClick={editingPhoto ? endPhotoEdit : closePreview}/>
           </div>
         </div>
-        <div className="quick-preview-content" aria-busy={!quickPreview.result && !quickPreview.error}>{quickPreview.error ? <div className="quick-preview-state" role="status"><strong>Preview unavailable</strong><span>{quickPreview.error}</span></div> : !quickPreview.result ? <div className="quick-preview-state"><div className="loading-mark"/><span>Opening preview…</span></div> : quickPreview.result.status === "image" && quickPreview.result.dataUrl ? (editingPhoto ? <PhotoEditor key={quickPreview.item.path} path={quickPreview.item.path} src={quickPreview.result.dataUrl} name={quickPreview.item.name} onCancel={endPhotoEdit} onBusy={setSavingPhoto}/> : <QuickPreviewImage key={quickPreview.item.path} src={quickPreview.result.dataUrl} name={quickPreview.item.name}/>) : (quickPreview.result.status === "text" || quickPreview.result.status === "truncated") ? <>{quickPreview.result.status === "truncated" && <div className="quick-preview-limit" role="status">Showing the first 64 KB. The rest stays unopened.</div>}<pre className="quick-preview-text">{quickPreview.result.text || "This file is empty."}</pre></> : <div className="quick-preview-state" role="status"><Icon name={fileIcon(quickPreview.item)} size={36}/><strong>No preview available</strong></div>}</div>
+        <div className="quick-preview-content" aria-busy={!quickPreview.result && !quickPreview.error}>{quickPreview.error ? <div className="quick-preview-state" role="status"><strong>Preview unavailable</strong><span>{quickPreview.error}</span></div> : !quickPreview.result ? <div className="quick-preview-state"><div className="loading-mark"/><span>Opening preview…</span></div> : quickPreview.result.status === "image" && quickPreview.result.dataUrl ? (editingPhoto ? <PhotoEditor key={quickPreview.item.path} path={quickPreview.item.path} src={quickPreview.result.dataUrl} name={quickPreview.item.name} onCancel={endPhotoEdit} onBusy={setSavingPhoto}/> : <QuickPreviewImage key={quickPreview.item.path} src={quickPreview.result.dataUrl} name={quickPreview.item.name}/>) : quickPreview.result.status === "pdf" && quickPreview.result.pdfBytes
+          ? <PdfQuickPreview key={quickPreview.item.path} bytes={quickPreview.result.pdfBytes}/>
+          : (quickPreview.result.status === "text" || quickPreview.result.status === "truncated") ? <>{quickPreview.result.status === "truncated" && <div className="quick-preview-limit" role="status">Showing the first 64 KB. The rest stays unopened.</div>}<pre className="quick-preview-text">{quickPreview.result.text || "This file is empty."}</pre></> : <div className="quick-preview-state" role="status"><Icon name={fileIcon(quickPreview.item)} size={36}/><strong>No preview available</strong></div>}</div>
       </section>
     </PopupBackdrop>}
     {actionDialog && !inlineRenaming && <PopupBackdrop className="action-backdrop" panel={actionDialogRef} dismiss={() => { if (!actionDialog.pending) closeAction(); }}>

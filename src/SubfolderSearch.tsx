@@ -2,6 +2,8 @@ import { useBackdropDismiss } from "./PopupBackdrop";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { displayPath } from "./displayPath";
+import { SavedSubfolderSearches } from "./SavedSubfolderSearches";
+import type { SearchCriteria } from "./savedSubfolderSearches";
 import { emptyFilters, prepareSearchFilters, searchSizeUnits, type SearchKind, type SearchSizeUnit } from "./folderSearchFilters";
 import "./SubfolderSearch.css";
 
@@ -23,7 +25,8 @@ export function SubfolderSearch({ folder, showHidden, onClose, onReveal }: {
   const scopeLimit = useId();
   const [query, setQuery] = useState("");
   const [result, setResult] = useState<SearchResult | null>(null);
-  const [lastSearch, setLastSearch] = useState({ query: "", filterDescription: "" });
+  const [lastSearch, setLastSearch] = useState<(SearchCriteria & { filterDescription: string }) | null>(null);
+  const [includeHidden, setIncludeHidden] = useState(showHidden);
   const [draft, setDraft] = useState(emptyFilters);
   const [error, setError] = useState("");
   const [status, setStatus] = useState<"searching" | "showing" | null>(null);
@@ -47,13 +50,14 @@ export function SubfolderSearch({ folder, showHidden, onClose, onReveal }: {
       return;
     }
     busy.current = true;
-    setLastSearch({ query: clean, filterDescription: applied.description });
+    const submitted = { rootPath: folder.path, query: clean, includeHidden, draft: { ...draft } };
+    setLastSearch({ ...submitted, filterDescription: applied.description });
     setResult(null);
     setError("");
     setStatus("searching");
     try {
       const found = await invoke<SearchResult>("search_folder_tree", {
-        folder: folder.path, query: clean, showHidden, filters: applied.filters,
+        folder: submitted.rootPath, query: submitted.query, showHidden: submitted.includeHidden, filters: applied.filters,
       });
       if (live.current) setResult(found);
     } catch (reason) {
@@ -78,7 +82,7 @@ export function SubfolderSearch({ folder, showHidden, onClose, onReveal }: {
   }
 
   const filterCount = Number(draft.kind !== "any") + Number(Boolean(draft.extension.trim()))
-    + Number(Boolean(draft.modifiedSince)) + Number(Boolean(draft.minimumSize.trim()));
+    + Number(Boolean(draft.modifiedSince)) + Number(Boolean(draft.minimumSize.trim())) + Number(includeHidden !== showHidden);
   const foldersOnly = draft.kind === "folders";
   const backdrop = useBackdropDismiss(panel, () => { if (status !== "showing") onClose(); });
   return <dialog {...backdrop} className="system-search" ref={panel} aria-labelledby={title} aria-describedby={`${scope} ${scopeLimit}`}
@@ -128,18 +132,33 @@ export function SubfolderSearch({ folder, showHidden, onClose, onReveal }: {
               {searchSizeUnits.map(unit => <option key={unit} value={unit}>{unit}</option>)}
             </select>
           </div>
+          <label className="folder-search-include-hidden"><input type="checkbox" checked={includeHidden}
+            onChange={event => setIncludeHidden(event.currentTarget.checked)}/>Include hidden items</label>
           {filterCount > 0 && <button type="button" className="folder-search-reset"
-            onClick={() => { setDraft(emptyFilters); setError(""); }}>Reset filters</button>}
+            onClick={() => { setDraft(emptyFilters); setIncludeHidden(showHidden); setError(""); }}>Reset filters</button>}
         </fieldset>
       </details>
     </form>
+    <SavedSubfolderSearches folderPath={folder.path} disabled={Boolean(status)} submitted={result ? lastSearch : null}
+      onLoad={saved => {
+        if (busy.current || saved.rootPath !== folder.path) return;
+        setQuery(saved.query);
+        setDraft({ ...saved.draft });
+        setIncludeHidden(saved.includeHidden);
+        setLastSearch(null);
+        setResult(null);
+        setError("");
+        input.current?.focus({ preventScroll: true });
+      }}/>
     {error && <p className="system-search-status" role="alert">{error}</p>}
     {status === "searching" && <p className="system-search-status" role="status">Searching…</p>}
-    {result && <p className="system-search-status" role="status">
+    {result && lastSearch && <p className="system-search-status" role="status">
       {result.hits.length === 0 ? `No matches in this search for “${lastSearch.query}”`
         : `${result.hits.length} ${result.hits.length === 1 ? "match" : "matches"} for “${lastSearch.query}”`}
       {result.incomplete && " · Search incomplete"}
-      {lastSearch.filterDescription && <small className="folder-search-applied">{lastSearch.filterDescription}</small>}
+      {(lastSearch.filterDescription || lastSearch.includeHidden) && <small className="folder-search-applied">
+        {[lastSearch.filterDescription, lastSearch.includeHidden ? "Hidden items included" : ""].filter(Boolean).join(" · ")}
+      </small>}
     </p>}
     {result && result.hits.length > 0 && <ul className="system-search-results">
       {result.hits.map(hit => <li key={hit.path}>

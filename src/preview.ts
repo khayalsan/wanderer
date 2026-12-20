@@ -1,6 +1,6 @@
 import type { Entry } from "./demo";
 
-export type PreviewResult = { status: "text" | "truncated" | "unsupported" | "image"; text: string | null; dataUrl?: string };
+export type PreviewResult = { status: "text" | "truncated" | "unsupported" | "image" | "pdf"; text: string | null; dataUrl?: string; pdfBytes?: ArrayBuffer };
 
 const samples: Record<string, string> = {
   "Read me.md": "# Wanderer sample\n\nThis is a synthetic note for the browser demo.\n",
@@ -21,7 +21,12 @@ const textExtensions = new Set([
   "css", "js", "ts", "tsx", "rs", "py", "sh", "log",
 ]);
 
-export function previewNeighbors(entries: readonly Entry[], path: string, mode: "demo" | "text" | "text-and-image") {
+export const maxPdfPreviewBytes = 16 * 1024 * 1024;
+export function isPdfPreview(name: string): boolean {
+  return name.length > 4 && name.toLowerCase().endsWith(".pdf");
+}
+
+export function previewNeighbors(entries: readonly Entry[], path: string, mode: "demo" | "text" | "text-and-image" | "text-image-pdf") {
   const index = entries.findIndex(entry => entry.path === path);
   const neighbor = (step: -1 | 1) => {
     if (index < 0) return undefined;
@@ -36,8 +41,10 @@ export function previewNeighbors(entries: readonly Entry[], path: string, mode: 
       if (dot <= 0) continue;
       const extension = entry.name.slice(dot + 1).toLowerCase();
       if (textExtensions.has(extension) ||
-        (mode === "text-and-image" && ["png", "jpg", "jpeg"].includes(extension) &&
-          (entry.size === null || entry.size <= 4 * 1024 * 1024))) return entry;
+        ((mode === "text-and-image" || mode === "text-image-pdf") && ["png", "jpg", "jpeg"].includes(extension) &&
+          (entry.size === null || entry.size <= 4 * 1024 * 1024)) ||
+        (mode === "text-image-pdf" && isPdfPreview(entry.name) &&
+          (entry.size === null || entry.size <= maxPdfPreviewBytes))) return entry;
     }
     return undefined;
   };
