@@ -24,7 +24,7 @@
 .organize-rule-line { grid-template-columns: minmax(120px, .65fr) minmax(210px, 1.35fr) 30px; }
 .organize-output { grid-template-columns: minmax(106px, .7fr) minmax(0, 1.3fr); }
 .organize-dialog label { display: grid; min-width: 0; gap: 4px; font-size: 11px; color: var(--muted); }
-.organize-dialog label input:not([type="checkbox"]), .organize-dialog select {
+.organize-dialog label input:not([type="checkbox"]) {
   box-sizing: border-box;
   width: 100%;
   min-height: 34px;

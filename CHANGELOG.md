@@ -31,7 +31,8 @@ Before 1.0, GitHub releases are marked as prereleases.
 - Review Retry from File activity when a batch rename was blocked by an existing filename before making changes.
 - Calculate and sort by recursive folder size in either pane. Automatic calculation is optional.
 - Compare the two folders in Split view without copying or deleting anything. The comparison uses file size and modified time, not contents.
-- Filter subfolder searches by file or folder, extension, modification date, and minimum file size.
+- Use the same type, extension, modified-date, and size filters in subfolder and indexed search. Enter multiple extensions and set a maximum file size.
+- Dropdowns use Wanderer’s styling and slide open. A thin line marks the selected option while the highlight follows what you hover or reach with the keyboard.
 - Save named workspaces and reopen their folders without replacing your current tabs. Restore the saved dock layout if you choose.
 
 ## [1.4.0]

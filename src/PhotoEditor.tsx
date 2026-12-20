@@ -1,3 +1,4 @@
+import { StyledSelect } from "./StyledSelect";
 import { useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { boundedCrop, cropHandles, cropRatios, drawCrop, fitCropRatio, original, paintPhoto, photoSize, resizeCrop,
@@ -170,12 +171,11 @@ export function PhotoEditor({ path, name, src, onCancel, onBusy }: Props) {
       </div>}
     </div>
     <fieldset className="photo-fields" disabled={!draft || busy} aria-label="Crop in pixels">
-      <label>Ratio
-        <select value={ratio?.join(":") ?? "free"} onChange={event => chooseRatio(event.target.value)}>
-          <option value="free">Free</option>
-          {cropRatios.map(([w, h]) => <option key={`${w}:${h}`} disabled={w > size.width || h > size.height} value={`${w}:${h}`}>{w}:{h}</option>)}
-        </select>
-      </label>
+      <StyledSelect label="Aspect ratio" prefix="Ratio" value={ratio?.join(":") ?? "free"}
+        disabled={!draft || busy} onChange={chooseRatio}
+        options={[{ value: "free", label: "Free" }, ...cropRatios.map(([w, h]) => ({
+          value: `${w}:${h}`, label: `${w}:${h}`, disabled: w > size.width || h > size.height,
+        }))]}/>
       {crop && pixelFields.map(([key, label, min, max, step]) => <PixelField key={key} label={label} value={crop[key]}
         min={min} max={max} step={step} onEdit={value => editPixel(key, value)}/>)}
     </fieldset>

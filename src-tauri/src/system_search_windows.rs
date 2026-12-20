@@ -1,16 +1,16 @@
 //! Read-only filename search of the local Windows Search index.
-use crate::{image_preview_windows::encode_base64, tag_identity_windows::{self, TagIdentity}};
-use serde::Serialize;
+use crate::{folder_search::{INDEXED_CANDIDATE_LIMIT, INDEXED_HIT_LIMIT, INDEXED_INSPECTION_LIMIT,
+    IndexedSearchResult, SearchFilterInput, SearchFilters, unix_write_time}, image_preview_windows::encode_base64, tag_identity_windows::{self, TagIdentity}};
+use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet, ffi::OsString, io::{Read, Write},
-    os::windows::{ffi::OsStringExt, process::CommandExt},
+    os::windows::{ffi::OsStringExt, fs::MetadataExt, process::CommandExt},
     path::{Path, PathBuf}, process::{Command, Stdio},
     sync::atomic::{AtomicBool, Ordering}, thread, time::{Duration, Instant},
 };
 use windows_sys::Win32::System::{SystemInformation::GetSystemDirectoryW, Threading::CREATE_NO_WINDOW};
 
-const LIMIT: usize = 50;
-const MAX_OUTPUT: u64 = 2 * 1024 * 1024;
+const MAX_OUTPUT: u64 = 8 * 1024 * 1024;
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
 struct SearchSlot;
@@ -36,10 +36,12 @@ try {
     $connection.Open()
     $command = $connection.CreateCommand()
     $command.CommandTimeout = 3
-    $command.CommandText = "SELECT TOP 50 System.ItemUrl FROM SystemIndex WHERE SCOPE='file:' AND System.FileName LIKE '%" + $term + "%' ORDER BY System.FileName"
+    $command.CommandText = "SELECT TOP {candidates} System.ItemUrl FROM SystemIndex WHERE SCOPE='file:' AND System.FileName LIKE '%" + $term + "%' ORDER BY System.FileName"
     $reader = $command.ExecuteReader()
     $paths = [Collections.Generic.List[string]]::new()
-    while ($paths.Count -lt 50 -and $reader.Read()) {
+    $scanned = 0
+    while ($scanned -lt {candidates} -and $reader.Read()) {
+        $scanned++
         if ($reader.IsDBNull(0)) { continue }
         $url = ([string]$reader.GetValue(0)).Replace('\', '/')
         if ($url -match '^file:[a-z]:/') { $url = 'file:///' + $url.Substring(5) }
@@ -50,7 +52,8 @@ try {
             if ($path.Length -le 4096) { $paths.Add($path) }
         }
     }
-    [Console]::Write((ConvertTo-Json -InputObject ($paths.ToArray()) -Compress))
+    $result = @{ paths = $paths.ToArray(); incomplete = ($scanned -ge {candidates}) }
+    [Console]::Write((ConvertTo-Json -InputObject $result -Compress))
 } catch {
     exit 1
 } finally {
@@ -68,8 +71,13 @@ fn powershell() -> Result<PathBuf, String> {
         .join(r"WindowsPowerShell\v1.0\powershell.exe"))
 }
 
-fn indexed_paths(query: &str) -> Result<Vec<String>, String> {
-    let bytes: Vec<u8> = QUERY_SCRIPT.encode_utf16().flat_map(u16::to_le_bytes).collect();
+#[derive(Deserialize)]
+struct IndexedPaths { paths: Vec<String>, incomplete: bool }
+
+fn indexed_paths(query: &str) -> Result<IndexedPaths, String> {
+    // Substitute only the fixed candidate budget (plus one to detect truncation).
+    let script = QUERY_SCRIPT.replace("{candidates}", &(INDEXED_CANDIDATE_LIMIT + 1).to_string());
+    let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
     let mut child = Command::new(powershell()?)
         .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand"])
         .arg(encode_base64(&bytes))
@@ -110,28 +118,52 @@ pub(crate) struct Hit {
     pub identity: TagIdentity,
 }
 
-pub(crate) fn search(query: &str) -> Result<Vec<Hit>, String> {
+pub(crate) fn search(query: &str, input: Option<SearchFilterInput>) -> Result<IndexedSearchResult<Hit>, String> {
     let query = query.trim();
     if !(2..=128).contains(&query.encode_utf16().count()) || query.chars().any(char::is_control) {
         return Err("Enter 2–128 characters from a file or folder name.".into());
     }
+    let filters = SearchFilters::validate(input)?;
     ACTIVE.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
         .map_err(|_| "A Windows Search query is still running.")?;
     let _slot = SearchSlot;
+    let candidates = indexed_paths(query)?;
+    let mut incomplete = false;
+    let candidates_truncated = candidates.incomplete || candidates.paths.len() > INDEXED_CANDIDATE_LIMIT;
     let mut seen = HashSet::new();
-    let hits = indexed_paths(query)?.into_iter().take(LIMIT).filter_map(|path| {
+    let mut hits = Vec::new();
+    let start = Instant::now();
+    for path in candidates.paths.into_iter().take(INDEXED_CANDIDATE_LIMIT) {
+        if start.elapsed() >= INDEXED_INSPECTION_LIMIT { incomplete = true; break; }
         let bytes = path.as_bytes();
         if bytes.len() < 4 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' || bytes[2] != b'\\' {
-            return None;
+            continue;
         }
-        // Recheck only these candidate paths, never list or scan their folders.
-        let identity = tag_identity_windows::capture(Path::new(&path)).ok()?;
-        if !seen.insert(identity.path.clone()) { return None; }
-        let path = Path::new(&identity.path);
-        let parent = path.parent()?.to_str()?.to_owned();
-        let name = path.file_name()?.to_str()?.to_owned();
+        // Recheck only these indexed paths, never list or scan their folders.
+        let requested = Path::new(&path);
+        let (identity, metadata) = if filters.needs_metadata() {
+            let Ok((identity, metadata)) = tag_identity_windows::capture_with_metadata(requested) else { continue; };
+            (identity, Some(metadata))
+        } else {
+            let Ok(identity) = tag_identity_windows::capture(requested) else { continue; };
+            (identity, None)
+        };
+        let canonical = Path::new(&identity.path);
+        let (Some(parent), Some(name)) = (canonical.parent().and_then(Path::to_str), canonical.file_name().and_then(|part| part.to_str())) else { continue; };
+        if !filters.matches_kind(name, identity.is_directory) { continue; }
+        if let Some(metadata) = metadata {
+            match filters.matches_metadata((!identity.is_directory).then_some(metadata.file_size()),
+                unix_write_time(metadata.last_write_time())) {
+                Ok(true) => {},
+                Ok(false) => continue,
+                Err(()) => { incomplete = true; continue; },
+            }
+        }
+        if !seen.insert(identity.path.clone()) { continue; }
         let kind = if identity.is_directory { "folder" } else { "file" };
-        Some(Hit { path: identity.path.clone(), parent, name, kind, identity })
-    }).collect();
-    Ok(hits)
+        hits.push(Hit { path: identity.path.clone(), parent: parent.to_owned(), name: name.to_owned(), kind, identity });
+        if hits.len() == INDEXED_HIT_LIMIT { break; }
+    }
+    incomplete |= candidates_truncated && hits.len() < INDEXED_HIT_LIMIT;
+    Ok(IndexedSearchResult { hits, incomplete })
 }

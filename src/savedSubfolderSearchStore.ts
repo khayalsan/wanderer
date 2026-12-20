@@ -1,4 +1,4 @@
-import { prepareSearchFilters, searchSizeUnits, type SearchFilterDraft, type SearchKind, type SearchMode, type SearchSizeUnit } from "./folderSearchFilters";
+import { maxSearchExtensionInput, prepareSearchFilters, searchSizeUnits, type SearchFilterDraft, type SearchKind, type SearchMode, type SearchSizeUnit } from "./folderSearchFilters";
 
 export type SearchCriteria = {
   rootPath: string;
@@ -36,18 +36,23 @@ function decode(value: unknown): SavedSubfolderSearch | null {
     !item.rootPath || item.rootPath.length > 32_768 || control.test(item.rootPath) ||
     query.length < 2 || query.length > 128 || !query.trim() || control.test(query)) return null;
   const saved = record(item.draft);
+  const maximumSize = saved?.maximumSize ?? "";
+  const maximumUnit = saved?.maximumUnit ?? "MB";
   if (!saved || !kinds.has(saved.kind as SearchKind) ||
     !searchSizeUnits.includes(saved.unit as SearchSizeUnit) ||
-    typeof saved.extension !== "string" || saved.extension.length > 33 ||
+    typeof saved.extension !== "string" || saved.extension.length > maxSearchExtensionInput ||
     typeof saved.modifiedSince !== "string" || saved.modifiedSince.length > 10 ||
     typeof saved.minimumSize !== "string" || saved.minimumSize.length > 24 ||
-    (saved.kind === "folders" && (mode === "contents" || saved.extension || saved.minimumSize))) return null;
+    typeof maximumSize !== "string" || maximumSize.length > 24 || !searchSizeUnits.includes(maximumUnit as SearchSizeUnit) ||
+    (saved.kind === "folders" && (mode === "contents" || saved.extension || saved.minimumSize || maximumSize))) return null;
   const draft: SearchFilterDraft = {
     kind: saved.kind as SearchKind,
     unit: saved.unit as SearchSizeUnit,
     extension: saved.extension,
     modifiedSince: saved.modifiedSince,
     minimumSize: saved.minimumSize,
+    maximumSize,
+    maximumUnit: maximumUnit as SearchSizeUnit,
   };
   try {
     prepareSearchFilters(draft);

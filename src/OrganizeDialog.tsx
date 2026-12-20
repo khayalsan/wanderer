@@ -5,6 +5,7 @@ import { normalizeExtension, previewMerge, previewOrganize, suggestMergeDestinat
 import type { MergeInput, OperationPreview, OrganizeRule, PlanDestination, PlanEntry } from "./operationPlan";
 import { displayPath } from "./displayPath";
 import type { OperationRecord } from "./fileActivityLog";
+import { StyledSelect } from "./StyledSelect";
 import "./OrganizeDialog.css";
 
 type Output = { kind: "new" | "existing"; value: string };
@@ -134,10 +135,11 @@ async function loadMergeSources(selected: PlanEntry[], listFolder: Props["listFo
 
 function OutputFields({ label, output, onChange }: { label: string; output: Output; onChange: (output: Output) => void }) {
   return <div className="organize-output">
-    <label><span>Destination</span><select aria-label={`${label} destination`} value={output.kind}
-      onChange={event => onChange({ kind: event.target.value === "existing" ? "existing" : "new", value: "" })}>
-      <option value="new">New folder</option><option value="existing">Existing folder</option>
-    </select></label>
+    <label><span>Destination</span>
+      <StyledSelect label={`${label} destination`} value={output.kind}
+        onChange={kind => onChange({ kind, value: "" })}
+        options={[{ value: "new", label: "New folder" }, { value: "existing", label: "Existing folder" }]}/>
+    </label>
     <label><span>{output.kind === "new" ? "Folder name" : "Absolute path"}</span>
       <input aria-label={`${label} ${output.kind === "new" ? "folder name" : "absolute path"}`}
         type="text" maxLength={output.kind === "new" ? 255 : 1024} spellCheck={false} value={output.value} onChange={event => onChange({ ...output, value: event.target.value })} />

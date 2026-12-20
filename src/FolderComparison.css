@@ -19,9 +19,8 @@
 .folder-compare-context p, .folder-compare-context span, .folder-compare-controls, .folder-compare-footer { color: var(--muted); font-size: 12px; }
 .folder-compare-context p { grid-column: 1 / -1; margin: 2px 0 0; }
 .folder-compare-controls { border-top: 1px solid var(--line); }
-.folder-compare-controls label { display: flex; align-items: center; gap: 8px; }
 .folder-compare-paging { display: flex; gap: 8px; }
-.folder-compare-controls select, .folder-compare-paging button {
+.folder-compare-paging button {
   padding: 5px 8px; border: 1px solid var(--line); border-radius: 7px;
   background: var(--control); color: var(--ink);
 }

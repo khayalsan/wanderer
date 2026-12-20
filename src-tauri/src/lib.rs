@@ -400,15 +400,17 @@ async fn thumbnail_file(path: String, detail: Option<bool>, tag: Option<tag_iden
 
 #[cfg(target_os = "windows")]
 #[tauri::command]
-async fn search_system_files(query: String) -> Result<Vec<system_search_windows::Hit>, String> {
-    tauri::async_runtime::spawn_blocking(move || system_search_windows::search(&query))
+async fn search_system_files(query: String, filters: Option<folder_search::SearchFilterInput>)
+    -> Result<folder_search::IndexedSearchResult<system_search_windows::Hit>, String> {
+    tauri::async_runtime::spawn_blocking(move || system_search_windows::search(&query, filters))
         .await.map_err(|_| "Windows Search was interrupted.")?
 }
 
 #[cfg(target_os = "linux")]
 #[tauri::command]
-async fn search_system_files(query: String) -> Result<Vec<system_search_linux::Hit>, String> {
-    tauri::async_runtime::spawn_blocking(move || system_search_linux::search(&query))
+async fn search_system_files(query: String, filters: Option<folder_search::SearchFilterInput>)
+    -> Result<folder_search::IndexedSearchResult<system_search_linux::Hit>, String> {
+    tauri::async_runtime::spawn_blocking(move || system_search_linux::search(&query, filters))
         .await.map_err(|_| "Indexed search was interrupted.".to_owned())?
 }
 

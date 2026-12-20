@@ -4,7 +4,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { displayPath } from "./displayPath";
 import { SavedSubfolderSearches } from "./SavedSubfolderSearches";
 import type { SearchCriteria } from "./savedSubfolderSearchStore";
-import { emptyFilters, prepareSearchFilters, searchSizeUnits, type SearchKind, type SearchMode, type SearchSizeUnit } from "./folderSearchFilters";
+import { emptyFilters, prepareSearchFilters, type SearchMode } from "./folderSearchFilters";
+import { SearchFiltersPanel } from "./SearchFiltersPanel";
 import "./SubfolderSearch.css";
 
 export type FolderSearchHit = { name: string; path: string; parent: string; directory: boolean };
@@ -91,19 +92,14 @@ export function SubfolderSearch({ folder, showHidden, onClose, onReveal }: {
     }
   }
 
-  const filterCount = Number(draft.kind !== "any") + Number(Boolean(draft.extension.trim()))
-    + Number(Boolean(draft.modifiedSince)) + Number(Boolean(draft.minimumSize.trim())) + Number(includeHidden !== showHidden);
-  const foldersOnly = draft.kind === "folders";
   const backdrop = useBackdropDismiss(panel, () => { if (status !== "showing") onClose(); });
-  return <dialog {...backdrop} className="system-search" ref={panel} aria-labelledby={title} aria-describedby={`${scope} ${scopeLimit}`}
+  return <dialog {...backdrop} className="system-search" ref={panel} aria-labelledby={title} aria-describedby={contents ? scope + " " + scopeLimit : scope}
     onCancel={event => { event.preventDefault(); onClose(); }}>
     <header className="system-search-header">
       <div>
         <h2 id={title}>Search subfolders</h2>
         <p id={scope} title={displayPath(folder.path)}>{displayPath(folder.path)}</p>
-        <p id={scopeLimit}>{contents
-          ? "Common UTF-8 text files, up to 1 MiB each. Stays on this drive and skips links, nested mounts and offline files."
-          : "Names and metadata only. Stays on this drive and skips linked folders and nested mounts."}</p>
+        {contents && <p id={scopeLimit}>Common UTF-8 text files, up to 1 MiB each. Stays on this drive and skips links, nested mounts and offline files.</p>}
       </div>
       <button type="button" className="icon-button" aria-label="Close search" onClick={onClose}>×</button>
     </header>
@@ -120,44 +116,10 @@ export function SubfolderSearch({ folder, showHidden, onClose, onReveal }: {
         autoComplete="off" spellCheck={false} value={query} readOnly={Boolean(status)}
         onChange={event => setQuery(event.currentTarget.value)}/>
       <button type="submit" className="action-submit" disabled={Boolean(status) || !validQuery}>Search</button>
-      <details className="folder-search-filters">
-        <summary>Filters{filterCount ? ` · ${filterCount}` : ""}</summary>
-        <fieldset className="folder-search-filter-grid" disabled={Boolean(status)}>
-          <legend className="sr-only">Search filters</legend>
-          <label>Type
-            <select value={draft.kind} onChange={event => {
-              const kind = event.currentTarget.value as SearchKind;
-              setDraft(current => kind === "folders"
-                ? { ...current, kind, extension: "", minimumSize: "" } : { ...current, kind });
-            }}>
-              <option value="any">Any</option><option value="files">Files</option>{!contents && <option value="folders">Folders</option>}
-            </select>
-          </label>
-          <label>Extension
-            <input value={draft.extension} maxLength={33} placeholder=".pdf" disabled={foldersOnly}
-              autoComplete="off" spellCheck={false}
-              onChange={event => setDraft(current => ({ ...current, extension: event.target.value }))}/>
-          </label>
-          <label>Modified since
-            <input type="date" value={draft.modifiedSince} min="0001-01-01" max="9999-12-31"
-              onChange={event => setDraft(current => ({ ...current, modifiedSince: event.target.value }))}/>
-          </label>
-          <div className="folder-search-minimum">
-            <label>Minimum file size
-              <input inputMode="decimal" value={draft.minimumSize} maxLength={24} placeholder="0" disabled={foldersOnly}
-                autoComplete="off" onChange={event => setDraft(current => ({ ...current, minimumSize: event.target.value }))}/>
-            </label>
-            <select aria-label="Minimum size unit" value={draft.unit} disabled={foldersOnly}
-              onChange={event => setDraft(current => ({ ...current, unit: event.target.value as SearchSizeUnit }))}>
-              {searchSizeUnits.map(unit => <option key={unit} value={unit}>{unit}</option>)}
-            </select>
-          </div>
-          <label className="folder-search-include-hidden"><input type="checkbox" checked={includeHidden}
-            onChange={event => setIncludeHidden(event.currentTarget.checked)}/>Include hidden items</label>
-          {filterCount > 0 && <button type="button" className="folder-search-reset"
-            onClick={() => { setDraft(emptyFilters); setIncludeHidden(showHidden); setError(""); }}>Reset filters</button>}
-        </fieldset>
-      </details>
+      <SearchFiltersPanel draft={draft} onChange={next => { setDraft(next); setError(""); }}
+        disabled={Boolean(status)} allowFolders={!contents}
+        hiddenOption={{ checked: includeHidden, changed: includeHidden !== showHidden, onChange: setIncludeHidden }}
+        onReset={() => setIncludeHidden(showHidden)}/>
     </form>
     <SavedSubfolderSearches folderPath={folder.path} disabled={Boolean(status)} submitted={result ? lastSearch : null}
       onLoad={saved => {

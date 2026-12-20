@@ -1,5 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { displayPath } from "./displayPath";
+import { SearchDisclosure } from "./SearchFiltersPanel";
+import { StyledSelect } from "./StyledSelect";
 import {
   maxSavedSearchName, readSavedSubfolderSearches, removeSubfolderSearch, savedSearchId, storeSubfolderSearch,
   type SavedSubfolderSearch, type SearchCriteria,
@@ -11,6 +13,7 @@ export function SavedSubfolderSearches({ folderPath, submitted, disabled, onLoad
   disabled: boolean;
   onLoad: (search: SavedSubfolderSearch) => void;
 }) {
+  const [expanded, setExpanded] = useState(false);
   const [items, setItems] = useState(readSavedSubfolderSearches);
   const [selectedId, setSelectedId] = useState("");
   const [removingId, setRemovingId] = useState("");
@@ -19,11 +22,12 @@ export function SavedSubfolderSearches({ folderPath, submitted, disabled, onLoad
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const pathHint = useId();
+  const searchesPanel = useId();
   const nameInput = useRef<HTMLInputElement>(null);
   const saveButton = useRef<HTMLButtonElement>(null);
   const removeButton = useRef<HTMLButtonElement>(null);
   const confirmButton = useRef<HTMLButtonElement>(null);
-  const picker = useRef<HTMLSelectElement>(null);
+  const picker = useRef<HTMLButtonElement>(null);
   const selected = items.find(item => savedSearchId(item) === selectedId);
   const sameFolder = selected?.rootPath === folderPath;
   const naming = Boolean(submitted && saveRequest === submitted);
@@ -79,19 +83,17 @@ export function SavedSubfolderSearches({ folderPath, submitted, disabled, onLoad
   }
 
   return <section className="folder-search-saved" aria-label="Saved subfolder searches">
-    <details>
-      <summary>Saved searches{items.length > 0 && ` · ${items.length}`}</summary>
+    <SearchDisclosure label="Saved searches" count={items.length} panel={searchesPanel} expanded={expanded}
+      onToggle={() => setExpanded(value => !value)} icon={<path d="M5 3.5h10v13l-5-3-5 3z"/>}/>
+    <div id={searchesPanel} className="search-disclosure-content" hidden={!expanded}>
       {items.length === 0 ? <p>No saved searches.</p> : <>
         <div className="folder-search-saved-picker">
-          <label><span className="sr-only">Choose a saved search</span>
-            <select ref={picker} value={selectedId} disabled={disabled} aria-describedby={selected ? pathHint : undefined}
-              onChange={event => { setSelectedId(event.currentTarget.value); setRemovingId(""); setError(""); setMessage(""); }}>
-              <option value="">Choose a search</option>
-              {items.map(item => <option key={savedSearchId(item)} value={savedSearchId(item)}>
-                {item.name} · {displayPath(item.rootPath)}
-              </option>)}
-            </select>
-          </label>
+          <StyledSelect buttonRef={picker} className="folder-search-saved-select" value={selectedId} disabled={disabled}
+            label="Choose a saved search" describedBy={selected ? pathHint : undefined}
+            onChange={value => { setSelectedId(value); setRemovingId(""); setError(""); setMessage(""); }}
+            options={[{ value: "", label: "Choose a search" }, ...items.map(item => ({
+              value: savedSearchId(item), label: item.name + " · " + displayPath(item.rootPath),
+            }))]}/>
           <button type="button" className="folder-search-reset" disabled={disabled || !selected || !sameFolder} onClick={load}>Load</button>
           <button type="button" ref={removeButton} className="folder-search-reset" disabled={disabled || !selected || confirmingRemoval}
             onClick={() => {
@@ -111,7 +113,7 @@ export function SavedSubfolderSearches({ folderPath, submitted, disabled, onLoad
           }}>Cancel</button>
         </div>}
       </>}
-    </details>
+    </div>
     {submitted && !naming && <button type="button" ref={saveButton} className="folder-search-reset" disabled={disabled} onClick={() => {
         setSaveRequest(submitted);
         setName("");

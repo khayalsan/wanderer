@@ -1,24 +1,3 @@
-.folder-search-filters { grid-column: 1 / -1; padding-block: 3px 0; }
-:is(.folder-search-filters, .folder-search-saved) summary {
-  width: fit-content; border-radius: 5px; cursor: pointer; color: var(--ink); font-size: 12px;
-}
-.folder-search-filter-grid {
-  margin: 8px 0 0; padding: 0; border: 0; min-inline-size: 0;
-  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px;
-}
-.folder-search-filter-grid > label,
-.folder-search-minimum label {
-  min-width: 0; display: grid; gap: 3px; color: var(--muted); font-size: 12px;
-}
-.folder-search-filter-grid :is(input, select) {
-  box-sizing: border-box; min-width: 0; width: 100%; min-height: 32px; margin: 0;
-  border: 1px solid var(--control-border); border-radius: 6px; padding: 5px 8px;
-  background: var(--control); color: var(--ink); font: inherit;
-}
-.folder-search-filter-grid :is(input, select):disabled { opacity: .55; }
-.folder-search-minimum {
-  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 6px;
-}
 .folder-search-reset {
   justify-self: start; align-self: center; grid-column: 1 / -1;
   border: 0; border-radius: 4px; background: transparent; color: var(--ink); cursor: pointer;
@@ -28,20 +7,16 @@
 .folder-search-reset:disabled { opacity: .55; cursor: default; }
 .folder-search-applied { display: block; margin-top: 2px; }
 
-.folder-search-filter-grid > .folder-search-include-hidden {
-  grid-column: 1 / -1; display: flex; align-items: center; gap: 6px;
-}
-.folder-search-include-hidden input { width: auto; min-height: 0; padding: 0; }
 .folder-search-saved { display: grid; gap: 6px; align-content: start; }
 .folder-search-saved p { margin: 3px 0 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .folder-search-saved p[role="alert"] { color: var(--pdf); }
-.folder-search-saved > .folder-search-reset { justify-self: start; }
+.folder-search-saved > :is(.folder-search-reset, .search-filters-toggle) { justify-self: start; }
 :is(.folder-search-saved-picker, .folder-search-save-form, .folder-search-saved-confirm) {
   display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
 }
 .folder-search-saved-picker { margin-top: 6px; }
-:is(.folder-search-saved-picker, .folder-search-save-form) label { min-width: min(160px, 100%); flex: 1; }
-.folder-search-saved :is(input, select) {
+:is(.folder-search-saved-select, .folder-search-save-form label) { min-width: min(160px, 100%); flex: 1; }
+.folder-search-saved input {
   box-sizing: border-box; min-width: 0; width: 100%; min-height: 30px;
   padding: 4px 7px; border: 1px solid var(--control-border); border-radius: 6px;
   background: var(--control); color: var(--ink); font: inherit; font-size: 12px;
