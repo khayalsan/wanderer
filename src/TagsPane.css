@@ -128,6 +128,7 @@
 .tag-badge small { flex: none; font-size: 10px; font-variant-numeric: tabular-nums; }
 .tag-badge .tag-glyph { width: 13px; height: 13px; color: inherit; }
 button.tag-badge-edit, .tag-badge[aria-checked="false"] { background: var(--control); border-color: var(--control-border); color: var(--ink); }
+button.tag-badge-edit { width: 30px; padding-inline: 0; justify-content: center; }
 .tag-badge[aria-checked="mixed"] { border-color: var(--control-border); border-style: dashed; }
 button.tag-badge:hover:not([aria-disabled="true"]), button.tag-badge:focus-visible { border-color: var(--focus); }
 

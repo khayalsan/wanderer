@@ -84,6 +84,12 @@ mod system_search_windows;
 mod system_search_linux;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 mod folder_search;
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+mod folder_size;
+#[cfg(target_os = "linux")]
+mod folder_size_linux;
+#[cfg(target_os = "windows")]
+mod folder_size_windows;
 #[cfg(target_os = "windows")]
 mod folder_search_windows;
 #[cfg(target_os = "linux")]
@@ -707,6 +713,57 @@ fn save_text_as(path: String, new_name: String, text: String) -> Result<String, 
     { let _ = (path, new_name, text); Err("Text Save As is unavailable on this platform".into()) }
 }
 
+// Binary IPC keeps edited pixels out of JSON. Only the short UTF-8 header
+// (source path and one output name) is JSON; the PNG follows a newline.
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[tauri::command]
+async fn save_image_copy(window: tauri::Window, request: tauri::ipc::Request<'_>) -> Result<String, String> {
+    const MAX_HEADER: usize = 128 * 1024;
+    // A bounded 16-million-pixel preview can grow when exported as RGBA PNG.
+    const MAX_EXPORT: usize = 66 * 1024 * 1024;
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Metadata {
+        path: String,
+        new_name: String,
+    }
+
+    if window.label() != "main" { return Err("Use the main window to save a photo copy".into()); }
+    let tauri::ipc::InvokeBody::Raw(payload) = request.body() else {
+        return Err("Photo copy requires an encoded PNG".into());
+    };
+    let boundary = payload.iter().take(MAX_HEADER + 1).position(|&byte| byte == b'\n')
+        .ok_or("Photo copy is missing its source path or output name")?;
+    let metadata: Metadata = serde_json::from_slice(&payload[..boundary])
+        .map_err(|_| "Photo copy has an invalid source path or output name")?;
+    let png = &payload[boundary + 1..];
+    if png.len() > MAX_EXPORT { return Err("The edited PNG exceeds the 66 MiB export limit".into()); }
+    let png = png.to_vec();
+
+    tauri::async_runtime::spawn_blocking(move || -> Result<String, String> {
+        let path = Path::new(&metadata.path);
+        if image_preview::format(path).is_none() { return Err("Choose a PNG or JPEG source photo".into()); }
+        let format = image_preview::format(Path::new(&metadata.new_name))
+            .filter(|(mime, _)| *mime == "image/png").ok_or("Choose a .png file name")?;
+        let png = image_preview::inspect(png, format)
+            .map_err(|_| "The edited photo is not a supported PNG")?;
+        #[cfg(target_os = "linux")]
+        let saved = {
+            let root = linux_write_root(&[parent_folder(path)?])?;
+            editor_save_as::save_image_copy(&root, path, &metadata.new_name, &png.bytes)
+        };
+        #[cfg(target_os = "windows")]
+        let saved = {
+            let checked = BoundWrite::new(&[parent_folder(path)?], None)?;
+            let file = checked.child(0, path)?;
+            editor_save_as_windows::save_image_copy(checked.root(), &file, &metadata.new_name, &png.bytes)
+                .map(|output| checked.display(Path::new(&output)))
+        };
+        saved
+    }).await.map_err(|_| "Photo copy could not complete".to_owned())?
+}
+
 #[cfg(target_os = "windows")]
 #[tauri::command]
 async fn open_file(path: String) -> Result<(), String> {
@@ -992,15 +1049,15 @@ pub fn run() {
         });
     #[cfg(all(target_os = "windows", feature = "dev-windows-terminal"))]
     let builder = builder.invoke_handler(tauri::generate_handler![
-        thumbnail_file, search_system_files, folder_search_windows::search_folder_tree,
-        list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, open_folder_in_file_manager, move_folder_available, move_folder,
+        thumbnail_file, search_system_files, folder_search_windows::search_folder_tree, folder_size::folder_size,
+        list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, save_image_copy, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, open_folder_in_file_manager, move_folder_available, move_folder,
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member, zip_extract_all_available, extract_zip_all,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
         move_file_across_drives, move_folder_across_drives, cross_drive_progress::cancel_cross_drive_move,
         capture_tag_item, check_tag_items, reveal_tag_item, relink_tag_item,
         file_batches::prepare_file_batch, file_batches::execute_file_batch, file_batches::undo_file_batch,
         open_file_with, external_drag_windows::start_external_drag,
-        copy_selection_to_clipboard, cut_selection_to_clipboard, external_drop_windows::offer_clipboard_paste,
+        copy_selection_to_clipboard, cut_selection_to_clipboard, external_drop_windows::offer_clipboard_paste, external_drop_windows::offer_pane_transfer,
         external_drop_windows::prepare_external_drop, external_drop_windows::copy_external_drop, external_drop_windows::discard_external_drop,
         selected_roots::choose_read_root, selected_roots::list_selected_folder,
         open_wsl_setup_guide, open_update_release, terminal_windows::terminal_start, terminal_windows::terminal_input, terminal_windows::terminal_resize,
@@ -1008,28 +1065,28 @@ pub fn run() {
     ]);
     #[cfg(all(target_os = "windows", not(feature = "dev-windows-terminal")))]
     let builder = builder.invoke_handler(tauri::generate_handler![
-        thumbnail_file, search_system_files, folder_search_windows::search_folder_tree,
-        list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, open_folder_in_file_manager, move_folder_available, move_folder,
+        thumbnail_file, search_system_files, folder_search_windows::search_folder_tree, folder_size::folder_size,
+        list_places, list_folder, resolve_folder_path, preview_file, browse_zip, open_file, editor_save_as_available, save_text_as, save_image_copy, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, open_folder_in_file_manager, move_folder_available, move_folder,
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member, zip_extract_all_available, extract_zip_all,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
         move_file_across_drives, move_folder_across_drives, cross_drive_progress::cancel_cross_drive_move,
         capture_tag_item, check_tag_items, reveal_tag_item, relink_tag_item,
         file_batches::prepare_file_batch, file_batches::execute_file_batch, file_batches::undo_file_batch,
         open_file_with, external_drag_windows::start_external_drag,
-        copy_selection_to_clipboard, cut_selection_to_clipboard, external_drop_windows::offer_clipboard_paste,
+        copy_selection_to_clipboard, cut_selection_to_clipboard, external_drop_windows::offer_clipboard_paste, external_drop_windows::offer_pane_transfer,
         external_drop_windows::prepare_external_drop, external_drop_windows::copy_external_drop, external_drop_windows::discard_external_drop,
         selected_roots::choose_read_root, selected_roots::list_selected_folder, selected_roots::release_read_root, open_update_release,
     ]);
     #[cfg(target_os = "linux")]
     let builder = builder.invoke_handler(tauri::generate_handler![
         thumbnail_file,
-        capture_tag_item, check_tag_items, reveal_tag_item, search_system_files, reveal_system_search_item, folder_search_linux::search_folder_tree,
+        capture_tag_item, check_tag_items, reveal_tag_item, search_system_files, reveal_system_search_item, folder_search_linux::search_folder_tree, folder_size::folder_size,
         desktop_open_linux::open_file_with, native_drag_out_linux::start_external_drag,
-        copy_selection_to_clipboard, cut_selection_to_clipboard, external_drop_linux::offer_clipboard_paste,
+        copy_selection_to_clipboard, cut_selection_to_clipboard, external_drop_linux::offer_clipboard_paste, external_drop_linux::offer_pane_transfer,
         external_drop_linux::prepare_external_drop, external_drop_linux::copy_external_drop, external_drop_linux::discard_external_drop,
         operation_linux_io::linux_batch_destination, linux_move_mounts_differ, move_file_across_drives, move_folder_across_drives, cross_drive_progress::cancel_cross_drive_move,
         file_batches::prepare_file_batch, file_batches::execute_file_batch, file_batches::undo_file_batch,
-        list_places, list_folder, resolve_folder_path, preview_file, browse_zip, desktop_open_linux::open_file, editor_save_as_available, save_text_as, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, open_folder_in_file_manager, move_folder_available, move_folder,
+        list_places, list_folder, resolve_folder_path, preview_file, browse_zip, desktop_open_linux::open_file, editor_save_as_available, save_text_as, save_image_copy, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, open_folder_in_file_manager, move_folder_available, move_folder,
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member, zip_extract_all_available, extract_zip_all,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
         open_update_release, terminal::terminal_start, terminal::terminal_input, terminal::terminal_resize,

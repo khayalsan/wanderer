@@ -1,3 +1,4 @@
+import { PopupBackdrop } from "./PopupBackdrop";
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { Folder } from "./demo";
@@ -30,7 +31,7 @@ export function SelectedRootBrowser({ root, onClose }: { root: SelectedRoot; onC
 
   useEffect(() => { closeButton.current?.focus(); }, []);
 
-  return <div className="selected-root-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
+  return <PopupBackdrop className="selected-root-backdrop" panel={dialog} dismiss={onClose}>
     <section className="selected-root-dialog" ref={dialog} role="dialog" aria-modal="true" aria-labelledby="selected-root-title" onKeyDown={event => {
       if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onClose(); }
       if (event.key !== "Tab") return;
@@ -47,5 +48,5 @@ export function SelectedRootBrowser({ root, onClose }: { root: SelectedRoot; onC
           <div key={entry.path} className="selected-root-file" title={entry.name}>{entry.name}</div>)}
       </div>
     </section>
-  </div>;
+  </PopupBackdrop>;
 }

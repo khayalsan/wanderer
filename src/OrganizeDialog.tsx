@@ -1,3 +1,4 @@
+import { useBackdropDismiss } from "./PopupBackdrop";
 import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { normalizeExtension, previewMerge, previewOrganize, suggestMergeDestination } from "./operationPlan";
@@ -148,6 +149,7 @@ export function OrganizeDialog({ mode, scopePath, selected, extensionChoices = [
   const dialog = useRef<HTMLDialogElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const lock = useRef(false);
+  const backdrop = useBackdropDismiss(dialog, () => { if (!lock.current) onClose(); });
   const active = useRef(false);
   const ruleId = useRef(1);
   const [rules, setRules] = useState([firstRule]);
@@ -312,7 +314,7 @@ export function OrganizeDialog({ mode, scopePath, selected, extensionChoices = [
   const action = <button className="action-submit" type="button" disabled={Boolean(busy || !review?.planId || hardIssue || !moves.length || error)}
     onClick={() => void confirm()}>{partial ? "Move non-conflicting" : `Move ${moves.length} ${moves.length === 1 ? "item" : "items"}`}</button>;
 
-  return <dialog ref={dialog} className="organize-dialog" aria-labelledby={titleId} aria-busy={Boolean(busy)}
+  return <dialog {...backdrop} ref={dialog} className="organize-dialog" aria-labelledby={titleId} aria-busy={Boolean(busy)}
     onCancel={event => { event.preventDefault(); if (!lock.current) onClose(); }}
     onKeyDown={event => event.stopPropagation()}>
     <header className="organize-heading"><h2 id={titleId} ref={heading} tabIndex={-1}>

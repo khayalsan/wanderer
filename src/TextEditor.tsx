@@ -1,3 +1,4 @@
+import { PopupBackdrop } from "./PopupBackdrop";
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { demoPreview, type PreviewResult } from "./preview";
@@ -93,7 +94,7 @@ export function TextEditor({ item, native, saveAsAvailable, saveOriginalAvailabl
     } catch (cause) { setSaveError(String(cause)); }
     finally { setSaving(false); }
   };
-  return <div className="editor-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) requestClose(); }}>
+  return <PopupBackdrop className="editor-backdrop" panel={dialog} dismiss={requestClose}>
     <section className="editor-dialog" ref={dialog} role="dialog" aria-modal="true" aria-labelledby="editor-title" aria-describedby="editor-status" onKeyDown={event => {
       if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); if (saving) return; if (saveAsOpen) setSaveAsOpen(false); else if (discard) setDiscard(false); else requestClose(); }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
@@ -117,5 +118,5 @@ export function TextEditor({ item, native, saveAsAvailable, saveOriginalAvailabl
       {saveError && !saveAsOpen && <p className="editor-status" role="alert">{saveError}</p>}
       {discard ? <div className="editor-actions"><span>Keep this draft in session or discard it?</span><button type="button" onClick={() => { setDiscard(false); input.current?.focus(); }}>Keep editing</button><button type="button" onClick={() => { onKeepDraft({ text: draft, baseRevision: draftBaseRevision.current }); onClose(); }}>Keep draft</button><button type="button" onClick={() => { onDiscard(); onClose(); }}>Discard edits</button></div> : <div className="editor-actions">{revision && <button type="button" disabled={saving || saveAsOpen || draft === original} onClick={() => void saveOriginal()}>{saving && !saveAsOpen ? "Saving…" : "Save"}</button>}{saveAsAvailable && original !== null && <button type="button" disabled={saving || saveAsOpen} onClick={() => { setSaveError(null); setSaveAsOpen(true); }}>Save As…</button>}{!saveAsAvailable && !revision && <span>Drafts are kept until Wanderer closes.</span>}</div>}
     </section>
-  </div>;
+  </PopupBackdrop>;
 }

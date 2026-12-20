@@ -1,6 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
 import type { Entry } from "./demo";
-import { matchesSelectionTypes } from "./selectionScope";
 
 type Rect = { left: number; top: number; width: number; height: number };
 type Frame = { rect: Rect; paths: Set<string> };
@@ -8,7 +7,7 @@ type Layout = { left: number; top: number; height: number; pitch: number; widths
 type Drag = {
   canvas: HTMLDivElement; id: number; raf: number; active: boolean;
   x: number; y: number; startX: number; startY: number; scroll: number; width: number;
-  items: Entry[]; types: ReadonlySet<string>; base: string[]; layout: Layout;
+  items: Entry[]; base: string[]; layout: Layout;
   lastPaint?: { x: number; y: number; scroll: number; left: number; top: number };
 };
 
@@ -49,7 +48,7 @@ function makeFrame(drag: Drag): Frame {
     let itemLeft = layout.left;
     for (let col = 0; col < count; col++) {
       const entry = drag.items[row * count + col], width = layout.widths[col];
-      if (entry && itemLeft <= right && itemLeft + width >= left && matchesSelectionTypes(entry, drag.types)) paths.add(entry.path);
+      if (entry && itemLeft <= right && itemLeft + width >= left) paths.add(entry.path);
       itemLeft += width + layout.gap;
     }
   }
@@ -58,8 +57,8 @@ function makeFrame(drag: Drag): Frame {
   return { paths, rect: { left: offsetX + left, top: offsetY + clippedTop, width: right - left, height: clippedBottom - clippedTop } };
 }
 
-export function useMarquee(items: Entry[], types: ReadonlySet<string>, grid: boolean, tabId: number, blocked: boolean,
-  isBusy: { current: boolean }, getBase: (types: ReadonlySet<string>) => string[], commit: (paths: string[]) => void) {
+export function useMarquee(items: Entry[], grid: boolean, tabId: number, blocked: boolean,
+  isBusy: { current: boolean }, getBase: () => string[], commit: (paths: string[]) => void) {
   const dragRef = useRef<Drag | null>(null);
   const [frame, setFrame] = useState<Frame | null>(null);
 
@@ -73,7 +72,7 @@ export function useMarquee(items: Entry[], types: ReadonlySet<string>, grid: boo
     setFrame(null);
   }, [isBusy]);
 
-  useLayoutEffect(() => { clear(); }, [items, types, grid, tabId, blocked, clear]);
+  useLayoutEffect(() => { clear(); }, [items, grid, tabId, blocked, clear]);
   useLayoutEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (!dragRef.current) return;
@@ -97,7 +96,7 @@ export function useMarquee(items: Entry[], types: ReadonlySet<string>, grid: boo
     try { canvas.setPointerCapture(event.pointerId); } catch { return; }
     dragRef.current = { canvas, id: event.pointerId, raf: 0, active: false, x: event.clientX, y: event.clientY,
       startX, startY, scroll: canvas.scrollTop, width: canvas.clientWidth,
-      items, types, base: event.ctrlKey || event.metaKey ? getBase(types) : [], layout };
+      items, base: event.ctrlKey || event.metaKey ? getBase() : [], layout };
     isBusy.current = true;
     event.preventDefault();
     canvas.focus({ preventScroll: true });

@@ -41,4 +41,6 @@
 .dock-drag-ghost span { max-width: 100%; text-overflow: ellipsis; overflow: hidden; }
 .islands .dock-drag-ghost[data-snapped="true"] { border-radius: 13px; }
 .dock-drag-ghost[data-snapped="true"] span { visibility: hidden; }
-@media (prefers-reduced-motion: reduce) { .dock-drag-ghost { transition: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .dock-drag-ghost, .dock-drag-ghost[data-origin="true"] { animation: none; transition: none; }
+}

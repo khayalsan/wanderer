@@ -1,0 +1,33 @@
+/* Compact windows keep both docks in the file track without remounting them. */
+.folder-composition { display: contents; }
+.folder-composition.is-split {
+  position: relative; grid-column: 3; min-height: 0; min-width: 0; display: grid;
+  grid-template-columns: minmax(0, var(--folder-split-first)) var(--folder-split-divider) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+.folder-composition.is-split[data-axis="y"] {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, var(--folder-split-first)) var(--folder-split-divider) minmax(0, 1fr);
+}
+.folder-composition.is-split > .main-pane {
+  min-width: 0; min-height: 0;
+  container-type: inline-size; grid-column: 1; grid-row: 1;
+}
+.app-shell.islands .folder-composition.is-split > .main-pane { margin: 0; }
+.folder-composition.is-split > .side-folder-pane { grid-column: 3; grid-row: 1; }
+.folder-composition.is-split[data-other-first="true"] > .main-pane { grid-column: 3; }
+.folder-composition.is-split[data-other-first="true"] > .side-folder-pane { grid-column: 1; }
+.folder-composition.is-split[data-axis="y"] > .side-folder-pane { grid-column: 1; grid-row: 3; }
+.folder-composition.is-split[data-axis="y"][data-other-first="true"] > .main-pane { grid-column: 1; grid-row: 3; }
+.folder-composition.is-split[data-axis="y"][data-other-first="true"] > .side-folder-pane { grid-column: 1; grid-row: 1; }
+.app-shell .folder-composition.is-split > .dock-divider,
+.app-shell:not(.islands)[data-split-docks="true"] .folder-composition.is-split > .dock-divider:is([data-axis="x"], [data-axis="y"]) {
+  display: block; position: absolute; z-index: 4; margin: 0; touch-action: none;
+}
+.app-shell:not(.islands) .folder-composition.is-split > .dock-divider[data-axis="x"] { min-width: 9px; margin-left: -4px; }
+.app-shell:not(.islands) .folder-composition.is-split > .dock-divider[data-axis="y"] { min-height: 9px; margin-top: -4px; }
+.app-shell:not(.islands) .folder-composition.is-split > .dock-divider::after { max-width: none; max-height: none; }
+.folder-composition.is-split > .dock-divider[data-fixed="true"] { pointer-events: none; }
+.folder-composition[data-moving-folder="true"] > .side-folder-pane { opacity: 0; }
+.folder-composition:is([data-moving-folder="true"], [data-resizing-folder="true"]) { user-select: none; }
+.folder-composition[data-moving-folder="true"] > .dock-divider { visibility: hidden; }

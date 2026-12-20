@@ -2,6 +2,26 @@
 
 Before 1.0, GitHub releases are marked as prereleases.
 
+## [Unreleased]
+
+## [1.4.0]
+
+- Open subfolders from the breadcrumb arrows without opening the parent first.
+- Zoom around the cursor in image Quick Preview using the mouse wheel, and drag to pan.
+- Let the open or reopened terminal follow the current folder at an idle prompt while keeping the shell and scrollback.
+- Browse a themed Sort menu and a reorganized Settings popup with clearer theme choices.
+- Keep tabs and the file pane steady on fast folder loads, and show the Windows error code when a folder cannot be opened.
+
+- Crop, rotate, and mirror PNG and JPEG previews. Use eight crop handles, exact pixel fields, or aspect ratio presets, then save an edited PNG copy without changing the original.
+
+- Filter a folder view by file extension, folders, or any combination of both.
+
+- Use compact icons for Settings, tagging, copying, and deleting from Details. Calculate a folder’s total file size on demand, including nested folders.
+- Give Wanderer a more layered workspace, with clearer active tabs and selections, refined panels and dialogs, and motion that respects system preferences.
+- Dismiss a popup by clicking the backdrop. Clicks near the popup edge do not close it, and unsaved edits still ask before closing.
+- Browse two folders in separate docks. Resize them or dock the second folder beside another pane. It opens and closes with a short transition that respects reduced motion.
+- Drag files and folders between split panes or from Tree into a folder pane. Drop to review a move, or hold Ctrl to copy. Choose Skip or Keep both for conflicting names.
+
 ## [1.3.0]
 
 Source milestone on `dev`. No installers have been published for this version.

@@ -1,3 +1,4 @@
+import { useBackdropDismiss } from "./PopupBackdrop";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 import { maxTags, validTagName, type Tag, type TagIdentity } from "./tagModel";
@@ -343,7 +344,7 @@ export function TagBadges({ tags, target, onEdit }: BadgeProps & { onEdit: (orig
     })}
     <button type="button" className="tag-badge tag-badge-edit" onClick={event => onEdit(event.currentTarget)}
       aria-label={applied.length ? "Edit tags" : "Add tags"} title={applied.length ? "Edit tags" : "Add tags"}>
-      <TagGlyph kind="tag"/>{applied.length ? "Edit" : "Add tags"}
+      <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>
     </button>
   </div>;
 }
@@ -380,7 +381,8 @@ export function TagEditor({ tags, target, selectionLabel, selectionError, onSetT
   }
   const clean = validTagName(name);
   const close = () => { if (!busy.current) onClose(); };
-  return <dialog className="tag-editor" ref={dialog} aria-labelledby={heading} aria-describedby={subtitle}
+  const backdrop = useBackdropDismiss(dialog, close);
+  return <dialog {...backdrop} className="tag-editor" ref={dialog} aria-labelledby={heading} aria-describedby={subtitle}
     onCancel={event => { event.preventDefault(); close(); }}>
     <header className="tag-editor-header">
       <div><h2 id={heading}>Tags</h2><p id={subtitle} title={selectionLabel}>{selectionLabel}</p></div>

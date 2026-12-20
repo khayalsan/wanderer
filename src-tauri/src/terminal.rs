@@ -59,8 +59,11 @@ impl Drop for TerminalState {
 }
 
 #[tauri::command]
-pub fn terminal_start(window: tauri::Window, state: State<'_, TerminalState>, folder_path: String) -> Result<Started, String> {
+pub fn terminal_start(window: tauri::Window, state: State<'_, TerminalState>, folder_path: String, prompt_token: String) -> Result<Started, String> {
     if !cfg!(feature = "dev-linux-terminal") { return Err("The Bash terminal is disabled in this build".into()); }
+    if prompt_token.len() != 32 || !prompt_token.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')) {
+        return Err("Invalid terminal prompt token".into());
+    }
     let shell = bash()?;
     let home = filesystem::home()?;
     let requested = Path::new(&folder_path);
@@ -71,10 +74,15 @@ pub fn terminal_start(window: tauri::Window, state: State<'_, TerminalState>, fo
     let args = [CString::new("bash").unwrap(), CString::new("--noprofile").unwrap(), CString::new("--norc").unwrap(), CString::new("-i").unwrap()];
     let argv = [args[0].as_ptr(), args[1].as_ptr(), args[2].as_ptr(), args[3].as_ptr(), std::ptr::null()];
     // No inherited BASH_ENV, PROMPT_COMMAND, HISTFILE, or shell profile execution.
+    // Bash executes this app-owned hook only at a primary prompt and restores
+    // the previous command status. Don't export the hook to child shells.
+    let prompt = CString::new(format!(
+        "PROMPT_COMMAND=builtin export -n PROMPT_COMMAND; builtin printf '\\033]777;wanderer;{prompt_token}\\007'"
+    )).map_err(|_| "Invalid terminal prompt token")?;
     let mut home_env = b"HOME=".to_vec();
     home_env.extend_from_slice(home.as_os_str().as_encoded_bytes());
-    let vars = [CString::new(home_env).map_err(|_| "Home path is unavailable")?, CString::new("TERM=xterm-256color").unwrap(), CString::new("PATH=/usr/local/bin:/usr/bin:/bin").unwrap(), CString::new("LANG=C.UTF-8").unwrap(), CString::new("HISTFILE=/dev/null").unwrap()];
-    let envp = [vars[0].as_ptr(), vars[1].as_ptr(), vars[2].as_ptr(), vars[3].as_ptr(), vars[4].as_ptr(), std::ptr::null()];
+    let vars = [CString::new(home_env).map_err(|_| "Home path is unavailable")?, CString::new("TERM=xterm-256color").unwrap(), CString::new("PATH=/usr/local/bin:/usr/bin:/bin").unwrap(), CString::new("LANG=C.UTF-8").unwrap(), CString::new("HISTFILE=/dev/null").unwrap(), prompt];
+    let envp = [vars[0].as_ptr(), vars[1].as_ptr(), vars[2].as_ptr(), vars[3].as_ptr(), vars[4].as_ptr(), vars[5].as_ptr(), std::ptr::null()];
     let mut guard = state.session.lock().map_err(|_| "Terminal is unavailable")?;
     if guard.is_some() { return Err("Close the current terminal first".into()); }
     let size = libc::winsize { ws_row: 24, ws_col: 80, ws_xpixel: 0, ws_ypixel: 0 };
