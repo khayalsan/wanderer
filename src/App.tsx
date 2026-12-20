@@ -55,6 +55,8 @@ import { containsDockPoint, createDockTargetStore, dockTargetAt, planDockDrag, s
 import { fileExtension, foldersType, matchesFolderType } from "./folderViewFilter";
 import { themePresets } from "./themePresets";
 import { QuickPreviewImage } from "./QuickPreviewImage";
+import { MediaQuickPreview } from "./MediaQuickPreview";
+import { maxMediaPreviewBytes, mediaPreviewFormat } from "./mediaPreviewFormat";
 import { PdfQuickPreview } from "./PdfQuickPreview";
 import { PhotoEditor } from "./PhotoEditor";
 import "./App.css";
@@ -157,8 +159,8 @@ function fileIcon(entry: Pick<Entry, "name" | "kind">): IconName {
   if (entry.kind === "link") return "link";
   const ext = entry.name.split(".").pop()?.toLowerCase();
   if (["png", "jpg", "jpeg", "gif", "webp", "svg"].includes(ext || "")) return "image";
-  if (["mp4", "mov", "mkv", "webm", "avi", "m4v", "mpeg", "mpg", "wmv"].includes(ext || "")) return "video";
-  if (["mp3", "wav", "aac", "m4a", "flac", "ogg", "opus", "wma", "aiff"].includes(ext || "")) return "audio";
+  if (["mp4", "mov", "mkv", "webm", "avi", "m4v", "mpeg", "mpg", "wmv", "ogv"].includes(ext || "")) return "video";
+  if (["mp3", "wav", "aac", "m4a", "flac", "ogg", "opus", "wma", "aiff", "oga"].includes(ext || "")) return "audio";
   if (ext === "pdf") return "pdf";
   if (["md", "txt", "csv", "json", "ts", "tsx", "rs", "html", "css"].includes(ext || "")) return "code";
   if (["zip", "tar", "gz"].includes(ext || "")) return "archive";
@@ -232,7 +234,7 @@ const native = isTauri();
 const windowsNative = native && /\bWindows\b/i.test(navigator.userAgent);
 const linuxNative = native && /\bLinux\b/i.test(navigator.userAgent) && !/\bAndroid\b/i.test(navigator.userAgent);
 const nativeThumbnails = windowsNative || linuxNative;
-const previewMode = !native ? "demo" : nativeThumbnails ? "text-image-pdf" : "text";
+const previewMode = !native ? "demo" : nativeThumbnails ? "desktop-formats" : "text";
 const nativeFileBatches = windowsNative || linuxNative;
 const nativeTags = windowsNative || linuxNative;
 const executableOpenTypes = new Set(["exe", "com", "dll", "scr", "pif", "lnk", "url", "appref-ms", "desktop", "appimage",
@@ -1276,10 +1278,18 @@ function App() {
     if (!previewContextCurrent(cursor)) return;
     previewReadingRef.current = true;
     const path = cursor.item.path;
-    const work: Promise<PreviewResult> = nativeThumbnails && isPdfPreview(cursor.item.name)
-      ? invoke<ArrayBuffer>("read_pdf_preview", { path }).then(pdfBytes => ({ status: "pdf", text: null, pdfBytes }))
-      : native ? invoke<PreviewResult>("preview_file", { path, includeImage: true })
-        : Promise.resolve(demoPreview(cursor.item));
+    const media = nativeThumbnails ? mediaPreviewFormat(cursor.item.name) : undefined;
+    const work: Promise<PreviewResult> = media
+      ? invoke<ArrayBuffer>("read_media_preview", { path }).then<PreviewResult>(mediaBytes => {
+          if (!(mediaBytes instanceof ArrayBuffer) || mediaBytes.byteLength > maxMediaPreviewBytes) {
+            throw new Error("This media file couldn’t be read.");
+          }
+          return { status: "media", text: null, mediaBytes, format: media };
+        })
+      : nativeThumbnails && isPdfPreview(cursor.item.name)
+        ? invoke<ArrayBuffer>("read_pdf_preview", { path }).then<PreviewResult>(pdfBytes => ({ status: "pdf", text: null, pdfBytes }))
+        : native ? invoke<PreviewResult>("preview_file", { path, includeImage: true })
+          : Promise.resolve(demoPreview(cursor.item));
     const publish = (result: PreviewResult | null, error: string | null) => {
       if (previewCursorRef.current === cursor && previewContextCurrent(cursor)) setQuickPreview({ ...cursor, result, error });
     };
@@ -2987,12 +2997,13 @@ function App() {
           else closePreview();
           return;
         }
-        if (!editingPhoto && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey &&
+        if (!editingPhoto && !document.activeElement?.closest(".quick-preview-media-player")
+          && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey &&
           (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
           event.preventDefault(); event.stopPropagation(); stepPreview(event.key === "ArrowLeft" ? "previous" : "next"); return;
         }
         if (event.key !== "Tab") return;
-        const focusable = Array.from(previewDialogRef.current?.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled), .quick-preview-image-viewport, .pdf-quick-preview-page") || []);
+        const focusable = Array.from(previewDialogRef.current?.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled), .quick-preview-image-viewport, .pdf-quick-preview-page, .quick-preview-media-player:not([hidden])") || []);
         if (!focusable.length) return;
         if (event.shiftKey && document.activeElement === focusable[0]) { event.preventDefault(); focusable[focusable.length - 1].focus(); }
         else if (!event.shiftKey && document.activeElement === focusable[focusable.length - 1]) { event.preventDefault(); focusable[0].focus(); }
@@ -3015,9 +3026,19 @@ function App() {
               className="preview-close" disabled={savingPhoto} onClick={editingPhoto ? endPhotoEdit : closePreview}/>
           </div>
         </div>
-        <div className="quick-preview-content" aria-busy={!quickPreview.result && !quickPreview.error}>{quickPreview.error ? <div className="quick-preview-state" role="status"><strong>Preview unavailable</strong><span>{quickPreview.error}</span></div> : !quickPreview.result ? <div className="quick-preview-state"><div className="loading-mark"/><span>Opening preview…</span></div> : quickPreview.result.status === "image" && quickPreview.result.dataUrl ? (editingPhoto ? <PhotoEditor key={quickPreview.item.path} path={quickPreview.item.path} src={quickPreview.result.dataUrl} name={quickPreview.item.name} onCancel={endPhotoEdit} onBusy={setSavingPhoto}/> : <QuickPreviewImage key={quickPreview.item.path} src={quickPreview.result.dataUrl} name={quickPreview.item.name}/>) : quickPreview.result.status === "pdf" && quickPreview.result.pdfBytes
+        <div className="quick-preview-content" aria-busy={!quickPreview.result && !quickPreview.error}>{quickPreview.error ? <div className="quick-preview-state" role="status"><strong>Preview unavailable</strong><span>{quickPreview.error}</span></div> : !quickPreview.result ? <div className="quick-preview-state"><div className="loading-mark"/><span>Opening preview…</span></div> : quickPreview.result.status === "image" && quickPreview.result.dataUrl ? (editingPhoto ? <PhotoEditor key={quickPreview.item.path} path={quickPreview.item.path} src={quickPreview.result.dataUrl} name={quickPreview.item.name} onCancel={endPhotoEdit} onBusy={setSavingPhoto}/> : <QuickPreviewImage key={quickPreview.item.path} src={quickPreview.result.dataUrl} name={quickPreview.item.name}/>) : quickPreview.result.status === "media"
+          ? <MediaQuickPreview key={quickPreview.item.path} bytes={quickPreview.result.mediaBytes} format={quickPreview.result.format}/>
+          : quickPreview.result.status === "pdf" && quickPreview.result.pdfBytes
           ? <PdfQuickPreview key={quickPreview.item.path} bytes={quickPreview.result.pdfBytes}/>
           : (quickPreview.result.status === "text" || quickPreview.result.status === "truncated") ? <>{quickPreview.result.status === "truncated" && <div className="quick-preview-limit" role="status">Showing the first 64 KB. The rest stays unopened.</div>}<pre className="quick-preview-text">{quickPreview.result.text || "This file is empty."}</pre></> : <div className="quick-preview-state" role="status"><Icon name={fileIcon(quickPreview.item)} size={36}/><strong>No preview available</strong></div>}</div>
+        {nativeThumbnails && ["audio", "video"].includes(fileIcon(quickPreview.item)) &&
+          <div className="quick-preview-media-footer">
+            <button type="button" className="quick-preview-edit-photo" onClick={() => {
+              const item = quickPreview.item;
+              closePreview();
+              openFile(item);
+            }}>Open in default app</button>
+          </div>}
       </section>
     </PopupBackdrop>}
     {actionDialog && !inlineRenaming && <PopupBackdrop className="action-backdrop" panel={actionDialogRef} dismiss={() => { if (!actionDialog.pending) closeAction(); }}>

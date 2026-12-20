@@ -1,6 +1,8 @@
 import type { Entry } from "./demo";
+import { maxMediaPreviewBytes, mediaPreviewFormat, type MediaPreviewFormat } from "./mediaPreviewFormat";
 
-export type PreviewResult = { status: "text" | "truncated" | "unsupported" | "image" | "pdf"; text: string | null; dataUrl?: string; pdfBytes?: ArrayBuffer };
+export type PreviewResult = { status: "text" | "truncated" | "unsupported" | "image" | "pdf"; text: string | null; dataUrl?: string; pdfBytes?: ArrayBuffer }
+  | { status: "media"; text: null; dataUrl?: undefined; mediaBytes: ArrayBuffer; format: MediaPreviewFormat };
 
 const samples: Record<string, string> = {
   "Read me.md": "# Wanderer sample\n\nThis is a synthetic note for the browser demo.\n",
@@ -26,7 +28,7 @@ export function isPdfPreview(name: string): boolean {
   return name.length > 4 && name.toLowerCase().endsWith(".pdf");
 }
 
-export function previewNeighbors(entries: readonly Entry[], path: string, mode: "demo" | "text" | "text-and-image" | "text-image-pdf") {
+export function previewNeighbors(entries: readonly Entry[], path: string, mode: "demo" | "text" | "text-and-image" | "desktop-formats") {
   const index = entries.findIndex(entry => entry.path === path);
   const neighbor = (step: -1 | 1) => {
     if (index < 0) return undefined;
@@ -41,10 +43,12 @@ export function previewNeighbors(entries: readonly Entry[], path: string, mode: 
       if (dot <= 0) continue;
       const extension = entry.name.slice(dot + 1).toLowerCase();
       if (textExtensions.has(extension) ||
-        ((mode === "text-and-image" || mode === "text-image-pdf") && ["png", "jpg", "jpeg"].includes(extension) &&
+        ((mode === "text-and-image" || mode === "desktop-formats") && ["png", "jpg", "jpeg"].includes(extension) &&
           (entry.size === null || entry.size <= 4 * 1024 * 1024)) ||
-        (mode === "text-image-pdf" && isPdfPreview(entry.name) &&
-          (entry.size === null || entry.size <= maxPdfPreviewBytes))) return entry;
+        (mode === "desktop-formats" && isPdfPreview(entry.name) &&
+          (entry.size === null || entry.size <= maxPdfPreviewBytes)) ||
+        (mode === "desktop-formats" && mediaPreviewFormat(entry.name) &&
+          (entry.size === null || entry.size <= maxMediaPreviewBytes))) return entry;
     }
     return undefined;
   };
