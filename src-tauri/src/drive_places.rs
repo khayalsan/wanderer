@@ -9,19 +9,32 @@ pub(crate) struct DrivePlace {
     pub(crate) detail: &'static str,
 }
 
+#[derive(Serialize)]
+pub(crate) struct SharePlace {
+    pub(crate) name: String,
+    pub(crate) path: Option<String>,
+    pub(crate) detail: &'static str,
+}
+
+#[derive(Default, Serialize)]
+pub(crate) struct StoragePlaces {
+    pub(crate) drives: Vec<DrivePlace>,
+    pub(crate) shares: Vec<SharePlace>,
+}
+
 #[tauri::command]
-pub(crate) async fn list_drives(window: tauri::Window) -> Result<Vec<DrivePlace>, String> {
-    if window.label() != "main" { return Err("Use the main window to list drives".into()); }
-    tauri::async_runtime::spawn_blocking(scan).await.map_err(|_| "Could not list drives".to_owned())?
+pub(crate) async fn list_storage_places(window: tauri::Window) -> Result<StoragePlaces, String> {
+    if window.label() != "main" { return Err("Use the main window to list drives and shares".into()); }
+    tauri::async_runtime::spawn_blocking(scan).await.map_err(|_| "Could not list drives and shares".to_owned())?
 }
 
 #[cfg(target_os = "windows")]
-fn scan() -> Result<Vec<DrivePlace>, String> {
-    crate::workspace_paths_windows::listed_local_drives()
+fn scan() -> Result<StoragePlaces, String> {
+    crate::workspace_paths_windows::listed_storage_places()
 }
 
 #[cfg(target_os = "linux")]
-fn scan() -> Result<Vec<DrivePlace>, String> {
+fn scan() -> Result<StoragePlaces, String> {
     use std::{collections::BTreeMap, fs::File, io::Read, path::{Path, PathBuf}};
 
     const MAX_TABLE_BYTES: u64 = 2 * 1024 * 1024;
@@ -29,6 +42,7 @@ fn scan() -> Result<Vec<DrivePlace>, String> {
         id: u32,
         parent: u32,
         local: bool,
+        share: Option<&'static str>,
         read_only: bool,
     }
     // Inventory reads only the kernel’s mount table. It does not traverse,
@@ -58,24 +72,30 @@ fn scan() -> Result<Vec<DrivePlace>, String> {
             "ext2" | "ext3" | "ext4" | "btrfs" | "xfs" | "f2fs" | "bcachefs" |
             "vfat" | "msdos" | "exfat" | "ntfs" | "ntfs3" | "fuseblk" | "iso9660" | "udf"
         )) || kind == "zfs";
+        let share = match kind {
+            "cifs" | "smb3" => Some("SMB mount"),
+            "nfs" | "nfs4" => Some("NFS mount"),
+            "sshfs" | "fuse.sshfs" => Some("SSHFS mount"),
+            _ => None,
+        };
         let super_options = fs_fields.next().unwrap_or("");
         let read_only = options.split(',').chain(super_options.split(',')).any(|option| option == "ro");
         // Treat stacked entries as ambiguous, not as a lower local mount.
         mounts.entry(path).and_modify(|entry| *entry = None).or_insert(Some(Mount {
-            id, parent, local, read_only,
+            id, parent, local, share, read_only,
         }));
     }
 
-    let mut drives = Vec::new();
+    let mut inventory = StoragePlaces::default();
     for (path, entry) in &mounts {
         let Some(entry) = entry else { continue; };
         let candidate = Path::new(path);
-        if !entry.local || candidate == Path::new("/") || home.as_deref() == Some(candidate)
+        if (!entry.local && entry.share.is_none()) || candidate == Path::new("/") || home.as_deref() == Some(candidate)
             || ["/boot", "/var/lib", "/proc", "/sys", "/dev", "/snap"].iter().any(|&base| candidate.starts_with(base)) {
             continue;
         }
         // A mounted ancestor must agree with the mount's parent chain. This
-        // avoids advertising a local mount hidden behind another covering
+        // avoids advertising a mount hidden behind another covering
         // mount that happens to use the same path or one of its parents.
         let mut current = entry;
         let mut visible = false;
@@ -87,11 +107,16 @@ fn scan() -> Result<Vec<DrivePlace>, String> {
             current = cover;
         }
         if !visible { continue; }
-        let detail = if entry.read_only { "Read-only mount" } else { "Mounted volume" };
         let name = candidate.file_name().and_then(|name| name.to_str()).unwrap_or(path).to_owned();
-        drives.push(DrivePlace { name, path: path.clone(), detail });
+        if let Some(kind) = entry.share {
+            let detail = if entry.read_only { "Read-only share" } else { kind };
+            inventory.shares.push(SharePlace { name, path: Some(path.clone()), detail });
+        } else {
+            let detail = if entry.read_only { "Read-only mount" } else { "Mounted volume" };
+            inventory.drives.push(DrivePlace { name, path: path.clone(), detail });
+        }
     }
-    Ok(drives)
+    Ok(inventory)
 }
 
 #[cfg(target_os = "linux")]

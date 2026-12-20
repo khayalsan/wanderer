@@ -1080,7 +1080,7 @@ pub fn run() {
     let builder = builder.invoke_handler(tauri::generate_handler![
         media_preview::read_media_preview,
         thumbnail_file, search_system_files, folder_search_windows::search_folder_tree, folder_size::folder_size, folder_size::cancel_folder_size,
-        list_places, drive_places::list_drives, list_folder, resolve_folder_path, preview_file, pdf_preview::read_pdf_preview, browse_zip, open_file, editor_save_as_available, save_text_as, save_image_copy, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, open_folder_in_file_manager, move_folder_available, move_folder,
+        list_places, drive_places::list_storage_places, list_folder, resolve_folder_path, preview_file, pdf_preview::read_pdf_preview, browse_zip, open_file, editor_save_as_available, save_text_as, save_image_copy, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, open_folder_in_file_manager, move_folder_available, move_folder,
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member, zip_extract_all_available, extract_zip_all,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
         move_file_across_drives, move_folder_across_drives, cross_drive_progress::cancel_cross_drive_move,
@@ -1097,7 +1097,7 @@ pub fn run() {
     let builder = builder.invoke_handler(tauri::generate_handler![
         media_preview::read_media_preview,
         thumbnail_file, search_system_files, folder_search_windows::search_folder_tree, folder_size::folder_size, folder_size::cancel_folder_size,
-        list_places, drive_places::list_drives, list_folder, resolve_folder_path, preview_file, pdf_preview::read_pdf_preview, browse_zip, open_file, editor_save_as_available, save_text_as, save_image_copy, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, open_folder_in_file_manager, move_folder_available, move_folder,
+        list_places, drive_places::list_storage_places, list_folder, resolve_folder_path, preview_file, pdf_preview::read_pdf_preview, browse_zip, open_file, editor_save_as_available, save_text_as, save_image_copy, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, open_folder_in_file_manager, move_folder_available, move_folder,
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member, zip_extract_all_available, extract_zip_all,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
         move_file_across_drives, move_folder_across_drives, cross_drive_progress::cancel_cross_drive_move,
@@ -1117,7 +1117,7 @@ pub fn run() {
         external_drop_linux::prepare_external_drop, external_drop_linux::copy_external_drop, external_drop_linux::discard_external_drop,
         operation_linux_io::linux_batch_destination, linux_move_mounts_differ, move_file_across_drives, move_folder_across_drives, cross_drive_progress::cancel_cross_drive_move,
         file_batches::prepare_file_batch, file_batches::execute_file_batch, file_batches::undo_file_batch,
-        list_places, drive_places::list_drives, list_folder, resolve_folder_path, preview_file, pdf_preview::read_pdf_preview, browse_zip, desktop_open_linux::open_file, editor_save_as_available, save_text_as, save_image_copy, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, open_folder_in_file_manager, move_folder_available, move_folder,
+        list_places, drive_places::list_storage_places, list_folder, resolve_folder_path, preview_file, pdf_preview::read_pdf_preview, browse_zip, desktop_open_linux::open_file, editor_save_as_available, save_text_as, save_image_copy, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, open_folder_in_file_manager, move_folder_available, move_folder,
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member, zip_extract_all_available, extract_zip_all,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
         open_update_release, in_app_updates_available, terminal::terminal_start, terminal::terminal_input, terminal::terminal_resize,

@@ -162,10 +162,11 @@ fn volume_for_drive(drive: char) -> Result<String, String> {
     Ok(path)
 }
 
-pub(crate) fn listed_local_drives() -> Result<Vec<crate::drive_places::DrivePlace>, String> {
+pub(crate) fn listed_storage_places() -> Result<crate::drive_places::StoragePlaces, String> {
+    use crate::drive_places::{DrivePlace, SharePlace, StoragePlaces};
     let letters = unsafe { GetLogicalDrives() };
-    if letters == 0 { return Err("Could not list drives".into()); }
-    let mut drives = Vec::new();
+    if letters == 0 { return Err("Could not list drives and shares".into()); }
+    let mut inventory = StoragePlaces::default();
     for index in 0..26 {
         if letters & (1u32 << index) == 0 { continue; }
         let drive = char::from(b'A' + index as u8);
@@ -173,6 +174,16 @@ pub(crate) fn listed_local_drives() -> Result<Vec<crate::drive_places::DrivePlac
         let detail = match unsafe { GetDriveTypeW(root.as_ptr()) } {
             2 => "Removable drive",
             3 => "Local drive",
+            4 => {
+                // Report the Windows drive letter only. No UNC lookup,
+                // availability probe, or open route for redirected drives.
+                inventory.shares.push(SharePlace {
+                    name: format!("{drive}:"),
+                    path: None,
+                    detail: "File Explorer only",
+                });
+                continue;
+            }
             5 => "Optical drive",
             6 => "RAM drive",
             _ => continue, // No availability or metadata probes for redirected drives.
@@ -180,13 +191,13 @@ pub(crate) fn listed_local_drives() -> Result<Vec<crate::drive_places::DrivePlac
         // Reuse the same local volume-GUID check as checked navigation. Don't
         // open the root, query its file system, or reconnect remote letters.
         if volume_for_drive(drive).is_err() { continue; }
-        drives.push(crate::drive_places::DrivePlace {
+        inventory.drives.push(DrivePlace {
             name: format!("{drive}:"),
             path: format!(r"\\?\{drive}:\"),
             detail,
         });
     }
-    Ok(drives)
+    Ok(inventory)
 }
 
 fn folder_access_error(error: std::io::Error, fallback: &str) -> String {

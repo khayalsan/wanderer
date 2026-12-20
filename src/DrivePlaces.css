@@ -10,3 +10,14 @@
   .drive-places .drive-place-copy, .drive-places .drive-place-copy > span { display: block; }
   .drive-place-copy { max-width: 100%; text-align: center; font-size: 11px; }
 }
+.mapped-shares { margin: 0; padding: 0; list-style: none; }
+.mapped-shares li {
+  display: flex; align-items: center; gap: 9px; min-height: 38px; padding: 4px 12px;
+  color: var(--muted); font-size: 12px;
+}
+.mapped-shares li > svg { flex: none; }
+@media (max-width: 740px) {
+  .mapped-shares li { justify-content: center; padding-inline: 0; }
+  .mapped-shares li > svg { display: none; }
+  .mapped-shares .drive-place-copy > small { display: block; font-size: 8px; line-height: 1.15; white-space: normal; }
+}
