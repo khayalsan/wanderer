@@ -127,6 +127,7 @@ const paths: Record<IconName, React.ReactNode> = {
   tree: <><path d="M4 4v16M4 8h5m-5 8h5"/><path d="m11 6 3 2-3 2m2 4 3 2-3 2"/><path d="M18 8h3M20 16h1"/></>,
   info: <><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01" strokeLinecap="round" strokeWidth="2.6"/></>,
   settings: <><path d="M8.4,5.76 10.26,5.01 10.33,2.55 13.67,2.55 13.74,5.01 15.6,5.76 17.18,7 19.35,5.83 21.02,8.72 18.92,10.02 19.2,12 18.92,13.98 21.02,15.28 19.35,18.17 17.18,17 15.6,18.24 13.74,18.99 13.67,21.45 10.33,21.45 10.26,18.99 8.4,18.24 6.82,17 4.65,18.17 2.98,15.28 5.08,13.98 4.8,12 5.08,10.02 2.98,8.72 4.65,5.83 6.82,7Z"/><circle cx="12" cy="12" r="2.65"/></>,
+  history: <><path d="M3 11a9 9 0 1 1 2.6 7.4M3 5v6h6"/><path d="M12 7v5l3 2"/></>,
   terminal: <><rect x="2.5" y="4" width="19" height="16" rx="2.5"/><path d="m6.5 9 3 3-3 3M12 16h5"/></>,
   folder: <path d="M2.5 7.5A2.5 2.5 0 0 1 5 5h4.1l2.1 2H19a2.5 2.5 0 0 1 2.5 2.5v9A2.5 2.5 0 0 1 19 21H5a2.5 2.5 0 0 1-2.5-2.5z"/>,
   file: <><path d="M6 2.5h7l5 5V21H6a2 2 0 0 1-2-2V4.5a2 2 0 0 1 2-2Z"/><path d="M13 2.5V8h5"/></>,
@@ -869,7 +870,7 @@ function App() {
         throw cause;
       });
       addOperation(mode, outcome.items.map(item => ({
-        name: displayPath(item.sourcePath).split(/[/\\]/).filter(Boolean).at(-1) ?? "Item",
+        name: displayPath(item.sourcePath).split(/[/\\]/).filter(Boolean).pop() ?? "Item",
         status: item.status === "moved" ? "completed" : item.status === "notAttempted" ? "notStarted" : item.status,
         from: item.sourcePath, to: item.destinationPath ?? undefined, detail: item.message ?? undefined,
       })), undefined, outcome.warning);
@@ -1900,7 +1901,7 @@ function App() {
             let batch: BatchResult;
             try {
               batch = await invoke<BatchResult>("execute_file_batch", { planId: plan.planId });
-            } catch {
+            } catch (cause) {
               setBatchUndoId(null);
               addOperation("move", [{ name: item.name, from: item.path, status: "unverified", detail: String(cause) }], destination.path);
               setActionDialog(current => current ? { ...current, pending: false, results: [{
