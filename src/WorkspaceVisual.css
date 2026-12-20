@@ -275,19 +275,29 @@
 @keyframes folder-dock-arrive { from { opacity: 0; translate: 0 3px; } to { opacity: 1; translate: 0; } }
 @keyframes folder-dock-leave { from { opacity: 1; translate: 0; } to { opacity: 0; translate: 0 3px; } }
 
-/* Keyboard location is an edge or underline, not a perimeter or a selection fill. */
+/* Keyboard focus uses a quiet surface change, not an accent ring or underline
+   across the whole control. Selection colors remain independent. */
 .app-shell :is(button, a[href], input, select, textarea, summary):focus-visible:not(:disabled),
 .app-shell :is(.quick-preview-image-viewport, .crumb-folder-menu, .action-dialog[tabindex]):focus-visible {
   outline: none;
 }
-.app-shell :is(button, a[href], input, select, textarea, summary):focus-visible:not(:disabled):not(.file-item, .place, .tag-row, .xterm-helper-textarea),
+.app-shell :is(button, a[href], summary):focus-visible:not(:disabled):not(
+  .file-item, .place, .tag-row, .tree-row, .tab-shell > button[role="tab"], .dock-divider, .terminal-resize,
+  [aria-pressed="true"], [aria-selected="true"], [aria-current="location"]
+),
+.app-shell :is(input:not([type="radio"], [type="checkbox"]), textarea):focus-visible:not(:disabled):not(.folder-search > input, .xterm-helper-textarea),
 .app-shell .folder-search:has(> input:focus-visible),
 .app-shell .quick-preview-picture:has(.quick-preview-image-viewport:focus-visible) .quick-preview-zoom,
 .app-shell .terminal-dock:has(.xterm-helper-textarea:focus-visible) .terminal-heading,
 .app-shell .crumb-folder-menu:focus-visible {
-  box-shadow: inset 0 -2px var(--focus);
+  background-color: var(--control-hover);
+  border-color: color-mix(in srgb, var(--control-border) 72%, var(--ink));
 }
-.app-shell .folder-search > input:focus-visible:not(:disabled) { box-shadow: none; }
+.app-shell .folder-search > input:focus-visible { box-shadow: none; }
+.app-shell :is(button[aria-pressed="true"], button[aria-selected="true"]):not(.file-item, .place, .tag-row, .tree-row):focus-visible {
+  outline: 1px dotted var(--muted);
+  outline-offset: -3px;
+}
 .app-shell .theme-option:has(> input:focus-visible) .theme-label,
 .app-shell .islands-setting:has(> input:focus-visible) .islands-copy strong,
 .app-shell .action-dialog[tabindex]:focus-visible .action-heading h2,
@@ -295,12 +305,13 @@
 .app-shell .tree-row:focus-visible .tree-name,
 .app-shell .place:focus-visible > span,
 .app-shell .tag-row:focus-visible .tag-name,
+.app-shell .tab-shell > [role="tab"]:focus-visible .tab-label,
 .app-shell .side-folder-list:focus-visible .side-folder-row[data-keyboard-current="true"] > .side-folder-name {
-  text-decoration: underline 2px var(--focus);
+  text-decoration: underline dotted 1px var(--muted);
   text-underline-offset: .22em;
 }
 .app-shell :is(.file-canvas, .side-folder-list):focus-visible + .statusbar {
-  box-shadow: inset 3px 0 var(--focus);
+  background-color: var(--control-hover);
 }
 @media (max-width: 740px) {
   .app-shell { --visual-title: 18px; --visual-radius-pane: 12px; }
@@ -330,14 +341,15 @@
     outline: 1px solid Highlight;
     outline-offset: -1px;
   }
-  /* Box shadows are suppressed in forced colors; keep a single system-colored edge. */
-  .app-shell :is(button, a[href], input, select, textarea, summary):focus-visible:not(:disabled):not(.file-item, .place, .tag-row, .xterm-helper-textarea),
+  /* Forced colors may flatten surface tints. Show one system-colored edge. */
+  .app-shell :is(button, a[href], input, select, textarea, summary):focus-visible:not(:disabled):not(
+    .file-item, .place, .tag-row, .tree-row, .folder-search > input, .xterm-helper-textarea, input[type="radio"], input[type="checkbox"]
+  ),
   .app-shell .folder-search:has(> input:focus-visible),
   .app-shell .quick-preview-picture:has(.quick-preview-image-viewport:focus-visible) .quick-preview-zoom,
   .app-shell .terminal-dock:has(.xterm-helper-textarea:focus-visible) .terminal-heading,
-  .app-shell .crumb-folder-menu:focus-visible { border-block-end: 2px solid Highlight; }
-  .app-shell :is(.file-canvas, .side-folder-list):focus-visible + .statusbar { border-inline-start: 3px solid Highlight; }
-  .app-shell .folder-search > input:focus-visible:not(:disabled) { border-block-end: 0; }
+  .app-shell .crumb-folder-menu:focus-visible { outline: 1px solid Highlight; outline-offset: -2px; }
+  .app-shell :is(.file-canvas, .side-folder-list):focus-visible + .statusbar { border-inline-start: 2px solid Highlight; }
   .app-shell .theme-option:has(> input:focus-visible) .theme-label,
   .app-shell .islands-setting:has(> input:focus-visible) .islands-copy strong,
   .app-shell .action-dialog[tabindex]:focus-visible .action-heading h2,

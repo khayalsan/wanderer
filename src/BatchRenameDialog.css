@@ -5,4 +5,5 @@
 .batch-rename-list th { position: sticky; top: 0; background: var(--control); color: var(--muted); }
 .batch-rename-list tr + tr td { border-top: 1px solid var(--line); }
 .batch-rename-list small { display: block; margin-top: 2px; color: var(--danger, var(--ink)); }
-.batch-rename-list:focus-visible { outline: 2px solid var(--focus); }
+.batch-rename-list:focus-visible { outline: 1px dotted var(--muted); outline-offset: -2px; }
+@media (forced-colors: active) { .batch-rename-list:focus-visible { outline-color: Highlight; } }

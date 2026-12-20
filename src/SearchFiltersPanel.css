@@ -53,7 +53,7 @@
 }
 .search-kind-options label:hover span { color: var(--ink); }
 .search-kind-options input:checked + span { color: var(--accent-ink); font-weight: 600; }
-.search-kind-options input:focus-visible + span { text-decoration: underline; text-underline-offset: .2em; }
+.search-kind-options input:focus-visible + span { text-decoration: underline dotted 1px var(--muted); text-underline-offset: .2em; }
 .search-kind-options label:has(:disabled) { opacity: .55; cursor: default; }
 .search-extensions-filter, .search-filter-footer { grid-column: 1 / -1; }
 .search-size-filter { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 5px; }

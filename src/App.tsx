@@ -1,3 +1,6 @@
+import { ShortcutSettings } from "./ShortcutSettings";
+import { effectiveShortcuts, readShortcuts, saveShortcuts, shortcutActionFor, shortcutLabel,
+  type ShortcutId, type ShortcutOverrides } from "./shortcuts";
 import { PopupBackdrop } from "./PopupBackdrop";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
@@ -29,6 +32,7 @@ import { ExternalDropDialog } from "./ExternalDropDialog";
 import type { PaneTransferMode, TransferPane } from "./PaneTransferControls";
 import type { PaneOffer } from "./ExternalDropDialog";
 import { SideFolderPane } from "./SideFolderPane";
+import { fileGridColumnCount, useFolderPaneZoom } from "./useFolderPaneZoom";
 import { FolderComparison } from "./FolderComparison";
 import { FolderSize } from "./FolderSize";
 import { FolderSizeAction } from "./FolderSizeAction";
@@ -272,6 +276,10 @@ function DockOverlay({ store }: { store: ReturnType<typeof createDockTargetStore
   const target = useSyncExternalStore(store.subscribe, store.snapshot);
   return target && <DockTargets target={target}/>;
 }
+const macShortcuts = navigator.platform.toLowerCase().includes("mac");
+const shortcutEditingTarget = (target: EventTarget | null) => target instanceof Element
+  && Boolean(target.closest("input, textarea, select, [contenteditable]:not([contenteditable=false]), [role=textbox], [role=combobox]"));
+
 function App() {
   const [appearance, setAppearance] = useState(readAppearance);
   const [logoColor, setLogoColor] = useState(readLogoColor);
@@ -328,6 +336,12 @@ function App() {
   }, [updateDockTarget]);
   const [systemDark, setSystemDark] = useState(() => window.matchMedia("(prefers-color-scheme: dark)").matches);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [shortcutOverrides, setShortcutOverrides] = useState(() => readShortcuts(macShortcuts));
+  const updateShortcuts = (next: ShortcutOverrides) => { setShortcutOverrides(next); return saveShortcuts(next); };
+  const withShortcut = (label: string, id: ShortcutId) => {
+    const chord = effectiveShortcuts(id, shortcutOverrides, macShortcuts)[0];
+    return chord ? `${label} (${shortcutLabel(chord)})` : label;
+  };
   const updater = useAppUpdater(native);
   const updaterBusy = updater.busy;
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -539,6 +553,7 @@ function App() {
   const tabFocusRestoreRef = useRef<{ tabId: TabId; path: string; applied: boolean } | null>(null);
   const [tabRestoreTick, setTabRestoreTick] = useState(0);
   const [canvasMetrics, setCanvasMetrics] = useState({ scroll: 0, height: 600, columns: 1 });
+  const fileZoom = useFolderPaneZoom("main", canvasRef);
   const tabUiRef = useRef(new Map<TabId, TabUi>());
   const sortRef = useRef<SortOrder>(defaultSort);
   const typeaheadRef = useRef({ text: "", at: 0 });
@@ -586,9 +601,9 @@ function App() {
   const sizeScope = useMemo(() => sizeScopeReady && folder ? { folder, tabId: activeTab.id } : null,
     [folder, activeTab.id, sizeScopeReady]);
   const sizeColumns = view === "grid" ? canvasMetrics.columns : 1;
-  const sizeRowHeight = view === "grid" ? 134 : 48;
-  const autoFirst = Math.floor(Math.max(0, canvasMetrics.scroll - (view === "list" ? 36 : 0)) / sizeRowHeight);
-  const autoLast = autoFirst + Math.ceil(canvasMetrics.height / sizeRowHeight) + 1;
+  const rowHeight = view === "grid" ? fileZoom.layout.gridHeight + 12 : fileZoom.layout.listHeight + 2;
+  const autoFirst = Math.floor(Math.max(0, canvasMetrics.scroll - (view === "list" ? 36 : 0)) / rowHeight);
+  const autoLast = autoFirst + Math.ceil(canvasMetrics.height / rowHeight) + 1;
   const sizeHasViewport = canvasMetrics.height > 0;
   const sizeViewport = useMemo(() => sizeHasViewport
     ? baseRows.slice(autoFirst * sizeColumns, autoLast * sizeColumns).filter(item => item.kind === "folder").map(item => item.path)
@@ -609,7 +624,6 @@ function App() {
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
   const virtualized = visible.length > 400;
-  const rowHeight = view === "grid" ? 134 : 48;
   const columns = view === "grid" ? canvasMetrics.columns : 1;
   const virtualWindow = useMemo(() => {
     const rows = Math.ceil(visible.length / columns);
@@ -631,20 +645,27 @@ function App() {
       firstVisibleRow * columns, lastVisibleRow * columns, inspectorThumbnailEntry) : [],
     [thumbnailScope, canvasMetrics.height, visible, virtualWindow.first, virtualWindow.last, firstVisibleRow, lastVisibleRow, columns, inspectorThumbnailEntry]);
   const selectedSet = useMemo(() => new Set(selection), [selection]);
+  const { node: zoomCanvas, reconcile: reconcileZoom, layout: { gridWidth: zoomGridWidth } } = fileZoom;
   useLayoutEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
+    if (!zoomCanvas) return;
     const measure = () => {
-      const style = getComputedStyle(canvas);
-      const width = canvas.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - 12;
-      const next = { scroll: canvas.scrollTop, height: canvas.clientHeight, columns: Math.max(1, Math.floor((width + 12) / 130)) };
+      const style = getComputedStyle(zoomCanvas);
+      const width = zoomCanvas.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - 12;
+      const gridColumns = fileGridColumnCount(width, zoomGridWidth);
+      // Wait for virtual grid height to use the new column count before
+      // restoring the anchor; the old scroll extent may clamp its position.
+      if (!virtualized || view === "list" || gridColumns === canvasMetrics.columns) {
+        reconcileZoom({ selector: ".file-items", count: visible.length, columns: view === "grid" ? gridColumns : 1,
+          rowHeight, inset: view === "grid" ? 5 : 0 });
+      }
+      const next = { scroll: zoomCanvas.scrollTop, height: zoomCanvas.clientHeight, columns: gridColumns };
       setCanvasMetrics(current => current.scroll === next.scroll && current.height === next.height && current.columns === next.columns ? current : next);
     };
     measure();
     const observer = new ResizeObserver(measure);
-    observer.observe(canvas);
+    observer.observe(zoomCanvas);
     return () => observer.disconnect();
-  }, []);
+  }, [zoomCanvas, reconcileZoom, zoomGridWidth, rowHeight, view, visible.length, virtualized, canvasMetrics.columns]);
   useLayoutEffect(() => {
     const pending = pendingRowFocusRef.current;
     if (!pending || pending.tabId !== tabWorkspace.active || pending.path !== focusPath) return;
@@ -744,7 +765,6 @@ function App() {
   const custom = useMemo(() => customPalette(appearance.custom), [appearance.custom]);
   const themePreset = themePresets.find(preset => preset.id === palette)?.id;
   const terminalPalette = palette === "custom" ? JSON.stringify(appearance.custom) : palette;
-  const shortcut = navigator.platform.toLowerCase().includes("mac") ? "⌘," : "Ctrl+,";
 
   useLayoutEffect(() => {
     const kept = selectionRef.current.filter(path => visiblePaths.has(path));
@@ -1321,6 +1341,7 @@ function App() {
   const selectPaths = useCallback((paths: string[], focus: string | null, nextAnchor: string | null) => {
     selectionRef.current = paths; setSelection(paths); selectedRef.current = focus; setFocusPath(focus); anchorRef.current = nextAnchor; setOpenError(null);
   }, []);
+  fileZoom.canZoom.current = () => !inlineRenaming && !dragRef.current && !externalDragRunning.current && !marqueeBusyRef.current;
   const marquee = useMarquee(visible, view === "grid", tabWorkspace.active,
     Boolean(!folder || error || activeTab.pending && activeTab.pending.mode !== "refresh" ||
       externalDropOpen || fileMenu || settingsOpen || quickPreview || zipItem || zipCreate ||
@@ -2372,70 +2393,87 @@ function App() {
   };
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (systemSearchOpen || externalDropOpen || batchDialog || tagDialog || document.activeElement?.closest("#terminal-dock, #other-folder-pane, .folder-composition > .dock-divider, .dock-placement-menu, .pane-transfer-menu")) return;
-      if (editorItem) return;
-      if (zipCreate) return;
+      if (event.defaultPrevented || event.isComposing || systemSearchOpen || externalDropOpen || batchDialog || tagDialog
+        || sidebarFolderMenu || comparison || historyOpen
+        || document.activeElement?.closest("#terminal-dock, #other-folder-pane, .folder-composition > .dock-divider, .dock-placement-menu, .pane-transfer-menu")) return;
+      if (editorItem || zipCreate) return;
       if (zipItem) { if (event.key === "Escape") { event.preventDefault(); setZipItem(null); requestAnimationFrame(() => (zipOpenerRef.current?.isConnected ? zipOpenerRef.current : canvasRef.current)?.focus()); } return; }
       if (dragRef.current) return;
-      const command = event.metaKey || event.ctrlKey;
-      const tabShortcut = (event.ctrlKey && event.key === "Tab") || (command && ["t", "w"].includes(event.key.toLowerCase()));
+      const typing = shortcutEditingTarget(event.target);
+      const action = typing ? undefined : shortcutActionFor(event, shortcutOverrides, macShortcuts);
+      const tabShortcut = action === "newTab" || action === "closeTab" || action === "nextTab" || action === "previousTab";
       if (fileMenu && !tabShortcut) { if (event.key === "Escape") { event.preventDefault(); closeFileMenu(); } return; }
       if (fileMenu) setFileMenu(null);
       if (actionDialog) { if (event.key === "Escape" && !actionDialog.pending) { event.preventDefault(); closeAction(); } return; }
       if (newFolderDialog) { if (event.key === "Escape" && !newFolderDialog.pending) { event.preventDefault(); closeNewFolder(); } return; }
       if (quickPreview) {
-        if (event.key === "Escape" && !event.isComposing) {
+        if (event.key === "Escape") {
           event.preventDefault();
           if (editingPhoto) endPhotoEdit(); else closePreview();
         }
         return;
       }
-      if (command && event.code === "Comma") { event.preventDefault(); if (settingsOpen) closeSettings(); else setSettingsOpen(true); return; }
+      if (settingsOpen && settingsDialogRef.current?.querySelector(".shortcut-recorder")) return;
+      if (action === "settings") {
+        event.preventDefault();
+        if (!event.repeat) { if (settingsOpen) closeSettings(); else setSettingsOpen(true); }
+        return;
+      }
       if (settingsOpen) { if (event.key === "Escape") { event.preventDefault(); closeSettings(); } return; }
-      if (indexedSearch && command && event.shiftKey && event.key.toLowerCase() === "f") {
-        event.preventDefault(); closePath(false); setSystemSearchOpen(true); return;
+      if (activeTag && (event.key === "Escape" || action === "back" || action === "parent")) {
+        event.preventDefault();
+        if (!event.repeat) closeTagView();
+        return;
       }
-      if (activeTag && (event.key === "Escape" || command && (event.key === "[" || event.key === "ArrowUp") ||
-        event.altKey && !command && ["ArrowLeft", "ArrowUp"].includes(event.key))) {
-        event.preventDefault(); closeTagView(); return;
-      }
-      if (activeTag && (command && ["l", "f", "1", "2", "]"].includes(event.key.toLowerCase()) ||
-        command && event.shiftKey && event.key.toLowerCase() === "n" ||
-        event.altKey && !command && ["d", "arrowright"].includes(event.key.toLowerCase()))) {
-        event.preventDefault(); return;
-      }
+      if (activeTag && (action === "path" || action === "find" || action === "list" || action === "grid"
+        || action === "forward" || action === "newFolder")) { event.preventDefault(); return; }
       if (pathEditing) { if (event.key === "Escape") { event.preventDefault(); closePath(); } return; }
-      if ((command && event.key.toLowerCase() === "l") || (event.altKey && !command && event.key.toLowerCase() === "d")) { event.preventDefault(); editPath(); return; }
-      if (event.altKey && !command && !(event.target instanceof HTMLInputElement) && !(event.target instanceof HTMLSelectElement)) {
-        if (event.key === "ArrowLeft" || event.key === "ArrowRight") { event.preventDefault(); goHistory(event.key === "ArrowLeft" ? -1 : 1); return; }
-        if (event.key === "ArrowUp") { event.preventDefault(); goUp(); return; }
+      if (event.key === "Escape") {
+        if (document.activeElement === searchRef.current) { setQuery(""); choose(""); canvasRef.current?.focus(); }
+        else if (!typing) choose("");
+        return;
       }
-      if (command && event.key.toLowerCase() === "t") { event.preventDefault(); newTab(); return; }
-      if (command && event.shiftKey && event.key.toLowerCase() === "n") { event.preventDefault(); beginNewFolder(); return; }
-      if (command && event.key.toLowerCase() === "w") { event.preventDefault(); removeTab(tabWorkspaceRef.current.active); return; }
-      if ((event.ctrlKey && event.key === "Tab") || (event.metaKey && event.shiftKey && ["[", "]"].includes(event.key))) {
-        event.preventDefault(); const tabs = tabWorkspaceRef.current.tabs; const index = tabs.findIndex(tab => tab.id === tabWorkspaceRef.current.active);
-        const delta = event.shiftKey && event.ctrlKey || event.key === "[" ? -1 : 1;
-        switchTab(tabs[(index + delta + tabs.length) % tabs.length].id); return;
+      if (!action || action === "terminal" || action === "systemSearch" && !indexedSearch) return;
+      event.preventDefault();
+      if (event.repeat) return;
+      switch (action) {
+        case "systemSearch": closePath(false); setSystemSearchOpen(true); break;
+        case "path": editPath(); break;
+        case "newTab": newTab(); break;
+        case "newFolder": beginNewFolder(); break;
+        case "closeTab": removeTab(tabWorkspaceRef.current.active); break;
+        case "nextTab": case "previousTab": {
+          const tabs = tabWorkspaceRef.current.tabs;
+          const index = tabs.findIndex(tab => tab.id === tabWorkspaceRef.current.active);
+          switchTab(tabs[(index + (action === "nextTab" ? 1 : -1) + tabs.length) % tabs.length].id);
+          break;
+        }
+        case "find": searchRef.current?.focus(); searchRef.current?.select(); break;
+        case "sidebar": toggleSidebar(); break;
+        case "details": toggleInspector(); break;
+        case "list": setView("list"); break;
+        case "grid": setView("grid"); break;
+        case "back": goHistory(-1); break;
+        case "forward": goHistory(1); break;
+        case "parent": goUp(); break;
       }
-      if (command && event.key.toLowerCase() === "f") { event.preventDefault(); searchRef.current?.focus(); searchRef.current?.select(); }
-      else if (command && event.key.toLowerCase() === "b") { event.preventDefault(); toggleSidebar(); }
-      else if (command && event.key.toLowerCase() === "i") { event.preventDefault(); toggleInspector(); }
-      else if (command && event.key === "1") { event.preventDefault(); setView("list"); }
-      else if (command && event.key === "2") { event.preventDefault(); setView("grid"); }
-      else if (command && event.key === "[") { event.preventDefault(); goHistory(-1); }
-      else if (command && event.key === "]") { event.preventDefault(); goHistory(1); }
-      else if (command && event.key === "ArrowUp") { event.preventDefault(); goUp(); }
-      else if (event.key === "Escape") { if (document.activeElement === searchRef.current) { setQuery(""); choose(""); canvasRef.current?.focus(); } else { choose(""); } }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [goHistory, goUp, choose, settingsOpen, closeSettings, quickPreview, closePreview, editingPhoto, endPhotoEdit, actionDialog, closeAction, newFolderDialog, closeNewFolder, beginNewFolder, pathEditing, closePath, editPath, newTab, removeTab, switchTab, cancelInternalDrag, toggleSidebar, toggleInspector, fileMenu, closeFileMenu, zipItem, zipCreate, editorItem, externalDropOpen, batchDialog, tagDialog, activeTag, closeTagView, systemSearchOpen]);
+  }, [shortcutOverrides, goHistory, goUp, choose, settingsOpen, closeSettings, quickPreview, closePreview, editingPhoto,
+    endPhotoEdit, actionDialog, closeAction, newFolderDialog, closeNewFolder, beginNewFolder, pathEditing, closePath,
+    editPath, newTab, removeTab, switchTab, toggleSidebar, toggleInspector, fileMenu, closeFileMenu, sidebarFolderMenu,
+    zipItem, zipCreate, editorItem, externalDropOpen, batchDialog, tagDialog, activeTag, closeTagView, systemSearchOpen,
+    comparison, historyOpen, indexedSearch]);
   useEffect(() => {
     if (!terminalAvailable) return;
     const toggle = (event: KeyboardEvent) => {
-      if (!event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || (event.code !== "Backquote" && event.key !== "`")) return;
-      if (systemSearchOpen || externalDropOpen || batchDialog || tagDialog || settingsOpen || quickPreview || actionDialog || newFolderDialog || editorItem || zipItem || zipCreate || fileMenu || pathEditing) return;
+      if (event.defaultPrevented || event.isComposing || shortcutActionFor(event, shortcutOverrides, macShortcuts) !== "terminal") return;
+      // xterm consumes its own key events. Only the chosen terminal toggle
+      // bypasses it; other editing fields and modals keep their input.
+      if (shortcutEditingTarget(event.target) && !(event.target instanceof Element && event.target.closest("#terminal-dock"))) return;
+      if (systemSearchOpen || externalDropOpen || batchDialog || tagDialog || settingsOpen || quickPreview || actionDialog
+        || newFolderDialog || editorItem || zipItem || zipCreate || fileMenu || sidebarFolderMenu || pathEditing || comparison || historyOpen) return;
       event.preventDefault();
       event.stopPropagation();
       if (event.repeat) return;
@@ -2443,11 +2481,14 @@ function App() {
     };
     window.addEventListener("keydown", toggle, true);
     return () => window.removeEventListener("keydown", toggle, true);
-  }, [terminalAvailable, terminalOpen, hideTerminal, showTerminal, settingsOpen, quickPreview, actionDialog, newFolderDialog, editorItem, zipItem, zipCreate, fileMenu, pathEditing, externalDropOpen, batchDialog, tagDialog, systemSearchOpen]);
+  }, [shortcutOverrides, terminalAvailable, terminalOpen, hideTerminal, showTerminal, settingsOpen, quickPreview, actionDialog,
+    newFolderDialog, editorItem, zipItem, zipCreate, fileMenu, sidebarFolderMenu, pathEditing, externalDropOpen, batchDialog,
+    tagDialog, systemSearchOpen, comparison, historyOpen]);
 
   const onSettingsKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
     if (event.key !== "Tab") return;
-    const focusable = Array.from(settingsDialogRef.current?.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled)") || []);
+    const focusable = Array.from(settingsDialogRef.current?.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled), summary") || [])
+      .filter(element => element.getClientRects().length > 0 && !element.closest("[inert]"));
     const first = focusable[0];
     const last = focusable[focusable.length - 1];
     if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
@@ -2684,7 +2725,6 @@ function App() {
       && context.offer.moving === offer.moving && context.valid() ? context : null;
   }
   const folderAnnouncement = awaitingFolder ? status : error ? `Unable to open folder: ${error}` : query ? `${visible.length} matching ${visible.length === 1 ? "item" : "items"} in ${folder?.name || "Files"}` : `${folder?.name || "Files"}: ${status}`;
-  const keyModifier = navigator.platform.toLowerCase().includes("mac") ? "⌘" : "Ctrl+";
   const shown = virtualized ? visible.slice(virtualWindow.first, virtualWindow.last) : visible;
   const fileRows = shown.map((item, offset) => {
     const index = virtualized ? virtualWindow.first + offset : offset;
@@ -2776,12 +2816,12 @@ function App() {
     }}/>;
   const toolbar = <header className="toolbar" inert={settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(zipCreate) || Boolean(editorItem) || Boolean(actionDialog) || Boolean(newFolderDialog)}>
       <div className="toolbar-leading">
-        <IconButton icon="sidebar" buttonRef={sidebarToggleRef} label={`${sidebarOpen ? "Hide" : "Show"} sidebar (${keyModifier}B)`} pressed={sidebarOpen} onClick={toggleSidebar}/>
+        <IconButton icon="sidebar" buttonRef={sidebarToggleRef} label={withShortcut(`${sidebarOpen ? "Hide" : "Show"} sidebar`, "sidebar")} pressed={sidebarOpen} onClick={toggleSidebar}/>
         <IconButton icon="tree" buttonRef={treeToggleRef} label={treeOpen ? "Close folder tree" : "Open folder tree"} pressed={treeOpen} disabled={!places.length} onClick={() => treeOpen ? closeTree() : setTreeOpen(true)}/>
         <span className="toolbar-divider"/>
-        <IconButton icon="back" label={activeTag ? "Back to folder" : `Back (${keyModifier}[)`} disabled={!activeTag && historyIndex <= 0} onClick={() => activeTag ? closeTagView() : goHistory(-1)}/>
-        <IconButton icon="forward" label={`Forward (${keyModifier}])`} disabled={Boolean(activeTag) || historyIndex >= history.length - 1} onClick={() => goHistory(1)}/>
-        <IconButton icon="up" label={`Parent folder (${keyModifier}↑)`} disabled={Boolean(activeTag) || !folder?.parent} onClick={goUp}/>
+        <IconButton icon="back" label={activeTag ? "Back to folder" : withShortcut("Back", "back")} disabled={!activeTag && historyIndex <= 0} onClick={() => activeTag ? closeTagView() : goHistory(-1)}/>
+        <IconButton icon="forward" label={withShortcut("Forward", "forward")} disabled={Boolean(activeTag) || historyIndex >= history.length - 1} onClick={() => goHistory(1)}/>
+        <IconButton icon="up" label={withShortcut("Parent folder", "parent")} disabled={Boolean(activeTag) || !folder?.parent} onClick={goUp}/>
       </div>
       <div className={`path-area ${pathEditing ? "editing" : ""}`}>
         {activeTag ? <nav className="breadcrumbs" aria-label="Current tag">
@@ -2801,14 +2841,15 @@ function App() {
         <FolderBreadcrumbs key={tabWorkspace.active} crumbs={crumbs} path={committedPath} displayPath={location?.displayPath}
           native={native} showHidden={showHidden} disabled={loading} onNavigate={path => { void navigate(path); }}
           arrow={<Icon name="forward" size={13}/>} folderIcon={<Icon name="folder" size={15}/>}/>
-        <button type="button" className="path-edit-button" aria-label="Edit path (Ctrl+L or Command+L)" title={location?.displayPath || "Edit path"} onClick={editPath} disabled={!folder}><Icon name="folder" size={15}/><span>Path</span></button></>}
+        <button type="button" className="path-edit-button" aria-label={withShortcut("Edit path", "path")} title={location?.displayPath || "Edit path"} onClick={editPath} disabled={!folder}><Icon name="folder" size={15}/><span>Path</span></button></>}
       </div>
       <div className="toolbar-trailing">
         {indexedSearch && <button type="button" className="system-search-toggle" ref={systemSearchButton}
-          aria-haspopup="dialog" aria-label={linuxNative ? "Search indexed files (Ctrl+Shift+F)" : "Search this PC (Ctrl+Shift+F)"} title="Search indexed files (Ctrl+Shift+F)"
+          aria-haspopup="dialog" aria-label={withShortcut(linuxNative ? "Search indexed files" : "Search this PC", "systemSearch")}
+          title={withShortcut(linuxNative ? "Search indexed files" : "Search this PC", "systemSearch")}
           onClick={() => { closePath(false); setSystemSearchOpen(true); }}><Icon name="search" size={16}/><span>{linuxNative ? "Search indexed files" : "Search this PC"}</span></button>}
         <span className="toolbar-divider optional"/>
-        {!activeTag && <div className="view-switch" aria-label="View mode"><IconButton icon="list" label={`List view (${keyModifier}1)`} pressed={view === "list"} onClick={() => setView("list")}/><IconButton icon="grid" label={`Grid view (${keyModifier}2)`} pressed={view === "grid"} onClick={() => setView("grid")}/></div>}
+        {!activeTag && <div className="view-switch" aria-label="View mode"><IconButton icon="list" label={withShortcut("List view", "list")} pressed={view === "list"} onClick={() => setView("list")}/><IconButton icon="grid" label={withShortcut("Grid view", "grid")} pressed={view === "grid"} onClick={() => setView("grid")}/></div>}
         {!activeTag && <IconButton icon="split-folders" buttonRef={splitFolderButton} label={otherFolder && !otherFolderClosing ? "Close split view" : "Open split view"}
           pressed={Boolean(otherFolder && !otherFolderClosing)} disabled={!folder} onClick={() => {
             if (otherFolderClosing) { setOtherFolderClosing(false); return; }
@@ -2817,10 +2858,10 @@ function App() {
             const other = tabWorkspace.tabs.find(tab => tab.id !== tabWorkspace.active && tab.folder?.path !== folder.path && tab.folder);
             setOtherFolder(other?.folder?.path ?? folder.path);
           }}/>}
-        <IconButton icon="info" buttonRef={inspectorToggleRef} label={`${inspectorOpen ? "Hide" : "Show"} details (${keyModifier}I)`} pressed={inspectorOpen} onClick={toggleInspector}/>
-        {terminalAvailable && <IconButton icon="terminal" buttonRef={terminalButtonRef} label="Terminal (Ctrl+`)" pressed={terminalOpen} onClick={() => terminalOpen ? hideTerminal() : showTerminal()} className="terminal-toggle"/>}
+        <IconButton icon="info" buttonRef={inspectorToggleRef} label={withShortcut(`${inspectorOpen ? "Hide" : "Show"} details`, "details")} pressed={inspectorOpen} onClick={toggleInspector}/>
+        {terminalAvailable && <IconButton icon="terminal" buttonRef={terminalButtonRef} label={withShortcut("Terminal", "terminal")} pressed={terminalOpen} onClick={() => terminalOpen ? hideTerminal() : showTerminal()} className="terminal-toggle"/>}
         {(windowsNative || linuxNative) && <IconButton icon="history" buttonRef={historyButton} label="File activity" onClick={() => setHistoryOpen(true)} disabled={Boolean(externalDropOpen || batchDialog || tagDialog || systemSearchOpen || fileMenu || pathEditing || pathPending)}/> }
-        <button type="button" className="icon-button settings-button" ref={settingsButtonRef} aria-haspopup="dialog" aria-expanded={settingsOpen} aria-label={`${settingsLabel} (${shortcut})`} title={`${settingsLabel} (${shortcut})`} onClick={() => setSettingsOpen(true)}><Icon name="settings" size={17}/>{updater.version && <span className="settings-update-dot" aria-hidden="true"/>}</button>
+        <button type="button" className="icon-button settings-button" ref={settingsButtonRef} aria-haspopup="dialog" aria-expanded={settingsOpen} aria-label={withShortcut(settingsLabel, "settings")} title={withShortcut(settingsLabel, "settings")} onClick={() => setSettingsOpen(true)}><Icon name="settings" size={17}/>{updater.version && <span className="settings-update-dot" aria-hidden="true"/>}</button>
       </div>
     </header>;
   const moveFolderTab = (source: TabId, target: TabId, after: boolean) => {
@@ -2949,10 +2990,10 @@ function App() {
               }
               switchTab(tab.id);
             }}><Icon name={tag ? "tag" : "folder"} size={15}/><span className="tab-label">{tag?.name ?? folderLabel}</span></button>
-          {tabWorkspace.tabs.length > 1 && <button type="button" className="tab-close" aria-label={`Close ${tag?.name ?? folderLabel} tab`} onClick={() => removeTab(tab.id)}><Icon name="close" size={12}/></button>}
+          {tabWorkspace.tabs.length > 1 && <button type="button" className="tab-close" aria-label={`Close ${tag?.name ?? folderLabel} tab`} title={withShortcut("Close tab", "closeTab")} onClick={() => removeTab(tab.id)}><Icon name="close" size={12}/></button>}
         </div>;
       })}
-      <button type="button" className="tab-new" aria-label="New tab (Ctrl+T or Command+T)" title="New tab" onClick={newTab}>+</button>
+      <button type="button" className="tab-new" aria-label={withShortcut("New tab", "newTab")} title={withShortcut("New tab", "newTab")} onClick={newTab}>+</button>
     </div>;
   return <div className={`app-shell ${appearance.islands ? "islands" : ""} ${sidebarOpen ? "" : "sidebar-collapsed"} ${treeOpen ? "sidebar-tree-active" : ""} ${inspectorOpen ? "" : "inspector-collapsed"}`} data-palette={palette} data-theme-preset={themePreset} data-theme={appearance.theme} style={palette === "custom" ? custom.styles : undefined} data-islands={appearance.islands} data-thumbnails={showThumbnails} data-tags-open={nativeTags && tagsOpen && sidebarOpen} data-split-docks={splitDocks} data-folder-docks={dockShown["other-folder"]} onPointerDownCapture={() => {
     ++interactionEpochRef.current;
@@ -3040,10 +3081,10 @@ function App() {
           onOpenReference={revealTaggedItem} onFindMoved={tagLibrary.findMoved}
           onRemoveReference={tagLibrary.removeReference} onDeleteTag={tagLibrary.delete}/>}
         <div className="normal-file-view" data-covered={Boolean(activeTag)} inert={Boolean(activeTag)} aria-hidden={activeTag ? true : undefined}>
-        <div className="content-header" inert={inlineRenaming || awaitingFolder}><h1 className="sr-only">{folder?.name || "Your files"}</h1>{!native && <span className="content-kicker">SAMPLE FILES</span>}<div className="content-actions"><div className="folder-search"><Icon name="search" size={16}/><input ref={searchRef} value={query} onChange={event => { setQuery(event.target.value); choose(""); }} placeholder="Find in folder" aria-label="Find in this folder"/>{query && <button className="clear-search" aria-label="Clear search" onClick={() => setQuery("")}><Icon name="close" size={13}/></button>}</div>{nativeFileManager && <button type="button" className="system-search-toggle" ref={subfolderSearchButton} disabled={!folder && !awaitingFolder}
+        <div className="content-header" inert={inlineRenaming || awaitingFolder}><h1 className="sr-only">{folder?.name || "Your files"}</h1>{!native && <span className="content-kicker">SAMPLE FILES</span>}<div className="content-actions"><div className="folder-search"><Icon name="search" size={16}/><input ref={searchRef} value={query} onChange={event => { setQuery(event.target.value); choose(""); }} placeholder="Find in folder" aria-label="Find in this folder" title={withShortcut("Find in folder", "find")}/>{query && <button className="clear-search" aria-label="Clear search" onClick={() => setQuery("")}><Icon name="close" size={13}/></button>}</div>{nativeFileManager && <button type="button" className="system-search-toggle" ref={subfolderSearchButton} disabled={!folder && !awaitingFolder}
           title="Search this folder and its subfolders" aria-label="Search subfolders" onClick={openSubfolderSearch}><Icon name="search" size={15}/><span>Search subfolders</span></button>}<FolderTypeFilter choices={extensionChoices} selected={folderTypes} onChange={setFolderTypes}/>{!appearance.automaticFolderSizes && sizeScope && sizePaths.length > 0 &&
-          <FolderSizeAction scanning={scanningSizes} onToggle={() => { if (scanningSizes) stopSizes(); else calculateSizes(); }}/>}{fileActions.newFolder && <button type="button" className="new-folder-button folder-toolbar-action" onClick={beginNewFolder} title="New folder (Ctrl or Command+Shift+N)"><Icon name="folder" size={15}/>New folder</button>}<div className="sort-controls"><SortMenu key={`${tabWorkspace.active}:${committedPath ?? ""}`} value={sort.key} onChange={chooseSort}/><IconButton icon={sort.direction === "ascending" ? "up" : "down"} label={`Sort ${sort.direction === "ascending" ? "descending" : "ascending"}`} onClick={() => chooseSort(sort.key)}/></div><IconButton icon={showHidden ? "eye" : "eyeOff"} label={showHidden ? "Hide hidden files" : "Show hidden files"} pressed={showHidden} onClick={() => setShowHidden(value => !value)}/></div></div>
-        <div className="file-canvas" ref={canvasRef} id={activeTag ? undefined : `folder-panel-${tabWorkspace.active}`} role="tabpanel" aria-labelledby={`folder-tab-${tabWorkspace.active}`} tabIndex={inlineRenaming ? -1 : 0} onKeyDown={onCanvasKey} onContextMenu={event => { if (event.target instanceof Element && event.target.closest("button, input, .inline-rename-layer")) return; event.preventDefault(); openCanvasMenu(event.clientX, event.clientY, event.currentTarget); }} onScroll={event => { onCanvasScroll(event); if (fileMenu) closeFileMenu(); }} onPointerDown={event => {
+          <FolderSizeAction scanning={scanningSizes} onToggle={() => { if (scanningSizes) stopSizes(); else calculateSizes(); }}/>}{fileActions.newFolder && <button type="button" className="new-folder-button folder-toolbar-action" onClick={beginNewFolder} title={withShortcut("New folder", "newFolder")}><Icon name="folder" size={15}/>New folder</button>}<div className="sort-controls"><SortMenu key={`${tabWorkspace.active}:${committedPath ?? ""}`} value={sort.key} onChange={chooseSort}/><IconButton icon={sort.direction === "ascending" ? "up" : "down"} label={`Sort ${sort.direction === "ascending" ? "descending" : "ascending"}`} onClick={() => chooseSort(sort.key)}/></div><IconButton icon={showHidden ? "eye" : "eyeOff"} label={showHidden ? "Hide hidden files" : "Show hidden files"} pressed={showHidden} onClick={() => setShowHidden(value => !value)}/></div></div>
+        <div className="file-canvas" ref={fileZoom.bind} style={fileZoom.style} id={activeTag ? undefined : `folder-panel-${tabWorkspace.active}`} role="tabpanel" aria-labelledby={`folder-tab-${tabWorkspace.active}`} tabIndex={inlineRenaming ? -1 : 0} onKeyDown={onCanvasKey} onContextMenu={event => { if (event.target instanceof Element && event.target.closest("button, input, .inline-rename-layer")) return; event.preventDefault(); openCanvasMenu(event.clientX, event.clientY, event.currentTarget); }} onScroll={event => { onCanvasScroll(event); if (fileMenu) closeFileMenu(); }} onPointerDown={event => {
           if (dragRef.current || externalDragRunning.current) return;
           marquee.start(event);
         }} onPointerMove={event => { if (marquee.move(event)) event.stopPropagation(); }}
@@ -3055,7 +3096,7 @@ function App() {
           {marquee.frame && <div className="marquee-selection" style={marquee.frame.rect} aria-hidden="true"/>}
           {inlineRenaming && <div className="inline-rename-layer" ref={renameLayerRef} onContextMenu={event => event.stopPropagation()}><input ref={renameInputRef} className="inline-rename-input" aria-label={`Rename ${actionDialog?.item.name || "file"}`} aria-invalid={Boolean(actionDialog?.error)} aria-describedby={actionDialog?.error ? "inline-rename-error" : undefined} value={actionDialog?.name || ""} readOnly={actionDialog?.pending} onChange={event => setActionDialog(current => current?.kind === "rename" ? { ...current, name: event.target.value, error: null } : current)} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); void submitAction(); } else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); if (!actionDialog?.pending) closeAction(); } }} onBlur={() => { if (!actionDialog?.pending) closeAction(); }}/>{actionDialog?.error && <span className="inline-rename-error" id="inline-rename-error" role="alert">{actionDialog.error}</span>}</div>}
         </div>
-        <div className="statusbar" data-opening={showOpeningStatus || undefined}><span role={awaitingFolder ? undefined : pinError || externalOpenError || (!inspectorOpen && openError) ? "alert" : clipboardStatus ? "status" : undefined}>{awaitingFolder ? status : externalOpenError || (!inspectorOpen && openError) || pinError || clipboardStatus || (selection.length ? `${selection.length} selected · ${status}` : status)}</span>{sizeSummary && <span className="folder-sizes-status" role="status" title={sizeSummary}>{sizeSummary}</span>}</div>
+        <div className="statusbar" data-opening={showOpeningStatus || undefined}><span role={awaitingFolder ? undefined : pinError || externalOpenError || (!inspectorOpen && openError) ? "alert" : clipboardStatus ? "status" : undefined}>{awaitingFolder ? status : externalOpenError || (!inspectorOpen && openError) || pinError || clipboardStatus || (selection.length ? `${selection.length} selected · ${status}` : status)}</span>{sizeSummary && <span className="folder-sizes-status" role="status" title={sizeSummary}>{sizeSummary}</span>}{fileZoom.percent !== 100 && <button type="button" className="folder-pane-zoom-reset" aria-label={"Reset file zoom, currently " + fileZoom.percent + "%"} title="Reset file zoom" onClick={fileZoom.reset}>{fileZoom.percent}%</button>}</div>
         <div className="sr-only" role="status" aria-atomic="true">{folderAnnouncement}</div><div className="sr-only" role="status" aria-atomic="true">{dragFeedback?.targetPath ? `Release to review ${dragFeedback.mode === "copy" ? "copying" : "moving"} ${dragFeedback.count} ${dragFeedback.icon === "folder" ? dragFeedback.count === 1 ? "folder" : "folders" : dragFeedback.count === 1 ? "file" : "files"} to ${dragFeedback.targetName}` : ""}</div>
         </div>
       </main>
@@ -3203,7 +3244,7 @@ function App() {
     {settingsOpen && <PopupBackdrop className="settings-backdrop" panel={settingsDialogRef} dismiss={closeSettings}>
       <section className="settings-dialog settings-sheet" ref={settingsDialogRef} role="dialog" aria-modal="true" aria-labelledby="settings-title" onKeyDown={onSettingsKeyDown}>
         <div className="settings-header">
-          <div className="settings-identity"><span className="settings-mark"><Icon name="settings" size={19}/></span><h2 id="settings-title">{native ? "Settings" : "Appearance"}</h2></div>
+          <div className="settings-identity"><span className="settings-mark"><Icon name="settings" size={19}/></span><h2 id="settings-title">Settings</h2></div>
           <IconButton icon="close" label="Close settings" disabled={updateInProgress} onClick={closeSettings}/>
         </div>
         <div className="settings-content">
@@ -3248,6 +3289,9 @@ function App() {
                 layout={{ dock: dockLayout, folderSplit: folderSplitPreference }} disabled={workspacesBlocked} onOpen={openNamedWorkspace}/></div>
             </div>
           </section>
+          <ShortcutSettings overrides={shortcutOverrides} mac={macShortcuts} onChange={updateShortcuts}
+            available={{ newFolder: fileActions.newFolder, terminal: terminalAvailable, systemSearch: indexedSearch }}
+            systemSearchLabel={linuxNative ? "Search indexed files" : "Search this PC"}/>
           {native && <section className="settings-group" aria-labelledby="settings-system-title">
             <h3 className="settings-section-label" id="settings-system-title">System</h3>
             <div className="settings-group-card">
