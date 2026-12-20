@@ -3,14 +3,14 @@ import { themePresets } from "./themePresets";
 export const themes = ["system", "light", "dark", "linen", "lagoon", ...themePresets.map(preset => preset.id), "custom"] as const;
 export type Theme = (typeof themes)[number];
 export type CustomColors = { workspace: string; panels: string; text: string; accent: string };
-export type Appearance = { theme: Theme; islands: boolean; thumbnails: boolean; custom: CustomColors };
+export type Appearance = { theme: Theme; islands: boolean; thumbnails: boolean; automaticFolderSizes: boolean; custom: CustomColors };
 
 export const defaultCustomColors: CustomColors = {
   workspace: "#f8fafc", panels: "#e9eff5", text: "#202733", accent: "#34678b",
 };
 
 const storageKey = "wanderer.appearance.v1";
-const defaults: Appearance = { theme: "system", islands: false, thumbnails: true, custom: defaultCustomColors };
+const defaults: Appearance = { theme: "system", islands: false, thumbnails: true, automaticFolderSizes: false, custom: defaultCustomColors };
 
 export function parseHexColor(value: unknown): string | null {
   return typeof value === "string" && value.length === (value.startsWith("#") ? 7 : 6) && /^#?[\da-f]{6}$/i.test(value)
@@ -37,6 +37,7 @@ export function readAppearance(): Appearance {
       theme: themes.includes(record.theme as Theme) ? record.theme as Theme : defaults.theme,
       islands: typeof record.islands === "boolean" ? record.islands : defaults.islands,
       thumbnails: typeof record.thumbnails === "boolean" ? record.thumbnails : defaults.thumbnails,
+      automaticFolderSizes: record.automaticFolderSizes === true,
       custom: readCustomColors(record.custom),
     };
   } catch {

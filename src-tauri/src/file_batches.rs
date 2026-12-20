@@ -1,4 +1,4 @@
-//! Reviewed Organize and Merge. The renderer proposes moves; a bounded,
+//! Reviewed Organize, Merge, Move and Rename. The renderer proposes moves; a bounded,
 //! one-use native plan captures and rechecks the exact source and parents.
 #[cfg(target_os = "windows")]
 use crate::{
@@ -31,7 +31,7 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
-enum Mode { Organize, Merge, Move }
+enum Mode { Organize, Merge, Move, Rename }
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase", deny_unknown_fields)]
@@ -42,7 +42,13 @@ enum Output {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct MoveRequest { source_path: String, destination_id: String, #[serde(default)] directory: bool }
+struct MoveRequest {
+    source_path: String,
+    destination_id: String,
+    #[serde(default)]
+    directory: bool,
+    destination_name: Option<String>,
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -70,6 +76,8 @@ struct Item {
     source_parent: Identity,
     revision: Revision,
     destination_id: String,
+    destination_name: String,
+    rename_in_place: bool,
 }
 
 struct MergeSource {
@@ -190,22 +198,29 @@ fn prepare(request: BatchRequest) -> Result<Plan, String> {
         return Err("Review up to 256 items and 32 destinations at a time".into());
     }
     let ordinary_move = matches!(request.mode, Mode::Move);
+    let rename_in_place = matches!(request.mode, Mode::Rename);
     if ordinary_move && (request.moves.len() != 1 || request.moves[0].directory
         || !request.selected_paths.is_empty() || request.destinations.len() != 1
         || !matches!(&request.destinations[0], Output::Existing { .. })) {
         return Err("Choose one file and an existing destination folder".into());
     }
+    if rename_in_place && (request.selected_paths.len() < 2 || request.destinations.len() != 1
+        || !matches!(&request.destinations[0], Output::Existing { .. })) {
+        return Err("Select at least two files in the current folder.".into());
+    }
     let scope = local_scope(checked_path(&request.scope_path)?)?;
     let scope_path = scope.identity();
     let mut selected = HashSet::new();
-    if matches!(request.mode, Mode::Merge) {
+    if rename_in_place || matches!(request.mode, Mode::Merge) {
         for path in &request.selected_paths {
             let path = checked_path(path)?;
             file_name(path)?;
             if path.parent() != Some(scope_path) { return Err("Select items in the current folder".into()); }
-            selected.insert(path);
+            if !selected.insert(path) && rename_in_place { return Err("Select each source file only once.".into()); }
         }
-        if selected.len() < 2 { return Err("Select at least two items to merge".into()); }
+        if selected.len() < 2 {
+            return Err(if rename_in_place { "Select at least two files to rename." } else { "Select at least two items to merge" }.into());
+        }
     }
 
     let mut outputs = HashMap::new();
@@ -242,13 +257,14 @@ fn prepare(request: BatchRequest) -> Result<Plan, String> {
         let parent_path = source.parent().ok_or("Source folder is unavailable")?;
         let source_in_scope = match request.mode {
             Mode::Organize | Mode::Move => parent_path == scope_path,
+            Mode::Rename => parent_path == scope_path && selected.contains(source),
             Mode::Merge => (parent_path == scope_path && selected.contains(source))
                 || (parent_path.parent() == Some(scope_path) && selected.contains(parent_path)),
         };
         let may_move_directory = match request.mode {
             Mode::Organize => movement.destination_id == "others",
             Mode::Merge => parent_path != scope_path,
-            Mode::Move => false,
+            Mode::Move | Mode::Rename => false,
         };
         if !source_in_scope || !sources.insert(source.to_owned()) || movement.directory && !may_move_directory {
             return Err("A source is outside the reviewed selection or appears twice".into());
@@ -257,14 +273,30 @@ fn prepare(request: BatchRequest) -> Result<Plan, String> {
         if parent.identity() != parent_path { return Err("A source folder changed. Review again.".into()); }
         in_same_volume(&scope, &parent)?;
         let output = outputs.get(&movement.destination_id).ok_or("A move has no reviewed destination")?;
-        if output.path == parent_path {
+        if rename_in_place {
+            if output.path != parent_path || output.new_name.is_some() {
+                return Err("Batch rename keeps files in their current folder.".into());
+            }
+        } else if output.path == parent_path || movement.destination_name.is_some() {
             return Err("Choose a destination different from the source folder".into());
         }
         if movement.directory && outputs.values().any(|destination| destination.path.starts_with(source)) {
             return Err("A folder containing a reviewed destination must stay in place".into());
         }
         let name = file_name(source)?;
-        if !targets.insert(name_key(&output.path.join(name))) {
+        let destination_name = if rename_in_place {
+            let next = movement.destination_name.ok_or("A rename has no reviewed destination name")?;
+            checked_name(&next)?;
+            if name.to_lowercase() == next.to_lowercase() {
+                return Err("Unchanged and case-only names cannot be submitted for batch rename.".into());
+            }
+            next
+        } else { name.to_owned() };
+        let target_path = output.path.join(&destination_name);
+        if rename_in_place && target_path.as_os_str().len() > MAX_PATH_BYTES {
+            return Err("A destination path is too long.".into());
+        }
+        if !targets.insert(name_key(&target_path)) {
             return Err("Two items would have the same destination name".into());
         }
         if output.new_name.is_none() {
@@ -272,12 +304,12 @@ fn prepare(request: BatchRequest) -> Result<Plan, String> {
             if !folder_id(&destination)?.same_object(&output.anchor_id) {
                 return Err("A destination changed. Review again.".into());
             }
-            requires_vacant(&destination.io_path(), name)?;
+            requires_vacant(&destination.io_path(), &destination_name)?;
         }
         let (_, _, revision) = open_item(&parent, name, false, movement.directory, &mut descendants)?;
         items.push(Item {
             source: source.to_owned(), source_parent: folder_id(&parent)?, revision,
-            destination_id: movement.destination_id,
+            destination_id: movement.destination_id, destination_name, rename_in_place,
         });
     }
     let merge_sources = if matches!(request.mode, Mode::Merge) {
@@ -457,7 +489,7 @@ fn run_item(
         if revision != item.revision { return Err("The item changed since review".into()); }
         Ok((source, file, revision, name))
     };
-    let (source, file, revision, name) = match prepare() {
+    let (source, file, revision, _source_name) = match prepare() {
         Ok(source) => source,
         Err(error) => return Ok(Err(error)),
     };
@@ -484,17 +516,18 @@ fn run_item(
             Target::Existing(folder)
         };
         let identity = destination.identity()?;
-        if !revision.identity.same_volume(&identity) || item.source_parent.same_object(&identity) {
-            return Err("The destination must be another folder on the reviewed drive".into());
+        if !revision.identity.same_volume(&identity)
+            || item.source_parent.same_object(&identity) != item.rename_in_place {
+            return Err("The destination folder no longer matches this review.".into());
         }
-        requires_vacant(&destination.io_path(), name)?;
+        requires_vacant(&destination.io_path(), &item.destination_name)?;
         Ok((destination, identity))
     })();
     let (destination, destination_parent) = match target {
         Ok(target) => target,
         Err(error) => return Ok(Err(error)),
     };
-    let output_path = output.path.join(name);
+    let output_path = output.path.join(&item.destination_name);
     if let Err(reason) = source.verify_drive_mapping().and_then(|_| destination.verify_drive_mapping()) {
         return Ok(Err(reason));
     }
@@ -507,10 +540,10 @@ fn run_item(
         },
     })?;
     #[cfg(target_os = "windows")]
-    let moved = rename(&file, destination.handle(), name);
+    let moved = rename(&file, destination.handle(), &item.destination_name);
     #[cfg(target_os = "linux")]
-    let moved = crate::operation_linux_io::rename_checked(&source, &file, destination.handle(),
-        &destination.io_path(), name, &revision, &destination_parent);
+    let moved = crate::operation_linux_io::rename_to_checked(&source, &file, _source_name, destination.handle(),
+        &destination.io_path(), &item.destination_name, &revision, &destination_parent);
     if let Err(reason) = moved {
         log.append(Event::Failed { index, reason: reason.clone() })?;
         return Ok(Err(reason));
@@ -518,7 +551,7 @@ fn run_item(
     let mut left = MAX_SUBTREE_ENTRIES;
     #[cfg(target_os = "linux")]
     crate::operation_linux_io::sync_move(&source, destination.handle())?;
-    let after = inspect_item(&file, &destination.io_path().join(name), source.volume_root(), directory, &mut left)
+    let after = inspect_item(&file, &destination.io_path().join(&item.destination_name), source.volume_root(), directory, &mut left)
         .map_err(|_| "A moved item could not be verified. Check both folders before trying again.")?;
     if after.fingerprint != revision.fingerprint {
         return Err("A folder changed while it was being moved. Check both locations before trying again.".into());
@@ -528,7 +561,7 @@ fn run_item(
         return Err("The item changed during the move. Check both locations before trying again.".into());
     }
     #[cfg(target_os = "linux")]
-    verify_published_entry(destination.handle(), &destination.io_path(), name, &destination_parent, &after, directory)?;
+    verify_published_entry(destination.handle(), &destination.io_path(), &item.destination_name, &destination_parent, &after, directory)?;
     log.append(Event::Moved { index, destination: after })?;
     Ok(Ok(()))
 }
@@ -581,11 +614,11 @@ pub(crate) async fn execute_file_batch(window: Window, plan_id: String) -> Resul
             let output = &plan.outputs[&item.destination_id];
             let before = log.frame_count();
             match run_item(&mut log, index, item, output, &mut created) {
-                Ok(disposition) => result.add(&item.source, item.source.file_name().map(|name| output.path.join(name)), item.revision.fingerprint.is_some(), disposition),
+                Ok(disposition) => result.add(&item.source, Some(output.path.join(&item.destination_name)), item.revision.fingerprint.is_some(), disposition),
                 Err(reason) => {
                     result.warning = Some(reason);
                     // The move may have changed the filesystem before failing verification.
-                    result.record(&item.source, item.source.file_name().map(|name| output.path.join(name)),
+                    result.record(&item.source, Some(output.path.join(&item.destination_name)),
                         item.revision.fingerprint.is_some(), "unverified", None);
                     break;
                 }
@@ -663,7 +696,7 @@ fn undo_item(log: &mut Journal, receipt: &crate::operation_journal::Receipt,
     let moved = rename(&file, target.directory(), name);
     #[cfg(target_os = "linux")]
     let moved = folder_id(&target).and_then(|expected|
-        crate::operation_linux_io::rename_checked(&source, &file, target.directory(),
+        crate::operation_linux_io::rename_to_checked(&source, &file, file_name(from)?, target.directory(),
             target.identity(), name, &receipt.at_destination, &expected));
     if let Err(reason) = moved {
         log.append(Event::UndoFailed { index, reason: reason.clone() })?;
@@ -694,7 +727,7 @@ pub(crate) async fn undo_file_batch(window: Window, undo_id: String) -> Result<B
         let state = window.state::<BatchState>();
         let mut batches = state.0.try_lock().map_err(|_| "A file batch is already running")?;
         if batches.last.as_ref().is_none_or(|undo| undo.id != undo_id) {
-            return Err("This move is no longer available to undo".into());
+            return Err("This file batch is no longer available to undo".into());
         }
         let mut undo = batches.last.take().ok_or("Undo is unavailable")?;
         let receipts = undo.log.receipts()?.to_vec();

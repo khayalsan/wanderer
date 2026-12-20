@@ -1,4 +1,5 @@
 import type { Entry } from "./demo";
+import type { FolderMeasurements } from "./useFolderSizes";
 
 export type SortKey = "name" | "modified" | "size" | "kind";
 export type SortDirection = "ascending" | "descending";
@@ -13,7 +14,7 @@ export function nextSort(current: SortOrder, key: SortKey): SortOrder {
   return { key, direction: key === "modified" || key === "size" ? "descending" : "ascending" };
 }
 
-export function sortEntries(entries: readonly Entry[], order: SortOrder): Entry[] {
+export function sortEntries(entries: readonly Entry[], order: SortOrder, folderSizes?: FolderMeasurements): Entry[] {
   const direction = order.direction === "ascending" ? 1 : -1;
   return entries.map((entry, index) => ({ entry, index })).sort((a, b) => {
     // Folders remain easy to find regardless of the selected column or direction.
@@ -22,7 +23,15 @@ export function sortEntries(entries: readonly Entry[], order: SortOrder): Entry[
     let comparison = 0;
     if (order.key === "name") comparison = names.compare(a.entry.name, b.entry.name);
     else if (order.key === "kind") comparison = kindRank[a.entry.kind] - kindRank[b.entry.kind];
-    else {
+    else if (order.key === "size" && a.entry.kind === "folder" && b.entry.kind === "folder" && folderSizes) {
+      const aSize = folderSizes.get(a.entry.path);
+      const bSize = folderSizes.get(b.entry.path);
+      // Partial totals are lower bounds, not comparable with complete totals.
+      if (Boolean(aSize?.complete) !== Boolean(bSize?.complete)) return aSize?.complete ? -1 : 1;
+      if (aSize?.complete && bSize?.complete && aSize.bytes !== bSize.bytes) {
+        return (aSize.bytes < bSize.bytes ? -1 : 1) * direction;
+      }
+    } else {
       const left = a.entry[order.key];
       const right = b.entry[order.key];
       if (left === null || right === null) comparison = left === null ? (right === null ? 0 : 1) : -1;
