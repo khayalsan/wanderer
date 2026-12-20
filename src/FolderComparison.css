@@ -1,0 +1,35 @@
+.folder-comparison {
+  width: min(860px, calc(100vw - 36px)); max-height: min(680px, calc(100dvh - 36px));
+  padding: 0; overflow: hidden;
+  border: 1px solid var(--visual-seam, var(--line)); border-radius: 16px;
+  background: var(--visual-sheet, var(--canvas)); color: var(--ink); box-shadow: var(--visual-shadow-sheet);
+}
+.folder-comparison[open] { display: flex; flex-direction: column; }
+.folder-comparison::backdrop { background: var(--scrim); }
+.folder-compare-header, .folder-compare-controls, .folder-compare-footer {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding: 10px 16px;
+}
+.folder-compare-header h2 { margin: 0; font-size: 18px; }
+.folder-compare-context {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 18px;
+  padding: 0 16px 8px;
+}
+.folder-compare-context > div { display: flex; flex-direction: column; gap: 3px; }
+.folder-compare-context span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.folder-compare-context p, .folder-compare-context span, .folder-compare-controls, .folder-compare-footer { color: var(--muted); font-size: 12px; }
+.folder-compare-context p { grid-column: 1 / -1; margin: 2px 0 0; }
+.folder-compare-controls { border-top: 1px solid var(--line); }
+.folder-compare-controls label { display: flex; align-items: center; gap: 8px; }
+.folder-compare-paging { display: flex; gap: 8px; }
+.folder-compare-controls select, .folder-compare-paging button {
+  padding: 5px 8px; border: 1px solid var(--line); border-radius: 7px;
+  background: var(--control); color: var(--ink);
+}
+.folder-compare-paging button:disabled { opacity: .55; }
+.folder-compare-scroll { min-height: 0; overflow: auto; padding: 0 16px; }
+.folder-compare-scroll table { border-collapse: collapse; width: 100%; min-width: 420px; font-size: 13px; }
+.folder-compare-scroll thead { position: sticky; top: 0; background: var(--visual-sheet, var(--canvas)); }
+.folder-compare-scroll :is(td, th) { padding: 7px 8px; text-align: start; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.folder-compare-scroll tbody th { max-width: 245px; }
+.folder-compare-scroll small { display: block; color: var(--muted); }
+.folder-compare-footer { border-top: 1px solid var(--line); }
