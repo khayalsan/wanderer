@@ -75,10 +75,38 @@ and a higher version.
 
 ## Native release check
 
-Use a disposable, writable AppImage and a disposable Windows install, plus a
-separately signed preview feed before publishing. Confirm a same-version check
-says current, a newer version installs only after **Update and restart**, the
-app reopens at the new version, and tabs and preferences survive. Confirm a
+Use a disposable, writable AppImage and a disposable Windows install. Rehearse
+on an authorized separate HTTPS endpoint before publishing. Use a disposable
+keypair, not the release key, and two scratch source versions on each platform
+(for example 1.5.0 followed by 1.5.1). Keep the version files consistent within
+each checkout; do not tag or publish those rehearsal versions in Wanderer's
+public releases.
+
+Generate the build override using the **test** public key and the staging
+manifest URL. Set the Tauri signing environment variables to the test key on
+each build machine and pass `--config .update-preview.json` instead of the
+stable override for both versions:
+
+```sh
+node scripts/prepare-updater.mjs preview-config "$HOME/.tauri/wanderer-preview.key.pub" .update-preview.json https://staging.example.test/wanderer/latest.json
+```
+
+From the higher-version checkout, generate the manifest with that version's
+test signatures and the staging directory that will contain both binaries:
+
+```sh
+node scripts/prepare-updater.mjs preview-manifest Wanderer_1.5.1_x64-setup.exe.sig Wanderer_1.5.1_amd64.AppImage.sig latest.preview.json https://staging.example.test/wanderer/v1.5.1/
+```
+
+Replace the example host with a reachable, trusted staging endpoint. Stage both
+binaries before putting the manifest at the URL embedded in the override. If
+there is no authorized endpoint, defer the native rehearsal. Do not substitute
+the stable feed or relax TLS checks. Before a public build, confirm the build
+override contains the stable GitHub URL and the production public key.
+
+Confirm a same-version check says current, a newer version installs only after
+**Update and restart**, and the app reopens at the new version. Verify tabs,
+preferences, and an existing **File activity** entry survive the upgrade. Confirm a
 missing platform, an unavailable feed, and an artifact with a mismatched
 signature cannot install. Test that an open terminal, edits, and active file
 operations prevent installing; test turning automatic checks off as well.

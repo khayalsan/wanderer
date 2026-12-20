@@ -1,0 +1,5 @@
+.quick-preview-media { min-height: 100%; display: grid; place-items: center; padding: 12px; }
+.quick-preview-media-player:not([hidden]) { display: block; width: min(100%, 660px); }
+video.quick-preview-media-player { max-height: 58vh; background: #111; border-radius: 7px; }
+audio.quick-preview-media-player { max-width: 510px; }
+.quick-preview-media-footer { display: flex; justify-content: flex-end; padding: 0 17px 13px; }

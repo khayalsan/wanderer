@@ -12,7 +12,7 @@ const labels: Record<ComparisonStatus, string> = {
 const choices = ["differences", "leftOnly", "rightOnly", "different", "notCompared", "matchingMetadata", "all"] as const;
 type Filter = typeof choices[number];
 const pageSize = 100;
-const dates = new Intl.DateTimeFormat(undefined, { dateStyle: "short", timeStyle: "short" });
+const dates = new Intl.DateTimeFormat(undefined, { dateStyle: "short", timeStyle: "medium" });
 
 type Props = { left: Folder; right: Folder; showHidden: boolean; onClose: () => void };
 

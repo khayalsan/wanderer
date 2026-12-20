@@ -7,6 +7,7 @@ Before 1.0, GitHub releases are marked as prereleases.
 ## [1.5.0]
 
 - Read local PDFs page by page in Quick Preview on Windows and Linux. Larger or password-protected documents can still open in the default app.
+- Play, pause, and seek in supported local audio and video files in Quick Preview without bundling codecs.
 - Save a subfolder search and reload its filters without starting a new scan.
 - See recognized local drives in Places, with read-only and removable drive labels where available.
 - Review Undo directly from an eligible same-session File activity entry. It never replays a saved history path.
