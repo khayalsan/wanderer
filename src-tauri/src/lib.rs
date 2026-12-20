@@ -1,3 +1,5 @@
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+mod drive_places;
 mod filesystem;
 mod file_actions;
 mod path_navigation;
@@ -169,6 +171,7 @@ struct FileActionCapabilities {
 struct Place {
     name: String,
     path: String,
+    mount: bool,
 }
 
 #[tauri::command]
@@ -177,6 +180,7 @@ fn list_places() -> Result<Vec<Place>, String> {
     let mut places = vec![Place {
         name: "Home".into(),
         path: root.to_string_lossy().into_owned(),
+        mount: false,
     }];
     for name in ["Desktop", "Documents", "Downloads", "Pictures", "Music"] {
         let path = root.join(name);
@@ -184,18 +188,19 @@ fn list_places() -> Result<Vec<Place>, String> {
             places.push(Place {
                 name: name.into(),
                 path: path.to_string_lossy().into_owned(),
+                mount: false,
             });
         }
     }
     #[cfg(target_os = "linux")]
     if root != Path::new(workspace_paths_linux::ROOT) {
-        places.push(Place { name: "File System".into(), path: workspace_paths_linux::ROOT.into() });
+        places.push(Place { name: "File System".into(), path: workspace_paths_linux::ROOT.into(), mount: false });
     }
     #[cfg(target_os = "linux")]
     for path in workspace_paths_linux::mounted_locations(&root) {
         if places.iter().any(|place| place.path == path) { continue; }
         let name = Path::new(&path).file_name().and_then(|name| name.to_str()).unwrap_or(&path).to_owned();
-        places.push(Place { name, path });
+        places.push(Place { name, path, mount: true });
     }
     Ok(places)
 }
@@ -1071,7 +1076,7 @@ pub fn run() {
     #[cfg(all(target_os = "windows", feature = "dev-windows-terminal"))]
     let builder = builder.invoke_handler(tauri::generate_handler![
         thumbnail_file, search_system_files, folder_search_windows::search_folder_tree, folder_size::folder_size, folder_size::cancel_folder_size,
-        list_places, list_folder, resolve_folder_path, preview_file, pdf_preview::read_pdf_preview, browse_zip, open_file, editor_save_as_available, save_text_as, save_image_copy, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, open_folder_in_file_manager, move_folder_available, move_folder,
+        list_places, drive_places::list_drives, list_folder, resolve_folder_path, preview_file, pdf_preview::read_pdf_preview, browse_zip, open_file, editor_save_as_available, save_text_as, save_image_copy, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, open_folder_in_file_manager, move_folder_available, move_folder,
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member, zip_extract_all_available, extract_zip_all,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
         move_file_across_drives, move_folder_across_drives, cross_drive_progress::cancel_cross_drive_move,
@@ -1087,7 +1092,7 @@ pub fn run() {
     #[cfg(all(target_os = "windows", not(feature = "dev-windows-terminal")))]
     let builder = builder.invoke_handler(tauri::generate_handler![
         thumbnail_file, search_system_files, folder_search_windows::search_folder_tree, folder_size::folder_size, folder_size::cancel_folder_size,
-        list_places, list_folder, resolve_folder_path, preview_file, pdf_preview::read_pdf_preview, browse_zip, open_file, editor_save_as_available, save_text_as, save_image_copy, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, open_folder_in_file_manager, move_folder_available, move_folder,
+        list_places, drive_places::list_drives, list_folder, resolve_folder_path, preview_file, pdf_preview::read_pdf_preview, browse_zip, open_file, editor_save_as_available, save_text_as, save_image_copy, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, open_folder_in_file_manager, move_folder_available, move_folder,
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member, zip_extract_all_available, extract_zip_all,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
         move_file_across_drives, move_folder_across_drives, cross_drive_progress::cancel_cross_drive_move,
@@ -1107,7 +1112,7 @@ pub fn run() {
         external_drop_linux::prepare_external_drop, external_drop_linux::copy_external_drop, external_drop_linux::discard_external_drop,
         operation_linux_io::linux_batch_destination, linux_move_mounts_differ, move_file_across_drives, move_folder_across_drives, cross_drive_progress::cancel_cross_drive_move,
         file_batches::prepare_file_batch, file_batches::execute_file_batch, file_batches::undo_file_batch,
-        list_places, list_folder, resolve_folder_path, preview_file, pdf_preview::read_pdf_preview, browse_zip, desktop_open_linux::open_file, editor_save_as_available, save_text_as, save_image_copy, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, open_folder_in_file_manager, move_folder_available, move_folder,
+        list_places, drive_places::list_drives, list_folder, resolve_folder_path, preview_file, pdf_preview::read_pdf_preview, browse_zip, desktop_open_linux::open_file, editor_save_as_available, save_text_as, save_image_copy, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, open_folder_in_file_manager, move_folder_available, move_folder,
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member, zip_extract_all_available, extract_zip_all,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
         open_update_release, in_app_updates_available, terminal::terminal_start, terminal::terminal_input, terminal::terminal_resize,

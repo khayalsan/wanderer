@@ -1,6 +1,6 @@
 export type Entry = { name: string; path: string; kind: "folder" | "file" | "link"; size: number | null; modified: number | null; hidden: boolean };
 export type Folder = { path: string; name: string; parent: string | null; entries: Entry[] };
-export type Place = { name: string; path: string };
+export type Place = { name: string; path: string; mount?: boolean };
 
 const root = "/Wanderer Demo";
 const stamp = (day: number) => Math.floor(new Date(2026, 10, day, 14).getTime() / 1000);

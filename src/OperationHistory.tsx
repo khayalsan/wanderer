@@ -13,12 +13,14 @@ const states: Record<OperationStatus, string> = {
   unverified: "Not verified", review: "Needs review",
 };
 
-export function OperationHistory({ records, saved, onClose, onClear, onFolder }: {
+export function OperationHistory({ records, saved, onClose, onClear, onFolder, undoRecord, onReviewUndo }: {
   records: OperationRecord[];
   saved: boolean;
   onClose: () => void;
   onClear: () => void;
   onFolder: (path: string) => void;
+  undoRecord: OperationRecord | null;
+  onReviewUndo: (record: OperationRecord) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
@@ -63,6 +65,9 @@ export function OperationHistory({ records, saved, onClose, onClear, onFolder }:
             {item.detail && <span>{item.detail}</span>}
           </li>)}</ul>}
           {total > entry.items.length && <p>Showing {entry.items.length} item details out of {total}.</p>}
+          {entry === undoRecord && <div className="operation-history-location">
+            <button type="button" onClick={() => onReviewUndo(entry)}>Review Undo</button>
+          </div>}
         </details>;
       })}
     </div>
