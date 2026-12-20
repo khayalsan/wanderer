@@ -1,6 +1,7 @@
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod drive_places;
 mod filesystem;
+mod safe_removal;
 mod file_actions;
 mod path_navigation;
 mod zip_browser;
@@ -486,6 +487,7 @@ fn move_folder_available() -> bool {
 
 #[tauri::command]
 fn move_folder(path: String, target_folder: String, new_name: Option<String>) -> Result<String, String> {
+    let _activity = safe_removal::activity()?;
     if !move_folder_available() { return Err("Folder moves are unavailable on this platform or build".into()); }
     #[cfg(all(feature = "dev-file-writes", target_os = "windows"))]
     {
@@ -521,6 +523,7 @@ fn zip_extract_available() -> bool { zip_create_available() }
 
 #[tauri::command]
 fn compress_zip(paths: Vec<String>, archive_name: String) -> Result<String, String> {
+    let _activity = safe_removal::activity()?;
     if !zip_create_available() { return Err("Create ZIP is unavailable in this build".into()); }
     #[cfg(all(feature = "dev-zip-writes", target_os = "linux"))]
     {
@@ -543,6 +546,7 @@ fn compress_zip(paths: Vec<String>, archive_name: String) -> Result<String, Stri
 
 #[tauri::command]
 fn extract_zip_member(path: String, member_name: String, output_name: String, expected_revision: Option<String>, destination_folder: Option<String>) -> Result<String, String> {
+    let _activity = safe_removal::activity()?;
     if !zip_extract_available() { return Err("Extract As is unavailable in this build".into()); }
     #[cfg(all(feature = "dev-zip-writes", target_os = "linux"))]
     {
@@ -585,6 +589,7 @@ async fn extract_zip_all(path: String, output_folder_name: String, expected_revi
     #[cfg(all(feature = "dev-zip-writes", target_os = "windows"))]
     {
         return tauri::async_runtime::spawn_blocking(move || {
+            let _activity = safe_removal::activity()?;
             let path = Path::new(&path);
             let parent = parent_folder(path)?;
             let destination = destination_folder.as_deref().map(Path::new).unwrap_or(parent);
@@ -598,6 +603,7 @@ async fn extract_zip_all(path: String, output_folder_name: String, expected_revi
     #[cfg(all(feature = "dev-zip-writes", target_os = "linux"))]
     {
         tauri::async_runtime::spawn_blocking(move || {
+            let _activity = safe_removal::activity()?;
             let revision = expected_revision.as_deref().ok_or("Close and reopen this ZIP before extracting")?;
             let path = Path::new(&path);
             let parent = parent_folder(path)?;
@@ -678,6 +684,7 @@ async fn save_editor_original(path: String, expected_revision: String, text: Str
     #[cfg(all(feature = "dev-editor-save-as", target_os = "windows"))]
     {
         return tauri::async_runtime::spawn_blocking(move || {
+            let _activity = safe_removal::activity()?;
             let path = Path::new(&path);
             let checked = BoundWrite::new(&[parent_folder(path)?], None)?;
             let file = checked.child(0, path)?;
@@ -689,10 +696,11 @@ async fn save_editor_original(path: String, expected_revision: String, text: Str
     }
     #[cfg(all(feature = "dev-editor-save-as", target_os = "linux"))]
     {
-        return tauri::async_runtime::spawn_blocking(move ||
+        return tauri::async_runtime::spawn_blocking(move || {
+            let _activity = safe_removal::activity()?;
             editor_save_linux::save(Path::new(&path), &expected_revision, &text)
                 .map(|value| EditorSaveOutcome { revision: value.revision, recovery_copy: value.recovery_copy })
-        ).await.map_err(|_| "Save could not complete".to_owned())?;
+        }).await.map_err(|_| "Save could not complete".to_owned())?;
     }
     #[cfg(not(all(feature = "dev-editor-save-as", any(target_os = "linux", target_os = "windows"))))]
     { let _ = (path, expected_revision, text); Err("Save is unavailable in this build".into()) }
@@ -700,6 +708,7 @@ async fn save_editor_original(path: String, expected_revision: String, text: Str
 
 #[tauri::command]
 fn save_text_as(path: String, new_name: String, text: String) -> Result<String, String> {
+    let _activity = safe_removal::activity()?;
     if !editor_save_as_available() { return Err("Text Save As is unavailable in this build".into()); }
     #[cfg(target_os = "linux")]
     {
@@ -748,6 +757,7 @@ async fn save_image_copy(window: tauri::Window, request: tauri::ipc::Request<'_>
     let png = png.to_vec();
 
     tauri::async_runtime::spawn_blocking(move || -> Result<String, String> {
+        let _activity = safe_removal::activity()?;
         let path = Path::new(&metadata.path);
         if image_preview::format(path).is_none() { return Err("Choose a PNG or JPEG source photo".into()); }
         let format = image_preview::format(Path::new(&metadata.new_name))
@@ -807,6 +817,7 @@ fn file_actions_available() -> FileActionCapabilities {
 
 #[tauri::command]
 fn rename_file(path: String, new_name: String) -> Result<String, String> {
+    let _activity = safe_removal::activity()?;
     let source = Path::new(&path);
     let parent = parent_folder(source)?;
     #[cfg(target_os = "windows")]
@@ -828,11 +839,13 @@ async fn move_across_windows_volumes(
     directory: bool, operation_id: Option<String>, tags: Option<Vec<tag_identity_windows::TagIdentity>>,
 ) -> Result<cross_drive_move_windows::CrossDriveOutcome, String> {
     let profile = window.path().app_local_data_dir().map_err(|_| "Wanderer data folder is unavailable")?;
+    let activity = safe_removal::activity()?;
     let transfer = cross_drive_progress::start(window, operation_id)?;
-    tauri::async_runtime::spawn_blocking(move ||
+    tauri::async_runtime::spawn_blocking(move || {
+        let _activity = activity;
         cross_drive_move_windows::move_candidate(Path::new(&path), Path::new(&target_folder), &name,
             &profile, directory, tags.unwrap_or_default(), transfer)
-    ).await.map_err(|_| "Move was interrupted. Check the destination and recovery folder.".to_owned())?
+    }).await.map_err(|_| "Move was interrupted. Check the destination and recovery folder.".to_owned())?
 }
 
 #[cfg(target_os = "windows")]
@@ -873,11 +886,13 @@ async fn move_across_linux_mounts(
     directory: bool, operation_id: Option<String>, tags: Option<Vec<tag_identity_linux::TagIdentity>>,
 ) -> Result<cross_drive_move_linux::CrossDriveOutcome, String> {
     if window.label() != "main" { return Err("Use the main window to move an item".into()); }
+    let activity = safe_removal::activity()?;
     let mut transfer = cross_drive_progress::start(window, operation_id)?;
-    tauri::async_runtime::spawn_blocking(move ||
+    tauri::async_runtime::spawn_blocking(move || {
+        let _activity = activity;
         cross_drive_move_linux::move_candidate(Path::new(&path), Path::new(&target_folder), &name, directory,
             tags.unwrap_or_default(), &mut transfer)
-    ).await.map_err(|_| "Move was interrupted. Check the destination and recovery folder.".to_owned())?
+    }).await.map_err(|_| "Move was interrupted. Check the destination and recovery folder.".to_owned())?
 }
 
 #[cfg(target_os = "linux")]
@@ -900,6 +915,7 @@ async fn move_folder_across_drives(
 
 #[tauri::command]
 fn move_file(path: String, target_folder: String, new_name: Option<String>) -> Result<String, String> {
+    let _activity = safe_removal::activity()?;
     let source = Path::new(&path);
     let destination = Path::new(&target_folder);
     let name = new_name.as_deref().or_else(|| source.file_name().and_then(|value| value.to_str())).ok_or("Source name is unavailable")?;
@@ -919,7 +935,10 @@ fn move_file(path: String, target_folder: String, new_name: Option<String>) -> R
 #[cfg(target_os = "windows")]
 #[tauri::command]
 async fn trash_file(path: String, identity: tag_identity_windows::TagIdentity) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || recycle_windows::recycle(Path::new(&path), &identity))
+    tauri::async_runtime::spawn_blocking(move || {
+        let _activity = safe_removal::activity()?;
+        recycle_windows::recycle(Path::new(&path), &identity)
+    })
         .await.map_err(|_| "The Recycle Bin operation could not finish")?
 }
 
@@ -927,6 +946,7 @@ async fn trash_file(path: String, identity: tag_identity_windows::TagIdentity) -
 #[tauri::command]
 async fn trash_file(path: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let _activity = safe_removal::activity()?;
         let root = filesystem::home()?;
         file_actions::trash_file(&root, Path::new(&path))
     }).await.map_err(|_| "The Trash operation could not finish")?
@@ -934,6 +954,7 @@ async fn trash_file(path: String) -> Result<(), String> {
 
 #[tauri::command]
 fn create_folder(parent_path: String, name: String) -> Result<String, String> {
+    let _activity = safe_removal::activity()?;
     if !cfg!(feature = "dev-file-writes") { return Err("New Folder is unavailable in this build".into()); }
     let path = Path::new(&parent_path);
     #[cfg(target_os = "windows")]
@@ -950,6 +971,7 @@ fn create_folder(parent_path: String, name: String) -> Result<String, String> {
 
 #[tauri::command]
 fn copy_file(path: String, target_folder: String, new_name: String) -> Result<String, String> {
+    let _activity = safe_removal::activity()?;
     if !cfg!(feature = "dev-file-writes") { return Err("Copy is unavailable in this build".into()); }
     let source = Path::new(&path);
     let destination = Path::new(&target_folder);
@@ -968,6 +990,7 @@ fn copy_file(path: String, target_folder: String, new_name: String) -> Result<St
 
 #[tauri::command]
 fn duplicate_file(path: String) -> Result<String, String> {
+    let _activity = safe_removal::activity()?;
     if !cfg!(feature = "dev-file-writes") { return Err("Duplicate is unavailable in this build".into()); }
     let source = Path::new(&path);
     let parent = source.parent().ok_or("Source folder is unavailable")?;

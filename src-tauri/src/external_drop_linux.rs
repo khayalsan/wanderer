@@ -235,16 +235,17 @@ pub(crate) async fn prepare_external_drop(window: tauri::Window, inbox: State<'_
 #[tauri::command]
 pub(crate) async fn copy_external_drop(window: tauri::Window, inbox: State<'_, DropInbox>, ticket: String, conflict: Option<ConflictChoice>) -> Result<Vec<CopyResult>, String> {
     if window.label() != "main" { return Err("This drop belongs to the main window".into()); }
+    let activity = crate::safe_removal::activity()?;
     if inbox.copying.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
         return Err("Another paste or copy is in progress".into());
     }
-    struct CopySlot(tauri::AppHandle);
+    struct CopySlot { app: tauri::AppHandle, _activity: crate::safe_removal::Activity<'static> }
     impl Drop for CopySlot {
         fn drop(&mut self) {
-            if let Some(inbox) = self.0.try_state::<DropInbox>() { inbox.copying.store(false, Ordering::Release); }
+            if let Some(inbox) = self.app.try_state::<DropInbox>() { inbox.copying.store(false, Ordering::Release); }
         }
     }
-    let slot = CopySlot(window.app_handle().clone());
+    let slot = CopySlot { app: window.app_handle().clone(), _activity: activity };
     let drop = {
         let mut pending = inbox.pending.lock().map_err(|_| "Drop is unavailable")?;
         if !pending.as_ref().is_some_and(|receipt| receipt.ticket == ticket &&

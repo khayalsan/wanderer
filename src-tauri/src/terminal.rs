@@ -9,7 +9,7 @@ const TAKE_LIMIT: usize = 16 * 1024;
 
 #[derive(Default)]
 struct Output { bytes: VecDeque<u8>, dropped: bool, ended: bool }
-struct Session { id: u64, owner: String, child: libc::pid_t, master: File, output: Arc<Mutex<Output>>, stop: Arc<AtomicBool> }
+struct Session { id: u64, owner: String, child: libc::pid_t, master: File, output: Arc<Mutex<Output>>, stop: Arc<AtomicBool>, _activity: Arc<crate::safe_removal::Activity<'static>> }
 #[derive(Default)]
 pub struct TerminalState { next: AtomicU64, session: Mutex<Option<Session>> }
 
@@ -64,6 +64,7 @@ pub fn terminal_start(window: tauri::Window, state: State<'_, TerminalState>, fo
     if prompt_token.len() != 32 || !prompt_token.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')) {
         return Err("Invalid terminal prompt token".into());
     }
+    let activity = Arc::new(crate::safe_removal::activity()?);
     let shell = bash()?;
     let home = filesystem::home()?;
     let requested = Path::new(&folder_path);
@@ -112,7 +113,9 @@ pub fn terminal_start(window: tauri::Window, state: State<'_, TerminalState>, fo
     let stop = Arc::new(AtomicBool::new(false));
     let output_reader = output.clone();
     let stop_reader = stop.clone();
+    let reader_activity = Arc::clone(&activity);
     let reader = thread::Builder::new().name("wanderer-terminal-reader".into()).spawn(move || {
+        let _activity = reader_activity;
         let mut reader = unsafe { File::from_raw_fd(reader_fd) };
         let mut buf = [0u8; 4096];
         while !stop_reader.load(Ordering::Acquire) {
@@ -136,7 +139,7 @@ pub fn terminal_start(window: tauri::Window, state: State<'_, TerminalState>, fo
         return Err("Could not start terminal output reader".into());
     }
     let id = state.next.fetch_add(1, Ordering::Relaxed) + 1;
-    *guard = Some(Session { id, owner: window.label().into(), child, master, output, stop });
+    *guard = Some(Session { id, owner: window.label().into(), child, master, output, stop, _activity: activity });
     Ok(Started { id, shell, cwd: cwd.to_string_lossy().into_owned() })
 }
 
