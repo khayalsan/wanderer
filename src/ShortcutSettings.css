@@ -1,7 +1,8 @@
 .shortcut-section-toggle {
   width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  padding: 11px 13px; border: 0; background: transparent; color: var(--ink); text-align: start; font-size: 13px;
+  padding: 11px 13px; border: 0; border-radius: inherit; background: transparent; color: var(--ink); text-align: start; font-size: 13px;
 }
+.shortcut-section-toggle[aria-expanded="true"] { border-end-start-radius: 0; border-end-end-radius: 0; }
 .shortcut-section-toggle:hover { background: var(--control-hover); }
 .shortcut-section-toggle svg { color: var(--muted); transition: transform var(--visual-state, 155ms) var(--visual-ease, ease); }
 .shortcut-section-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
