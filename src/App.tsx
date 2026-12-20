@@ -2785,7 +2785,7 @@ function App() {
               tagLibrary.setTagId(id);
             }} onCreateTag={tagLibrary.add}/> : <>
           <nav aria-label="Places">{places.filter(place => !place.mount || !drivePathsSeen.has(place.path)).map(place => <button key={place.path} className={`place ${folder?.path === place.path ? "active" : ""} ${dragFeedback?.targetPath === place.path ? "drop-target" : ""}`} data-drop-folder={native ? place.path : undefined} data-drop-kind="place" onClick={() => void navigate(place.path)} title={place.path} aria-label={place.name} tabIndex={sidebarOpen ? 0 : -1}><Icon name={place.name === "Home" ? "home" : place.name === "Documents" ? "documents" : place.name === "Downloads" ? "downloads" : "folder"} size={18}/><span>{place.name}</span></button>)}</nav>
-          {(windowsNative || linuxNative) && <DrivePlaces visible={sidebarOpen} activePath={folder?.path}
+          {(windowsNative || linuxNative) && <DrivePlaces visible={sidebarOpen} activePath={folder?.path} windows={windowsNative}
             exclude={places.filter(place => !place.mount).map(place => place.path)} notePaths={noteDrivePaths}
             onOpen={path => void navigate(path)}/>}
           <div className="sidebar-heading pins-heading"><span>Pinned</span><span className="sidebar-rule"/><button type="button" className="pin-add" onClick={pinCurrent} disabled={!location || location.path !== folder?.path || pins.some(pin => pin.path === location?.path) || pins.length >= maxPins} title="Pin current folder" aria-label="Pin current folder" tabIndex={sidebarOpen ? 0 : -1}>+</button></div>
