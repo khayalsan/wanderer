@@ -24,6 +24,7 @@ type Props = {
   paneGestureActive: () => boolean;
   onOpenChange: (open: boolean) => void;
   onTransferred: (path: string, results: Result[], source?: string) => void;
+  onTransferResult?: (kind: "move" | "copy", path: string, rows: Result[], failure?: string) => void;
 };
 
 export function ExternalDropDialog(props: Props) {
@@ -132,6 +133,7 @@ export function ExternalDropDialog(props: Props) {
     setTransferring(true);
     setProgress(null);
     let unlisten: (() => void) | undefined;
+    let started = false;
     try {
       unlisten = await listen<ItemProgress>("wanderer:clipboard-transfer-progress", ({ payload }) => {
         if (busy.current && payload.ticket === review.ticket) setProgress(payload);
@@ -143,12 +145,15 @@ export function ExternalDropDialog(props: Props) {
         setError(review.pane ? "A pane changed. Start the transfer again." : "The destination changed. Start again.");
         return;
       }
+      started = true;
       const outcome = await invoke<Result[]>("copy_external_drop", { ticket: review.ticket, conflict });
       setResults(outcome);
       activeTicket.current = null;
       latest.current.onTransferred(review.destination.path, outcome, review.pane?.source);
+      latest.current.onTransferResult?.(moving ? "move" : "copy", review.destination.path, outcome);
     } catch (failure) {
       setError(String(failure));
+      if (started) latest.current.onTransferResult?.(moving ? "move" : "copy", review.destination.path, [], String(failure));
       if (review.pane) latest.current.onTransferred(review.destination.path, [], review.pane.source);
     } finally {
       unlisten?.();

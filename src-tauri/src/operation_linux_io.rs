@@ -191,12 +191,15 @@ pub(super) fn raw_move(from: &File, source: &str, to: &File, name: &str) -> Resu
     }
 }
 
-pub(super) fn rename_checked(source: &LocalFolder, file: &File, output: &File, destination: &Path, name: &str, expected: &Revision, destination_id: &Identity) -> Result<(), String> {
+pub(super) fn rename_to_checked(
+    source: &LocalFolder, file: &File, source_name: &str, output: &File,
+    destination: &Path, name: &str, expected: &Revision, destination_id: &Identity,
+) -> Result<(), String> {
     source.verify_drive_mapping()?;
-    let path = source.identity().join(name);
+    let path = source.identity().join(source_name);
     let info = file.metadata().map_err(|_| "The source changed")?;
     let mut limit = MAX_SUBTREE_ENTRIES;
-    let (current, _, revision) = open_item(source, name, true, info.is_dir(), &mut limit)?;
+    let (current, _, revision) = open_item(source, source_name, true, info.is_dir(), &mut limit)?;
     if identity(&current)? != identity(file)? || &revision != expected || fd_location(file)? != path {
         return Err("The item changed since review".into());
     }
@@ -206,7 +209,7 @@ pub(super) fn rename_checked(source: &LocalFolder, file: &File, output: &File, d
         || mount_id(output)? != mount_id(source.directory())? {
         return Err("The destination mount or folder changed".into());
     }
-    raw_move(source.directory(), name, output, name)
+    raw_move(source.directory(), source_name, output, name)
 }
 pub(super) fn sync_move(source: &LocalFolder, destination: &File) -> Result<(), String> {
     source.directory().sync_all().and_then(|_| destination.sync_all())

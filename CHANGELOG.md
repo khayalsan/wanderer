@@ -10,6 +10,9 @@ Before 1.0, GitHub releases are marked as prereleases.
 - Choose Obsidian, Dracula, Tokyo Night, or Gruvbox Dark. The theme picker highlights only the active theme.
 - Quick Preview grows from the selected file’s icon or thumbnail and respects reduced-motion preferences.
 - Use subtle indicators for keyboard focus instead of rings, without changing selection highlights.
+- Review recent file activity across restarts.
+- Preview batch renames before applying them, with per-file outcomes and Undo for eligible batches.
+- Calculate and sort by recursive folder size in the main pane. Automatic calculation is optional.
 
 ## [1.4.0]
 

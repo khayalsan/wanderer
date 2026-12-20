@@ -1,11 +1,11 @@
 //! Count logical file bytes below a checked Linux directory.
 use crate::{
     folder_search_linux::{checked_root, key, open_item, read_names},
-    folder_size::{Total, staging_name},
+    folder_size::{Total, check_cancelled, staging_name},
     operation_linux_io::mount_id,
     workspace_paths_linux as paths,
 };
-use std::{fs::{File, ReadDir}, path::PathBuf};
+use std::{fs::{File, ReadDir}, path::PathBuf, sync::atomic::AtomicBool};
 
 struct Frame {
     path: PathBuf,
@@ -14,7 +14,8 @@ struct Frame {
     total: Total,
 }
 
-pub(super) fn scan(value: &str) -> Result<Total, String> {
+pub(super) fn scan(value: &str, cancelled: &AtomicBool) -> Result<Total, String> {
+    check_cancelled(cancelled)?;
     let (path, root) = checked_root(value)?;
     let changed = "The folder changed while calculating its size";
     let root_key = key(&root).map_err(|_| changed)?;
@@ -22,6 +23,7 @@ pub(super) fn scan(value: &str) -> Result<Total, String> {
     let entries = read_names(&root).map_err(|_| "This folder could not be read")?;
     let mut stack = vec![Frame { path, directory: root, entries, total: Total::default() }];
     loop {
+        check_cancelled(cancelled)?;
         let frame = stack.last_mut().expect("a folder is being counted");
         let Some(entry) = frame.entries.next() else {
             let done = stack.pop().expect("a folder was counted");

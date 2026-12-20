@@ -26,12 +26,12 @@ type BatchDestination = { id: string; kind: "new"; parentPath: string; name: str
   | { id: string; kind: "existing"; path: string };
 
 export type BatchRequest = {
-  mode: Exclude<Mode, "undo"> | "move";
+  mode: Exclude<Mode, "undo"> | "move" | "rename";
   scopePath: string;
   selectedPaths: string[];
   destinations: BatchDestination[];
   /** Execute only this explicit list. Never expand it from rules or a new listing. */
-  moves: ReadonlyArray<{ sourcePath: string; destinationId: string; directory: boolean }>;
+  moves: ReadonlyArray<{ sourcePath: string; destinationId: string; directory: boolean; destinationName?: string }>;
 };
 
 export type OperationResult = {
@@ -318,7 +318,7 @@ export function OrganizeDialog({ mode, scopePath, selected, extensionChoices = [
     onCancel={event => { event.preventDefault(); if (!lock.current) onClose(); }}
     onKeyDown={event => event.stopPropagation()}>
     <header className="organize-heading"><h2 id={titleId} ref={heading} tabIndex={-1}>
-      {result ? showingUndo ? "Undo results" : "Move results" : mode === "undo" ? "Undo last move" : review ? `Review ${name.toLowerCase()}` : name}
+      {result ? showingUndo ? "Undo results" : "Move results" : mode === "undo" ? "Undo file batch" : review ? `Review ${name.toLowerCase()}` : name}
     </h2></header>
     {error && <p className="action-error organize-error" role="alert">{error}</p>}
     {result ? <>
