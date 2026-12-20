@@ -4,7 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { displayPath } from "./displayPath";
 import { SavedSubfolderSearches } from "./SavedSubfolderSearches";
 import type { SearchCriteria } from "./savedSubfolderSearches";
-import { emptyFilters, prepareSearchFilters, searchSizeUnits, type SearchKind, type SearchSizeUnit } from "./folderSearchFilters";
+import { emptyFilters, prepareSearchFilters, searchSizeUnits, type SearchKind, type SearchMode, type SearchSizeUnit } from "./folderSearchFilters";
 import "./SubfolderSearch.css";
 
 export type FolderSearchHit = { name: string; path: string; parent: string; directory: boolean };
@@ -23,7 +23,9 @@ export function SubfolderSearch({ folder, showHidden, onClose, onReveal }: {
   const title = useId();
   const scope = useId();
   const scopeLimit = useId();
+  const modeName = useId();
   const [query, setQuery] = useState("");
+  const [mode, setMode] = useState<SearchMode>("names");
   const [result, setResult] = useState<SearchResult | null>(null);
   const [lastSearch, setLastSearch] = useState<(SearchCriteria & { filterDescription: string }) | null>(null);
   const [includeHidden, setIncludeHidden] = useState(showHidden);
@@ -39,9 +41,17 @@ export function SubfolderSearch({ folder, showHidden, onClose, onReveal }: {
     return () => { live.current = false; dialog?.close(); };
   }, []);
 
-  const clean = query.trim();
+  const contents = mode === "contents";
+  const term = contents ? query : query.trim();
+  const validQuery = term.length >= 2 && term.length <= 128 && Boolean(term.trim());
+
+  function chooseMode(next: SearchMode) {
+    setMode(next);
+    if (next === "contents") setDraft(current => current.kind === "folders" ? { ...current, kind: "any" } : current);
+    setError("");
+  }
   async function search() {
-    if (busy.current || clean.length < 2 || clean.length > 128) return;
+    if (busy.current || !validQuery) return;
     let applied: ReturnType<typeof prepareSearchFilters>;
     try {
       applied = prepareSearchFilters(draft);
@@ -50,14 +60,14 @@ export function SubfolderSearch({ folder, showHidden, onClose, onReveal }: {
       return;
     }
     busy.current = true;
-    const submitted = { rootPath: folder.path, query: clean, includeHidden, draft: { ...draft } };
+    const submitted = { rootPath: folder.path, query: term, mode, includeHidden, draft: { ...draft } };
     setLastSearch({ ...submitted, filterDescription: applied.description });
     setResult(null);
     setError("");
     setStatus("searching");
     try {
       const found = await invoke<SearchResult>("search_folder_tree", {
-        folder: submitted.rootPath, query: submitted.query, showHidden: submitted.includeHidden, filters: applied.filters,
+        folder: submitted.rootPath, query: submitted.query, mode: submitted.mode, showHidden: submitted.includeHidden, filters: applied.filters,
       });
       if (live.current) setResult(found);
     } catch (reason) {
@@ -91,15 +101,25 @@ export function SubfolderSearch({ folder, showHidden, onClose, onReveal }: {
       <div>
         <h2 id={title}>Search subfolders</h2>
         <p id={scope} title={displayPath(folder.path)}>{displayPath(folder.path)}</p>
-        <p id={scopeLimit}>Names and metadata only. Stays on this drive and skips linked folders and nested mounts.</p>
+        <p id={scopeLimit}>{contents
+          ? "Common UTF-8 text files, up to 1 MiB each. Stays on this drive and skips links, nested mounts and offline files."
+          : "Names and metadata only. Stays on this drive and skips linked folders and nested mounts."}</p>
       </div>
       <button type="button" className="icon-button" aria-label="Close search" onClick={onClose}>×</button>
     </header>
     <form className="system-search-form" onSubmit={event => { event.preventDefault(); void search(); }}>
-      <input ref={input} type="search" aria-label="File or folder name" placeholder="File or folder name" maxLength={128}
+      <fieldset className="folder-search-mode" disabled={Boolean(status)}>
+        <legend className="sr-only">Search by</legend>
+        <label><input type="radio" name={modeName} checked={!contents}
+          onChange={() => chooseMode("names")}/>Names</label>
+        <label><input type="radio" name={modeName} checked={contents}
+          onChange={() => chooseMode("contents")}/>Contents</label>
+      </fieldset>
+      <input ref={input} type="search" aria-label={contents ? "Text to find" : "File or folder name"}
+        placeholder={contents ? "Text to find" : "File or folder name"} maxLength={128}
         autoComplete="off" spellCheck={false} value={query} readOnly={Boolean(status)}
         onChange={event => setQuery(event.currentTarget.value)}/>
-      <button type="submit" className="action-submit" disabled={Boolean(status) || clean.length < 2}>Search</button>
+      <button type="submit" className="action-submit" disabled={Boolean(status) || !validQuery}>Search</button>
       <details className="folder-search-filters">
         <summary>Filters{filterCount ? ` · ${filterCount}` : ""}</summary>
         <fieldset className="folder-search-filter-grid" disabled={Boolean(status)}>
@@ -110,7 +130,7 @@ export function SubfolderSearch({ folder, showHidden, onClose, onReveal }: {
               setDraft(current => kind === "folders"
                 ? { ...current, kind, extension: "", minimumSize: "" } : { ...current, kind });
             }}>
-              <option value="any">Any</option><option value="files">Files</option><option value="folders">Folders</option>
+              <option value="any">Any</option><option value="files">Files</option>{!contents && <option value="folders">Folders</option>}
             </select>
           </label>
           <label>Extension
@@ -143,6 +163,7 @@ export function SubfolderSearch({ folder, showHidden, onClose, onReveal }: {
       onLoad={saved => {
         if (busy.current || saved.rootPath !== folder.path) return;
         setQuery(saved.query);
+        setMode(saved.mode);
         setDraft({ ...saved.draft });
         setIncludeHidden(saved.includeHidden);
         setLastSearch(null);
@@ -156,9 +177,10 @@ export function SubfolderSearch({ folder, showHidden, onClose, onReveal }: {
       {result.hits.length === 0 ? `No matches in this search for “${lastSearch.query}”`
         : `${result.hits.length} ${result.hits.length === 1 ? "match" : "matches"} for “${lastSearch.query}”`}
       {result.incomplete && " · Search incomplete"}
-      {(lastSearch.filterDescription || lastSearch.includeHidden) && <small className="folder-search-applied">
-        {[lastSearch.filterDescription, lastSearch.includeHidden ? "Hidden items included" : ""].filter(Boolean).join(" · ")}
-      </small>}
+      <small className="folder-search-applied">
+        {[lastSearch.mode === "contents" ? "Contents" : "Names", lastSearch.filterDescription,
+          lastSearch.includeHidden ? "Hidden items included" : ""].filter(Boolean).join(" · ")}
+      </small>
     </p>}
     {result && result.hits.length > 0 && <ul className="system-search-results">
       {result.hits.map(hit => <li key={hit.path}>

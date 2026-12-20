@@ -1,10 +1,10 @@
-# Name search in subfolders
+# Search subfolders
 
 Open **Search subfolders** in the main folder toolbar and enter 2–128
 characters from a file or folder name. The path at the top is the scope.
 Search includes that folder's entries and descendants, stays on the same
-local filesystem or drive, skips linked folders and nested mounts, and
-does not read file contents, change files, or build an index.
+local filesystem or drive and skips linked folders and nested mounts. The
+default **Names** mode does not open files for their contents.
 
 Open **Filters** before running a search to combine any of the following:
 
@@ -25,11 +25,28 @@ apply. A search marked incomplete may have more matches. Editing controls
 does not change the shown result list until Search is pressed again; the
 labels below the result count show the applied filters.
 
+## Search inside files
+
+Select **Contents**, enter a literal phrase, and select **Search**. This
+compares case-insensitively inside common UTF-8 text files (for example TXT,
+Markdown, CSV, logs, configuration files and source code), not PDFs,
+archives or other binary formats. Results show filenames and paths only,
+not snippets. The same local folder, extension, date, size, and hidden-item filters apply.
+Text replaces the name criterion, and directories are traversed but not returned.
+
+A candidate must fit within 1 MiB. The scan reads no more than 24 MiB in
+total, subject to the same bounded traversal as Names. Eligible files that
+are oversized, inaccessible, changed during the read, non-UTF-8, or outside
+the read budget cause an incomplete result rather than a claim of no matches.
+Other file types are outside Contents scope. On Windows, remote-placeholder
+attributes and reparse entries are not used to read file data. Contents does
+not index, persist file bytes, or start automatically.
+
 ## Save and reuse a search
 
 After a submitted search returns, use **Save search** and name it. Wanderer
-stores the folder path, name text, filters and hidden-item choice locally, not
-the result list. Editing a draft after running a search does not change what
+stores the folder path, query, mode, filters and hidden-item choice locally,
+not the result list. Older saved searches remain in Names mode. Editing a draft after running a search does not change what
 **Save search** captures.
 
 Open **Saved searches** to load the criteria back into the controls. A saved
@@ -69,3 +86,17 @@ saved setup, not any files.
   verify the other root is shown but Load stays disabled. Press Search only
   after explicitly returning to the correct folder. Remove a saved entry and
   confirm no files or other saved entries change.
+
+- Use a phrase that appears in a UTF-8 text file's bytes but not its name,
+  and a different file whose name contains the phrase. Verify Names and
+  Contents return the appropriate entries. Test case variation, literal
+  punctuation and a multi-byte character on both sides of a read chunk.
+- In Contents mode combine extension, date, size and hidden-item filters.
+  Verify UTF-8 BOM files, an invalid UTF-8 file, an oversized eligible text
+  file, an unreadable regular file, and more than 24 MiB of eligible data.
+  Check that partial work is labeled, and that only filenames/paths are
+  returned. Put linked, nested-mount and offline Windows placeholder entries
+  in disposable search trees and confirm no contents are obtained from them.
+- Save a Contents search, reload it once and check the selected mode.
+  There must be no scan until you press Search. Change the mode back to
+  Names, and confirm regular directories can match again.
