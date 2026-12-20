@@ -32,3 +32,23 @@ following; manual commands still work.
 - If the shell cannot signal a fresh prompt, confirm normal typing still
   works and nothing is injected. Check both Windows PowerShell with ConPTY
   and the Linux Bash PTY.
+
+## Copy and Windows command lookup
+
+Select text, then press **Ctrl+C** or **Ctrl+Shift+C** to copy. Without a
+selection, **Ctrl+C** still interrupts the current command. The shortcut
+copies selected text only; programs cannot ask Wanderer to write the clipboard.
+
+The embedded Windows PowerShell starts without profiles and uses a fixed PATH,
+rather than inheriting CMD's PATH. If npm works in a separate Command Prompt,
+you can run the build there. To use npm from the embedded PowerShell instead,
+run `where npm.cmd` in the working Command Prompt, then invoke the full path
+it prints, for example `& 'C:\Program Files\nodejs\npm.cmd' ci`. Use the actual
+installation path from your system; this does not change execution policy or
+permanent environment settings.
+
+When checking a native build, verify that both shortcuts copy a multi-line
+selection without interrupting the command. Verify that **Ctrl+C** without a
+selection still interrupts and that **Ctrl+Shift+C** without a selection does
+not. Resize the dock and scroll to the latest prompt: the last line should
+have space above the bottom edge.

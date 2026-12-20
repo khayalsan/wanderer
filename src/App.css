@@ -596,10 +596,10 @@ button:disabled { cursor: default; }
 .terminal-control { display: grid; place-items: center; width: 32px; height: 32px; border: 0; border-radius: 7px; padding: 0; color: var(--muted); background: transparent; cursor: pointer; }
 .terminal-control:hover, .terminal-control:focus-visible { color: var(--ink); background: var(--control-hover); }
 .terminal-control-end:hover, .terminal-control-end:focus-visible { color: var(--ink); background: var(--control-pressed); }
-.terminal-screen { flex: 1; min-height: 0; padding: 8px 10px; overflow: hidden; }
+.terminal-screen { flex: 1; min-height: 0; padding: 8px 10px 14px; overflow: hidden; }
 .terminal-status { min-height: 22px; margin: 0; padding: 3px 16px 8px; color: var(--muted); font-size: 11px; }
 .terminal-status:empty { min-height: 0; padding: 0; }
-@media (max-width: 740px) { .terminal-heading { padding: 8px 12px; } .terminal-screen { padding: 5px; } }
+@media (max-width: 740px) { .terminal-heading { padding: 8px 12px; } .terminal-screen { padding: 5px 5px 11px; } }
 .zip-member > button { width: auto; flex: none; padding: 4px 8px; background: var(--control-hover); font-size: 11px; }
 .zip-extract { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; padding: 12px 19px; border-top: 1px solid var(--line); }
 .zip-extract label { flex: 1 1 200px; display: grid; gap: 5px; color: var(--muted); font-size: 12px; }

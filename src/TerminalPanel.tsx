@@ -93,6 +93,27 @@ function TerminalPanel({ folderPath, linux, dividerResizing, visible, height, on
     const fit = new FitAddon();
     terminal.loadAddon(fit);
     terminal.open(host);
+    terminal.attachCustomKeyEventHandler(event => {
+      if (event.type !== "keydown" || !event.isTrusted || event.isComposing ||
+          !event.ctrlKey || event.altKey || event.metaKey || event.key.toLowerCase() !== "c") return true;
+      // Plain Ctrl+C still interrupts the shell when there is no selection.
+      const selected = terminal.getSelection();
+      if (!selected && !event.shiftKey) return true;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!selected || event.repeat) return false;
+      // xterm handles the WebView's copy event and writes the selection as plain text.
+      // The Web Clipboard API isn't exposed by every desktop WebView.
+      if (document.execCommand("copy")) return false;
+      if (navigator.clipboard?.writeText) {
+        void navigator.clipboard.writeText(selected).catch(() => {
+          if (instance.current === terminal) setMessage("Could not copy terminal text. Try right-click → Copy.");
+        });
+      } else {
+        setMessage("Could not copy terminal text. Try right-click → Copy.");
+      }
+      return false;
+    });
     instance.current = terminal;
     fit.fit();
     if (!host.closest("[inert]")) terminal.focus();
