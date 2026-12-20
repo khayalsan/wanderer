@@ -12,9 +12,12 @@ use windows::{
         UI::Shell::{OAIF_EXEC, OAIF_HIDE_REGISTRATION, OPENASINFO, SEE_MASK_NOASYNC, SHOpenWithDialog, SHELLEXECUTEINFOW, ShellExecuteExW},
     },
 };
-use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, GetBinaryTypeW, GetFinalPathNameByHandleW, VOLUME_NAME_GUID,
+use windows_sys::Win32::{
+    Storage::FileSystem::{
+        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, GetBinaryTypeW, GetFinalPathNameByHandleW, VOLUME_NAME_GUID,
+    },
+    System::SystemInformation::GetSystemDirectoryW,
 };
 
 use crate::{
@@ -172,10 +175,21 @@ pub(crate) fn open_file_with(path: &Path, owner: isize) -> Result<(), String> {
         return Err("Choose a document, media file, or archive to open with another app".into());
     }
     let checked = checked_file(path, false)?;
-    // Do not pass a drive letter to a chooser that may stay open while
-    // a removable drive is reassigned. Fail rather than retry with an alias.
-    let native: Vec<u16> = checked.target.as_os_str().encode_wide().chain([0]).collect();
     let _apartment = Apartment::enter()?;
+    let name = checked.target.file_name().ok_or("File name is unavailable")?;
+    let dos = shell_path(&checked.folder.identity().join(name))?;
+    // Explorer's chooser rejects volume GUID paths on current Windows builds.
+    // Use its drive-letter format on the running Windows drive only. Do not
+    // use a mutable secondary-drive letter for a dialog with an indefinite
+    // lifetime. Other volumes still get the original volume-bound attempt.
+    let system_drive = on_running_windows_drive(&dos);
+    let native = if system_drive {
+        verify_chooser_path(&dos, &checked)?;
+        checked.folder.verify_drive_mapping()?;
+        dos
+    } else {
+        checked.target.as_os_str().encode_wide().chain([0]).collect()
+    };
     let info = OPENASINFO {
         pcszFile: PCWSTR(native.as_ptr()),
         pcszClass: PCWSTR::null(),
@@ -186,6 +200,62 @@ pub(crate) fn open_file_with(path: &Path, owner: isize) -> Result<(), String> {
     match unsafe { SHOpenWithDialog(owner, &info) } {
         Ok(()) => Ok(()),
         Err(error) if canceled(&error) => Ok(()),
+        Err(error) if !system_drive && error.code().0 as u32 == 0x8007_0057 =>
+            Err("Windows could not use Open With for this volume. Choose an app in File Explorer instead.".into()),
         Err(error) => Err(format!("Windows could not open the app chooser: {error}")),
+    }
+}
+
+
+fn on_running_windows_drive(path: &[u16]) -> bool {
+    let mut directory = [0u16; 260];
+    let length = unsafe { GetSystemDirectoryW(directory.as_mut_ptr(), directory.len() as u32) } as usize;
+    length >= 3 && length < directory.len() && same_dos_drive(path, &directory[..length])
+}
+
+fn same_dos_drive(path: &[u16], system_directory: &[u16]) -> bool {
+    fn drive(path: &[u16]) -> Option<u8> {
+        let &[letter, colon, separator, ..] = path else { return None; };
+        let letter = u8::try_from(letter).ok()?;
+        (letter.is_ascii_alphabetic() && colon == u16::from(b':') && separator == u16::from(b'\\'))
+            .then(|| letter.to_ascii_uppercase())
+    }
+    drive(path).is_some_and(|letter| drive(system_directory) == Some(letter))
+}
+
+fn verify_chooser_path(dos: &[u16], checked: &CheckedFile) -> Result<(), String> {
+    // Verify the exact spelling we will give the Shell (without the verbatim
+    // prefix), not the incoming request or a separately resolved short alias.
+    let text = String::from_utf16(&dos[..dos.len() - 1]).map_err(|_| "Invalid Windows app chooser path")?;
+    let alias = OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(&text).map_err(|_| "Windows could not verify the path for Open With")?;
+    let attributes = alias.metadata().map_err(|_| "Windows could not check the app chooser target")?.file_attributes();
+    if attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+        return Err("Choose a regular file, not a link or junction".into());
+    }
+    let mut buffer = vec![0u16; 32_768];
+    let len = unsafe {
+        GetFinalPathNameByHandleW(alias.as_raw_handle(), buffer.as_mut_ptr(), buffer.len() as u32, VOLUME_NAME_GUID)
+    } as usize;
+    if len == 0 || len >= buffer.len() || !same_bound_volume_path(&buffer[..len], &checked.target) {
+        return Err("This file changed or could not be verified for Open With".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::same_dos_drive;
+    fn wide(value: &str) -> Vec<u16> { value.encode_utf16().collect() }
+
+    #[test]
+    fn chooser_drive_is_the_running_windows_drive_not_a_guess() {
+        let system = wide(r"E:\Windows\System32");
+        assert!(same_dos_drive(&wide(r"e:\Docsile.txt"), &system));
+        for path in [r"C:\Docsile.txt", r"E:relative.txt", r"\?\E:\Docsile.txt", r"\host\shareile.txt", ""] {
+            assert!(!same_dos_drive(&wide(path), &system));
+        }
+        assert!(!same_dos_drive(&wide(r"E:\Docsile.txt"), &[]));
     }
 }
