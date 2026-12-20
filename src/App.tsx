@@ -10,7 +10,7 @@ import { DrivePlaces } from "./DrivePlaces";
 import { SidebarOrder } from "./SidebarOrder";
 import { SidebarFolderMenu, sidebarFolderActions, sidebarFolderMenuTrigger, sidebarFolderTargetStillPresent,
   type SidebarFolderAction, type SidebarFolderRequest } from "./SidebarFolderMenu";
-import { startPointerReorder, type PointerReorderMotion } from "./pointerReorderMotion";
+import { prepareRemovalReflow, startPointerReorder, type PointerReorderMotion } from "./pointerReorderMotion";
 import { orderPlaces, readPlacesOrder, reorderSidebarItems, savePlacesOrder, type SidebarOrderTarget } from "./sidebarOrderModel";
 import { demoFolder, demoPlaces, demoStart, type Entry, type Folder, type Place } from "./demo";
 import { defaultCustomColors, readAppearance, saveAppearance, type Theme } from "./appearance";
@@ -440,6 +440,8 @@ function App() {
   const [tabWorkspace, setTabWorkspace] = useState<Workspace<Folder>>(createWorkspace);
   const tabDrag = useRef<{ id: TabId; pointer: number; x: number; y: number; shell: HTMLElement; handle: HTMLButtonElement; motion?: PointerReorderMotion } | null>(null);
   const settleTabDrop = useRef<(() => void) | undefined>(undefined);
+  const tabStripRef = useRef<HTMLDivElement>(null);
+  const settleTabClose = useRef<(() => void) | undefined>(undefined);
   const suppressTabClick = useRef<TabId | null>(null);
   const [tabReorderStatus, setTabReorderStatus] = useState("");
   useEffect(() => { setExternalOpenError(null); }, [tabWorkspace.active, folder?.path]);
@@ -543,6 +545,12 @@ function App() {
   const sidebarToggleRef = useRef<HTMLButtonElement>(null);
   const inspectorToggleRef = useRef<HTMLButtonElement>(null);
   const sidebarRef = useRef<HTMLElement>(null);
+  const settlePinRemoval = useRef<(() => void) | undefined>(undefined);
+  const prepareSidebarRemoval = useCallback(() => {
+    const panel = sidebarRef.current?.querySelector<HTMLElement>(".sidebar-tab-panel");
+    return panel ? prepareRemovalReflow(panel,
+      ".sidebar-order-row, .drive-places, .drive-place, .mapped-shares > li, :scope > .pins-heading", "y") : undefined;
+  }, []);
   const inspectorRef = useRef<HTMLElement>(null);
   const settingsDialogRef = useRef<HTMLElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
@@ -1199,7 +1207,12 @@ function App() {
     if (current.tabs.length === 1) return;
     ++sessionRevisionRef.current;
     if (current.active === id) { if (pathEditing) closePath(false); saveTabUi(id); }
-    const next = closeTab(current, id); commitTabs(next); tabUiRef.current.delete(id); openErrorsRef.current.delete(id);
+    const next = closeTab(current, id);
+    if (next === current) return;
+    if (!settleTabClose.current && tabStripRef.current) {
+      settleTabClose.current = prepareRemovalReflow(tabStripRef.current, ":scope > .tab-shell, :scope > .tab-new", "x");
+    }
+    commitTabs(next); tabUiRef.current.delete(id); openErrorsRef.current.delete(id);
     if (current.active === id) {
       loadTabUi(next.active);
       const tab = next.tabs.find(item => item.id === next.active)!;
@@ -1287,8 +1300,10 @@ function App() {
   }, [location, pins]);
   const removePin = useCallback((path: string) => {
     const next = pins.filter(pin => pin.path !== path);
+    if (next.length === pins.length) return;
+    settlePinRemoval.current ??= prepareSidebarRemoval();
     setPins(next); savePinPaths(next.map(pin => pin.path), native); setPinError(null);
-  }, [pins]);
+  }, [pins, prepareSidebarRemoval]);
   const addResolvedPin = useCallback((target: FolderLocation) => {
     setPins(current => {
       if (current.some(pin => pin.path === target.path) || current.length >= maxPins) return current;
@@ -2901,10 +2916,14 @@ function App() {
   }, [clearTabDrag]);
   useLayoutEffect(() => {
     const settle = settleTabDrop.current;
-    settleTabDrop.current = undefined;
+    const close = settleTabClose.current;
+    const pinRemoval = settlePinRemoval.current;
+    settleTabDrop.current = settleTabClose.current = settlePinRemoval.current = undefined;
     settle?.();
+    close?.();
+    pinRemoval?.();
   });
-  const folderTabs = <div className="tab-strip" role="tablist" aria-label="Folder tabs" aria-describedby="folder-tab-reorder-help"
+  const folderTabs = <div className="tab-strip" ref={tabStripRef} role="tablist" aria-label="Folder tabs" aria-describedby="folder-tab-reorder-help"
     inert={settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(zipCreate) || Boolean(editorItem) || Boolean(actionDialog) || Boolean(newFolderDialog)}
     onPointerMove={event => {
       const drag = tabDrag.current;
@@ -3045,6 +3064,7 @@ function App() {
           </SidebarOrder>
           {(windowsNative || linuxNative) && <DrivePlaces visible={sidebarOpen} activePath={folder?.path} windows={windowsNative}
             exclude={places.filter(place => !place.mount).map(place => place.path)} notePaths={noteDrivePaths}
+            prepareRemoval={prepareSidebarRemoval}
             onOpen={path => void navigate(path)} onFolderMenu={openSidebarFolderMenu}/>}
           <div className="sidebar-heading pins-heading"><span>Pinned</span><span className="sidebar-rule"/><button type="button" className="pin-add" onClick={pinCurrent} disabled={!location || location.path !== folder?.path || pins.some(pin => pin.path === location?.path) || pins.length >= maxPins} title="Pin current folder" aria-label="Pin current folder" tabIndex={sidebarOpen ? 0 : -1}>+</button></div>
           <SidebarOrder label="Pinned folders" visible={sidebarOpen} items={pins} onReorder={reorderPin}

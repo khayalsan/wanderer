@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { displayPath } from "./displayPath";
 import { sidebarFolderMenuTrigger, type SidebarFolderRequest } from "./SidebarFolderMenu";
 import "./DrivePlaces.css";
@@ -17,30 +17,40 @@ function StorageGlyph({ share = false }: { share?: boolean }) {
   </svg>;
 }
 
-export function DrivePlaces({ visible, activePath, exclude, notePaths, onOpen, onFolderMenu, windows }: {
+export function DrivePlaces({ visible, activePath, exclude, notePaths, prepareRemoval, onOpen, onFolderMenu, windows }: {
   visible: boolean;
   windows: boolean;
   activePath: string | undefined;
   exclude: string[];
   notePaths: (paths: string[]) => void;
+  prepareRemoval: () => (() => void) | undefined;
   onOpen: (path: string) => void;
   onFolderMenu: (request: SidebarFolderRequest) => void;
 }) {
   const [inventory, setInventory] = useState<Inventory>({ kind: "checking", data: empty });
   const [removalHelpOpen, setRemovalHelpOpen] = useState(false);
   const request = useRef(0);
+  const settleRemoval = useRef<(() => void) | undefined>(undefined);
+  useLayoutEffect(() => {
+    const settle = settleRemoval.current;
+    settleRemoval.current = undefined;
+    settle?.();
+  });
   const refresh = useCallback(async () => {
     const attempt = ++request.current;
     setInventory(current => ({ kind: "checking", data: current.data }));
     try {
       const data = await invoke<StoragePlaces>("list_storage_places");
       if (request.current !== attempt) return;
+      settleRemoval.current = prepareRemoval();
       notePaths(data.drives.map(row => row.path));
       setInventory({ kind: "ready", data });
     } catch {
-      if (request.current === attempt) setInventory({ kind: "error", data: empty });
+      if (request.current !== attempt) return;
+      settleRemoval.current = prepareRemoval();
+      setInventory({ kind: "error", data: empty });
     }
-  }, [notePaths]);
+  }, [notePaths, prepareRemoval]);
 
   useEffect(() => {
     if (!visible) return;

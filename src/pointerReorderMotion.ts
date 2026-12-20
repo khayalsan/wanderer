@@ -29,6 +29,38 @@ function animateSettling(element: HTMLElement, from: string, lifted: boolean) {
   animation.oncancel = finish;
 }
 
+// Snapshot before a removal so rapid closes continue from the painted
+// position of each survivor instead of snapping to an earlier target slot.
+export function prepareRemovalReflow(container: HTMLElement, selector: string, axis: Axis) {
+  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const unavailable = () => reducedMotion.matches || !container.isConnected || container.closest("[inert]")
+    || container.querySelector("[data-pointer-reorder-source]");
+  if (unavailable()) return;
+  const lead = (rect: DOMRect) => axis === "x" ? rect.left : rect.top;
+  const start = lead(container.getBoundingClientRect());
+  const before = new Map(
+    [...container.querySelectorAll<HTMLElement>(selector)]
+      .filter(element => element.getClientRects().length)
+      .map(element => [element, lead(element.getBoundingClientRect()) - start] as const),
+  );
+  return () => {
+    if (unavailable() || ![...before.keys()].some(element => !container.contains(element))) return;
+    const remaining = [...before.keys()].filter(element => container.contains(element) && element.getClientRects().length);
+    remaining.forEach(stopSettling);
+    const end = lead(container.getBoundingClientRect());
+    const shifts = new Map(remaining.map(element =>
+      [element, before.get(element)! - (lead(element.getBoundingClientRect()) - end)] as const));
+    for (const [element, total] of shifts) {
+      // Sidebar sections can move together with their rows. Subtract the
+      // nearest animated ancestor's movement so offsets don't stack.
+      let parent = element.parentElement;
+      while (parent && parent !== container && !shifts.has(parent)) parent = parent.parentElement;
+      const delta = total - (parent === null ? 0 : shifts.get(parent) ?? 0);
+      if (Math.abs(delta) >= .5) animateSettling(element, axis === "x" ? `${delta}px 0` : `0 ${delta}px`, false);
+    }
+  };
+}
+
 // Measure original slots once; a visually displaced row must not become a new
 // hit target and make the gap jitter under a stationary pointer.
 export function reorderDestination(slots: readonly Slot[], from: number, point: number): number {
