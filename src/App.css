@@ -353,6 +353,10 @@ button:disabled { cursor: default; }
 .terminal-setting button { border: 0; border-radius: 7px; padding: 7px 10px; color: var(--ink); background: var(--control-hover); cursor: pointer; }
 .terminal-setting button:hover, .terminal-setting button:focus-visible { background: var(--accent-soft); }
 .terminal-setting-note { color: var(--muted); font-size: 12px; line-height: 1.4; margin: 8px 0 0; }
+.terminal-shell-setting { display: flex; flex-wrap: wrap; gap: 6px 14px; min-inline-size: 0; margin: 9px 0 0; padding: 0; border: 0; }
+.terminal-shell-setting legend { color: var(--muted); font-size: 12px; padding: 0 0 4px; }
+.terminal-shell-setting label { display: inline-flex; align-items: center; gap: 5px; min-height: 26px; cursor: pointer; }
+.terminal-shell-setting input { accent-color: var(--accent); }
 .theme-fieldset { border: 0; margin: 28px 0 0; padding: 0; min-width: 0; }
 .theme-fieldset legend { font-size: 12px; font-weight: 700; margin-bottom: 12px; }
 .theme-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; }

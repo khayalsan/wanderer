@@ -1,10 +1,10 @@
-//! Windows PowerShell in one contained ConPTY session.
+//! Windows console shells in one contained ConPTY session.
 use std::{collections::VecDeque, ffi::{c_void, OsStr}, fs::{self, File, OpenOptions}, mem::size_of, os::windows::{ffi::OsStrExt, fs::{MetadataExt, OpenOptionsExt}, io::AsRawHandle}, path::{Path, PathBuf}, ptr::{null, null_mut}, sync::{atomic::{AtomicBool, AtomicU64, Ordering}, mpsc::{self, SyncSender, TrySendError}, Arc, Mutex}, thread::{self, JoinHandle}};
 use serde::Serialize;
 use tauri::State;
 use windows_sys::Win32::{
     Foundation::{CloseHandle, GetLastError, HANDLE, WAIT_OBJECT_0},
-    Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_READ, GetFileInformationByHandle, GetFinalPathNameByHandleW, ReadFile, WriteFile},
+    Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_READ, GetDriveTypeW, GetFileInformationByHandle, GetFinalPathNameByHandleW, GetVolumeNameForVolumeMountPointW, ReadFile, WriteFile},
     System::{
         Console::{ClosePseudoConsole, CreatePseudoConsole, ResizePseudoConsole, COORD, HPCON},
         IO::CancelSynchronousIo,
@@ -17,7 +17,10 @@ use windows_sys::Win32::{
 use crate::{filesystem, open_terminal_windows, workspace_paths_windows};
 
 const GIT_CMD_DIR: &str = r"C:\Program Files\Git\cmd";
-const SHELL_NAME: &str = "Windows PowerShell";
+// CMD ignores inherited values larger than 8191 characters. Keep PATH
+// usable for CMD and Windows launchers (including those run from PowerShell).
+const MAX_PATH_ENTRY_UNITS: usize = 8191;
+const MAX_ENV_BLOCK_UNITS: usize = 32_767;
 const OUTPUT_LIMIT: usize = 256 * 1024;
 const TAKE_LIMIT: usize = 16 * 1024;
 const INPUT_CHUNKS: usize = 16; // At most 64 KiB queued with the per-call limit.
@@ -51,7 +54,7 @@ impl Attributes {
         let attributes = Self { _storage: storage, list };
         if unsafe { UpdateProcThreadAttribute(attributes.list, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE as usize,
             pseudo as *const c_void, size_of::<HPCON>(), null_mut(), null()) } == 0 {
-            return Err("ConPTY could not be attached to PowerShell".into());
+            return Err("ConPTY could not be attached to the terminal shell".into());
         }
         Ok(attributes)
     }
@@ -166,17 +169,47 @@ fn checked_executable(path: PathBuf, allow_system_hard_links: bool) -> Result<(P
     Ok((path, executable, held))
 }
 
-fn checked_powershell() -> Result<(PathBuf, File, Vec<File>), String> {
-    let path = system_directory()?.join("WindowsPowerShell").join("v1.0").join("powershell.exe");
-    // Windows servicing can hard-link system binaries to WinSxS. Trust only
-    // this exact checked system path; the held, share-read executable handle
-    // excludes writable or deletable opens of the same file through any alias.
-    let (path, executable, held) = checked_executable(path, true)
-        .map_err(|error| format!("Windows PowerShell is unavailable: {error}"))?;
-    Ok((path, executable, held))
+#[derive(Clone, Copy)]
+enum WindowsShell { PowerShell, Cmd }
+
+impl WindowsShell {
+    fn parse(value: Option<&str>) -> Result<Self, String> {
+        match value {
+            None | Some("powershell") => Ok(Self::PowerShell),
+            Some("cmd") => Ok(Self::Cmd),
+            _ => Err("Choose Windows PowerShell or Command Prompt".into()),
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self { Self::PowerShell => "Windows PowerShell", Self::Cmd => "Command Prompt" }
+    }
+
+    fn checked(self, system: &Path) -> Result<(PathBuf, File, Vec<File>), String> {
+        let path = match self {
+            Self::PowerShell => system.join("WindowsPowerShell").join("v1.0").join("powershell.exe"),
+            Self::Cmd => system.join("cmd.exe"),
+        };
+        // Windows servicing can hard-link these binaries to WinSxS. Hold
+        // the exact checked system path; PATH never selects the initial shell.
+        checked_executable(path, true).map_err(|error| format!("{} is unavailable: {error}", self.label()))
+    }
+
+    fn command(self, token: Option<&str>) -> Result<Vec<u16>, String> {
+        match self {
+            Self::PowerShell => powershell_command(token.ok_or("Invalid terminal prompt token")?),
+            // /D disables registry AutoRun. No /K command, directory
+            // interpolation, prompt script, or automatic folder following.
+            Self::Cmd => Ok(wide(OsStr::new("cmd.exe /D /E:ON /V:OFF"))),
+        }
+    }
 }
 
-pub fn available() -> bool { checked_powershell().is_ok() }
+pub fn available() -> bool {
+    system_directory().is_ok_and(|system| {
+        WindowsShell::PowerShell.checked(&system).is_ok() || WindowsShell::Cmd.checked(&system).is_ok()
+    })
+}
 
 fn system_directory() -> Result<PathBuf, String> {
     let mut buffer = [0u16; 32768];
@@ -185,22 +218,113 @@ fn system_directory() -> Result<PathBuf, String> {
     Ok(PathBuf::from(String::from_utf16_lossy(&buffer[..length])))
 }
 
-fn environment(home: &Path, system: &Path) -> Result<Vec<u16>, String> {
+fn admitted_path_entries(value: &OsStr) -> Vec<String> {
+    let units: Vec<u16> = value.encode_wide().collect();
+    let mut entries = Vec::new();
+    let mut start = 0;
+    let mut in_quotes = false;
+    let mut saw_quote = false;
+    // Skip quoted entries as a unit; a semicolon inside them must never
+    // create a new path component. Unbalanced quotes discard the suffix.
+    for (index, unit) in units.iter().copied().chain([b';' as u16]).enumerate() {
+        if unit == b'"' as u16 {
+            in_quotes = !in_quotes;
+            saw_quote = true;
+        } else if unit == b';' as u16 && !in_quotes {
+            if index > start && !saw_quote {
+                if let Ok(entry) = String::from_utf16(&units[start..index]) {
+                    entries.push(entry);
+                }
+            }
+            start = index + 1;
+            saw_quote = false;
+        }
+    }
+    entries
+}
+
+fn local_path_letter(entry: &str) -> Option<usize> {
+    let bytes = entry.as_bytes();
+    if bytes.len() < 3 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' || bytes[2] != b'\\'
+        || entry.trim() != entry || entry.contains('%') {
+        return None;
+    }
+    let rest = &entry[3..];
+    if !rest.is_empty() && rest.strip_suffix('\\').unwrap_or(rest).split('\\')
+        .any(|part| workspace_paths_windows::check_component(part).is_err()) {
+        return None;
+    }
+    Some((bytes[0].to_ascii_uppercase() - b'A') as usize)
+}
+
+fn is_local_path_drive(letter: usize) -> bool {
+    let root = [u16::from(b'A' + letter as u8), b':' as u16, b'\\' as u16, 0];
+    // Classify the drive letter itself. Do not read a program directory,
+    // query a network provider, or try to reconnect redirected roots.
+    if !matches!(unsafe { GetDriveTypeW(root.as_ptr()) }, 2 | 3 | 5 | 6) {
+        return false;
+    }
+    let mut volume = [0u16; 64];
+    if unsafe { GetVolumeNameForVolumeMountPointW(root.as_ptr(), volume.as_mut_ptr(), volume.len() as u32) } == 0 {
+        return false;
+    }
+    let Some(end) = volume.iter().position(|unit| *unit == 0) else { return false; };
+    String::from_utf16(&volume[..end]).is_ok_and(|path| workspace_paths_windows::is_volume_path(Path::new(&path)))
+}
+
+fn path_key(path: &str) -> String {
+    path.strip_prefix(r"\\?\").unwrap_or(path).trim_end_matches('\\').to_ascii_lowercase()
+}
+
+fn terminal_search_path(system: &str, cwd: &Path, budget: usize) -> Result<String, String> {
+    let mut path = system.to_owned();
+    let mut length = path.encode_utf16().count();
+    if length > budget { return Err("Terminal system PATH is too long".into()); }
+    let mut seen = std::collections::HashSet::from([path_key(system)]);
+    if let Some(cwd) = cwd.to_str() { seen.insert(path_key(cwd)); }
+    let mut append = |entry: &str, seen: &mut std::collections::HashSet<String>| {
+        let next = length + 1 + entry.encode_utf16().count();
+        if next <= budget && seen.insert(path_key(entry)) {
+            path.push(';');
+            path.push_str(entry);
+            length = next;
+        }
+    };
+    // Preserve the pre-existing verified Git launcher directory, but don't
+    // derive additional search roots from Git's installation.
+    if checked_executable(Path::new(GIT_CMD_DIR).join("git.exe"), true).is_ok() {
+        append(GIT_CMD_DIR, &mut seen);
+    }
+    if let Some(inherited) = std::env::var_os("PATH") {
+        let mut checked = [None; 26];
+        for entry in admitted_path_entries(&inherited) {
+            let Some(letter) = local_path_letter(&entry) else { continue; };
+            if seen.contains(&path_key(&entry)) { continue; }
+            if *checked[letter].get_or_insert_with(|| is_local_path_drive(letter)) {
+                append(&entry, &mut seen);
+            }
+        }
+    }
+    Ok(path)
+}
+
+fn environment(home: &Path, system: &Path, cwd: &Path) -> Result<Vec<u16>, String> {
     let home = home.to_str().ok_or("Home path is unavailable")?;
     let system = system.to_str().ok_or("Windows system directory is unavailable")?;
     let root = Path::new(system).parent().and_then(Path::to_str).ok_or("Windows installation directory is unavailable")?;
-    // Expose the stable Git launcher without inheriting PATH, shell startup
-    // hooks, or Git's internal DLL directories.
-    let git_launcher = Path::new(GIT_CMD_DIR).join("git.exe");
-    let path = if checked_executable(git_launcher, true).is_ok() {
-        format!("{system};{GIT_CMD_DIR}")
-    } else {
-        system.to_owned()
-    };
     let mut values = vec![
         format!("HOME={home}"), format!("USERPROFILE={home}"), format!("SystemRoot={root}"),
-        "TERM=xterm-256color".into(), format!("PATH={path}"), "PATHEXT=.COM;.EXE;.BAT;.CMD".into(),
+        // Shell-dependent tools such as npm may ask for ComSpec. Don't
+        // inherit a caller-defined executable or any other launcher hooks.
+        format!("ComSpec={system}\\cmd.exe"),
+        "TERM=xterm-256color".into(), "PATHEXT=.COM;.EXE;.BAT;.CMD".into(),
     ];
+    let fixed_units = values.iter().map(|value| value.encode_utf16().count() + 1).sum::<usize>() + 1;
+    let path_overhead = "PATH=".len() + 1; // includes the variable terminator
+    let budget = (MAX_PATH_ENTRY_UNITS - path_overhead)
+        .min(MAX_ENV_BLOCK_UNITS.saturating_sub(fixed_units + path_overhead));
+    let path = terminal_search_path(system, cwd, budget)?;
+    values.push(format!("PATH={path}"));
     values.sort_unstable_by_key(|value| value.to_ascii_lowercase());
     let mut block = Vec::new();
     for value in values {
@@ -249,7 +373,7 @@ fn new_job() -> Result<Handle, String> {
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     if unsafe { SetInformationJobObject(job.raw(), JobObjectExtendedLimitInformation,
         (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(), size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32) } == 0 {
-        return Err("PowerShell process containment is unavailable".into());
+        return Err("Terminal process containment is unavailable".into());
     }
     Ok(job)
 }
@@ -290,20 +414,22 @@ pub fn terminal_start(
     window: tauri::Window,
     state: State<'_, TerminalState>,
     folder_path: String,
-    prompt_token: String,
+    prompt_token: Option<String>,
+    shell: Option<String>,
     initial_cols: Option<u16>,
     initial_rows: Option<u16>,
 ) -> Result<Started, String> {
-    let mut command = powershell_command(&prompt_token)?;
+    let shell = WindowsShell::parse(shell.as_deref())?;
+    let mut command = shell.command(prompt_token.as_deref())?;
     let mut guard = state.session.lock().map_err(|_| "Terminal is unavailable")?;
     if guard.is_some() || state.closing.load(Ordering::Acquire) { return Err("Close the current terminal first".into()); }
     let home = filesystem::home()?;
     let _home = open_terminal_windows::hold_home_folder(&home, &home)?;
     let folder = workspace_paths_windows::local_scope(Path::new(&folder_path))?;
     let cwd_path = shell_path(folder.identity());
-    let (executable_path, _executable, _installation) = checked_powershell()?;
     let system = system_directory()?;
-    let env = environment(shell_path(&home), &system)?;
+    let (executable_path, _executable, _installation) = shell.checked(&system)?;
+    let env = environment(shell_path(&home), &system, cwd_path)?;
     let (input_read, input_write) = pipe()?;
     let (output_read, output_write) = pipe()?;
     let mut pseudo = 0isize;
@@ -338,13 +464,13 @@ pub fn terminal_start(
         env.as_ptr().cast(), cwd.as_ptr(), &startup.StartupInfo, &mut process) };
     if created == 0 {
         let error = unsafe { GetLastError() };
-        return Err(format!("{} could not start in this folder (Windows error {error})", SHELL_NAME));
+        return Err(format!("{} could not start in this folder (Windows error {error})", shell.label()));
     }
     session.console_input.take(); session.console_output.take();
     session.process = Some(Handle::new(process.hProcess)?);
     session.thread = Some(Handle::new(process.hThread)?);
     if unsafe { AssignProcessToJobObject(session.job.as_ref().unwrap().raw(), session.process.as_ref().unwrap().raw()) } == 0 {
-        return Err(format!("{} could not enter a contained process job", SHELL_NAME));
+        return Err(format!("{} could not enter a contained process job", shell.label()));
     }
     session.job_assigned = true;
     let (sender, receiver) = mpsc::sync_channel(INPUT_CHUNKS);
@@ -357,11 +483,11 @@ pub fn terminal_start(
         }).map_err(|_| "ConPTY input writer could not start")?;
     session.sender = Some(sender); session.writer = Some(writer);
     if unsafe { ResumeThread(session.thread.as_ref().unwrap().raw()) } == u32::MAX {
-        return Err(format!("{} could not resume in its contained job", SHELL_NAME));
+        return Err(format!("{} could not resume in its contained job", shell.label()));
     }
     session.thread.take();
     *guard = Some(session);
-    Ok(Started { id, shell: SHELL_NAME, cwd: cwd_path.to_string_lossy().into_owned() })
+    Ok(Started { id, shell: shell.label(), cwd: cwd_path.to_string_lossy().into_owned() })
 }
 
 #[tauri::command]
