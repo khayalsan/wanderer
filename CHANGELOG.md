@@ -5,7 +5,7 @@ Before 1.0, GitHub releases are marked as prereleases.
 ## [Unreleased]
 
 ## [1.5.0]
-- Folder tabs start wider and compress as the row fills. Dragged tabs, Places, and pins follow the pointer while neighboring items slide aside.
+- Folder tabs start wider and compress as the row fills. Dragged tabs, Places, and pins follow the pointer while neighboring items slide aside, then settle into their new spot when released.
 - Right-click folders in Places and Pins for Wanderer’s folder actions.
 
 - Windows has a themed title bar that shares a row with folder tabs. The navigation toolbar sits directly below it.

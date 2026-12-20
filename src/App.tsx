@@ -423,6 +423,7 @@ function App() {
   }, [otherFolderClosing]);
   const [tabWorkspace, setTabWorkspace] = useState<Workspace<Folder>>(createWorkspace);
   const tabDrag = useRef<{ id: TabId; pointer: number; x: number; y: number; shell: HTMLElement; handle: HTMLButtonElement; motion?: PointerReorderMotion } | null>(null);
+  const settleTabDrop = useRef<(() => void) | undefined>(undefined);
   const suppressTabClick = useRef<TabId | null>(null);
   const [tabReorderStatus, setTabReorderStatus] = useState("");
   useEffect(() => { setExternalOpenError(null); }, [tabWorkspace.active, folder?.path]);
@@ -2825,11 +2826,12 @@ function App() {
   const moveFolderTab = (source: TabId, target: TabId, after: boolean) => {
     const current = tabWorkspaceRef.current;
     const next = reorderTab(current, source, target, after);
-    if (next === current) return;
+    if (next === current) return false;
     ++sessionRevisionRef.current;
     commitTabs(next);
     const position = next.tabs.findIndex(tab => tab.id === source) + 1;
     setTabReorderStatus(`Tab moved to position ${position} of ${next.tabs.length}`);
+    return true;
   };
   const clearTabDrag = useCallback(() => {
     const drag = tabDrag.current;
@@ -2854,6 +2856,11 @@ function App() {
       clearTabDrag();
     };
   }, [clearTabDrag]);
+  useLayoutEffect(() => {
+    const settle = settleTabDrop.current;
+    settleTabDrop.current = undefined;
+    settle?.();
+  });
   const folderTabs = <div className="tab-strip" role="tablist" aria-label="Folder tabs" aria-describedby="folder-tab-reorder-help"
     inert={settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(zipCreate) || Boolean(editorItem) || Boolean(actionDialog) || Boolean(newFolderDialog)}
     onPointerMove={event => {
@@ -2881,8 +2888,14 @@ function App() {
         event.preventDefault();
         event.stopPropagation();
       }
+      const settle = drag.motion?.prepareSettle();
       clearTabDrag();
-      if (target?.item.dataset.tabReorderId) moveFolderTab(drag.id, Number(target.item.dataset.tabReorderId), target.after);
+      if (target?.item.dataset.tabReorderId) {
+        settleTabDrop.current = settle;
+        if (moveFolderTab(drag.id, Number(target.item.dataset.tabReorderId), target.after)) return;
+        settleTabDrop.current = undefined;
+      }
+      settle?.();
     }}
     onPointerCancel={event => { if (tabDrag.current?.pointer === event.pointerId) clearTabDrag(); }}
     onLostPointerCapture={event => { if (tabDrag.current?.pointer === event.pointerId) clearTabDrag(); }}

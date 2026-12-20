@@ -46,6 +46,13 @@
   border-radius: 9px 9px 0 0;
   transition: background-color var(--visual-state) var(--visual-ease), color var(--visual-state) var(--visual-ease);
 }
+/* Keep the travel transition alongside the titlebar’s color transitions. */
+@media (prefers-reduced-motion: no-preference) {
+  .app-shell .tab-shell[data-pointer-reorder-neighbor] {
+    transition: translate 185ms cubic-bezier(.18, .78, .26, 1),
+      background-color var(--visual-state) var(--visual-ease), color var(--visual-state) var(--visual-ease);
+  }
+}
 .app-shell .tab-shell.active {
   background: linear-gradient(180deg, var(--toolbar), var(--visual-worktop));
   box-shadow: inset 0 1px var(--visual-glint), inset 1px 0 var(--visual-seam), inset -1px 0 var(--visual-seam);
