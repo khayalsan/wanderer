@@ -1,6 +1,7 @@
-import { useId, useState, type ReactNode } from "react";
+import { useId, useState, type CSSProperties, type ReactNode } from "react";
 import { countSearchFilters, emptyFilters, maxSearchExtensionInput, searchSizeUnits, type SearchFilterDraft, type SearchKind } from "./folderSearchFilters";
 import { StyledSelect } from "./StyledSelect";
+import { ThemedDatePicker } from "./ThemedDatePicker";
 import "./SearchFiltersPanel.css";
 
 const searchKinds = [["any", "Any"], ["files", "Files"], ["folders", "Folders"]] as const;
@@ -19,6 +20,8 @@ export function SearchFiltersPanel({ draft, onChange, onReset, disabled, allowFo
   const type = useId();
   const count = countSearchFilters(draft) + Number(Boolean(hiddenOption?.changed));
   const foldersOnly = draft.kind === "folders";
+  const kinds = allowFolders ? searchKinds : searchKinds.slice(0, 2);
+  const selectedKind = Math.max(0, kinds.findIndex(([kind]) => kind === draft.kind));
   const chooseKind = (kind: SearchKind) => onChange(kind === "folders"
     ? { ...draft, kind, extension: "", minimumSize: "", maximumSize: "" } : { ...draft, kind });
   const sizeField = (label: string, size: "minimumSize" | "maximumSize", unit: "unit" | "maximumUnit"): ReactNode =>
@@ -39,16 +42,14 @@ export function SearchFiltersPanel({ draft, onChange, onReset, disabled, allowFo
       <legend className="sr-only">Search filters</legend>
       <fieldset className="search-kind-filter">
         <legend>Type</legend>
-        <div className="search-kind-options">
-          {searchKinds.filter(([kind]) => allowFolders || kind !== "folders").map(([kind, label]) =>
+        <div className="search-kind-options" style={{ "--kind-segments": kinds.length, "--kind-index": selectedKind } as CSSProperties}>
+          {kinds.map(([kind, label]) =>
             <label key={kind}><input type="radio" name={type} value={kind} checked={draft.kind === kind}
               onChange={() => chooseKind(kind)}/><span>{label}</span></label>)}
         </div>
       </fieldset>
-      <label>Modified since
-        <input type="date" value={draft.modifiedSince} min="0001-01-01" max="9999-12-31"
-          onChange={event => onChange({ ...draft, modifiedSince: event.currentTarget.value })}/>
-      </label>
+      <ThemedDatePicker label="Modified since" value={draft.modifiedSince} disabled={disabled}
+        onChange={value => onChange({ ...draft, modifiedSince: value })}/>
       <label className="search-extensions-filter">Extensions
         <input value={draft.extension} maxLength={maxSearchExtensionInput} placeholder=".pdf, .png, .jpg"
           disabled={foldersOnly} autoComplete="off" spellCheck={false}
