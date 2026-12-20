@@ -21,6 +21,7 @@ import { ExternalDropDialog } from "./ExternalDropDialog";
 import type { PaneTransferMode, TransferPane } from "./PaneTransferControls";
 import type { PaneOffer } from "./ExternalDropDialog";
 import { SideFolderPane } from "./SideFolderPane";
+import { FolderComparison } from "./FolderComparison";
 import { FolderSize } from "./FolderSize";
 import { folderMeasureLabel, formatFolderSize, type FolderMeasure } from "./folderSizeScan";
 import { useFolderSizes } from "./useFolderSizes";
@@ -306,6 +307,17 @@ function App() {
   const updater = useAppUpdater(native);
   const updaterBusy = updater.busy;
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [comparison, setComparison] = useState<{ left: Folder; right: Folder; showHidden: boolean } | null>(null);
+  const comparisonOpener = useRef<HTMLElement | null>(null);
+  const closeComparison = useCallback(() => {
+    setComparison(null);
+    const opener = comparisonOpener.current;
+    comparisonOpener.current = null;
+    requestAnimationFrame(() => {
+      const target = opener?.isConnected ? opener : document.querySelector<HTMLElement>("#other-folder-pane .side-folder-list");
+      target?.focus({ preventScroll: true });
+    });
+  }, []);
   const { records: operationRecords, add: addOperation, clear: clearOperations, saved: historySaved } =
     useOperationHistory(windowsNative || linuxNative);
   const historyButton = useRef<HTMLButtonElement>(null);
@@ -488,7 +500,7 @@ function App() {
   const interactionEpochRef = useRef(0);
   const interactionBusyRef = useRef(false);
   const marqueeBusyRef = useRef(false);
-  interactionBusyRef.current = Boolean(historyOpen || systemSearchOpen || tagView || externalDropOpen || fileMenu || settingsOpen || quickPreview || zipItem || zipCreate || editorItem || actionDialog || newFolderDialog || batchDialog || tagDialog || pathEditing || pathPending);
+  interactionBusyRef.current = Boolean(comparison || historyOpen || systemSearchOpen || tagView || externalDropOpen || fileMenu || settingsOpen || quickPreview || zipItem || zipCreate || editorItem || actionDialog || newFolderDialog || batchDialog || tagDialog || pathEditing || pathPending);
   const shownEntries = useMemo(() => (folder?.entries || []).filter(item => showHidden || !item.hidden), [folder, showHidden]);
   const searchTerm = query.trim().toLocaleLowerCase();
   const matchingEntries = useMemo(() => shownEntries.filter(item =>
@@ -2377,7 +2389,7 @@ function App() {
   const showOpeningStatus = openingRequest !== null && delayedOpeningRequest === openingRequest;
   const status = awaitingFolder ? (showOpeningStatus ? "Opening folder" : "") : error ? error : searchTerm || folderTypes.size ? `${visible.length} of ${shownEntries.length} items` : `${visible.length} ${visible.length === 1 ? "item" : "items"}`;
   const primaryTransferPane = !activeTag && !loading && !error && folder && folder.path === committedPath ? folder : null;
-  const transferBlocked = Boolean(historyOpen || systemSearchOpen || activeTag || settingsOpen || quickPreview || zipItem || zipCreate ||
+  const transferBlocked = Boolean(comparison || historyOpen || systemSearchOpen || activeTag || settingsOpen || quickPreview || zipItem || zipCreate ||
     editorItem || actionDialog || newFolderDialog || batchDialog || tagDialog || pathEditing || pathPending ||
     fileMenu || marqueeBusyRef.current || dockBusyRef.current);
   const installBlocked = useRef(false);
@@ -2685,6 +2697,12 @@ function App() {
           dock={splitDocks ? dockProps("other-folder") : undefined} dockHandle={dockHandle("other-folder")}
           transferEnabled={paneTransfersAvailable} transferBlocked={transferBlocked || externalDropOpen}
           transferDestination={primaryTransferPane} refreshVersion={refreshOtherPane} onTransferPaneChange={changeOtherTransferPane}
+          onCompare={primaryTransferPane && otherTransferPane && primaryTransferPane.path !== otherTransferPane.path && (comparison || !transferBlocked) && !otherFolderClosing
+            ? opener => {
+              if (folderRef.current !== primaryTransferPane || otherTransferRef.current !== otherTransferPane) return;
+              comparisonOpener.current = opener;
+              setComparison({ left: primaryTransferPane, right: otherTransferPane, showHidden });
+            } : undefined}
           transferTarget={dragFeedback?.pane === "other"} onSuppressClick={() => suppressDragClickRef.current}
           onDragStart={(event, source, items, current, activate) => beginGesture(event, "other", source, items, current, activate)}
           onTransfer={(mode, source, items, opener) => offerPaneTransfer(mode, source, primaryTransferPane, items,
@@ -2805,6 +2823,7 @@ function App() {
           setRefreshOtherPane(version => version + 1);
         }
       }}/>}
+    {comparison && <FolderComparison {...comparison} onClose={closeComparison}/>}
     {historyOpen && <OperationHistory records={operationRecords} saved={historySaved} onClose={closeHistory}
       onClear={clearOperations} onFolder={path => { closeHistory(); void navigate(path); }}/>}
     {settingsOpen && <PopupBackdrop className="settings-backdrop" panel={settingsDialogRef} dismiss={closeSettings}>

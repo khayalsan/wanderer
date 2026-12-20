@@ -38,13 +38,14 @@ type Props = {
     current: () => Folder | null, activate: () => void) => void;
   resolve: (basePath: string, input: string) => Promise<FolderLocation>;
   onClose: () => void;
+  onCompare?: (opener: HTMLButtonElement) => void;
   icon: (name: GlyphName, size: number) => ReactNode;
 };
 
 const rowHeight = 36;
 const overscan = 10;
 
-export function SideFolderPane({ dock, dockHandle, start, primaryPath, native, hidden, closing, showHidden, sizesAvailable, automaticFolderSizes, transferEnabled, transferBlocked, transferDestination, refreshVersion, onTransferPaneChange, onTransfer, transferTarget, onSuppressClick, onDragStart, resolve, onClose, icon }: Props) {
+export function SideFolderPane({ dock, dockHandle, start, primaryPath, native, hidden, closing, showHidden, sizesAvailable, automaticFolderSizes, transferEnabled, transferBlocked, transferDestination, refreshVersion, onTransferPaneChange, onTransfer, transferTarget, onSuppressClick, onDragStart, resolve, onClose, onCompare, icon }: Props) {
   const prefix = useId();
   const [workspace, setWorkspace] = useState(createWorkspace<Folder>);
   const latest = useRef(workspace);
@@ -277,6 +278,8 @@ export function SideFolderPane({ dock, dockHandle, start, primaryPath, native, h
       <strong title={folder?.name}>{folder?.name ?? "Other folder"}</strong>
       <input type="search" placeholder="Find in folder" aria-label="Find in other folder" value={query}
         onChange={event => { setQuery(event.currentTarget.value); setSelection([]); setFocused(null); anchor.current = null; if (list.current) list.current.scrollTop = 0; }}/>
+      {onCompare && <button type="button" className="new-folder-button" aria-label="Compare the two folders"
+        onClick={event => onCompare(event.currentTarget)}>Compare</button>}
       {sizesAvailable && <div className="side-folder-size-controls" role="group" aria-label="Other pane file sizes and sorting">
         {sizeScope && sizePaths.length > 0 && <button type="button" className="new-folder-button"
           aria-label={scanning ? "Stop calculating sizes in other pane" : "Calculate folder sizes in other pane"}
