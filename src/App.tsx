@@ -3,13 +3,15 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { DrivePlaces } from "./DrivePlaces";
+import { SidebarOrder } from "./SidebarOrder";
+import { orderPlaces, readPlacesOrder, reorderSidebarItems, savePlacesOrder, type SidebarOrderTarget } from "./sidebarOrderModel";
 import { demoFolder, demoPlaces, demoStart, type Entry, type Folder, type Place } from "./demo";
 import { defaultCustomColors, readAppearance, saveAppearance, type Theme } from "./appearance";
 import { customPalette } from "./customPalette";
 import { CustomThemeSettings } from "./CustomThemeSettings";
 import { demoPreview, isPdfPreview, previewNeighbors, type PreviewResult } from "./preview";
 import { animatePreviewEntrance, capturePreviewOrigin } from "./previewEntrance";
-import { createWorkspace, restoreWorkspace, addTab, appendFolderTabs, activateTab, closeTab, beginRead, finishRead, type Workspace, type TabId } from "./tabNavigation";
+import { createWorkspace, restoreWorkspace, addTab, appendFolderTabs, activateTab, closeTab, reorderTab, beginRead, finishRead, type Workspace, type TabId } from "./tabNavigation";
 import { maxSessionTabs, nearestSurvivingIndex, readSession, saveSession } from "./sessionRestore";
 import { defaultSort, nextSort, sortEntries, type SortKey, type SortOrder } from "./sortEntries";
 import { TreeView } from "./TreeView";
@@ -355,12 +357,29 @@ function App() {
     setTerminalState("open");
   }, [terminalState, windowsTerminalShell]);
   const [places, setPlaces] = useState<Place[]>(native ? [] : demoPlaces);
+  const [placesOrder, setPlacesOrder] = useState(() => readPlacesOrder(native));
   const [drivePathsSeen, setDrivePathsSeen] = useState<Set<string>>(() => new Set());
   const noteDrivePaths = useCallback((paths: string[]) => {
     if (!linuxNative) return;
     setDrivePathsSeen(current => paths.every(path => current.has(path)) ? current : new Set([...current, ...paths]));
   }, []);
   const [pins, setPins] = useState<Pin[]>([]);
+  const orderedPlaces = useMemo(() => orderPlaces(places, placesOrder), [places, placesOrder]);
+  const reorderPlace = (source: string, target: SidebarOrderTarget) => {
+    const reordered = reorderSidebarItems(orderedPlaces, source, target.path, target.placement);
+    if (reordered === orderedPlaces) return;
+    const paths = reordered.map(place => place.path);
+    setPlacesOrder(paths);
+    savePlacesOrder(paths, native);
+  };
+  const reorderPin = (source: string, target: SidebarOrderTarget) => {
+    setPins(current => {
+      const reordered = reorderSidebarItems(current, source, target.path, target.placement);
+      if (reordered === current) return current;
+      savePinPaths(reordered.map(pin => pin.path), native);
+      return [...reordered];
+    });
+  };
   const [pinError, setPinError] = useState<string | null>(null);
   const [externalOpenError, setExternalOpenError] = useState<string | null>(null);
   const [clipboardStatus, setClipboardStatus] = useState<string | null>(null);
@@ -400,6 +419,10 @@ function App() {
     return () => window.clearTimeout(timeout);
   }, [otherFolderClosing]);
   const [tabWorkspace, setTabWorkspace] = useState<Workspace<Folder>>(createWorkspace);
+  const tabDrag = useRef<{ id: TabId; pointer: number; x: number; y: number; moved: boolean } | null>(null);
+  const suppressTabClick = useRef<TabId | null>(null);
+  const [tabDrop, setTabDrop] = useState<{ id: TabId; after: boolean } | null>(null);
+  const [tabReorderStatus, setTabReorderStatus] = useState("");
   useEffect(() => { setExternalOpenError(null); }, [tabWorkspace.active, folder?.path]);
   const tabWorkspaceRef = useRef(tabWorkspace);
   const initialTabIdRef = useRef(tabWorkspace.active);
@@ -2740,23 +2763,104 @@ function App() {
         <button type="button" className="icon-button settings-button" ref={settingsButtonRef} aria-haspopup="dialog" aria-expanded={settingsOpen} aria-label={`${settingsLabel} (${shortcut})`} title={`${settingsLabel} (${shortcut})`} onClick={() => setSettingsOpen(true)}><Icon name="settings" size={17}/>{updater.version && <span className="settings-update-dot" aria-hidden="true"/>}</button>
       </div>
     </header>;
-  const folderTabs = <div className="tab-strip" role="tablist" aria-label="Folder tabs" inert={settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(zipCreate) || Boolean(editorItem) || Boolean(actionDialog) || Boolean(newFolderDialog)} onKeyDown={event => {
-      if (!(event.target instanceof HTMLElement) || event.target.getAttribute("role") !== "tab" || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key) || event.metaKey || event.ctrlKey) return;
+  const moveFolderTab = (source: TabId, target: TabId, after: boolean) => {
+    const current = tabWorkspaceRef.current;
+    const next = reorderTab(current, source, target, after);
+    if (next === current) return;
+    ++sessionRevisionRef.current;
+    commitTabs(next);
+    const position = next.tabs.findIndex(tab => tab.id === source) + 1;
+    setTabReorderStatus(`Tab moved to position ${position} of ${next.tabs.length}`);
+  };
+  const clearTabDrag = () => { tabDrag.current = null; setTabDrop(null); };
+  const tabDropAt = (strip: HTMLElement, x: number, y: number) => {
+    const bounds = strip.getBoundingClientRect();
+    if (x < bounds.left || x >= bounds.right || y < bounds.top || y >= bounds.bottom) return null;
+    const tab = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-tab-reorder-id]");
+    if (!tab || !strip.contains(tab)) return null;
+    const rect = tab.getBoundingClientRect();
+    return { id: Number(tab.dataset.tabReorderId), after: x >= rect.left + rect.width / 2 };
+  };
+  const folderTabs = <div className="tab-strip" role="tablist" aria-label="Folder tabs" aria-describedby="folder-tab-reorder-help"
+    inert={settingsOpen || Boolean(quickPreview) || Boolean(zipItem) || Boolean(zipCreate) || Boolean(editorItem) || Boolean(actionDialog) || Boolean(newFolderDialog)}
+    onPointerMove={event => {
+      const drag = tabDrag.current;
+      if (!drag || drag.pointer !== event.pointerId) return;
+      if (!drag.moved && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 5) return;
+      drag.moved = true;
+      suppressTabClick.current = drag.id;
       event.preventDefault();
-      const tabs = tabWorkspaceRef.current.tabs;
-      const index = tabs.findIndex(tab => tab.id === tabWorkspaceRef.current.active);
-      const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : (index + (event.key === "ArrowLeft" ? -1 : 1) + tabs.length) % tabs.length;
+      event.stopPropagation();
+      const strip = event.currentTarget;
+      const { left, right, top, bottom } = strip.getBoundingClientRect();
+      if (event.clientY >= top && event.clientY < bottom) {
+        if (event.clientX >= left && event.clientX < left + 22) strip.scrollLeft -= 14;
+        else if (event.clientX <= right && event.clientX > right - 22) strip.scrollLeft += 14;
+      }
+      const next = tabDropAt(strip, event.clientX, event.clientY);
+      const target = next?.id === drag.id ? null : next;
+      setTabDrop(current => current?.id === target?.id && current?.after === target?.after ? current : target);
+    }}
+    onPointerUp={event => {
+      const drag = tabDrag.current;
+      if (!drag || drag.pointer !== event.pointerId) return;
+      if (drag.moved) {
+        event.preventDefault();
+        event.stopPropagation();
+        const target = tabDropAt(event.currentTarget, event.clientX, event.clientY);
+        if (target) moveFolderTab(drag.id, target.id, target.after);
+      }
+      clearTabDrag();
+    }}
+    onPointerCancel={event => { if (tabDrag.current?.pointer === event.pointerId) clearTabDrag(); }}
+    onLostPointerCapture={event => { if (tabDrag.current?.pointer === event.pointerId) clearTabDrag(); }}
+    onKeyDown={event => {
+      if (!(event.target instanceof HTMLElement) || event.target.getAttribute("role") !== "tab") return;
+      const { active, tabs } = tabWorkspaceRef.current;
+      const index = tabs.findIndex(tab => tab.id === active);
+      const arrow = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : 0;
+      if (arrow && (event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey) {
+        event.preventDefault();
+        event.stopPropagation();
+        const target = tabs[index + arrow];
+        if (target) {
+          moveFolderTab(active, target.id, arrow > 0);
+          requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(`[data-tab-id="${active}"]`)?.focus());
+        }
+        return;
+      }
+      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key) || event.metaKey || event.ctrlKey) return;
+      event.preventDefault();
+      const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : (index + arrow + tabs.length) % tabs.length;
       const id = tabs[next].id;
       switchTab(id);
       requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(`[data-tab-id="${id}"]`)?.focus());
     }}>
+      <span id="folder-tab-reorder-help" className="sr-only">Drag to reorder, or use Control or Command plus Shift and an arrow key.</span>
+      <span className="sr-only" role="status">{tabReorderStatus}</span>
       {tabWorkspace.tabs.map(tab => {
         const active = tab.id === tabWorkspace.active;
         const tag = active ? activeTag : undefined;
         const folderLabel = homePath && tab.folder?.path === homePath ? "Home" : tab.folder?.name ?? tab.restore?.label ?? "Home";
         const title = tag?.name ?? (tab.folder ? displayPath(tab.folder.path) : undefined);
-        return <div className={`tab-shell ${active ? "active" : ""}`} key={tab.id}>
-          <button type="button" role="tab" id={`folder-tab-${tab.id}`} aria-controls={`folder-panel-${tab.id}`} data-tab-id={tab.id} aria-selected={tab.id === tabWorkspace.active} tabIndex={tab.id === tabWorkspace.active ? 0 : -1} title={title} onClick={() => switchTab(tab.id)} aria-busy={Boolean(tab.pending && tab.pending.mode !== "refresh")}><Icon name={tag ? "tag" : "folder"} size={15}/><span className="tab-label">{tag?.name ?? folderLabel}</span></button>
+        return <div className={`tab-shell ${active ? "active" : ""}`} key={tab.id}
+          data-tab-reorder-id={tab.id}
+          data-tab-drop={tabDrop?.id === tab.id ? (tabDrop.after ? "after" : "before") : undefined}>
+          <button type="button" role="tab" id={`folder-tab-${tab.id}`} aria-controls={`folder-panel-${tab.id}`} data-tab-id={tab.id}
+            aria-selected={active} tabIndex={active ? 0 : -1} title={title} aria-busy={Boolean(tab.pending && tab.pending.mode !== "refresh")}
+            onPointerDown={event => {
+              suppressTabClick.current = null;
+              if (tabWorkspace.tabs.length < 2 || !event.isPrimary || event.button !== 0 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+              event.currentTarget.setPointerCapture(event.pointerId);
+              tabDrag.current = { id: tab.id, pointer: event.pointerId, x: event.clientX, y: event.clientY, moved: false };
+            }}
+            onClick={event => {
+              if (event.detail > 0 && suppressTabClick.current === tab.id) {
+                suppressTabClick.current = null;
+                return;
+              }
+              switchTab(tab.id);
+            }}><Icon name={tag ? "tag" : "folder"} size={15}/><span className="tab-label">{tag?.name ?? folderLabel}</span></button>
           {tabWorkspace.tabs.length > 1 && <button type="button" className="tab-close" aria-label={`Close ${tag?.name ?? folderLabel} tab`} onClick={() => removeTab(tab.id)}><Icon name="close" size={12}/></button>}
         </div>;
       })}
@@ -2796,15 +2900,21 @@ function App() {
               setTagView({ tabId: tabWorkspace.active, fromPath: folder?.path });
               tagLibrary.setTagId(id);
             }} onCreateTag={tagLibrary.add}/> : <>
-          <nav aria-label="Places">{places.filter(place => !place.mount || !drivePathsSeen.has(place.path)).map(place => <button key={place.path} className={`place ${folder?.path === place.path ? "active" : ""} ${dragFeedback?.targetPath === place.path ? "drop-target" : ""}`} data-drop-folder={native ? place.path : undefined} data-drop-kind="place" onClick={() => void navigate(place.path)} title={place.path} aria-label={place.name} tabIndex={sidebarOpen ? 0 : -1}><Icon name={place.name === "Home" ? "home" : place.name === "Documents" ? "documents" : place.name === "Downloads" ? "downloads" : "folder"} size={18}/><span>{place.name}</span></button>)}</nav>
+          <SidebarOrder label="Places" visible={sidebarOpen} onReorder={reorderPlace}
+            items={orderedPlaces.filter(place => !place.mount || !drivePathsSeen.has(place.path)).map(place => ({ ...place, label: place.name }))}>
+            {place => <button type="button" className={`place ${folder?.path === place.path ? "active" : ""} ${dragFeedback?.targetPath === place.path ? "drop-target" : ""}`} data-drop-folder={native ? place.path : undefined} data-drop-kind="place" onClick={() => void navigate(place.path)} title={place.path} aria-label={place.name} tabIndex={sidebarOpen ? 0 : -1}><Icon name={place.name === "Home" ? "home" : place.name === "Documents" ? "documents" : place.name === "Downloads" ? "downloads" : "folder"} size={18}/><span>{place.name}</span></button>}
+          </SidebarOrder>
           {(windowsNative || linuxNative) && <DrivePlaces visible={sidebarOpen} activePath={folder?.path} windows={windowsNative}
             exclude={places.filter(place => !place.mount).map(place => place.path)} notePaths={noteDrivePaths}
             onOpen={path => void navigate(path)}/>}
           <div className="sidebar-heading pins-heading"><span>Pinned</span><span className="sidebar-rule"/><button type="button" className="pin-add" onClick={pinCurrent} disabled={!location || location.path !== folder?.path || pins.some(pin => pin.path === location?.path) || pins.length >= maxPins} title="Pin current folder" aria-label="Pin current folder" tabIndex={sidebarOpen ? 0 : -1}>+</button></div>
-          <nav aria-label="Pinned folders">{pins.length ? pins.map(pin => <div className={`pin-row ${pin.available ? "" : "unavailable"}`} key={pin.path}>
-            <button type="button" className={`place pin-place ${folder?.path === pin.path ? "active" : ""} ${dragFeedback?.targetPath === pin.path ? "drop-target" : ""}`} data-drop-folder={native && pin.available ? pin.path : undefined} data-drop-kind="pin" onClick={() => void openPin(pin)} title={pin.label} aria-label={`${pin.label}${pin.available ? "" : ", unavailable"}`} tabIndex={sidebarOpen ? 0 : -1}><Icon name="pin" size={16}/><span>{pin.label}</span></button>
-            <button type="button" className="pin-remove" aria-label={`Remove ${pin.label} pin`} title="Remove pin" onClick={() => removePin(pin.path)} tabIndex={sidebarOpen ? 0 : -1}><Icon name="close" size={12}/></button>
-          </div>) : <p className="pins-empty">Pin a folder to keep it here.</p>}</nav>
+          <SidebarOrder label="Pinned folders" visible={sidebarOpen} items={pins} onReorder={reorderPin}
+            empty={<p className="pins-empty">Pin a folder to keep it here.</p>}>
+            {pin => <div className={`pin-row ${pin.available ? "" : "unavailable"}`}>
+              <button type="button" className={`place pin-place ${folder?.path === pin.path ? "active" : ""} ${dragFeedback?.targetPath === pin.path ? "drop-target" : ""}`} data-drop-folder={native && pin.available ? pin.path : undefined} data-drop-kind="pin" onClick={() => void openPin(pin)} title={pin.label} aria-label={`${pin.label}${pin.available ? "" : ", unavailable"}`} tabIndex={sidebarOpen ? 0 : -1}><Icon name="pin" size={16}/><span>{pin.label}</span></button>
+              <button type="button" className="pin-remove" aria-label={`Remove ${pin.label} pin`} title="Remove pin" onClick={() => removePin(pin.path)} tabIndex={sidebarOpen ? 0 : -1}><Icon name="close" size={12}/></button>
+            </div>}
+          </SidebarOrder>
           {pinError && <p className="pin-error" role="alert">{pinError}</p>}
           </>}
           </div>
