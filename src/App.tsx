@@ -1,4 +1,4 @@
-import { ShortcutLogoSetting } from "./ShortcutLogoSetting";
+import { ShortcutLogoStatus, useShortcutLogoColor } from "./ShortcutLogoSetting";
 import { ShortcutSettings } from "./ShortcutSettings";
 import { effectiveShortcuts, readShortcuts, saveShortcuts, shortcutActionFor, shortcutLabel,
   type ShortcutId, type ShortcutOverrides } from "./shortcuts";
@@ -284,6 +284,7 @@ const shortcutEditingTarget = (target: EventTarget | null) => target instanceof 
 function App() {
   const [appearance, setAppearance] = useState(readAppearance);
   const [logoColor, setLogoColor] = useState(readLogoColor);
+  const { chooseShortcutColor, result: shortcutLogoResult } = useShortcutLogoColor(windowsNative);
   useNativeLogoColor(windowsNative || linuxNative, logoColor);
   const [dockLayout, setDockLayout] = useState(readDockLayout);
   const [dockTargetStore] = useState(createDockTargetStore);
@@ -3268,12 +3269,13 @@ function App() {
             <div className="settings-logo-options">
               {logoColors.map(({ id, label }) => <label key={id} className="settings-logo-option" title={label}>
                 <input type="radio" name="logo-color" value={id} aria-label={label} checked={logoColor === id}
-                  onChange={() => { setLogoColor(id); saveLogoColor(id); }}/>
+                  onClick={() => { if (logoColor === id) chooseShortcutColor(id); }}
+                  onChange={() => { setLogoColor(id); saveLogoColor(id); chooseShortcutColor(id); }}/>
                 <span><BrandIcon color={id} size={28}/></span>
               </label>)}
             </div>
+            <ShortcutLogoStatus result={shortcutLogoResult}/>
           </fieldset>
-          {windowsNative && <ShortcutLogoSetting color={logoColor}/>}
           <section className="settings-group" aria-labelledby="settings-workspace-title">
             <h3 className="settings-section-label" id="settings-workspace-title">Workspace</h3>
             <div className="settings-group-card">
