@@ -46,6 +46,8 @@ mod selected_roots;
 #[cfg(target_os = "windows")]
 mod workspace_paths_windows;
 #[cfg(target_os = "windows")]
+mod mapped_share_inspection_windows;
+#[cfg(target_os = "windows")]
 mod desktop_open_windows;
 #[cfg(target_os = "linux")]
 mod desktop_open_linux;
@@ -1079,6 +1081,7 @@ pub fn run() {
     #[cfg(all(target_os = "windows", feature = "dev-windows-terminal"))]
     let builder = builder.invoke_handler(tauri::generate_handler![
         media_preview::read_media_preview,
+        mapped_share_inspection_windows::inspect_windows_mapping,
         thumbnail_file, search_system_files, folder_search_windows::search_folder_tree, folder_size::folder_size, folder_size::cancel_folder_size,
         list_places, drive_places::list_storage_places, list_folder, resolve_folder_path, preview_file, pdf_preview::read_pdf_preview, browse_zip, open_file, editor_save_as_available, save_text_as, save_image_copy, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, open_folder_in_file_manager, move_folder_available, move_folder,
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member, zip_extract_all_available, extract_zip_all,
@@ -1096,6 +1099,7 @@ pub fn run() {
     #[cfg(all(target_os = "windows", not(feature = "dev-windows-terminal")))]
     let builder = builder.invoke_handler(tauri::generate_handler![
         media_preview::read_media_preview,
+        mapped_share_inspection_windows::inspect_windows_mapping,
         thumbnail_file, search_system_files, folder_search_windows::search_folder_tree, folder_size::folder_size, folder_size::cancel_folder_size,
         list_places, drive_places::list_storage_places, list_folder, resolve_folder_path, preview_file, pdf_preview::read_pdf_preview, browse_zip, open_file, editor_save_as_available, save_text_as, save_image_copy, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, open_folder_in_file_manager, move_folder_available, move_folder,
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member, zip_extract_all_available, extract_zip_all,
