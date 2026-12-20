@@ -47,6 +47,8 @@ mod selected_roots;
 mod workspace_paths_windows;
 #[cfg(target_os = "windows")]
 mod desktop_open_windows;
+#[cfg(target_os = "windows")]
+mod shortcut_icon_windows;
 #[cfg(target_os = "linux")]
 mod desktop_open_linux;
 #[cfg(target_os = "windows")]
@@ -1088,7 +1090,7 @@ pub fn run() {
         move_file_across_drives, move_folder_across_drives, cross_drive_progress::cancel_cross_drive_move,
         capture_tag_item, check_tag_items, reveal_tag_item, relink_tag_item,
         file_batches::prepare_file_batch, file_batches::prepare_batch_rename_retry, file_batches::execute_file_batch, file_batches::undo_file_batch,
-        open_file_with, external_drag_windows::start_external_drag,
+        open_file_with, external_drag_windows::start_external_drag, shortcut_icon_windows::apply_desktop_shortcut_icon,
         copy_selection_to_clipboard, cut_selection_to_clipboard, external_drop_windows::offer_clipboard_paste, external_drop_windows::offer_pane_transfer,
         external_drop_windows::prepare_external_drop, external_drop_windows::copy_external_drop, external_drop_windows::discard_external_drop,
         selected_roots::choose_read_root, selected_roots::list_selected_folder,
@@ -1105,7 +1107,7 @@ pub fn run() {
         move_file_across_drives, move_folder_across_drives, cross_drive_progress::cancel_cross_drive_move,
         capture_tag_item, check_tag_items, reveal_tag_item, relink_tag_item,
         file_batches::prepare_file_batch, file_batches::prepare_batch_rename_retry, file_batches::execute_file_batch, file_batches::undo_file_batch,
-        open_file_with, external_drag_windows::start_external_drag,
+        open_file_with, external_drag_windows::start_external_drag, shortcut_icon_windows::apply_desktop_shortcut_icon,
         copy_selection_to_clipboard, cut_selection_to_clipboard, external_drop_windows::offer_clipboard_paste, external_drop_windows::offer_pane_transfer,
         external_drop_windows::prepare_external_drop, external_drop_windows::copy_external_drop, external_drop_windows::discard_external_drop,
         selected_roots::choose_read_root, selected_roots::list_selected_folder, selected_roots::release_read_root, open_update_release, in_app_updates_available,

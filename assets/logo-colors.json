@@ -1,0 +1,50 @@
+{
+  "blue": {
+    "label": "Original blue",
+    "colors": [
+      "#d9e5f6",
+      "#91addb",
+      "#7192c8"
+    ]
+  },
+  "emerald": {
+    "label": "Emerald",
+    "colors": [
+      "#d2efe1",
+      "#4c9c7e",
+      "#2b725b"
+    ]
+  },
+  "amber": {
+    "label": "Amber",
+    "colors": [
+      "#f5e3bc",
+      "#b78a45",
+      "#8b6028"
+    ]
+  },
+  "violet": {
+    "label": "Violet",
+    "colors": [
+      "#e5daf5",
+      "#8a6cbb",
+      "#694a9a"
+    ]
+  },
+  "rose": {
+    "label": "Rose",
+    "colors": [
+      "#f0d4dd",
+      "#b56985",
+      "#914863"
+    ]
+  },
+  "slate": {
+    "label": "Slate",
+    "colors": [
+      "#dce3ec",
+      "#72839a",
+      "#506176"
+    ]
+  }
+}

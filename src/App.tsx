@@ -1,3 +1,4 @@
+import { ShortcutLogoSetting } from "./ShortcutLogoSetting";
 import { ShortcutSettings } from "./ShortcutSettings";
 import { effectiveShortcuts, readShortcuts, saveShortcuts, shortcutActionFor, shortcutLabel,
   type ShortcutId, type ShortcutOverrides } from "./shortcuts";
@@ -3272,6 +3273,7 @@ function App() {
               </label>)}
             </div>
           </fieldset>
+          {windowsNative && <ShortcutLogoSetting color={logoColor}/>}
           <section className="settings-group" aria-labelledby="settings-workspace-title">
             <h3 className="settings-section-label" id="settings-workspace-title">Workspace</h3>
             <div className="settings-group-card">

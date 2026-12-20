@@ -150,6 +150,9 @@
 }
 
 .settings-logo-fieldset { margin: 14px 0 0; padding: 0; border: 0; min-width: 0; }
+.settings-sheet .settings-shortcut-logo { justify-content: flex-start; flex-wrap: wrap; margin-top: 8px; }
+.settings-shortcut-logo button:disabled { cursor: wait; opacity: .7; }
+.settings-shortcut-logo [role="status"] { color: var(--muted); font-size: 12px; }
 .settings-logo-options { display: flex; flex-wrap: wrap; gap: 5px; }
 .settings-logo-option { position: relative; display: grid; cursor: pointer; }
 .settings-logo-option input { position: absolute; width: 1px; height: 1px; opacity: 0; margin: 0; }
