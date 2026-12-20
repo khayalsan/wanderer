@@ -5,12 +5,14 @@ Before 1.0, GitHub releases are marked as prereleases.
 ## [Unreleased]
 
 ## [1.5.0]
-- Folder tabs start wider and compress as the row fills. Drag to reorder tabs, Places, and pinned folders without moving files.
+- Folder tabs start wider and compress as the row fills. Dragged tabs, Places, and pins follow the pointer while neighboring items slide aside.
 
 - Windows has a themed title bar that shares a row with folder tabs. The navigation toolbar sits directly below it.
-- Choose a separate folder-and-W logo color without changing your theme.- Choose Emerald, Amber, Violet, or Rose accents on Obsidian’s near-black surfaces. Settings has a tighter theme grid and a compact Windows terminal shell picker.
+- Choose a separate folder-and-W logo color without changing your theme.
+- Choose Emerald, Amber, Violet, or Rose accents on Obsidian’s near-black surfaces. Settings has a tighter theme grid and a compact Windows terminal shell picker.
 
 - Windows terminals can find tools on Windows PATH by default. Settings lets you choose PowerShell or Command Prompt for new sessions.
+- Open With uses the Windows app chooser for supported documents on the system drive.
 - Copy selected text with Ctrl+C or Ctrl+Shift+C in the terminal. Ctrl+C still interrupts when nothing is selected. The last line has more room below it.
 - Read local PDFs page by page in Quick Preview on Windows and Linux. Larger or password-protected documents can still open in the default app.
 - Play, pause, and seek in supported local audio and video files in Quick Preview without bundling codecs.

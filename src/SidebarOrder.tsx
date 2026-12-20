@@ -1,10 +1,11 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { startPointerReorder, type PointerReorderMotion } from "./pointerReorderMotion";
 import { reorderSidebarItems, type SidebarOrderTarget } from "./sidebarOrderModel";
 import "./SidebarOrder.css";
 
 type Row = { path: string; label: string };
-type Pickup = { source: string; target: SidebarOrderTarget | null; mode: "pointer" | "keyboard" };
-type Gesture = { source: string; pointer: number; x: number; y: number; handle: HTMLButtonElement; dragging: boolean };
+type Pickup = { source: string; target: SidebarOrderTarget | null };
+type Gesture = { source: string; pointer: number; x: number; y: number; handle: HTMLButtonElement; row: HTMLElement; motion?: PointerReorderMotion };
 
 export function SidebarOrder<T extends Row>({ label, items, visible, onReorder, children, empty }: {
   label: string;
@@ -25,11 +26,13 @@ export function SidebarOrder<T extends Row>({ label, items, visible, onReorder, 
   function endGesture() {
     const drag = gesture.current;
     gesture.current = null;
+    drag?.motion?.clear();
     if (drag?.handle.hasPointerCapture(drag.pointer)) drag.handle.releasePointerCapture(drag.pointer);
   }
 
   useEffect(() => {
-    if (!enabled || (pickup && !items.some(item => item.path === pickup.source))) {
+    const source = gesture.current?.source ?? pickup?.source;
+    if (!enabled || (source && !items.some(item => item.path === source))) {
       endGesture();
       setPickup(null);
     }
@@ -43,9 +46,11 @@ export function SidebarOrder<T extends Row>({ label, items, visible, onReorder, 
       cancel();
     }
     window.addEventListener("blur", cancel);
+    window.addEventListener("resize", cancel);
     window.addEventListener("keydown", escape, true);
     return () => {
       window.removeEventListener("blur", cancel);
+      window.removeEventListener("resize", cancel);
       window.removeEventListener("keydown", escape, true);
       endGesture();
     };
@@ -59,14 +64,6 @@ export function SidebarOrder<T extends Row>({ label, items, visible, onReorder, 
       }
     }
   });
-
-  function hit(event: PointerEvent<HTMLButtonElement>): SidebarOrderTarget | null {
-    const row = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>("[data-sidebar-order-row]");
-    if (!row || row.parentElement !== nav.current || row.closest("[inert]")) return null;
-    const bounds = row.getBoundingClientRect();
-    const path = row.dataset.sidebarOrderRow;
-    return path ? { path, placement: event.clientY < bounds.top + bounds.height / 2 ? "before" : "after" } : null;
-  }
 
   function commit(source: string, target: SidebarOrderTarget | null, handle?: HTMLButtonElement) {
     setPickup(null);
@@ -87,26 +84,38 @@ export function SidebarOrder<T extends Row>({ label, items, visible, onReorder, 
       <div className="sidebar-order-link">{children(row)}</div>
       {enabled && <button type="button" className="sidebar-reorder-handle" title="Reorder"
         aria-label={`Reorder ${row.label}`} aria-describedby={instructions}
-        aria-pressed={pickup?.mode === "keyboard" && pickup.source === row.path}
+        aria-pressed={pickup?.source === row.path}
         onPointerDown={event => {
           if (!event.isPrimary || event.button !== 0 || gesture.current) return;
-          try { event.currentTarget.setPointerCapture(event.pointerId); } catch { return; }
+          const handle = event.currentTarget;
+          const element = handle.parentElement;
+          if (!element) return;
+          try { handle.setPointerCapture(event.pointerId); } catch { return; }
           setPickup(null);
-          gesture.current = { source: row.path, pointer: event.pointerId, x: event.clientX, y: event.clientY, handle: event.currentTarget, dragging: false };
+          gesture.current = { source: row.path, pointer: event.pointerId, x: event.clientX, y: event.clientY, handle, row: element };
         }}
         onPointerMove={event => {
           const drag = gesture.current;
           if (!drag || drag.pointer !== event.pointerId) return;
-          if (!drag.dragging && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 5) return;
-          drag.dragging = true;
-          setPickup({ source: drag.source, target: hit(event), mode: "pointer" });
+          if (!drag.motion && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 5) return;
+          if (nav.current) drag.motion ??= startPointerReorder(nav.current, drag.row, "[data-sidebar-order-row]", "y", drag.y) ?? undefined;
+          if (drag.motion) {
+            event.preventDefault();
+            event.stopPropagation();
+            drag.motion.move(event.clientX, event.clientY);
+          }
         }}
         onPointerUp={event => {
           const drag = gesture.current;
           if (!drag || drag.pointer !== event.pointerId) return;
-          const target = drag.dragging ? hit(event) : null;
+          const target = drag.motion?.target(event.clientX, event.clientY);
+          const path = target?.item.dataset.sidebarOrderRow;
+          if (drag.motion) {
+            event.preventDefault();
+            event.stopPropagation();
+          }
           endGesture();
-          commit(drag.source, target);
+          commit(drag.source, target && path ? { path, placement: target.after ? "after" : "before" } : null);
         }}
         onPointerCancel={event => {
           if (gesture.current?.pointer !== event.pointerId) return;
@@ -115,21 +124,21 @@ export function SidebarOrder<T extends Row>({ label, items, visible, onReorder, 
         }}
         onLostPointerCapture={event => {
           if (gesture.current?.pointer !== event.pointerId) return;
-          gesture.current = null;
+          endGesture();
           setPickup(null);
         }}
         onClick={event => {
           if (event.detail > 0 || gesture.current) return;
-          if (pickup?.mode === "keyboard" && pickup.source === row.path) commit(row.path, pickup.target, event.currentTarget);
+          if (pickup?.source === row.path) commit(row.path, pickup.target, event.currentTarget);
           else {
-            setPickup({ source: row.path, target: null, mode: "keyboard" });
+            setPickup({ source: row.path, target: null });
             announce(`${row.label}, position ${index + 1} of ${items.length}. Use the Up and Down arrow keys to choose a position.`);
           }
         }}
         onKeyDown={event => {
           // Holding the activation key must not immediately drop again.
           if (event.repeat && (event.key === " " || event.key === "Enter")) { event.preventDefault(); return; }
-          if (pickup?.mode !== "keyboard" || pickup.source !== row.path) return;
+          if (pickup?.source !== row.path) return;
           if (event.key === "Escape") {
             event.preventDefault();
             event.stopPropagation();
@@ -146,7 +155,7 @@ export function SidebarOrder<T extends Row>({ label, items, visible, onReorder, 
             announce(`Position ${next + 1} of ${items.length}.`);
           }
         }}
-        onBlur={() => { if (!gesture.current && pickup?.mode === "keyboard") setPickup(null); }}>
+        onBlur={() => { if (!gesture.current && pickup) setPickup(null); }}>
         <svg width="13" height="16" viewBox="0 0 12 16" fill="currentColor" aria-hidden="true">
           {[3, 8, 13].map(y => <g key={y}><circle cx="3.5" cy={y} r="1"/><circle cx="8.5" cy={y} r="1"/></g>)}
         </svg>
