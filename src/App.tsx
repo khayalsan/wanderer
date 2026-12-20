@@ -7,6 +7,7 @@ import { defaultCustomColors, readAppearance, saveAppearance, type Theme } from 
 import { customPalette } from "./customPalette";
 import { CustomThemeSettings } from "./CustomThemeSettings";
 import { demoPreview, previewNeighbors, type PreviewResult } from "./preview";
+import { animatePreviewEntrance, capturePreviewOrigin } from "./previewEntrance";
 import { createWorkspace, restoreWorkspace, addTab, activateTab, closeTab, beginRead, finishRead, type Workspace, type TabId } from "./tabNavigation";
 import { maxSessionTabs, nearestSurvivingIndex, readSession, saveSession } from "./sessionRestore";
 import { defaultSort, nextSort, sortEntries, type SortKey, type SortOrder } from "./sortEntries";
@@ -451,6 +452,7 @@ function App() {
   const previewReadingRef = useRef(false);
   const previewOpenerRef = useRef<HTMLElement | null>(null);
   const previewDialogRef = useRef<HTMLElement>(null);
+  const previewEntranceRef = useRef<ReturnType<typeof capturePreviewOrigin>>(null);
   const zipOpenerRef = useRef<HTMLElement | null>(null);
   const editorOpenerRef = useRef<HTMLElement | null>(null);
   const editorDraftsRef = useRef(new Map<string, KeptEditorDraft>());
@@ -1130,6 +1132,7 @@ function App() {
     const cursor = previewCursorRef.current;
     previewCursorRef.current = null;
     previewPendingRef.current = null;
+    previewEntranceRef.current = null;
     setEditingPhoto(false);
     setSavingPhoto(false);
     setQuickPreview(null);
@@ -1166,6 +1169,7 @@ function App() {
   const showPreview = useCallback((item: Entry) => {
     if (item.kind !== "file") return;
     previewOpenerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : canvasRef.current;
+    previewEntranceRef.current = capturePreviewOrigin(canvasRef.current, item.path);
     queuePreview({ item, tabId: tabWorkspaceRef.current.active, folderPath: folderRef.current?.path ?? null });
   }, [queuePreview]);
   const stepPreview = (direction: "previous" | "next") => {
@@ -1914,7 +1918,11 @@ function App() {
     if (cursor && !previewContextCurrent(cursor)) closePreview();
   }, [tabWorkspace.active, folder?.path, closePreview, previewContextCurrent]);
   useLayoutEffect(() => {
-    if (previewCursorRef.current) previewDialogRef.current?.querySelector<HTMLButtonElement>(".preview-close")?.focus({ preventScroll: true });
+    const panel = previewDialogRef.current;
+    if (!previewCursorRef.current || !panel) return;
+    const cancelEntrance = animatePreviewEntrance(panel, previewEntranceRef.current);
+    panel.querySelector<HTMLButtonElement>(".preview-close")?.focus({ preventScroll: true });
+    return cancelEntrance;
   }, [Boolean(quickPreview)]);
   useLayoutEffect(() => {
     const dialog = previewDialogRef.current;

@@ -226,6 +226,7 @@
 .app-shell :is(.organize-dialog, .system-search, .tag-editor)[open] {
   animation: workspace-sheet-enter var(--visual-arrive) var(--visual-settle) both;
 }
+.app-shell .quick-preview-dialog[data-preview-entrance="from-file"] { animation: none; }
 .app-shell :is(.organize-dialog, .system-search, .tag-editor)::backdrop,
 .app-shell :is(.settings-backdrop, .quick-preview-backdrop, .action-backdrop, .editor-backdrop, .zip-backdrop, .selected-root-backdrop) {
   background: var(--scrim);
