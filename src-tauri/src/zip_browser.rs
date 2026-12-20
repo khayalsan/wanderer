@@ -278,6 +278,13 @@ pub(crate) fn opened(home: &Path, requested: &Path) -> Result<(File, Vec<File>, 
     open_parsed(home, requested, false)
 }
 
+/// Refuse extraction if the held archive's protection cannot be preserved.
+#[cfg(all(target_os = "windows", feature = "dev-zip-writes"))]
+pub(crate) fn require_extractable_archive(archive: &File) -> Result<(), String> {
+    crate::windows_streams::check_plain_file_transfer(archive, "extract")
+        .map_err(|_| "Wanderer cannot verify or preserve this ZIP's Windows file protections.".into())
+}
+
 #[cfg(target_os = "windows")]
 pub(crate) fn opened_locked(home: &Path, requested: &Path) -> Result<(File, Vec<File>, ParsedZip), String> {
     open_parsed(home, requested, true)

@@ -5,6 +5,8 @@ Before 1.0, GitHub releases are marked as prereleases.
 ## [Unreleased]
 
 ## [1.5.0]
+- Windows refuses copies and ZIP extraction when it cannot preserve Windows file protections, rather than silently dropping them.
+- Updated the bundled JSON dependency to address published security advisories.
 - Folder tabs start wider and compress as the row fills. Dragged tabs, Places, and pins follow the pointer while neighboring items slide aside, then settle into their new spot when released. Neighboring items also slide into place when you close a tab or remove a sidebar item.
 - Use Ctrl+scroll to change file size in list, grid, or the other folder pane without zooming the rest of the app.
 - Right-click folders in Places and Pins for Wanderer’s folder actions.
