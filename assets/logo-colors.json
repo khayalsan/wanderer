@@ -46,5 +46,53 @@
       "#72839a",
       "#506176"
     ]
+  },
+  "cobalt": {
+    "label": "Cobalt",
+    "colors": [
+      "#c9d6fe",
+      "#557ddd",
+      "#3657ac"
+    ]
+  },
+  "teal": {
+    "label": "Teal",
+    "colors": [
+      "#c9edf1",
+      "#4c99a7",
+      "#277182"
+    ]
+  },
+  "copper": {
+    "label": "Copper",
+    "colors": [
+      "#f4dbcb",
+      "#b77e61",
+      "#8a5239"
+    ]
+  },
+  "crimson": {
+    "label": "Crimson",
+    "colors": [
+      "#f3cfd3",
+      "#b45762",
+      "#873540"
+    ]
+  },
+  "olive": {
+    "label": "Olive",
+    "colors": [
+      "#e3ebbd",
+      "#879849",
+      "#5d702d"
+    ]
+  },
+  "graphite": {
+    "label": "Graphite",
+    "colors": [
+      "#e1e2e5",
+      "#727783",
+      "#4b4f58"
+    ]
   }
 }

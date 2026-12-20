@@ -41,6 +41,12 @@ pub(crate) async fn apply_desktop_shortcut_icon(
         "violet" => include_bytes!("../icons/shortcut/violet.ico").as_slice(),
         "rose" => include_bytes!("../icons/shortcut/rose.ico").as_slice(),
         "slate" => include_bytes!("../icons/shortcut/slate.ico").as_slice(),
+        "cobalt" => include_bytes!("../icons/shortcut/cobalt.ico").as_slice(),
+        "teal" => include_bytes!("../icons/shortcut/teal.ico").as_slice(),
+        "copper" => include_bytes!("../icons/shortcut/copper.ico").as_slice(),
+        "crimson" => include_bytes!("../icons/shortcut/crimson.ico").as_slice(),
+        "olive" => include_bytes!("../icons/shortcut/olive.ico").as_slice(),
+        "graphite" => include_bytes!("../icons/shortcut/graphite.ico").as_slice(),
         _ => return Err("Choose a Wanderer logo color.".into()),
     };
     let desktop = app

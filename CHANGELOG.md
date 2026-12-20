@@ -10,7 +10,7 @@ Before 1.0, GitHub releases are marked as prereleases.
 - Right-click folders in Places and Pins for Wanderer’s folder actions.
 
 - Windows has a themed title bar that shares a row with folder tabs. The navigation toolbar sits directly below it.
-- Choose a separate folder-and-W logo color without changing your theme.
+- Choose from 12 folder-and-W logo colors without changing your theme. On Windows, the existing Wanderer desktop shortcut can match your choice.
 - Choose Emerald, Amber, Violet, or Rose accents on Obsidian’s near-black surfaces. Settings has a tighter theme grid and a compact Windows terminal shell picker.
 
 - Windows terminals can find tools on Windows PATH by default. Settings lets you choose PowerShell or Command Prompt for new sessions.
