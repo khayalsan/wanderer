@@ -6,7 +6,7 @@ file lengths, not space allocated on disk. The size tooltip shows exact bytes;
 use the same button to recalculate. If parts of the folder could not be read
 or were skipped, the display marks the result as partial.
 
-## Main folder view
+## Folder panes
 
 Choose **Sizes** to calculate the totals for folders matching the current
 view's filters. **Stop sizes** stops the current walk and drops the remaining
@@ -17,9 +17,9 @@ total is a lower bound, shown as **≥**. Nothing unreadable is treated as 0 B.
 
 **Settings → Workspace → Automatic folder sizes** is off by default. When
 enabled, Wanderer only schedules folders in the visible portion of the
-foreground main file pane, with a short delay after navigation or scrolling.
+foreground file panes, with a short delay after navigation or scrolling.
 It does not scan unrelated folders or run a drive-wide background index. The
-secondary split pane still has its existing layout. All measurements are
+second pane has its own Sizes control and sort order. All measurements are
 snapshots: use **Sizes** to refresh after edits deeper in the folder tree.
 Requests are serialized with the Details calculator on Windows and Linux.
 Navigation abandons an old scan before starting work for a new view.
@@ -48,3 +48,8 @@ Navigation abandons an old scan before starting work for a new view.
   enter the new view, and an unchanged automatic folder refresh must not reset
   progress. Confirm Stop leaves completed results visible and Details can run
   while a list scan is queued. Repeat on Windows and Linux.
+- Open two different folders with Split view. Set Size sort in only one pane;
+  the other pane's sort and selection should stay unchanged. Scroll both
+  panes with automatic sizes enabled, then close or redock one while a
+  calculation is active. Details and both panes should continue to share
+  the same serial scan without publishing stale data.
