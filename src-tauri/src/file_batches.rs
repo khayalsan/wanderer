@@ -802,7 +802,7 @@ pub(crate) async fn execute_file_batch(window: Window, plan_id: String) -> Resul
                     });
                 }
                 result.undo_id = Some(plan.id.clone());
-                batches.last = Some(Undo { id: plan.id, log, removed_sources });
+                batches.last = Some(Undo { id: plan.id.clone(), log, removed_sources });
             }
         } else {
             // Do not leave a stale Undo offer after an uncertain write.
