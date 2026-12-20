@@ -277,7 +277,7 @@
 .app-shell .tree-row:focus-visible .tree-name,
 .app-shell .place:focus-visible > span,
 .app-shell .tag-row:focus-visible .tag-name,
-.app-shell .side-folder-list:focus-visible .side-folder-row[data-keyboard-current="true"] > span:last-child {
+.app-shell .side-folder-list:focus-visible .side-folder-row[data-keyboard-current="true"] > .side-folder-name {
   text-decoration: underline 2px var(--focus);
   text-underline-offset: .22em;
 }
@@ -327,7 +327,7 @@
   .app-shell .tree-row:focus-visible .tree-name,
   .app-shell .place:focus-visible > span,
   .app-shell .tag-row:focus-visible .tag-name,
-  .app-shell .side-folder-list:focus-visible .side-folder-row[data-keyboard-current="true"] > span:last-child {
+  .app-shell .side-folder-list:focus-visible .side-folder-row[data-keyboard-current="true"] > .side-folder-name {
     text-decoration-color: Highlight;
   }
 }

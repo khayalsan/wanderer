@@ -2681,6 +2681,7 @@ function App() {
         </div>
       </main>
         {otherFolder && <SideFolderPane start={otherFolder} primaryPath={folder?.path ?? null} native={native} hidden={Boolean(activeTag)} closing={otherFolderClosing} showHidden={showHidden}
+          sizesAvailable={nativeThumbnails} automaticFolderSizes={appearance.automaticFolderSizes}
           dock={splitDocks ? dockProps("other-folder") : undefined} dockHandle={dockHandle("other-folder")}
           transferEnabled={paneTransfersAvailable} transferBlocked={transferBlocked || externalDropOpen}
           transferDestination={primaryTransferPane} refreshVersion={refreshOtherPane} onTransferPaneChange={changeOtherTransferPane}
@@ -2833,7 +2834,7 @@ function App() {
               <label className="islands-setting settings-row"><span className="islands-copy"><strong>Islands</strong><span>Separated panels</span></span><input type="checkbox" role="switch" checked={appearance.islands} onChange={event => setAppearance(current => ({ ...current, islands: event.target.checked }))}/><span className="switch-track" aria-hidden="true"><span/></span></label>
               {nativeThumbnails && <label className="islands-setting settings-row"><span className="islands-copy"><strong>Thumbnails</strong><span>PNG and JPEG previews</span></span><input type="checkbox" role="switch" checked={appearance.thumbnails} onChange={event => setAppearance(current => ({ ...current, thumbnails: event.target.checked }))}/><span className="switch-track" aria-hidden="true"><span/></span></label>}
               {nativeThumbnails && <label className="islands-setting settings-row"><span className="islands-copy">
-                <strong>Automatic folder sizes</strong><span>Visible folders in the main pane</span></span>
+                <strong>Automatic folder sizes</strong><span>Visible folders in either pane</span></span>
                 <input type="checkbox" role="switch" checked={appearance.automaticFolderSizes}
                   onChange={event => setAppearance(current => ({ ...current, automaticFolderSizes: event.target.checked }))}/>
                 <span className="switch-track" aria-hidden="true"><span/></span>

@@ -15,9 +15,11 @@
   border: 1px solid var(--control-border); border-radius: 7px;
   background: var(--control); color: var(--ink); font-size: 12px;
 }
-.side-folder-heading { justify-content: space-between; gap: 8px; }
-.side-folder-heading strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.side-folder-heading { justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.side-folder-heading > strong { flex: 1; min-width: 70px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
 .side-folder-heading input { max-width: 120px; }
+.side-folder-size-controls { display: flex; align-items: center; gap: 6px; margin-inline-start: auto; }
+.side-folder-size-controls .new-folder-button { min-height: 28px; padding-inline: 8px; white-space: nowrap; }
 .side-folder-list { flex: 1; min-height: 0; overflow: auto; outline: 0; scrollbar-color: var(--subtle) transparent; }
 .side-folder-rows { position: relative; }
 .side-folder-window { position: absolute; inset-inline: 0; padding-inline: 5px; }
@@ -28,7 +30,8 @@
 .side-folder-row:hover { background: var(--file-hover); }
 .side-folder-row[aria-selected="true"] { background: var(--accent-soft); color: var(--accent-ink); }
 .side-folder-row .file-symbol { flex: none; }
-.side-folder-row > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side-folder-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side-folder-size { flex: none; margin-inline-start: auto; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--muted); white-space: nowrap; }
 .side-folder-message, .side-folder-empty { margin: 0; padding: 8px 11px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .side-folder-message { color: var(--pdf); }
 .side-folder-recovery { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 11px 8px; }

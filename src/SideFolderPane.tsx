@@ -3,7 +3,10 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "re
 import { invoke } from "@tauri-apps/api/core";
 import { demoFolder, type Entry, type Folder } from "./demo";
 import { displayPath } from "./displayPath";
-import { defaultSort, sortEntries } from "./sortEntries";
+import { defaultSort, nextSort, sortEntries, type SortKey } from "./sortEntries";
+import { SortMenu } from "./SortMenu";
+import { useFolderSizes } from "./useFolderSizes";
+import { folderMeasureLabel, formatFolderSize, type FolderMeasure } from "./folderSizeScan";
 import { beginRead, createWorkspace, finishRead } from "./tabNavigation";
 import { PaneTransferMenu, type PaneTransferMode, type TransferPane } from "./PaneTransferControls";
 import type { FolderLocation } from "./pathPlaces";
@@ -21,6 +24,8 @@ type Props = {
   hidden: boolean;
   closing: boolean;
   showHidden: boolean;
+  sizesAvailable: boolean;
+  automaticFolderSizes: boolean;
   transferEnabled: boolean;
   transferBlocked: boolean;
   transferDestination: TransferPane | null;
@@ -39,13 +44,14 @@ type Props = {
 const rowHeight = 36;
 const overscan = 10;
 
-export function SideFolderPane({ dock, dockHandle, start, primaryPath, native, hidden, closing, showHidden, transferEnabled, transferBlocked, transferDestination, refreshVersion, onTransferPaneChange, onTransfer, transferTarget, onSuppressClick, onDragStart, resolve, onClose, icon }: Props) {
+export function SideFolderPane({ dock, dockHandle, start, primaryPath, native, hidden, closing, showHidden, sizesAvailable, automaticFolderSizes, transferEnabled, transferBlocked, transferDestination, refreshVersion, onTransferPaneChange, onTransfer, transferTarget, onSuppressClick, onDragStart, resolve, onClose, icon }: Props) {
   const prefix = useId();
   const [workspace, setWorkspace] = useState(createWorkspace<Folder>);
   const latest = useRef(workspace);
   const tab = workspace.tabs[0];
   const folder = tab.folder;
   const [query, setQuery] = useState("");
+  const [sort, setSort] = useState(defaultSort);
   const [selection, setSelection] = useState<string[]>([]);
   const [focused, setFocused] = useState<string | null>(null);
   const anchor = useRef<string | null>(null);
@@ -121,11 +127,35 @@ export function SideFolderPane({ dock, dockHandle, start, primaryPath, native, h
     return () => observer.disconnect();
   }, []);
 
-  const entries = useMemo(() => {
+  const matches = useMemo(() => {
     const filter = query.trim().toLocaleLowerCase();
-    return sortEntries((folder?.entries ?? []).filter(entry =>
-      (showHidden || !entry.hidden) && (!filter || entry.name.toLocaleLowerCase().includes(filter))), defaultSort);
+    return (folder?.entries ?? []).filter(entry =>
+      (showHidden || !entry.hidden) && (!filter || entry.name.toLocaleLowerCase().includes(filter)));
   }, [folder, query, showHidden]);
+  const baseRows = useMemo(() => sortEntries(matches, sort), [matches, sort]);
+  const sizePaths = useMemo(() => matches.filter(entry => entry.kind === "folder").map(entry => entry.path), [matches]);
+  const sizeReady = sizesAvailable && !hidden && !closing && !tab.error
+    && (!tab.pending || tab.pending.mode === "refresh");
+  const sizeScope = useMemo(() => sizeReady && folder ? { folder } : null, [sizeReady, folder]);
+  const visibleFirst = Math.floor(viewport.top / rowHeight);
+  const visibleLast = Math.ceil((viewport.top + viewport.height) / rowHeight);
+  const viewportReady = viewport.height > 0;
+  const visibleSizePaths = useMemo(() => viewportReady
+    ? baseRows.slice(visibleFirst, visibleLast).filter(entry => entry.kind === "folder").map(entry => entry.path)
+    : [], [baseRows, visibleFirst, visibleLast, viewportReady]);
+  const { measures, sorted, scanning, summary, calculate, stop } = useFolderSizes(
+    sizeScope, sizePaths, visibleSizePaths, automaticFolderSizes && !transferBlocked && !transferTarget && !menu,
+  );
+  useEffect(() => {
+    if (sort.key === "size" && sizeScope && sizePaths.length) calculate(false);
+  }, [sort.key, sizeScope, sizePaths, calculate]);
+
+  const entries = useMemo(() => sort.key === "size" && sorted.size
+    ? sortEntries(matches, sort, sorted) : baseRows,
+  [baseRows, matches, sort, sorted]);
+  function changeSort(key: SortKey) {
+    setSort(current => nextSort(current, key));
+  }
   const selected = useMemo(() => new Set(selection), [selection]);
   const selectedIndex = entries.findIndex(entry => entry.path === focused);
   const first = Math.min(entries.length, Math.max(0, Math.floor(viewport.top / rowHeight) - overscan));
@@ -247,6 +277,19 @@ export function SideFolderPane({ dock, dockHandle, start, primaryPath, native, h
       <strong title={folder?.name}>{folder?.name ?? "Other folder"}</strong>
       <input type="search" placeholder="Find in folder" aria-label="Find in other folder" value={query}
         onChange={event => { setQuery(event.currentTarget.value); setSelection([]); setFocused(null); anchor.current = null; if (list.current) list.current.scrollTop = 0; }}/>
+      {sizesAvailable && <div className="side-folder-size-controls" role="group" aria-label="Other pane file sizes and sorting">
+        {sizeScope && sizePaths.length > 0 && <button type="button" className="new-folder-button"
+          aria-label={scanning ? "Stop calculating sizes in other pane" : "Calculate folder sizes in other pane"}
+          onClick={() => { if (scanning) stop(); else calculate(); }}>{scanning ? "Stop sizes" : "Sizes"}</button>}
+        <div className="sort-controls">
+          <SortMenu key={folder?.path ?? ""} value={sort.key} onChange={changeSort}/>
+          <button type="button" className="icon-button" title={sort.direction === "ascending" ? "Sort descending" : "Sort ascending"}
+            aria-label={sort.direction === "ascending" ? "Sort other pane descending" : "Sort other pane ascending"}
+            onClick={() => changeSort(sort.key)}>
+            <span aria-hidden="true">{sort.direction === "ascending" ? "↑" : "↓"}</span>
+          </button>
+        </div>
+      </div>}
     </div>
     {menu && menuVisible && <PaneTransferMenu x={menu.x} y={menu.y}
       host={list.current?.closest(".app-shell") ?? null}
@@ -325,12 +368,24 @@ export function SideFolderPane({ dock, dockHandle, start, primaryPath, native, h
             onClick={event => {
               selectIndex(first + offset, event.shiftKey, event.ctrlKey || event.metaKey); list.current?.focus({ preventScroll: true });
             }} onDoubleClick={() => { if (!onSuppressClick()) open(entry); }} title={entry.name}>
-            <span className={`file-symbol ${entry.kind}`}>{icon(entry.kind, 17)}</span><span>{entry.name}</span>
+            <span className={`file-symbol ${entry.kind}`}>{icon(entry.kind, 17)}</span><span className="side-folder-name">{entry.name}</span>
+            {sizesAvailable && <SideFileSize entry={entry} measurement={measures.get(entry.path)}/>}
           </div>)}
         </div>
       </div>
       {!entries.length && !canRecover && <p className="side-folder-empty">{waiting ? "Opening folder" : folder ? query ? "No matching files" : "This folder is empty" : "Folder unavailable"}</p>}
     </div>
-    <footer className="statusbar" role="status">{`${selection.length ? `${selection.length} selected · ` : ""}${entries.length} ${entries.length === 1 ? "item" : "items"}`}</footer>
+    <footer className="statusbar" role="status"><span>{`${selection.length ? `${selection.length} selected · ` : ""}${entries.length} ${entries.length === 1 ? "item" : "items"}`}</span>
+      {summary && <span className="folder-sizes-status" title={summary}>{summary}</span>}
+    </footer>
   </section>;
+}
+
+function SideFileSize({ entry, measurement }: { entry: Entry; measurement: FolderMeasure | null | undefined }) {
+  const size = entry.kind === "file" && entry.size !== null && Number.isFinite(entry.size) && entry.size >= 0
+    ? BigInt(Math.trunc(entry.size)) : null;
+  const label = measurement ? folderMeasureLabel(measurement) : measurement === null ? "Folder size unavailable" : undefined;
+  return <span className="side-folder-size" title={label}>{measurement
+    ? `${measurement.complete ? "" : "≥"}${formatFolderSize(measurement.bytes)}`
+    : size !== null ? formatFolderSize(size) : "—"}</span>;
 }
