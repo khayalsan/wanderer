@@ -4,7 +4,7 @@
 
 use crate::{
     editor_save_as_windows::same_bound_volume_path,
-    folder_search::{MAX_HITS, MAX_VISITED, SearchHit, SearchResult},
+    folder_search::{MAX_HITS, MAX_VISITED, SearchFilterInput, SearchFilters, SearchHit, SearchResult},
     workspace_paths_windows::{check_component, local_scope},
 };
 use std::{
@@ -123,6 +123,7 @@ pub(super) fn directory_entries(file: &File, started: Option<Instant>, mut visit
 
 struct Search<'a> {
     query: &'a str,
+    filters: &'a SearchFilters,
     started: Instant,
     show_hidden: bool,
     visited: usize,
@@ -163,7 +164,7 @@ impl Search<'_> {
                 return true;
             }
             let directory = attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
-            let matched = name.to_lowercase().contains(self.query);
+            let matched = self.filters.matches_kind(&name, directory) && name.to_lowercase().contains(self.query);
             if !directory && !matched { return true; }
             let child = native.join(&name);
             let display_child = display.join(&name);
@@ -175,21 +176,33 @@ impl Search<'_> {
             if matched {
                 // A folder can be reportable by its metadata even if Windows
                 // denies the directory-listing access needed for recursion.
-                let verified = opened.is_ok() || (directory &&
-                    open_checked(&child, true, false, &mut self.path_buffer).is_ok());
-                if !verified {
-                    self.result.incomplete = true;
-                } else if let (Some(path), Some(parent)) = (display_child.to_str(), display.to_str()) {
-                    if !self.result.hits.iter().any(|hit| hit.path == path) {
-                        if self.result.hits.len() == MAX_HITS {
-                            self.result.incomplete = true;
-                            self.stopped = true;
-                            return false;
-                        }
-                        self.result.hits.push(SearchHit { name, path: path.into(), parent: parent.into(), directory });
+                let fallback = if opened.is_err() && directory {
+                    open_checked(&child, true, false, &mut self.path_buffer).ok()
+                } else { None };
+                let verified = opened.as_ref().ok().or(fallback.as_ref());
+                let belongs = match verified {
+                    Some(_) if !self.filters.needs_metadata() => Ok(true),
+                    Some(handle) => handle.metadata().map_err(|_| ()).and_then(|metadata| {
+                        let modified = unix_write_time(metadata.last_write_time());
+                        self.filters.matches_metadata((!directory).then_some(metadata.file_size()), modified)
+                    }),
+                    None => Err(()),
+                };
+                match belongs {
+                    Ok(true) => {
+                        if let (Some(path), Some(parent)) = (display_child.to_str(), display.to_str()) {
+                            if !self.result.hits.iter().any(|hit| hit.path == path) {
+                                if self.result.hits.len() == MAX_HITS {
+                                    self.result.incomplete = true;
+                                    self.stopped = true;
+                                    return false;
+                                }
+                                self.result.hits.push(SearchHit { name, path: path.into(), parent: parent.into(), directory });
+                            }
+                        } else { self.result.incomplete = true; }
                     }
-                } else {
-                    self.result.incomplete = true;
+                    Ok(false) => {}
+                    Err(()) => self.result.incomplete = true,
                 }
             }
             if directory {
@@ -213,7 +226,14 @@ impl Search<'_> {
     }
 }
 
-fn search(folder: &Path, query: &str, show_hidden: bool) -> Result<SearchResult, String> {
+fn unix_write_time(ticks: u64) -> Option<i64> {
+    // Windows FILETIME is counted in 100 ns ticks since 1601; 0 is missing.
+    const SECONDS_TO_UNIX_EPOCH: i64 = 11_644_473_600;
+    if ticks == 0 { return None; }
+    i64::try_from(ticks / 10_000_000).ok()?.checked_sub(SECONDS_TO_UNIX_EPOCH)
+}
+
+fn search(folder: &Path, query: &str, show_hidden: bool, filters: &SearchFilters) -> Result<SearchResult, String> {
     let root = local_scope(folder)?;
     let native = root.io_path();
     let display = root.identity();
@@ -224,6 +244,7 @@ fn search(folder: &Path, query: &str, show_hidden: bool) -> Result<SearchResult,
         .map_err(|_| "This folder could not be opened for search")?;
     let mut search = Search {
         query: &query,
+        filters,
         started: Instant::now(),
         show_hidden,
         visited: 0,
@@ -240,19 +261,20 @@ fn search(folder: &Path, query: &str, show_hidden: bool) -> Result<SearchResult,
 }
 
 #[tauri::command]
-pub(crate) async fn search_folder_tree(window: tauri::Window, folder: String, query: String, show_hidden: Option<bool>) -> Result<SearchResult, String> {
+pub(crate) async fn search_folder_tree(window: tauri::Window, folder: String, query: String, show_hidden: Option<bool>, filters: Option<SearchFilterInput>) -> Result<SearchResult, String> {
     if window.label() != "main" { return Err("Use the main window to search folders".into()); }
     let query = query.trim();
     if !(2..=128).contains(&query.encode_utf16().take(129).count()) || query.chars().any(char::is_control) {
         return Err("Enter 2–128 characters to search filenames".into());
     }
     let query = query.to_owned();
+    let filters = SearchFilters::validate(filters)?;
     let slot = SearchSlot::claim()?;
     tauri::async_runtime::spawn_blocking(move || {
         // A dropped command future cannot release a slot while its worker is
         // still scanning. The slot is owned by the work, not the caller.
         let _slot = slot;
-        search(Path::new(&folder), &query, show_hidden.unwrap_or(false))
+        search(Path::new(&folder), &query, show_hidden.unwrap_or(false), &filters)
     })
         .await.map_err(|_| "Folder search was interrupted".to_owned())?
 }

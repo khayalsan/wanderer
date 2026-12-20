@@ -1,34 +1,30 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import { createPortal } from "react-dom";
 import { DockDivider } from "./DockDivider";
 import { DockHandle, DockTargets, type DockTarget } from "./DockHandle";
-import type { DockEdge, DockRect, DockSplitter } from "./dockLayout";
+import { validFolderSplitPreference, type DockEdge, type DockRect, type DockSplitter, type FolderSplitPreference } from "./dockLayout";
 import "./FolderSplitLayout.css";
 
 const preferenceKey = "wanderer.folder-split.v1";
 const edges = ["left", "right", "top", "bottom"] as const;
 const edgeLabels: Record<DockEdge, string> = { left: "Left", right: "Right", top: "Above", bottom: "Below" };
 const narrowWidth = 475;
-type Preference = { edge: DockEdge; x: number; y: number };
 type Size = { width: number; height: number };
-const defaultPreference: Preference = { edge: "right", x: .5, y: .5 };
+export const defaultFolderSplitPreference: FolderSplitPreference = { edge: "right", x: .5, y: .5 };
 const handleContext = createContext<ReactNode>(null);
 const isHorizontal = (edge: DockEdge) => edge === "left" || edge === "right";
 const isFirst = (edge: DockEdge) => edge === "left" || edge === "top";
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 
-function readPreference(): Preference {
+export function readFolderSplitPreference(): FolderSplitPreference {
   try {
-    const saved = JSON.parse(localStorage.getItem(preferenceKey) ?? "null") as Partial<Preference> | null;
-    if (saved && saved.edge && edges.includes(saved.edge) &&
-      typeof saved.x === "number" && Number.isFinite(saved.x) && typeof saved.y === "number" && Number.isFinite(saved.y)) {
-      return { edge: saved.edge, x: clamp(saved.x, 0, 1), y: clamp(saved.y, 0, 1) };
-    }
+    const saved: unknown = JSON.parse(localStorage.getItem(preferenceKey) ?? "null");
+    if (validFolderSplitPreference(saved)) return saved;
   } catch { /* A blocked or invalid preference should not prevent browsing. */ }
-  return defaultPreference;
+  return defaultFolderSplitPreference;
 }
 
-function splitGeometry(edge: DockEdge, size: Size, preference: Preference, dividerSize: number) {
+function splitGeometry(edge: DockEdge, size: Size, preference: FolderSplitPreference, dividerSize: number) {
   const horizontal = isHorizontal(edge);
   const axis = horizontal ? "x" : "y";
   const extent = Math.max(0, (horizontal ? size.width : size.height) - dividerSize);
@@ -55,11 +51,12 @@ export function FolderSplitHandle() {
   return useContext(handleContext);
 }
 
-export function FolderSplitLayout({ split, islands, resetVersion, children }: { split: boolean; islands: boolean; resetVersion: number; children: ReactNode }) {
+export function FolderSplitLayout({ split, islands, preference, setPreference, children }: {
+  split: boolean; islands: boolean; preference: FolderSplitPreference;
+  setPreference: Dispatch<SetStateAction<FolderSplitPreference>>; children: ReactNode;
+}) {
   const frame = useRef<HTMLDivElement>(null);
-  const lastReset = useRef(resetVersion);
   const [size, setSize] = useState<Size>({ width: 0, height: 0 });
-  const [preference, setPreference] = useState(readPreference);
   const [target, setTarget] = useState<DockTarget<"other-folder"> | null>(null);
   const [resizing, setResizing] = useState(false);
   const narrow = size.width > 0 && size.width < narrowWidth;
@@ -88,12 +85,6 @@ export function FolderSplitLayout({ split, islands, resetVersion, children }: { 
     if (resizing) return;
     try { localStorage.setItem(preferenceKey, JSON.stringify(preference)); } catch { /* Optional preference. */ }
   }, [preference, resizing]);
-
-  useLayoutEffect(() => {
-    if (lastReset.current === resetVersion) return;
-    lastReset.current = resetVersion;
-    setPreference(defaultPreference);
-  }, [resetVersion]);
 
   // A folder/Tag switch can hide this inner workspace without unmounting either listing.
   useLayoutEffect(() => {

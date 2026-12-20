@@ -30,6 +30,21 @@ export function addTab<T>(state: Workspace<T>): Workspace<T> {
   return { ...state, tabs: [...state.tabs, emptyTab(id)], active: id, nextTab: id + 1 };
 }
 
+export function appendFolderTabs<T extends { path: string }>(
+  state: Workspace<T>, targets: { path: string; label: string }[],
+): Workspace<T> {
+  const open = new Set(state.tabs.flatMap(tab => [tab.folder?.path, tab.restore?.path, tab.pending?.target]));
+  const added: Tab<T>[] = [];
+  for (const restore of targets) {
+    if (open.has(restore.path)) continue;
+    open.add(restore.path);
+    added.push({ ...emptyTab<T>(state.nextTab + added.length), restore });
+  }
+  return added.length
+    ? { ...state, tabs: [...state.tabs, ...added], nextTab: state.nextTab + added.length }
+    : state;
+}
+
 export function activateTab<T>(state: Workspace<T>, id: TabId): Workspace<T> {
   return state.active !== id && state.tabs.some(tab => tab.id === id) ? { ...state, active: id } : state;
 }

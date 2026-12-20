@@ -14,6 +14,8 @@ Before 1.0, GitHub releases are marked as prereleases.
 - Preview batch renames before applying them, with per-file outcomes and Undo for eligible batches.
 - Calculate and sort by recursive folder size in either pane. Automatic calculation is optional.
 - Compare the two folders in Split view without copying or deleting anything. The comparison uses file size and modified time, not contents.
+- Filter subfolder searches by file or folder, extension, modification date, and minimum file size.
+- Save named workspaces and reopen their folders without replacing your current tabs. Restore the saved dock layout if you choose.
 
 ## [1.4.0]
 
