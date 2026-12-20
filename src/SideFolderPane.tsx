@@ -6,6 +6,7 @@ import { displayPath } from "./displayPath";
 import { defaultSort, nextSort, sortEntries, type SortKey } from "./sortEntries";
 import { SortMenu } from "./SortMenu";
 import { useFolderSizes } from "./useFolderSizes";
+import { FolderSizeAction } from "./FolderSizeAction";
 import { folderMeasureLabel, formatFolderSize, type FolderMeasure } from "./folderSizeScan";
 import { beginRead, createWorkspace, finishRead } from "./tabNavigation";
 import { PaneTransferMenu, type PaneTransferMode, type TransferPane } from "./PaneTransferControls";
@@ -281,9 +282,8 @@ export function SideFolderPane({ dock, dockHandle, start, primaryPath, native, h
       {onCompare && <button type="button" className="new-folder-button" aria-label="Compare the two folders"
         onClick={event => onCompare(event.currentTarget)}>Compare</button>}
       {sizesAvailable && <div className="side-folder-size-controls" role="group" aria-label="Other pane file sizes and sorting">
-        {sizeScope && sizePaths.length > 0 && <button type="button" className="new-folder-button"
-          aria-label={scanning ? "Stop calculating sizes in other pane" : "Calculate folder sizes in other pane"}
-          onClick={() => { if (scanning) stop(); else calculate(); }}>{scanning ? "Stop sizes" : "Sizes"}</button>}
+        {!automaticFolderSizes && sizeScope && sizePaths.length > 0 &&
+          <FolderSizeAction otherPane scanning={scanning} onToggle={() => { if (scanning) stop(); else calculate(); }}/>}
         <div className="sort-controls">
           <SortMenu key={folder?.path ?? ""} value={sort.key} onChange={changeSort}/>
           <button type="button" className="icon-button" title={sort.direction === "ascending" ? "Sort descending" : "Sort ascending"}
