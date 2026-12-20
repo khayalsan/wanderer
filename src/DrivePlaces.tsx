@@ -16,14 +16,16 @@ function StorageGlyph({ share = false }: { share?: boolean }) {
   </svg>;
 }
 
-export function DrivePlaces({ visible, activePath, exclude, notePaths, onOpen }: {
+export function DrivePlaces({ visible, activePath, exclude, notePaths, onOpen, windows }: {
   visible: boolean;
+  windows: boolean;
   activePath: string | undefined;
   exclude: string[];
   notePaths: (paths: string[]) => void;
   onOpen: (path: string) => void;
 }) {
   const [inventory, setInventory] = useState<Inventory>({ kind: "checking", data: empty });
+  const [removalHelpOpen, setRemovalHelpOpen] = useState(false);
   const request = useRef(0);
   const refresh = useCallback(async () => {
     const attempt = ++request.current;
@@ -68,6 +70,13 @@ export function DrivePlaces({ visible, activePath, exclude, notePaths, onOpen }:
     <section className="drive-places" aria-labelledby="drive-places-title" aria-busy={checking}>
       <div className="sidebar-heading pins-heading">
         <span id="drive-places-title">Drives</span><span className="sidebar-rule"/>
+        <button className="pin-add drive-refresh" type="button" aria-label="Safe removal help" title="Safe removal help"
+          tabIndex={visible ? 0 : -1} aria-expanded={removalHelpOpen} aria-controls="drive-removal-help"
+          onClick={() => setRemovalHelpOpen(open => !open)}>
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" aria-hidden="true">
+            <circle cx="8" cy="8" r="6.4"/><path d="M8 7.3v3.5M8 5.1h.01"/>
+          </svg>
+        </button>
         <button className="pin-add drive-refresh" type="button" aria-label="Refresh drives and shares" title="Refresh drives and shares"
           tabIndex={visible ? 0 : -1} aria-disabled={checking} onClick={() => { if (!checking) void refresh(); }}>
           <svg width="13" height="13" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -75,6 +84,11 @@ export function DrivePlaces({ visible, activePath, exclude, notePaths, onOpen }:
           </svg>
         </button>
       </div>
+      <p id="drive-removal-help" className="drive-removal-help" hidden={!removalHelpOpen}>
+        Finish transfers and close files on the drive. {windows
+          ? <>Use <strong>Safely Remove Hardware and Eject Media</strong> in the Windows notification area. Wait for Windows to say it’s safe to unplug.</>
+          : <>Use <strong>Eject</strong> or <strong>Safely Remove</strong> in your desktop file manager if offered. Don’t unplug if the device is busy or another volume is still mounted.</>}
+      </p>
       {drives.length > 0 && <nav aria-label="Local drives">{drives.map(row => openRow(row))}</nav>}
       {inventory.kind === "error" && <p className="pins-empty" role="status">Couldn’t refresh drives and shares.</p>}
       {inventory.kind === "ready" && !drives.length && <p className="pins-empty" role="status">No other local drives.</p>}

@@ -4,7 +4,7 @@
 
 - **Windows:** Drive letters must have a local volume identity. Windows classifies each displayed entry as local, removable, optical, or RAM. Redirected/network letters, UNC paths, unlettered volumes, and folder-mounted volumes aren't opened by this feature. Not every removable device reports itself as removable.
 - **Linux:** Wanderer reads the running process's mount table without scanning the listed folders. Regular local block-device mounts and ZFS appear when recognized; read-only mounts have a separate label. Network and auto mounts aren't promoted to Drives. Existing Places entries for other mount types, including already-mounted shares where previously listed, and existing pins are unchanged. **File System** remains the entry point for the root. The list doesn't test accessibility or support every filesystem.
-- **Compatibility:** Opening an unavailable or recently removed volume uses the normal folder error. Refreshing doesn't close a tab already showing that volume. Use the system file manager to mount/unmount volumes or manage network connections.
+- **Compatibility:** Opening an unavailable or recently removed volume uses the normal folder error. Refreshing doesn't close a tab already showing that volume. Use the system file manager to mount/unmount volumes or manage network connections. **Safe removal help** beside Drives explains where to eject a drive in the operating system; the help itself never touches a device.
 
 ## Shares
 
@@ -12,6 +12,8 @@ Already-mounted SMB, NFS, and SSHFS folders on Linux can appear under **Shares**
 
 On Windows, an OS-advertised mapped drive letter is informational and labeled **File Explorer only**. No UNC address is requested or displayed. Windows still uses local-volume checks when opening folders, so there is no button to open a mapped drive. Unreported or disconnected mappings may not appear. Use File Explorer to browse them or reconnect.
 
+
+Planned native work: [safe removal](safe-removal-design.md) and [read-only Windows mapped share browsing](windows-mapped-shares-design.md).
 
 Inventory reference: [Windows drive mask](https://learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-getlogicaldrives), [Windows drive types](https://learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-getdrivetypew), [Linux mount table](https://man7.org/linux/man-pages/man5/proc_pid_mountinfo.5.html).
 
