@@ -1,3 +1,4 @@
+export type SearchMode = "names" | "contents";
 export type SearchKind = "any" | "files" | "folders";
 const units = { B: 1n, KB: 1000n, MB: 1_000_000n, GB: 1_000_000_000n } as const;
 export type SearchSizeUnit = keyof typeof units;

@@ -15,6 +15,11 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_TRAVERSE, GetDriveTypeW, GetFinalPathNameByHandleW, GetLogicalDrives, GetVolumeNameForVolumeMountPointW,
 };
 
+// Win32 OFFLINE, RECALL_ON_OPEN, and RECALL_ON_DATA_ACCESS. Keep
+// these checks at each ancestor as well as on the content search's leaves.
+pub(super) const RECALL_ATTRIBUTES: u32 = 0x0000_1000 | 0x0004_0000 | 0x0040_0000;
+pub(super) const OPEN_NO_RECALL: u32 = 0x0010_0000;
+
 const MAX_DEPTH: usize = 256;
 const MAX_ENTRIES: usize = 100_000;
 const VOLUME_PREFIX: &str = r"\\?\Volume{";
@@ -214,14 +219,16 @@ fn folder_access_error(error: std::io::Error, fallback: &str) -> String {
     }
 }
 
-fn open_directory(path: &Path, share_write: bool) -> Result<File, String> {
+fn open_directory(path: &Path, share_write: bool, local_data: bool) -> Result<File, String> {
     let handle = OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES | FILE_TRAVERSE)
         .share_mode(FILE_SHARE_READ | if share_write { FILE_SHARE_WRITE } else { 0 })
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT
+            | if local_data { OPEN_NO_RECALL } else { 0 })
         .open(path).map_err(|error| folder_access_error(error, "This folder is unavailable"))?;
     let attributes = handle.metadata().map_err(|_| "This folder is unavailable")?.file_attributes();
     if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 { return Err("This folder is a link, junction, or mount point".into()); }
     if attributes & FILE_ATTRIBUTE_DIRECTORY == 0 { return Err("This item is not a folder".into()); }
+    if local_data && attributes & RECALL_ATTRIBUTES != 0 { return Err("This folder is not available locally".into()); }
     Ok(handle)
 }
 
@@ -240,7 +247,11 @@ fn observed_relative(handle: &File, volume: &str, buffer: &mut [u16]) -> Result<
 }
 
 pub(crate) fn local_scope(path: &Path) -> Result<LocalFolder, String> {
-    scoped_folder(path, None)
+    scoped_folder(path, None, false)
+}
+
+pub(crate) fn local_content_scope(path: &Path) -> Result<LocalFolder, String> {
+    scoped_folder(path, None, true)
 }
 
 // Windows opens a rename's destination directory for FILE_WRITE_DATA.
@@ -249,10 +260,10 @@ pub(crate) fn local_scope(path: &Path) -> Result<LocalFolder, String> {
 // write access: the handles still request only attributes and traversal.
 pub(crate) fn local_scope_for_publication(path: &Path, destination: &Path) -> Result<LocalFolder, String> {
     let destination = absolute(destination.to_str().ok_or("This Windows path cannot be represented")?)?;
-    scoped_folder(path, Some(destination))
+    scoped_folder(path, Some(destination), false)
 }
 
-fn scoped_folder(path: &Path, publication: Option<(char, Vec<&str>)>) -> Result<LocalFolder, String> {
+fn scoped_folder(path: &Path, publication: Option<(char, Vec<&str>)>, local_data: bool) -> Result<LocalFolder, String> {
     let text = path.to_str().ok_or("This Windows path cannot be represented")?;
     let (drive, parts) = absolute(text)?;
     let shares_write = |prefix: &[&str]| publication.as_ref().is_some_and(|(target_drive, target)| {
@@ -264,14 +275,14 @@ fn scoped_folder(path: &Path, publication: Option<(char, Vec<&str>)>) -> Result<
     let drive_root = PathBuf::from(format!("\\\\?\\{drive}:\\"));
     let mut buffer = vec![0u16; 32_768];
 
-    let volume = open_directory(volume_root, shares_write(&[]))?;
+    let volume = open_directory(volume_root, shares_write(&[]), local_data)?;
     if !observed_relative(&volume, &volume_path, &mut buffer)?.as_os_str().is_empty() {
         return Err("The selected drive did not resolve to its volume root".into());
     }
     let mut held = vec![volume];
     let mut relative = PathBuf::new();
     for (index, part) in parts.iter().enumerate() {
-        let child = open_directory(&volume_root.join(&relative).join(*part), shares_write(&parts[..=index]))?;
+        let child = open_directory(&volume_root.join(&relative).join(*part), shares_write(&parts[..=index]), local_data)?;
         let actual = observed_relative(&child, &volume_path, &mut buffer)?;
         if actual.parent() != Some(relative.as_path()) {
             return Err("A folder moved or redirected while opening the path".into());

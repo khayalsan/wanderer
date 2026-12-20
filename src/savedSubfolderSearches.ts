@@ -1,8 +1,9 @@
-import { prepareSearchFilters, searchSizeUnits, type SearchFilterDraft, type SearchKind, type SearchSizeUnit } from "./folderSearchFilters";
+import { prepareSearchFilters, searchSizeUnits, type SearchFilterDraft, type SearchKind, type SearchMode, type SearchSizeUnit } from "./folderSearchFilters";
 
 export type SearchCriteria = {
   rootPath: string;
   query: string;
+  mode: SearchMode;
   includeHidden: boolean;
   draft: SearchFilterDraft;
 };
@@ -26,17 +27,21 @@ function decode(value: unknown): SavedSubfolderSearch | null {
   if (!item || typeof item.name !== "string" || typeof item.rootPath !== "string" ||
     typeof item.query !== "string" || typeof item.includeHidden !== "boolean") return null;
   const name = item.name.trim();
-  const query = item.query.trim();
+  // Searches saved by the name-only version are still Name searches.
+  const mode: SearchMode | null = item.mode === "contents" ? "contents"
+    : item.mode === "names" || item.mode === undefined ? "names" : null;
+  if (!mode) return null;
+  const query = mode === "contents" ? item.query : item.query.trim();
   if (!name || name.length > maxSavedSearchName || control.test(name) ||
     !item.rootPath || item.rootPath.length > 32_768 || control.test(item.rootPath) ||
-    query.length < 2 || query.length > 128 || control.test(query)) return null;
+    query.length < 2 || query.length > 128 || !query.trim() || control.test(query)) return null;
   const saved = record(item.draft);
   if (!saved || !kinds.has(saved.kind as SearchKind) ||
     !searchSizeUnits.includes(saved.unit as SearchSizeUnit) ||
     typeof saved.extension !== "string" || saved.extension.length > 33 ||
     typeof saved.modifiedSince !== "string" || saved.modifiedSince.length > 10 ||
     typeof saved.minimumSize !== "string" || saved.minimumSize.length > 24 ||
-    (saved.kind === "folders" && (saved.extension || saved.minimumSize))) return null;
+    (saved.kind === "folders" && (mode === "contents" || saved.extension || saved.minimumSize))) return null;
   const draft: SearchFilterDraft = {
     kind: saved.kind as SearchKind,
     unit: saved.unit as SearchSizeUnit,
@@ -47,7 +52,7 @@ function decode(value: unknown): SavedSubfolderSearch | null {
   try {
     prepareSearchFilters(draft);
   } catch { return null; }
-  return { name, query, rootPath: item.rootPath, includeHidden: item.includeHidden, draft };
+  return { name, query, mode, rootPath: item.rootPath, includeHidden: item.includeHidden, draft };
 }
 
 export function readSavedSubfolderSearches(): SavedSubfolderSearch[] {

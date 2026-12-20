@@ -1,14 +1,14 @@
-//! Bounded filename search under one checked Windows folder. Neither files
-//! nor directory links are followed; matching leaves are opened for metadata
-//! only and all ancestors stay held while their children are examined.
+//! Bounded search under one checked Windows folder. The Name mode opens
+//! leaves only for metadata. Explicit Contents reads ordinary local text
+//! after scope checks, without traversing directory links or remote storage.
 
 use crate::{
     editor_save_as_windows::same_bound_volume_path,
-    folder_search::{MAX_HITS, MAX_VISITED, SearchFilterInput, SearchFilters, SearchHit, SearchResult},
-    workspace_paths_windows::{check_component, local_scope},
+    folder_search::{ContentBudget, MAX_HITS, MAX_VISITED, SearchFilterInput, SearchFilters, SearchHit, SearchMode, SearchResult, text_name},
+    workspace_paths_windows::{OPEN_NO_RECALL, RECALL_ATTRIBUTES, check_component, local_content_scope, local_scope},
 };
 use std::{
-    fs::{File, OpenOptions},
+    fs::{File, Metadata, OpenOptions},
     io,
     mem::{offset_of, size_of},
     os::windows::{fs::{MetadataExt, OpenOptionsExt}, io::AsRawHandle},
@@ -20,7 +20,8 @@ use windows_sys::Win32::{
     Foundation::ERROR_NO_MORE_FILES,
     Storage::FileSystem::{
         FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_REPARSE_POINT, FILE_FULL_DIR_INFO, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_FULL_DIR_INFO, FILE_LIST_DIRECTORY,
+        FILE_READ_ATTRIBUTES, FILE_READ_DATA,
         FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FileFullDirectoryInfo, FileFullDirectoryRestartInfo,
         GetFileInformationByHandleEx, GetFinalPathNameByHandleW, VOLUME_NAME_GUID,
     },
@@ -47,27 +48,62 @@ impl Drop for SearchSlot {
 
 fn expired(started: Instant) -> bool { started.elapsed() >= TRAVERSAL_LIMIT }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OpenMode { Metadata, LocalMetadata, LocalContents }
+
 fn open_checked(path: &Path, directory: bool, list: bool, path_buffer: &mut [u16]) -> Result<File, ()> {
-    open_checked_with_sharing(path, directory, list, path_buffer, FILE_SHARE_READ | FILE_SHARE_WRITE)
+    open_checked_with_sharing(path, directory, list, path_buffer, FILE_SHARE_READ | FILE_SHARE_WRITE, OpenMode::Metadata)
+}
+
+fn open_local_metadata(path: &Path, directory: bool, list: bool, path_buffer: &mut [u16]) -> Result<File, ()> {
+    open_checked_with_sharing(path, directory, list, path_buffer, FILE_SHARE_READ | FILE_SHARE_WRITE, OpenMode::LocalMetadata)
 }
 
 pub(super) fn open_size_root(path: &Path, path_buffer: &mut [u16]) -> Result<File, ()> {
-    open_checked_with_sharing(path, true, true, path_buffer, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+    open_checked_with_sharing(path, true, true, path_buffer, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, OpenMode::Metadata)
 }
 
-fn open_checked_with_sharing(path: &Path, directory: bool, list: bool, path_buffer: &mut [u16], share: u32) -> Result<File, ()> {
+fn open_checked_with_sharing(path: &Path, directory: bool, list: bool, path_buffer: &mut [u16], share: u32,
+    mode: OpenMode) -> Result<File, ()> {
+    if mode == OpenMode::LocalContents && directory { return Err(()); }
     let file = OpenOptions::new()
-        .access_mode(FILE_READ_ATTRIBUTES | if list { FILE_LIST_DIRECTORY | FILE_TRAVERSE } else { 0 })
+        .access_mode(FILE_READ_ATTRIBUTES | if list { FILE_LIST_DIRECTORY | FILE_TRAVERSE } else { 0 }
+            | if mode == OpenMode::LocalContents { FILE_READ_DATA } else { 0 })
         .share_mode(share)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | if directory { FILE_FLAG_BACKUP_SEMANTICS } else { 0 })
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | if directory { FILE_FLAG_BACKUP_SEMANTICS } else { 0 }
+            | if mode != OpenMode::Metadata { OPEN_NO_RECALL } else { 0 })
         .open(path).map_err(|_| ())?;
-    let attributes = file.metadata().map_err(|_| ())?.file_attributes();
+    let metadata = file.metadata().map_err(|_| ())?;
+    let attributes = metadata.file_attributes();
     if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
-        || (attributes & FILE_ATTRIBUTE_DIRECTORY != 0) != directory {
+        || (attributes & FILE_ATTRIBUTE_DIRECTORY != 0) != directory
+        || (mode != OpenMode::Metadata && attributes & RECALL_ATTRIBUTES != 0)
+        || (mode == OpenMode::LocalContents && !metadata.is_file()) {
         return Err(());
     }
     if !still_at(&file, path, path_buffer) { return Err(()); }
     Ok(file)
+}
+
+fn match_contents(path: &Path, metadata: &Metadata, term: &str, deadline: Instant, show_hidden: bool,
+    budget: &mut ContentBudget, buffer: &mut [u16]) -> Result<bool, ()> {
+    if !metadata.is_file() || !budget.can_read(metadata.file_size()) || Instant::now() >= deadline {
+        return Err(());
+    }
+    // The caller still holds the path-verified metadata handle without
+    // FILE_SHARE_DELETE. Verify the read handle as well before reading.
+    let file = open_checked_with_sharing(path, false, false, buffer, FILE_SHARE_READ | FILE_SHARE_WRITE,
+        OpenMode::LocalContents)?;
+    let current = || file.metadata().ok().is_some_and(|actual| {
+        actual.is_file() && actual.file_size() == metadata.file_size()
+            && actual.last_write_time() == metadata.last_write_time()
+            && actual.file_attributes() & (RECALL_ATTRIBUTES | FILE_ATTRIBUTE_REPARSE_POINT) == 0
+            && (show_hidden || actual.file_attributes() & FILE_ATTRIBUTE_HIDDEN == 0)
+    });
+    if !current() { return Err(()); }
+    let matches = budget.matches(&file, metadata.file_size(), term, deadline)?;
+    if !current() || !still_at(&file, path, buffer) { return Err(()); }
+    Ok(matches)
 }
 
 pub(super) fn still_at(file: &File, path: &Path, path_buffer: &mut [u16]) -> bool {
@@ -124,6 +160,8 @@ pub(super) fn directory_entries(file: &File, started: Option<Instant>, mut visit
 struct Search<'a> {
     query: &'a str,
     filters: &'a SearchFilters,
+    mode: SearchMode,
+    content: ContentBudget,
     started: Instant,
     show_hidden: bool,
     visited: usize,
@@ -164,16 +202,26 @@ impl Search<'_> {
                 return true;
             }
             let directory = attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
-            let matched = self.filters.matches_kind(&name, directory) && name.to_lowercase().contains(self.query);
-            if !directory && !matched { return true; }
+            let candidate = self.filters.matches_kind(&name, directory) && match self.mode {
+                SearchMode::Names => name.to_lowercase().contains(self.query),
+                SearchMode::Contents => !directory && text_name(&name),
+            };
+            if !directory && !candidate { return true; }
+            if self.mode == SearchMode::Contents && attributes & RECALL_ATTRIBUTES != 0 {
+                self.result.incomplete = true;
+                return true;
+            }
             let child = native.join(&name);
             let display_child = display.join(&name);
             if directory && (depth == MAX_COMPONENTS || relative_depth == MAX_RELATIVE_DEPTH) {
                 self.result.incomplete = true;
                 return true;
             }
-            let opened = open_checked(&child, directory, directory, &mut self.path_buffer);
-            if matched {
+            let opened = match self.mode {
+                SearchMode::Names => open_checked(&child, directory, directory, &mut self.path_buffer),
+                SearchMode::Contents => open_local_metadata(&child, directory, directory, &mut self.path_buffer),
+            };
+            if candidate {
                 // A folder can be reportable by its metadata even if Windows
                 // denies the directory-listing access needed for recursion.
                 let fallback = if opened.is_err() && directory {
@@ -181,10 +229,13 @@ impl Search<'_> {
                 } else { None };
                 let verified = opened.as_ref().ok().or(fallback.as_ref());
                 let belongs = match verified {
-                    Some(_) if !self.filters.needs_metadata() => Ok(true),
+                    Some(_) if self.mode == SearchMode::Names && !self.filters.needs_metadata() => Ok(true),
                     Some(handle) => handle.metadata().map_err(|_| ()).and_then(|metadata| {
                         let modified = unix_write_time(metadata.last_write_time());
-                        self.filters.matches_metadata((!directory).then_some(metadata.file_size()), modified)
+                        let qualifies = self.filters.matches_metadata((!directory).then_some(metadata.file_size()), modified)?;
+                        if !qualifies || self.mode == SearchMode::Names { return Ok(qualifies); }
+                        match_contents(&child, &metadata, self.query, self.started + TRAVERSAL_LIMIT, self.show_hidden,
+                            &mut self.content, &mut self.path_buffer)
                     }),
                     None => Err(()),
                 };
@@ -233,18 +284,24 @@ fn unix_write_time(ticks: u64) -> Option<i64> {
     i64::try_from(ticks / 10_000_000).ok()?.checked_sub(SECONDS_TO_UNIX_EPOCH)
 }
 
-fn search(folder: &Path, query: &str, show_hidden: bool, filters: &SearchFilters) -> Result<SearchResult, String> {
-    let root = local_scope(folder)?;
+fn search(folder: &Path, query: &str, show_hidden: bool, filters: &SearchFilters, mode: SearchMode) -> Result<SearchResult, String> {
+    let root = match mode {
+        SearchMode::Names => local_scope(folder),
+        SearchMode::Contents => local_content_scope(folder),
+    }?;
     let native = root.io_path();
     let display = root.identity();
     let depth = display.components().filter(|part| matches!(part, std::path::Component::Normal(_))).count();
-    let query = query.to_lowercase();
     let mut path_buffer = vec![0u16; 32_768];
-    let file = open_checked(&native, true, true, &mut path_buffer)
-        .map_err(|_| "This folder could not be opened for search")?;
+    let file = match mode {
+        SearchMode::Names => open_checked(&native, true, true, &mut path_buffer),
+        SearchMode::Contents => open_local_metadata(&native, true, true, &mut path_buffer),
+    }.map_err(|_| "This folder could not be opened for search")?;
     let mut search = Search {
-        query: &query,
+        query,
         filters,
+        mode,
+        content: ContentBudget::default(),
         started: Instant::now(),
         show_hidden,
         visited: 0,
@@ -261,20 +318,18 @@ fn search(folder: &Path, query: &str, show_hidden: bool, filters: &SearchFilters
 }
 
 #[tauri::command]
-pub(crate) async fn search_folder_tree(window: tauri::Window, folder: String, query: String, show_hidden: Option<bool>, filters: Option<SearchFilterInput>) -> Result<SearchResult, String> {
+pub(crate) async fn search_folder_tree(window: tauri::Window, folder: String, query: String, show_hidden: Option<bool>, filters: Option<SearchFilterInput>, mode: Option<SearchMode>) -> Result<SearchResult, String> {
     if window.label() != "main" { return Err("Use the main window to search folders".into()); }
-    let query = query.trim();
-    if !(2..=128).contains(&query.encode_utf16().take(129).count()) || query.chars().any(char::is_control) {
-        return Err("Enter 2–128 characters to search filenames".into());
-    }
-    let query = query.to_owned();
+    let mode = mode.unwrap_or_default();
+    let query = mode.query(&query)?;
     let filters = SearchFilters::validate(filters)?;
+    filters.validate_mode(mode)?;
     let slot = SearchSlot::claim()?;
     tauri::async_runtime::spawn_blocking(move || {
         // A dropped command future cannot release a slot while its worker is
         // still scanning. The slot is owned by the work, not the caller.
         let _slot = slot;
-        search(Path::new(&folder), &query, show_hidden.unwrap_or(false), &filters)
+        search(Path::new(&folder), &query, show_hidden.unwrap_or(false), &filters, mode)
     })
         .await.map_err(|_| "Folder search was interrupted".to_owned())?
 }
