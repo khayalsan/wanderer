@@ -1,7 +1,7 @@
 //! Explicit filename search rooted in one checked directory. Never opens a
 //! file for content, invokes an external search, or crosses a mount below it.
 use crate::{
-    folder_search::{MAX_HITS, MAX_VISITED, SearchHit, SearchResult},
+    folder_search::{MAX_HITS, MAX_VISITED, SearchFilterInput, SearchFilters, SearchHit, SearchResult},
     operation_linux_io::mount_id,
     workspace_paths_linux as paths,
 };
@@ -85,7 +85,7 @@ pub(super) fn key(file: &File) -> io::Result<(u64, u64, bool)> {
 struct Frame { path: PathBuf, directory: File, entries: ReadDir }
 struct Match { hit: SearchHit, handle: File }
 
-fn walk(folder: &str, term: &str, show_hidden: bool) -> Result<SearchResult, String> {
+fn walk(folder: &str, term: &str, show_hidden: bool, filters: &SearchFilters) -> Result<SearchResult, String> {
     let (root_path, root) = checked_root(folder)?;
     let root_key = key(&root).map_err(|_| CHANGED_ROOT)?;
     let root_mount = mount_id(&root)?;
@@ -127,7 +127,8 @@ fn walk(folder: &str, term: &str, show_hidden: bool) -> Result<SearchResult, Str
         let Ok(metadata) = file.metadata() else { incomplete = true; continue; };
         let directory = metadata.is_dir();
         if !(directory || metadata.is_file()) { continue; }
-        let matched = text.to_lowercase().contains(term);
+        let matched = filters.matches_kind(text, directory) && text.to_lowercase().contains(term)
+            && filters.matches_metadata(metadata.is_file().then_some(metadata.len()), Some(metadata.mtime())).unwrap_or(false);
         if !(matched || directory) { continue; }
         if paths::checked_path(&file, &path).is_err() ||
             paths::checked_path(&frame.directory, &frame.path).is_err() {
@@ -171,6 +172,14 @@ fn walk(folder: &str, term: &str, show_hidden: bool) -> Result<SearchResult, Str
         let checked = open_item(&root, relative.as_os_str()).and_then(|file| key(&file));
         if key(&handle).ok().zip(checked.ok()).is_some_and(|(expected, current)| expected == current)
             && paths::checked_path(&handle, path).is_ok() {
+            // An unchanged path may still have been edited during the walk.
+            // Recheck filter data on the held, path-verified object.
+            if filters.needs_metadata() && !handle.metadata().ok().is_some_and(|metadata| {
+                filters.matches_metadata(metadata.is_file().then_some(metadata.len()), Some(metadata.mtime())) == Ok(true)
+            }) {
+                incomplete = true;
+                continue;
+            }
             hits.push(hit);
         } else {
             incomplete = true;
@@ -181,7 +190,7 @@ fn walk(folder: &str, term: &str, show_hidden: bool) -> Result<SearchResult, Str
 }
 
 #[tauri::command]
-pub(crate) async fn search_folder_tree(window: tauri::Window, folder: String, query: String, show_hidden: Option<bool>) -> Result<SearchResult, String> {
+pub(crate) async fn search_folder_tree(window: tauri::Window, folder: String, query: String, show_hidden: Option<bool>, filters: Option<SearchFilterInput>) -> Result<SearchResult, String> {
     if window.label() != "main" { return Err("Use the main window to search a folder.".into()); }
     let term = query.trim();
     if !(2..=128).contains(&term.encode_utf16().count()) ||
@@ -189,9 +198,10 @@ pub(crate) async fn search_folder_tree(window: tauri::Window, folder: String, qu
         return Err("Enter 2–128 characters from a file or folder name.".into());
     }
     let term = term.to_lowercase();
+    let filters = SearchFilters::validate(filters)?;
     let slot = SearchSlot::begin()?;
     tauri::async_runtime::spawn_blocking(move || {
         let _slot = slot;
-        walk(&folder, &term, show_hidden.unwrap_or(false))
+        walk(&folder, &term, show_hidden.unwrap_or(false), &filters)
     }).await.map_err(|_| "Folder search was interrupted.")?
 }

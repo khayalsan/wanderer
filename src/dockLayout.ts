@@ -13,6 +13,7 @@ export type DockNode =
   | { leaf: DockLeaf }
   | { id: string; axis: "x" | "y"; ratio: number; first: DockNode; second: DockNode };
 export type DockLayout = { version: 2; root: DockNode; nextId: number };
+export type FolderSplitPreference = { edge: DockEdge; x: number; y: number };
 export const dockLabels: Record<DockId, string> = {
   places: "Places", tree: "Tree", details: "Details", terminal: "Terminal", "other-folder": "Other folder",
 };
@@ -64,7 +65,7 @@ function parseTree(value: unknown, ids: Set<string>, leaves: Set<DockLeaf>, dept
     && parseTree(node.second, ids, leaves, depth + 1);
 }
 
-function valid(value: unknown): value is DockLayout {
+export function validDockLayout(value: unknown): value is DockLayout {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const model = value as Record<string, unknown>;
   if (!exactKeys(model, ["version", "root", "nextId"]) || model.version !== 2
@@ -73,6 +74,14 @@ function valid(value: unknown): value is DockLayout {
   const ids = new Set<string>(), leaves = new Set<DockLeaf>();
   if (!parseTree(model.root, ids, leaves, 0) || !leaves.has("files") || !primaryDocks.every(id => leaves.has(id))) return false;
   return model.nextId > Math.max(0, ...[...ids].map(id => Number(id.slice(1))));
+}
+
+export function validFolderSplitPreference(value: unknown): value is FolderSplitPreference {
+  if (!value || typeof value !== "object") return false;
+  const { edge, x, y } = value as Partial<FolderSplitPreference>;
+  return edge !== undefined && ["left", "right", "top", "bottom"].includes(edge)
+    && typeof x === "number" && Number.isFinite(x) && x >= 0 && x <= 1
+    && typeof y === "number" && Number.isFinite(y) && y >= 0 && y <= 1;
 }
 
 function migrateV1(value: unknown): DockLayout | null {
@@ -114,12 +123,12 @@ export function readDockLayout(): DockLayout {
     const raw = localStorage.getItem(key);
     if (raw && raw.length <= 1500) {
       const model: unknown = JSON.parse(raw);
-      if (valid(model)) return withSavedFolder(model);
+      if (validDockLayout(model)) return withSavedFolder(model);
     }
     const prior = localStorage.getItem(oldKey);
     if (prior && prior.length <= 512) {
       const migrated = migrateV1(JSON.parse(prior));
-      if (migrated && valid(migrated)) {
+      if (migrated && validDockLayout(migrated)) {
         const layout = withSavedFolder(migrated);
         saveDockLayout(layout);
         return layout;
@@ -130,7 +139,7 @@ export function readDockLayout(): DockLayout {
 }
 
 export function saveDockLayout(layout: DockLayout): void {
-  try { if (valid(layout)) localStorage.setItem(key, JSON.stringify(layout)); } catch { /* keep session layout */ }
+  try { if (validDockLayout(layout)) localStorage.setItem(key, JSON.stringify(layout)); } catch { /* keep session layout */ }
 }
 
 export function isDefaultDockLayout(layout: DockLayout): boolean {

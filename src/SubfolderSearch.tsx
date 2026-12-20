@@ -2,6 +2,8 @@ import { useBackdropDismiss } from "./PopupBackdrop";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { displayPath } from "./displayPath";
+import { emptyFilters, prepareSearchFilters, searchSizeUnits, type SearchKind, type SearchSizeUnit } from "./folderSearchFilters";
+import "./SubfolderSearch.css";
 
 export type FolderSearchHit = { name: string; path: string; parent: string; directory: boolean };
 type SearchResult = { hits: FolderSearchHit[]; incomplete: boolean };
@@ -21,7 +23,8 @@ export function SubfolderSearch({ folder, showHidden, onClose, onReveal }: {
   const scopeLimit = useId();
   const [query, setQuery] = useState("");
   const [result, setResult] = useState<SearchResult | null>(null);
-  const [lastQuery, setLastQuery] = useState("");
+  const [lastSearch, setLastSearch] = useState({ query: "", filterDescription: "" });
+  const [draft, setDraft] = useState(emptyFilters);
   const [error, setError] = useState("");
   const [status, setStatus] = useState<"searching" | "showing" | null>(null);
 
@@ -36,13 +39,22 @@ export function SubfolderSearch({ folder, showHidden, onClose, onReveal }: {
   const clean = query.trim();
   async function search() {
     if (busy.current || clean.length < 2 || clean.length > 128) return;
+    let applied: ReturnType<typeof prepareSearchFilters>;
+    try {
+      applied = prepareSearchFilters(draft);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Check the search filters.");
+      return;
+    }
     busy.current = true;
-    setLastQuery(clean);
+    setLastSearch({ query: clean, filterDescription: applied.description });
     setResult(null);
     setError("");
     setStatus("searching");
     try {
-      const found = await invoke<SearchResult>("search_folder_tree", { folder: folder.path, query: clean, showHidden });
+      const found = await invoke<SearchResult>("search_folder_tree", {
+        folder: folder.path, query: clean, showHidden, filters: applied.filters,
+      });
       if (live.current) setResult(found);
     } catch (reason) {
       if (live.current) setError(typeof reason === "string" ? reason : "Could not search this folder.");
@@ -65,6 +77,9 @@ export function SubfolderSearch({ folder, showHidden, onClose, onReveal }: {
     }
   }
 
+  const filterCount = Number(draft.kind !== "any") + Number(Boolean(draft.extension.trim()))
+    + Number(Boolean(draft.modifiedSince)) + Number(Boolean(draft.minimumSize.trim()));
+  const foldersOnly = draft.kind === "folders";
   const backdrop = useBackdropDismiss(panel, () => { if (status !== "showing") onClose(); });
   return <dialog {...backdrop} className="system-search" ref={panel} aria-labelledby={title} aria-describedby={`${scope} ${scopeLimit}`}
     onCancel={event => { event.preventDefault(); onClose(); }}>
@@ -72,7 +87,7 @@ export function SubfolderSearch({ folder, showHidden, onClose, onReveal }: {
       <div>
         <h2 id={title}>Search subfolders</h2>
         <p id={scope} title={displayPath(folder.path)}>{displayPath(folder.path)}</p>
-        <p id={scopeLimit}>This drive only. Skips linked folders and nested mounts.</p>
+        <p id={scopeLimit}>Names and metadata only. Stays on this drive and skips linked folders and nested mounts.</p>
       </div>
       <button type="button" className="icon-button" aria-label="Close search" onClick={onClose}>×</button>
     </header>
@@ -81,13 +96,50 @@ export function SubfolderSearch({ folder, showHidden, onClose, onReveal }: {
         autoComplete="off" spellCheck={false} value={query} readOnly={Boolean(status)}
         onChange={event => setQuery(event.currentTarget.value)}/>
       <button type="submit" className="action-submit" disabled={Boolean(status) || clean.length < 2}>Search</button>
+      <details className="folder-search-filters">
+        <summary>Filters{filterCount ? ` · ${filterCount}` : ""}</summary>
+        <fieldset className="folder-search-filter-grid" disabled={Boolean(status)}>
+          <legend className="sr-only">Search filters</legend>
+          <label>Type
+            <select value={draft.kind} onChange={event => {
+              const kind = event.currentTarget.value as SearchKind;
+              setDraft(current => kind === "folders"
+                ? { ...current, kind, extension: "", minimumSize: "" } : { ...current, kind });
+            }}>
+              <option value="any">Any</option><option value="files">Files</option><option value="folders">Folders</option>
+            </select>
+          </label>
+          <label>Extension
+            <input value={draft.extension} maxLength={33} placeholder=".pdf" disabled={foldersOnly}
+              autoComplete="off" spellCheck={false}
+              onChange={event => setDraft(current => ({ ...current, extension: event.target.value }))}/>
+          </label>
+          <label>Modified since
+            <input type="date" value={draft.modifiedSince} min="0001-01-01" max="9999-12-31"
+              onChange={event => setDraft(current => ({ ...current, modifiedSince: event.target.value }))}/>
+          </label>
+          <div className="folder-search-minimum">
+            <label>Minimum file size
+              <input inputMode="decimal" value={draft.minimumSize} maxLength={24} placeholder="0" disabled={foldersOnly}
+                autoComplete="off" onChange={event => setDraft(current => ({ ...current, minimumSize: event.target.value }))}/>
+            </label>
+            <select aria-label="Minimum size unit" value={draft.unit} disabled={foldersOnly}
+              onChange={event => setDraft(current => ({ ...current, unit: event.target.value as SearchSizeUnit }))}>
+              {searchSizeUnits.map(unit => <option key={unit} value={unit}>{unit}</option>)}
+            </select>
+          </div>
+          {filterCount > 0 && <button type="button" className="folder-search-reset"
+            onClick={() => { setDraft(emptyFilters); setError(""); }}>Reset filters</button>}
+        </fieldset>
+      </details>
     </form>
     {error && <p className="system-search-status" role="alert">{error}</p>}
     {status === "searching" && <p className="system-search-status" role="status">Searching…</p>}
     {result && <p className="system-search-status" role="status">
-      {result.hits.length === 0 ? `No matches in this search for “${lastQuery}”`
-        : `${result.hits.length} ${result.hits.length === 1 ? "match" : "matches"} for “${lastQuery}”`}
-      {result.incomplete && " · Search was incomplete"}
+      {result.hits.length === 0 ? `No matches in this search for “${lastSearch.query}”`
+        : `${result.hits.length} ${result.hits.length === 1 ? "match" : "matches"} for “${lastSearch.query}”`}
+      {result.incomplete && " · Search incomplete"}
+      {lastSearch.filterDescription && <small className="folder-search-applied">{lastSearch.filterDescription}</small>}
     </p>}
     {result && result.hits.length > 0 && <ul className="system-search-results">
       {result.hits.map(hit => <li key={hit.path}>

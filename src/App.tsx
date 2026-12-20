@@ -8,7 +8,7 @@ import { customPalette } from "./customPalette";
 import { CustomThemeSettings } from "./CustomThemeSettings";
 import { demoPreview, previewNeighbors, type PreviewResult } from "./preview";
 import { animatePreviewEntrance, capturePreviewOrigin } from "./previewEntrance";
-import { createWorkspace, restoreWorkspace, addTab, activateTab, closeTab, beginRead, finishRead, type Workspace, type TabId } from "./tabNavigation";
+import { createWorkspace, restoreWorkspace, addTab, appendFolderTabs, activateTab, closeTab, beginRead, finishRead, type Workspace, type TabId } from "./tabNavigation";
 import { maxSessionTabs, nearestSurvivingIndex, readSession, saveSession } from "./sessionRestore";
 import { defaultSort, nextSort, sortEntries, type SortKey, type SortOrder } from "./sortEntries";
 import { TreeView } from "./TreeView";
@@ -25,7 +25,9 @@ import { FolderComparison } from "./FolderComparison";
 import { FolderSize } from "./FolderSize";
 import { folderMeasureLabel, formatFolderSize, type FolderMeasure } from "./folderSizeScan";
 import { useFolderSizes } from "./useFolderSizes";
-import { FolderSplitLayout } from "./FolderSplitLayout";
+import { FolderSplitLayout, defaultFolderSplitPreference, readFolderSplitPreference } from "./FolderSplitLayout";
+import { WorkspaceSettings } from "./WorkspaceSettings";
+import type { NamedWorkspace } from "./namedWorkspaces";
 import { TransferProgress } from "./TransferProgress";
 import { OperationHistory } from "./OperationHistory";
 import { useOperationHistory, type OperationItem } from "./fileActivityLog";
@@ -346,7 +348,7 @@ function App() {
   const [folder, setFolder] = useState<Folder | null>(null);
   const [otherFolder, setOtherFolder] = useState<string | null>(null);
   const [otherFolderClosing, setOtherFolderClosing] = useState(false);
-  const [splitLayoutReset, setSplitLayoutReset] = useState(0);
+  const [folderSplitPreference, setFolderSplitPreference] = useState(readFolderSplitPreference);
   const [otherTransferPane, setOtherTransferPane] = useState<Folder | null>(null);
   const otherTransferRef = useRef<Folder | null>(null);
   const changeOtherTransferPane = useCallback((next: Folder | null) => {
@@ -2402,6 +2404,32 @@ function App() {
     && !clipboardBusy.current && !paneOfferBusy.current && !externalDragRunning.current;
   const updateInProgress = updater.state.kind === "downloading" || updater.state.kind === "installing";
   const settingsLabel = updater.version ? "Settings, update available" : "Settings";
+  const workspaceTabs = tabWorkspace.tabs.flatMap(tab =>
+    tab.folder && !tab.error ? [{ id: tab.id, path: tab.folder.path, label: tab.folder.path === homePath ? "Home" : tab.folder.name }] : []);
+  const workspaceOther = otherTransferPane ? { path: otherTransferPane.path, label: otherTransferPane.name } : null;
+  const workspacesBlocked = !sessionReady || updateInProgress || Boolean(externalDropOpen || actionDialog || batchDialog || zipCreate);
+  function openNamedWorkspace(saved: NamedWorkspace, useLayout: boolean): string {
+    if (workspacesBlocked || updaterBusy() || dockBusyRef.current || crossDriveRun.current || clipboardBusy.current || paneOfferBusy.current) {
+      return "Finish the current operation before opening a workspace.";
+    }
+    const keepOtherPane = Boolean(otherFolder);
+    const openOtherPane = saved.other && !keepOtherPane;
+    const fallback = saved.other && keepOtherPane && otherTransferRef.current?.path !== saved.other.path ? saved.other : null;
+    const current = tabWorkspaceRef.current;
+    const next = appendFolderTabs(current, fallback ? [...saved.tabs, fallback] : saved.tabs);
+    const count = next.tabs.length - current.tabs.length;
+    if (count) commitTabs(next);
+    if (openOtherPane && saved.other) setOtherFolder(saved.other.path);
+    if (useLayout) {
+      updateDockTarget(null);
+      setDockLayout(saved.dock);
+      setFolderSplitPreference(saved.folderSplit);
+    }
+    const opened = count ? `${count} ${count === 1 ? "tab" : "tabs"} added.` : "";
+    const other = openOtherPane ? (activeTag ? "Leave Tags to see the other pane." : "Opening the other pane.")
+      : fallback ? "The saved other folder is available as a tab; your other pane stayed open." : "";
+    return [opened, other, useLayout ? "Dock layout applied." : ""].filter(Boolean).join(" ") || "These folders are already open.";
+  }
   const paneTransfersAvailable = desktopClipboard && fileActions.copy && fileActions.renameMove;
   function getPrimaryTransferFolder() {
     const workspace = tabWorkspaceRef.current;
@@ -2661,7 +2689,7 @@ function App() {
           </div>
         </aside>
       </div>
-      <FolderSplitLayout split={!splitDocks && Boolean(otherFolder && !activeTag)} islands={appearance.islands} resetVersion={splitLayoutReset}>
+      <FolderSplitLayout split={!splitDocks && Boolean(otherFolder && !activeTag)} islands={appearance.islands} preference={folderSplitPreference} setPreference={setFolderSplitPreference}>
       <main className="main-pane" data-transfer-target={dragFeedback?.pane === "primary"} {...dockProps("files")}>
         {activeTag && <TagFolder key={activeTag.id} tag={activeTag}
           panelId={`folder-panel-${tabWorkspace.active}`} tabLabel={`folder-tab-${tabWorkspace.active}`}
@@ -2859,7 +2887,9 @@ function App() {
                 <span className="switch-track" aria-hidden="true"><span/></span>
               </label>}
               <div className="terminal-setting settings-row"><strong>Dock layout</strong><button type="button"
-                onClick={() => { updateDockTarget(null); setDockLayout(defaultDockLayout()); setSplitLayoutReset(version => version + 1); }}>Reset layout</button></div>
+                onClick={() => { updateDockTarget(null); setDockLayout(defaultDockLayout()); setFolderSplitPreference(defaultFolderSplitPreference); }}>Reset layout</button></div>
+              <div className="settings-row"><WorkspaceSettings native={native} tabs={workspaceTabs} other={workspaceOther}
+                layout={{ dock: dockLayout, folderSplit: folderSplitPreference }} disabled={workspacesBlocked} onOpen={openNamedWorkspace}/></div>
             </div>
           </section>
           {native && <section className="settings-group" aria-labelledby="settings-system-title">
