@@ -83,6 +83,7 @@ export function useOperationHistory(enabled: boolean) {
       counts, note: clip(note, 1024),
     };
     write([row, ...current.current].slice(0, keepRecords));
+    return row;
   }, [enabled, write]);
 
   const clear = useCallback(() => write([]), [write]);

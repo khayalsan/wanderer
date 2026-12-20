@@ -2,6 +2,7 @@ import { PopupBackdrop } from "./PopupBackdrop";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { DrivePlaces } from "./DrivePlaces";
 import { demoFolder, demoPlaces, demoStart, type Entry, type Folder, type Place } from "./demo";
 import { defaultCustomColors, readAppearance, saveAppearance, type Theme } from "./appearance";
 import { customPalette } from "./customPalette";
@@ -30,7 +31,7 @@ import { WorkspaceSettings } from "./WorkspaceSettings";
 import type { NamedWorkspace } from "./namedWorkspaces";
 import { TransferProgress } from "./TransferProgress";
 import { OperationHistory } from "./OperationHistory";
-import { useOperationHistory, type OperationItem } from "./fileActivityLog";
+import { useOperationHistory, type OperationItem, type OperationRecord } from "./fileActivityLog";
 import { UpdateSettings } from "./UpdateSettings";
 import { useAppUpdater } from "./useAppUpdater";
 import { SystemSearch, type SystemSearchHit } from "./SystemSearch";
@@ -91,7 +92,9 @@ function crossDrivePercent(progress?: CrossDriveProgress) {
   return total > 0 && Number.isFinite(total) && Number.isFinite(complete) ? Math.min(100, Math.max(0, complete / total * 100)) : undefined;
 }
 type CrossDriveRun = { operationId: string | null; stopping: boolean; cancelSent: boolean };
-type BatchDialog = { mode: "organize" | "merge" | "rename" | "undo"; tabId: TabId; folderPath: string; items: Entry[]; undoId?: string };
+type ActivityUndo = { record: OperationRecord; tabId: TabId; folderPath: string };
+type CurrentBatchUndo = { id: string; activity?: ActivityUndo };
+type BatchDialog = { mode: "organize" | "merge" | "rename" | "undo"; tabId: TabId; folderPath: string; items: Entry[]; undoId?: string; activityUndo?: ActivityUndo };
 type FolderSearchContext = { tabId: TabId; path: string; name: string; revision: number };
 type PreviewCursor = { item: Entry; tabId: TabId; folderPath: string | null };
 type TagDialog = { tabId: TabId; folder: Folder; paths: string[]; label: string };
@@ -334,6 +337,11 @@ function App() {
   const [terminalState, setTerminalState] = useState<"closed" | "hidden" | "open">("closed");
   const terminalOpen = terminalState === "open";
   const [places, setPlaces] = useState<Place[]>(native ? [] : demoPlaces);
+  const [drivePathsSeen, setDrivePathsSeen] = useState<Set<string>>(() => new Set());
+  const noteDrivePaths = useCallback((paths: string[]) => {
+    if (!linuxNative) return;
+    setDrivePathsSeen(current => paths.every(path => current.has(path)) ? current : new Set([...current, ...paths]));
+  }, []);
   const [pins, setPins] = useState<Pin[]>([]);
   const [pinError, setPinError] = useState<string | null>(null);
   const [externalOpenError, setExternalOpenError] = useState<string | null>(null);
@@ -445,7 +453,15 @@ function App() {
   const [folderSearchContext, setFolderSearchContext] = useState<FolderSearchContext | null>(null);
   const folderSearchRef = useRef<FolderSearchContext | null>(null);
   const tagOpenerRef = useRef<HTMLElement | null>(null);
-  const [batchUndoId, setBatchUndoId] = useState<string | null>(null);
+  // This binding deliberately never enters the persisted File activity record.
+  const [batchUndo, setBatchUndo] = useState<CurrentBatchUndo | null>(null);
+  const batchUndoRef = useRef<CurrentBatchUndo | null>(null);
+  const setBatchUndoId = useCallback((id: string | null, activity?: ActivityUndo) => {
+    const next = id ? { id, activity } : null;
+    batchUndoRef.current = next;
+    setBatchUndo(next);
+  }, []);
+  const batchUndoId = batchUndo?.id ?? null;
   const batchOpenerRef = useRef<HTMLElement | null>(null);
   const [externalDropOpen, setExternalDropOpen] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -856,25 +872,66 @@ function App() {
     if (batchDialog && (batchDialog.tabId !== tabWorkspace.active || batchDialog.folderPath !== folder?.path)) closeBatchDialog();
   }, [batchDialog, tabWorkspace.active, folder?.path, closeBatchDialog]);
   const batchContextMatches = () => Boolean(batchDialog && tabWorkspaceRef.current.active === batchDialog.tabId && folderRef.current?.path === batchDialog.folderPath);
+  const activityUndoInContext = (activity: ActivityUndo) => {
+    const tabs = tabWorkspaceRef.current;
+    const tab = tabs.tabs.find(item => item.id === tabs.active);
+    return !tagView && tabs.active === activity.tabId && tab?.folder?.path === activity.folderPath
+      && folderRef.current?.path === activity.folderPath && !tab.error
+      && (!tab.pending || tab.pending.mode === "refresh");
+  };
+  const historyUndoRecord = batchUndo?.activity && activityUndoInContext(batchUndo.activity) ? batchUndo.activity.record : null;
+  const openActivityUndo = (record: OperationRecord) => {
+    const current = batchUndoRef.current;
+    const activity = current?.activity;
+    if (!historyOpen || !current || !activity || activity.record !== record || !activityUndoInContext(activity)
+      || batchDialog || actionDialog || externalDropOpen || settingsOpen || editorItem || quickPreview
+      || newFolderDialog || zipCreate || zipItem || comparison || tagDialog || systemSearchOpen
+      || fileMenu || pathEditing || pathPending) return;
+    batchOpenerRef.current = historyButton.current;
+    setHistoryOpen(false);
+    setBatchDialog({ mode: "undo", tabId: activity.tabId, folderPath: activity.folderPath,
+      items: [], undoId: current.id, activityUndo: activity });
+  };
+  const clearActivity = () => {
+    const current = batchUndoRef.current;
+    if (current?.activity) setBatchUndoId(current.id);
+    clearOperations();
+  };
   const prepareBatch = (request: BatchRequest): Promise<PreparedBatch> => {
     if (!batchContextMatches()) return Promise.reject(new Error("The current folder changed. Open the action again."));
     return invoke("prepare_file_batch", { request });
   };
   async function changeBatch(args: { planId: string } | { undoId: string }): Promise<BatchResult> {
-    if (!batchContextMatches()) throw new Error("The current folder changed. Open the action again.");
+    const origin = batchDialog;
+    if (!origin || !batchContextMatches()) throw new Error("The current folder changed. Open the action again.");
+    const previousUndo = batchUndoRef.current;
+    if ("undoId" in args && origin.activityUndo && (!previousUndo || previousUndo.id !== args.undoId
+      || previousUndo.activity !== origin.activityUndo || !activityUndoInContext(origin.activityUndo))) {
+      throw new Error("This activity is no longer available to undo.");
+    }
     // Refresh the visible folder even if command delivery failed after a move.
     try {
       const mode = "undoId" in args ? "undo" : batchDialog?.mode === "rename" ? "rename" : batchDialog?.mode === "merge" ? "merge" : "organize";
       const outcome = await invoke<BatchResult>("planId" in args ? "execute_file_batch" : "undo_file_batch", args).catch(cause => {
+        if (batchUndoRef.current === previousUndo) setBatchUndoId(null);
         addOperation(mode, [{ name: "Batch operation", status: "unverified", detail: String(cause) }]);
         throw cause;
       });
-      addOperation(mode, outcome.items.map(item => ({
+      const record = addOperation(mode, outcome.items.map(item => ({
         name: displayPath(item.sourcePath).split(/[/\\]/).filter(Boolean).pop() ?? "Item",
         status: item.status === "moved" ? "completed" : item.status === "notAttempted" ? "notStarted" : item.status,
         from: item.sourcePath, to: item.destinationPath ?? undefined, detail: item.message ?? undefined,
       })), undefined, outcome.warning);
-      setBatchUndoId(outcome.undoId);
+      if ("undoId" in args) {
+        // A native partial Undo can retain the same receipt. Never associate
+        // it with the result row for Undo itself.
+        if (batchUndoRef.current === previousUndo) {
+          setBatchUndoId(outcome.undoId, previousUndo && outcome.undoId === previousUndo.id ? previousUndo.activity : undefined);
+        }
+      } else {
+        setBatchUndoId(outcome.undoId, outcome.undoId && !outcome.warning && record && record.counts.completed
+          ? { record, tabId: origin.tabId, folderPath: origin.folderPath } : undefined);
+      }
       if (nativeTags) {
         const tracking = tagLibrary.noteMoves(outcome.items.flatMap(item =>
           item.status === "moved" && item.destinationPath ? [{ source: item.sourcePath, destination: item.destinationPath, folder: item.folder }] : []));
@@ -2002,7 +2059,7 @@ function App() {
         tabUiRef.current.set(originTabId, { selection: [], focusPath: null, anchor: null, query: saved?.query || "", types: saved?.types, scroll: saved?.scroll || 0, sort: saved?.sort || defaultSort });
       }
     }
-  }, [actionDialog, addOperation, choose, closeAction, selectPaths, commitTabs, folderMoveAvailable, navigateTab, noteTaggedMove, currentMountReview, moveTagIdentities, noteCrossDriveTags]);
+  }, [actionDialog, addOperation, choose, closeAction, selectPaths, commitTabs, folderMoveAvailable, navigateTab, noteTaggedMove, currentMountReview, moveTagIdentities, noteCrossDriveTags, setBatchUndoId]);
 
   useEffect(() => {
     if (newFolderDialog) requestAnimationFrame(() => newFolderDialogRef.current?.querySelector<HTMLInputElement>(".action-input")?.focus());
@@ -2669,7 +2726,10 @@ function App() {
               setTagView({ tabId: tabWorkspace.active, fromPath: folder?.path });
               tagLibrary.setTagId(id);
             }} onCreateTag={tagLibrary.add}/> : <>
-          <nav>{places.map(place => <button key={place.path} className={`place ${folder?.path === place.path ? "active" : ""} ${dragFeedback?.targetPath === place.path ? "drop-target" : ""}`} data-drop-folder={native ? place.path : undefined} data-drop-kind="place" onClick={() => void navigate(place.path)} title={place.path} aria-label={place.name} tabIndex={sidebarOpen ? 0 : -1}><Icon name={place.name === "Home" ? "home" : place.name === "Documents" ? "documents" : place.name === "Downloads" ? "downloads" : "folder"} size={18}/><span>{place.name}</span></button>)}</nav>
+          <nav aria-label="Places">{places.filter(place => !place.mount || !drivePathsSeen.has(place.path)).map(place => <button key={place.path} className={`place ${folder?.path === place.path ? "active" : ""} ${dragFeedback?.targetPath === place.path ? "drop-target" : ""}`} data-drop-folder={native ? place.path : undefined} data-drop-kind="place" onClick={() => void navigate(place.path)} title={place.path} aria-label={place.name} tabIndex={sidebarOpen ? 0 : -1}><Icon name={place.name === "Home" ? "home" : place.name === "Documents" ? "documents" : place.name === "Downloads" ? "downloads" : "folder"} size={18}/><span>{place.name}</span></button>)}</nav>
+          {(windowsNative || linuxNative) && <DrivePlaces visible={sidebarOpen} activePath={folder?.path}
+            exclude={places.filter(place => !place.mount).map(place => place.path)} notePaths={noteDrivePaths}
+            onOpen={path => void navigate(path)}/>}
           <div className="sidebar-heading pins-heading"><span>Pinned</span><span className="sidebar-rule"/><button type="button" className="pin-add" onClick={pinCurrent} disabled={!location || location.path !== folder?.path || pins.some(pin => pin.path === location?.path) || pins.length >= maxPins} title="Pin current folder" aria-label="Pin current folder" tabIndex={sidebarOpen ? 0 : -1}>+</button></div>
           <nav aria-label="Pinned folders">{pins.length ? pins.map(pin => <div className={`pin-row ${pin.available ? "" : "unavailable"}`} key={pin.path}>
             <button type="button" className={`place pin-place ${folder?.path === pin.path ? "active" : ""} ${dragFeedback?.targetPath === pin.path ? "drop-target" : ""}`} data-drop-folder={native && pin.available ? pin.path : undefined} data-drop-kind="pin" onClick={() => void openPin(pin)} title={pin.label} aria-label={`${pin.label}${pin.available ? "" : ", unavailable"}`} tabIndex={sidebarOpen ? 0 : -1}><Icon name="pin" size={16}/><span>{pin.label}</span></button>
@@ -2779,7 +2839,8 @@ function App() {
             undo={undoId => changeBatch({ undoId })} onClose={closeBatchDialog}/>
         : <OrganizeDialog mode={batchDialog.mode} scopePath={batchDialog.folderPath} selected={batchDialog.items}
             extensionChoices={extensionChoices} platform={linuxNative ? "posix" : "windows"} listFolder={listBatchFolder} prepare={prepareBatch} execute={planId => changeBatch({ planId })}
-            undo={undoId => changeBatch({ undoId })} initialUndoId={batchDialog.undoId} onClose={closeBatchDialog}/>)}
+            undo={undoId => changeBatch({ undoId })} initialUndoId={batchDialog.undoId}
+            initialUndoActivity={batchDialog.activityUndo?.record} onClose={closeBatchDialog}/>)}
     {editorItem && <TextEditor key={editorItem.path} item={editorItem} native={native} saveAsAvailable={editorSaveAsAvailable} saveOriginalAvailable={editorSaveOriginalAvailable} sessionDraft={editorDraftsRef.current.get(editorItem.path) ?? null} onKeepDraft={value => { const drafts = editorDraftsRef.current; drafts.delete(editorItem.path); drafts.set(editorItem.path, value); if (drafts.size > 12) drafts.delete(drafts.keys().next().value!); }} onDiscard={() => editorDraftsRef.current.delete(editorItem.path)} onSavedDraft={expected => { if (expected !== null && editorDraftsRef.current.get(editorItem.path) === expected) editorDraftsRef.current.delete(editorItem.path); }} onClose={() => { setEditorItem(null); requestAnimationFrame(() => (editorOpenerRef.current?.isConnected ? editorOpenerRef.current : canvasRef.current)?.focus()); }}/>}
     {fileMenu && <div className="file-context-menu" ref={fileMenuRef} role="menu" aria-label={fileMenu.scope === "canvas" ? `Actions for ${folder?.name || "current folder"}` : fileMenu.items.length > 1 ? `${fileMenu.items.length} selected items` : `Actions for ${fileMenu.items[0].name}`} onKeyDown={event => {
       if (event.key === "Tab") { event.preventDefault(); closeFileMenu(); return; }
@@ -2858,7 +2919,8 @@ function App() {
       }}/>}
     {comparison && <FolderComparison {...comparison} onClose={closeComparison}/>}
     {historyOpen && <OperationHistory records={operationRecords} saved={historySaved} onClose={closeHistory}
-      onClear={clearOperations} onFolder={path => { closeHistory(); void navigate(path); }}/>}
+      onClear={clearActivity} onFolder={path => { closeHistory(); void navigate(path); }}
+      undoRecord={historyUndoRecord} onReviewUndo={openActivityUndo}/>}
     {settingsOpen && <PopupBackdrop className="settings-backdrop" panel={settingsDialogRef} dismiss={closeSettings}>
       <section className="settings-dialog settings-sheet" ref={settingsDialogRef} role="dialog" aria-modal="true" aria-labelledby="settings-title" onKeyDown={onSettingsKeyDown}>
         <div className="settings-header">

@@ -12,7 +12,7 @@ use std::{
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_REPARSE_POINT,
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    FILE_TRAVERSE, GetDriveTypeW, GetFinalPathNameByHandleW, GetVolumeNameForVolumeMountPointW,
+    FILE_TRAVERSE, GetDriveTypeW, GetFinalPathNameByHandleW, GetLogicalDrives, GetVolumeNameForVolumeMountPointW,
 };
 
 const MAX_DEPTH: usize = 256;
@@ -160,6 +160,33 @@ fn volume_for_drive(drive: char) -> Result<String, String> {
     let path = String::from_utf16(&name[..end]).map_err(|_| "Invalid volume identity")?;
     if !matches!(volume_parts(&path), Some((_, ""))) { return Err("Invalid local volume identity".into()); }
     Ok(path)
+}
+
+pub(crate) fn listed_local_drives() -> Result<Vec<crate::drive_places::DrivePlace>, String> {
+    let letters = unsafe { GetLogicalDrives() };
+    if letters == 0 { return Err("Could not list drives".into()); }
+    let mut drives = Vec::new();
+    for index in 0..26 {
+        if letters & (1u32 << index) == 0 { continue; }
+        let drive = char::from(b'A' + index as u8);
+        let root: Vec<u16> = format!("{drive}:\\").encode_utf16().chain([0]).collect();
+        let detail = match unsafe { GetDriveTypeW(root.as_ptr()) } {
+            2 => "Removable drive",
+            3 => "Local drive",
+            5 => "Optical drive",
+            6 => "RAM drive",
+            _ => continue, // No availability or metadata probes for redirected drives.
+        };
+        // Reuse the same local volume-GUID check as checked navigation. Don't
+        // open the root, query its file system, or reconnect remote letters.
+        if volume_for_drive(drive).is_err() { continue; }
+        drives.push(crate::drive_places::DrivePlace {
+            name: format!("{drive}:"),
+            path: format!(r"\\?\{drive}:\"),
+            detail,
+        });
+    }
+    Ok(drives)
 }
 
 fn folder_access_error(error: std::io::Error, fallback: &str) -> String {
