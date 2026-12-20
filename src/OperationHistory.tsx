@@ -13,7 +13,7 @@ const states: Record<OperationStatus, string> = {
   unverified: "Not verified", review: "Needs review",
 };
 
-export function OperationHistory({ records, saved, onClose, onClear, onFolder, undoRecord, onReviewUndo }: {
+export function OperationHistory({ records, saved, onClose, onClear, onFolder, undoRecord, onReviewUndo, retryRecord, onReviewRetry }: {
   records: OperationRecord[];
   saved: boolean;
   onClose: () => void;
@@ -21,6 +21,8 @@ export function OperationHistory({ records, saved, onClose, onClear, onFolder, u
   onFolder: (path: string) => void;
   undoRecord: OperationRecord | null;
   onReviewUndo: (record: OperationRecord) => void;
+  retryRecord: OperationRecord | null;
+  onReviewRetry: (record: OperationRecord) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
@@ -65,8 +67,9 @@ export function OperationHistory({ records, saved, onClose, onClear, onFolder, u
             {item.detail && <span>{item.detail}</span>}
           </li>)}</ul>}
           {total > entry.items.length && <p>Showing {entry.items.length} item details out of {total}.</p>}
-          {entry === undoRecord && <div className="operation-history-location">
-            <button type="button" onClick={() => onReviewUndo(entry)}>Review Undo</button>
+          {(entry === undoRecord || entry === retryRecord) && <div className="operation-history-location">
+            {entry === undoRecord && <button type="button" onClick={() => onReviewUndo(entry)}>Review Undo</button>}
+            {entry === retryRecord && <button type="button" title="Free the occupied names before reviewing" onClick={() => onReviewRetry(entry)}>Review retry</button>}
           </div>}
         </details>;
       })}

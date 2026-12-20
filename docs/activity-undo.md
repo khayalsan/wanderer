@@ -49,3 +49,30 @@ single-file move also remains outside this first history-action slice.
   confirmation. Confirm native Undo refuses the changed item and does not
   overwrite an existing file. An eligible same-ID partial receipt still
   works through the established review, never by replaying history paths.
+
+## Review retry for an occupied rename target
+
+Only Batch Rename is covered. If a name was free when first reviewed but is
+occupied at Apply, Wanderer reports the refusal before journal intent or any
+rename call for that item. When the batch ends without uncertainty, File
+activity can show **Review retry** on its exact current-session row in the
+original tab and folder. Free the occupied names before opening the review.
+
+Opening the review consumes the short-lived native offer and makes no
+filesystem changes. It rechecks the original source identities and revisions,
+folder identity, planned names and destination vacancy. Apply uses the new
+one-use native plan, never the previous plan or saved paths. Cancel leaves the
+files unchanged. An unavailable item is shown with its reason and is not
+retried. A failed Undo, a general failure, an interrupted or unverified
+operation, and skipped or not-started items cannot offer this action.
+Restarting, clearing the activity display, or performing another reviewed
+native batch invalidates the activity association.
+
+Native acceptance (not run): introduce a name conflict after the first rename
+review. Apply and confirm that no existing file was replaced and only the
+refused item can be offered for retry. Clear the conflict and open Review retry.
+Check Cancel, Apply, and expiry independently. Before retry review and after
+retry review, replace the original with a different file at the same path or
+reoccupy the destination; the native checks must refuse that item. Confirm
+successful siblings do not appear as retry candidates, and the normal Undo
+receipt is still used for verified changes.

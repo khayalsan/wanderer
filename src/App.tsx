@@ -42,6 +42,7 @@ import { RevealInFolderButton, TagBadges, TagEditor, TagFolder, TagsPane, tagPho
 import { newTagId, type TagIdentity, type TagRelocation } from "./tagModel";
 import { canTagSelection, useTags } from "./useTags";
 import { BatchRenameDialog } from "./BatchRenameDialog";
+import { BatchRenameRetryDialog, type RenameRetryReview } from "./BatchRenameRetryDialog";
 import { OrganizeDialog, type BatchRequest, type BatchResult, type CheckedOperationFolder, type PreparedBatch } from "./OrganizeDialog";
 import { FolderTypeFilter } from "./FolderTypeFilter";
 import { SortMenu } from "./SortMenu";
@@ -96,7 +97,11 @@ function crossDrivePercent(progress?: CrossDriveProgress) {
 type CrossDriveRun = { operationId: string | null; stopping: boolean; cancelSent: boolean };
 type ActivityUndo = { record: OperationRecord; tabId: TabId; folderPath: string };
 type CurrentBatchUndo = { id: string; activity?: ActivityUndo };
-type BatchDialog = { mode: "organize" | "merge" | "rename" | "undo"; tabId: TabId; folderPath: string; items: Entry[]; undoId?: string; activityUndo?: ActivityUndo };
+type ActivityRenameRetry = ActivityUndo & { offerId: string };
+type BatchDialog = { tabId: TabId; folderPath: string; items: Entry[] } & (
+  | { mode: "organize" | "merge" | "rename" | "undo"; undoId?: string; activityUndo?: ActivityUndo }
+  | { mode: "retry-rename"; activityRetry: ActivityRenameRetry; review: Promise<RenameRetryReview> }
+);
 type FolderSearchContext = { tabId: TabId; path: string; name: string; revision: number };
 type PreviewCursor = { item: Entry; tabId: TabId; folderPath: string | null };
 type TagDialog = { tabId: TabId; folder: Folder; paths: string[]; label: string };
@@ -464,6 +469,13 @@ function App() {
     setBatchUndo(next);
   }, []);
   const batchUndoId = batchUndo?.id ?? null;
+  const [activityRetry, setActivityRetryState] = useState<ActivityRenameRetry | null>(null);
+  const activityRetryRef = useRef<ActivityRenameRetry | null>(null);
+  const openRetryRef = useRef<ActivityRenameRetry | null>(null);
+  const setActivityRetry = useCallback((retry: ActivityRenameRetry | null) => {
+    activityRetryRef.current = retry;
+    setActivityRetryState(retry);
+  }, []);
   const batchOpenerRef = useRef<HTMLElement | null>(null);
   const [externalDropOpen, setExternalDropOpen] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -863,6 +875,7 @@ function App() {
   const closeBatchDialog = useCallback(() => {
     const opener = batchOpenerRef.current;
     batchOpenerRef.current = null;
+    openRetryRef.current = null;
     setBatchDialog(null);
     requestAnimationFrame(() => {
       if (document.activeElement === document.body || document.activeElement === canvasRef.current) {
@@ -874,18 +887,18 @@ function App() {
     if (batchDialog && (batchDialog.tabId !== tabWorkspace.active || batchDialog.folderPath !== folder?.path)) closeBatchDialog();
   }, [batchDialog, tabWorkspace.active, folder?.path, closeBatchDialog]);
   const batchContextMatches = () => Boolean(batchDialog && tabWorkspaceRef.current.active === batchDialog.tabId && folderRef.current?.path === batchDialog.folderPath);
-  const activityUndoInContext = (activity: ActivityUndo) => {
+  const activityBatchInContext = (activity: ActivityUndo) => {
     const tabs = tabWorkspaceRef.current;
     const tab = tabs.tabs.find(item => item.id === tabs.active);
     return !tagView && tabs.active === activity.tabId && tab?.folder?.path === activity.folderPath
       && folderRef.current?.path === activity.folderPath && !tab.error
       && (!tab.pending || tab.pending.mode === "refresh");
   };
-  const historyUndoRecord = batchUndo?.activity && activityUndoInContext(batchUndo.activity) ? batchUndo.activity.record : null;
+  const historyUndoRecord = batchUndo?.activity && activityBatchInContext(batchUndo.activity) ? batchUndo.activity.record : null;
   const openActivityUndo = (record: OperationRecord) => {
     const current = batchUndoRef.current;
     const activity = current?.activity;
-    if (!historyOpen || !current || !activity || activity.record !== record || !activityUndoInContext(activity)
+    if (!historyOpen || !current || !activity || activity.record !== record || !activityBatchInContext(activity)
       || batchDialog || actionDialog || externalDropOpen || settingsOpen || editorItem || quickPreview
       || newFolderDialog || zipCreate || zipItem || comparison || tagDialog || systemSearchOpen
       || fileMenu || pathEditing || pathPending) return;
@@ -894,9 +907,32 @@ function App() {
     setBatchDialog({ mode: "undo", tabId: activity.tabId, folderPath: activity.folderPath,
       items: [], undoId: current.id, activityUndo: activity });
   };
+  const historyRetryRecord = activityRetry && activityBatchInContext(activityRetry) ? activityRetry.record : null;
+  const openActivityRetry = (record: OperationRecord) => {
+    const activity = activityRetryRef.current;
+    if (!historyOpen || !activity || activity.record !== record || !activityBatchInContext(activity)
+      || batchDialog || actionDialog || externalDropOpen || settingsOpen || editorItem || quickPreview
+      || newFolderDialog || zipCreate || zipItem || comparison || tagDialog || systemSearchOpen
+      || fileMenu || pathEditing || pathPending) return;
+    // Consume only the in-memory offer. The promise reads the filesystem and
+    // prepares a separate one-use plan; this click cannot rename anything.
+    setActivityRetry(null);
+    openRetryRef.current = activity;
+    const review = invoke<Extract<RenameRetryReview, { ok: true }>["review"]>(
+      "prepare_batch_rename_retry", { offerId: activity.offerId },
+    ).then<RenameRetryReview, RenameRetryReview>(
+      value => ({ ok: true, review: value }),
+      cause => ({ ok: false, error: String(cause) }),
+    );
+    batchOpenerRef.current = historyButton.current;
+    setHistoryOpen(false);
+    setBatchDialog({ mode: "retry-rename", tabId: activity.tabId, folderPath: activity.folderPath,
+      items: [], activityRetry: activity, review });
+  };
   const clearActivity = () => {
     const current = batchUndoRef.current;
     if (current?.activity) setBatchUndoId(current.id);
+    setActivityRetry(null);
     clearOperations();
   };
   const prepareBatch = (request: BatchRequest): Promise<PreparedBatch> => {
@@ -907,13 +943,21 @@ function App() {
     const origin = batchDialog;
     if (!origin || !batchContextMatches()) throw new Error("The current folder changed. Open the action again.");
     const previousUndo = batchUndoRef.current;
-    if ("undoId" in args && origin.activityUndo && (!previousUndo || previousUndo.id !== args.undoId
-      || previousUndo.activity !== origin.activityUndo || !activityUndoInContext(origin.activityUndo))) {
+    if (origin.mode === "retry-rename") {
+      const reviewed = await origin.review;
+      if (!("planId" in args) || !reviewed.ok || reviewed.review.planId !== args.planId
+        || openRetryRef.current !== origin.activityRetry || !activityBatchInContext(origin.activityRetry)) {
+        throw new Error("This rename retry is no longer available.");
+      }
+      openRetryRef.current = null;
+    } else if ("undoId" in args && origin.activityUndo && (!previousUndo || previousUndo.id !== args.undoId
+      || previousUndo.activity !== origin.activityUndo || !activityBatchInContext(origin.activityUndo))) {
       throw new Error("This activity is no longer available to undo.");
     }
     // Refresh the visible folder even if command delivery failed after a move.
+    setActivityRetry(null);
     try {
-      const mode = "undoId" in args ? "undo" : batchDialog?.mode === "rename" ? "rename" : batchDialog?.mode === "merge" ? "merge" : "organize";
+      const mode = "undoId" in args ? "undo" : origin.mode === "rename" || origin.mode === "retry-rename" ? "rename" : origin.mode === "merge" ? "merge" : "organize";
       const outcome = await invoke<BatchResult>("planId" in args ? "execute_file_batch" : "undo_file_batch", args).catch(cause => {
         if (batchUndoRef.current === previousUndo) setBatchUndoId(null);
         addOperation(mode, [{ name: "Batch operation", status: "unverified", detail: String(cause) }]);
@@ -933,6 +977,9 @@ function App() {
       } else {
         setBatchUndoId(outcome.undoId, outcome.undoId && !outcome.warning && record && record.counts.completed
           ? { record, tabId: origin.tabId, folderPath: origin.folderPath } : undefined);
+      }
+      if ((origin.mode === "rename" || origin.mode === "retry-rename") && record && outcome.renameRetry && !outcome.warning) {
+        setActivityRetry({ record, tabId: origin.tabId, folderPath: origin.folderPath, offerId: outcome.renameRetry.id });
       }
       if (nativeTags) {
         const tracking = tagLibrary.noteMoves(outcome.items.flatMap(item =>
@@ -1967,6 +2014,7 @@ function App() {
           if (plan) {
             let batch: BatchResult;
             try {
+              setActivityRetry(null);
               batch = await invoke<BatchResult>("execute_file_batch", { planId: plan.planId });
             } catch (cause) {
               setBatchUndoId(null);
@@ -2069,7 +2117,7 @@ function App() {
         tabUiRef.current.set(originTabId, { selection: [], focusPath: null, anchor: null, query: saved?.query || "", types: saved?.types, scroll: saved?.scroll || 0, sort: saved?.sort || defaultSort });
       }
     }
-  }, [actionDialog, addOperation, choose, closeAction, selectPaths, commitTabs, folderMoveAvailable, navigateTab, noteTaggedMove, currentMountReview, moveTagIdentities, noteCrossDriveTags, setBatchUndoId]);
+  }, [actionDialog, addOperation, choose, closeAction, selectPaths, commitTabs, folderMoveAvailable, navigateTab, noteTaggedMove, currentMountReview, moveTagIdentities, noteCrossDriveTags, setBatchUndoId, setActivityRetry]);
 
   useEffect(() => {
     if (newFolderDialog) requestAnimationFrame(() => newFolderDialogRef.current?.querySelector<HTMLInputElement>(".action-input")?.focus());
@@ -2843,7 +2891,9 @@ function App() {
       selectionLabel={tagDialog.label} selectionError={tagLibrary.selectionError}
       onSetTag={tagLibrary.assign} onCreateTag={tagLibrary.createForSelection} onClose={closeTags}/>}
     {batchDialog && batchDialog.tabId === tabWorkspace.active && batchDialog.folderPath === folder?.path &&
-      (batchDialog.mode === "rename"
+      (batchDialog.mode === "retry-rename"
+        ? <BatchRenameRetryDialog review={batchDialog.review} apply={planId => changeBatch({ planId })} close={closeBatchDialog}/>
+        : batchDialog.mode === "rename"
         ? <BatchRenameDialog scopePath={batchDialog.folderPath} selected={batchDialog.items} windows={windowsNative}
             listFolder={listBatchFolder} prepare={prepareBatch} execute={planId => changeBatch({ planId })}
             undo={undoId => changeBatch({ undoId })} onClose={closeBatchDialog}/>
@@ -2930,7 +2980,8 @@ function App() {
     {comparison && <FolderComparison {...comparison} onClose={closeComparison}/>}
     {historyOpen && <OperationHistory records={operationRecords} saved={historySaved} onClose={closeHistory}
       onClear={clearActivity} onFolder={path => { closeHistory(); void navigate(path); }}
-      undoRecord={historyUndoRecord} onReviewUndo={openActivityUndo}/>}
+      undoRecord={historyUndoRecord} onReviewUndo={openActivityUndo}
+      retryRecord={historyRetryRecord} onReviewRetry={openActivityRetry}/>}
     {settingsOpen && <PopupBackdrop className="settings-backdrop" panel={settingsDialogRef} dismiss={closeSettings}>
       <section className="settings-dialog settings-sheet" ref={settingsDialogRef} role="dialog" aria-modal="true" aria-labelledby="settings-title" onKeyDown={onSettingsKeyDown}>
         <div className="settings-header">

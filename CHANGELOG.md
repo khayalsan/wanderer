@@ -20,6 +20,7 @@ Before 1.0, GitHub releases are marked as prereleases.
 - Use subtle indicators for keyboard focus instead of rings, without changing selection highlights.
 - Review recent file activity across restarts.
 - Preview batch renames before applying them, with per-file outcomes and Undo for eligible batches.
+- Review Retry from File activity when a batch rename was blocked by an existing filename before making changes.
 - Calculate and sort by recursive folder size in either pane. Automatic calculation is optional.
 - Compare the two folders in Split view without copying or deleting anything. The comparison uses file size and modified time, not contents.
 - Filter subfolder searches by file or folder, extension, modification date, and minimum file size.
