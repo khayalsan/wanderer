@@ -4,10 +4,17 @@ import { displayPath } from "./displayPath";
 import "./DrivePlaces.css";
 
 type DrivePlace = { name: string; path: string; detail: string };
-type Inventory =
-  | { kind: "checking"; rows: DrivePlace[] }
-  | { kind: "ready"; rows: DrivePlace[] }
-  | { kind: "error"; rows: [] };
+type SharePlace = { name: string; path: string | null; detail: string };
+type StoragePlaces = { drives: DrivePlace[]; shares: SharePlace[] };
+type Inventory = { kind: "checking" | "ready" | "error"; data: StoragePlaces };
+const empty: StoragePlaces = { drives: [], shares: [] };
+
+function StorageGlyph({ share = false }: { share?: boolean }) {
+  return <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    {share ? <path d="M3 8V5h6l2 2h6v3M3 8v8h7m0-3h7m-3-3 3 3-3 3"/>
+      : <path d="M3 11.8 5.3 5h9.4l2.3 6.8M3 11.8v3.4a.8.8 0 0 0 .8.8h12.4a.8.8 0 0 0 .8-.8v-3.4H3Zm3 2.1h.1"/>}
+  </svg>;
+}
 
 export function DrivePlaces({ visible, activePath, exclude, notePaths, onOpen }: {
   visible: boolean;
@@ -16,18 +23,18 @@ export function DrivePlaces({ visible, activePath, exclude, notePaths, onOpen }:
   notePaths: (paths: string[]) => void;
   onOpen: (path: string) => void;
 }) {
-  const [inventory, setInventory] = useState<Inventory>({ kind: "checking", rows: [] });
+  const [inventory, setInventory] = useState<Inventory>({ kind: "checking", data: empty });
   const request = useRef(0);
   const refresh = useCallback(async () => {
     const attempt = ++request.current;
-    setInventory(current => ({ kind: "checking", rows: current.rows }));
+    setInventory(current => ({ kind: "checking", data: current.data }));
     try {
-      const rows = await invoke<DrivePlace[]>("list_drives");
+      const data = await invoke<StoragePlaces>("list_storage_places");
       if (request.current !== attempt) return;
-      notePaths(rows.map(row => row.path));
-      setInventory({ kind: "ready", rows });
+      notePaths(data.drives.map(row => row.path));
+      setInventory({ kind: "ready", data });
     } catch {
-      if (request.current === attempt) setInventory({ kind: "error", rows: [] });
+      if (request.current === attempt) setInventory({ kind: "error", data: empty });
     }
   }, [notePaths]);
 
@@ -42,29 +49,47 @@ export function DrivePlaces({ visible, activePath, exclude, notePaths, onOpen }:
     };
   }, [visible, refresh]);
 
-  const rows = inventory.rows.filter(row => !exclude.includes(row.path));
-  return <section className="drive-places" aria-labelledby="drive-places-title" aria-busy={inventory.kind === "checking"}>
-    <div className="sidebar-heading pins-heading">
-      <span id="drive-places-title">Drives</span><span className="sidebar-rule"/>
-      <button className="pin-add drive-refresh" type="button" aria-label="Refresh drives" title="Refresh drives"
-        tabIndex={visible ? 0 : -1} aria-disabled={inventory.kind === "checking"}
-        onClick={() => { if (inventory.kind !== "checking") void refresh(); }}>
-        <svg width="13" height="13" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M15.7 8A6.75 6.75 0 1 0 15 12.5M15.7 3.7V8h-4.3"/>
-        </svg>
-      </button>
-    </div>
-    {rows.length > 0 && <nav aria-label="Local drives">{rows.map(row =>
-      <button className={`place drive-place ${activePath === row.path ? "active" : ""}`} type="button"
-        key={row.path} aria-label={`${row.name}, ${row.detail}`} aria-current={activePath === row.path ? "location" : undefined}
-        title={`${displayPath(row.path)} · ${row.detail}`} tabIndex={visible ? 0 : -1} onClick={() => onOpen(row.path)}>
-        <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M3 11.8 5.3 5h9.4l2.3 6.8M3 11.8v3.4a.8.8 0 0 0 .8.8h12.4a.8.8 0 0 0 .8-.8v-3.4H3Zm3 2.1h.1"/>
-        </svg>
-        <span className="drive-place-copy"><span>{row.name}</span><small>{row.detail}</small></span>
-      </button>
-    )}</nav>}
-    {inventory.kind === "error" && <p className="pins-empty" role="status">Couldn’t refresh drives.</p>}
-    {inventory.kind === "ready" && !rows.length && <p className="pins-empty" role="status">No other local drives.</p>}
-  </section>;
+  function openRow(row: { name: string; detail: string; path: string }, share = false) {
+    const active = activePath === row.path;
+    return <button className={`place drive-place ${active ? "active" : ""}`} type="button"
+      key={row.path} aria-label={`${row.name}, ${row.detail}`} aria-current={active ? "location" : undefined}
+      title={`${displayPath(row.path)} · ${row.detail}`} tabIndex={visible ? 0 : -1} onClick={() => onOpen(row.path)}>
+      <StorageGlyph share={share}/>
+      <span className="drive-place-copy"><span>{row.name}</span><small>{row.detail}</small></span>
+    </button>;
+  }
+
+  const drives = inventory.data.drives.filter(row => !exclude.includes(row.path));
+  const mounted = inventory.data.shares.flatMap(row => row.path === null ? [] : [{ ...row, path: row.path }]);
+  const mapped = inventory.data.shares.filter(row => row.path === null);
+  const checking = inventory.kind === "checking";
+
+  return <>
+    <section className="drive-places" aria-labelledby="drive-places-title" aria-busy={checking}>
+      <div className="sidebar-heading pins-heading">
+        <span id="drive-places-title">Drives</span><span className="sidebar-rule"/>
+        <button className="pin-add drive-refresh" type="button" aria-label="Refresh drives and shares" title="Refresh drives and shares"
+          tabIndex={visible ? 0 : -1} aria-disabled={checking} onClick={() => { if (!checking) void refresh(); }}>
+          <svg width="13" height="13" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M15.7 8A6.75 6.75 0 1 0 15 12.5M15.7 3.7V8h-4.3"/>
+          </svg>
+        </button>
+      </div>
+      {drives.length > 0 && <nav aria-label="Local drives">{drives.map(row => openRow(row))}</nav>}
+      {inventory.kind === "error" && <p className="pins-empty" role="status">Couldn’t refresh drives and shares.</p>}
+      {inventory.kind === "ready" && !drives.length && <p className="pins-empty" role="status">No other local drives.</p>}
+    </section>
+    {(mounted.length > 0 || mapped.length > 0) && <section className="drive-places" aria-labelledby="shares-places-title" aria-busy={checking}>
+      <div className="sidebar-heading pins-heading">
+        <span id="shares-places-title">Shares</span><span className="sidebar-rule"/>
+      </div>
+      {mounted.length > 0 && <nav aria-label="Mounted shares">{mounted.map(row => openRow(row, true))}</nav>}
+      {mapped.length > 0 && <ul className="mapped-shares" aria-label="Windows mapped drives">
+        {mapped.map(row => <li key={row.name} title={`${row.name} · ${row.detail}`}>
+          <StorageGlyph share/>
+          <span className="drive-place-copy"><span>{row.name}</span><small>{row.detail}</small></span>
+        </li>)}
+      </ul>}
+    </section>}
+  </>;
 }

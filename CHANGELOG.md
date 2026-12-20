@@ -10,6 +10,7 @@ Before 1.0, GitHub releases are marked as prereleases.
 - Play, pause, and seek in supported local audio and video files in Quick Preview without bundling codecs.
 - Save a subfolder search and reload its filters without starting a new scan.
 - See recognized local drives in Places, with read-only and removable drive labels where available.
+- See already-mounted network shares in Places without probing or connecting to them. Windows mapped drives are listed for reference.
 - Review Undo directly from an eligible same-session File activity entry. It never replays a saved history path.
 
 - Check for signed updates automatically. Use **Update and restart** in Settings to install updates inside Wanderer on Windows and Linux AppImage builds.
