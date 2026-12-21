@@ -14,7 +14,7 @@ use gpui::{
     Anchor, AnchoredPositionMode, App, Bounds, Context, DispatchPhase, Div, Entity, FocusHandle,
     KeyBinding, Render, ScrollEvent, ScrollStrategy, SharedString, Stateful, Subscription,
     TitlebarOptions, UniformListScrollHandle, Window, WindowBounds, WindowOptions, actions,
-    anchored, canvas, deferred, div, point, prelude::*, px, rgb, rgba, size, svg, uniform_list,
+    anchored, canvas, deferred, div, img, point, prelude::*, px, rgb, rgba, size, svg, uniform_list,
 };
 use std::{
     cell::Cell,
@@ -22,6 +22,7 @@ use std::{
     ops::Range,
     path::PathBuf,
     rc::Rc,
+    sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
 use wanderer_gpui::{
@@ -49,6 +50,18 @@ const ACCENT: u32 = 0x9ab8ee;
 const TITLE_HEIGHT: f32 = 39.;
 const NAV_HEIGHT: f32 = 52.;
 const PANE_INSETS: f32 = 10.;
+
+fn brand_icon() -> gpui::Img {
+    static IMAGE: OnceLock<Arc<gpui::Image>> = OnceLock::new();
+    let image = IMAGE.get_or_init(|| {
+        Arc::new(gpui::Image {
+            format: gpui::ImageFormat::Png,
+            bytes: include_bytes!("../../assets/wanderer-icon.png").to_vec(),
+            id: 0x5761_6e64_6572_6572,
+        })
+    });
+    img(image.clone()).size(px(26.))
+}
 
 actions!(
     workspace,
@@ -1952,7 +1965,7 @@ impl Render for Browser {
                     .px_3()
                     .bg(rgb(TOOLBAR))
                     .overflow_hidden()
-                    .child(div().text_color(rgb(ACCENT)).child("W"))
+                    .child(brand_icon())
                     .child(tabs)
                     .child(
                         button("new-tab", "+")

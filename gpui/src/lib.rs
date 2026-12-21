@@ -46,6 +46,7 @@ pub mod dock_widths;
 pub mod file_action_request;
 #[cfg(feature = "ui")]
 pub mod file_action_view;
+pub mod folder_tree;
 pub mod folder_view;
 pub mod move_core;
 pub mod navigation;

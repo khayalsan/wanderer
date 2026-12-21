@@ -1,10 +1,11 @@
-use super::{ACCENT, Browser, CANVAS, LINE, SELECTED, TOOLBAR, button};
+use super::{ACCENT, Browser, CANVAS, LINE, SELECTED, TOOLBAR, button, file_icon};
 use gpui::{
     Bounds, Context, DispatchPhase, Div, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     Pixels, Window, canvas, div, prelude::*, px, rgb,
 };
 use std::{cell::Cell, rc::Rc, time::Instant};
 use wanderer_gpui::{
+    navigation::Kind,
     panes::PaneId,
     reorder::{GAP, Slot},
 };
@@ -162,6 +163,7 @@ impl Browser {
                                 .min_w_0()
                                 .justify_start()
                                 .aria_label(format!("Open tab {label}"))
+                                .child(file_icon(Kind::Folder, 15.))
                                 .child(div().w_full().truncate().child(label))
                                 .on_mouse_down(
                                     MouseButton::Left,
