@@ -33,26 +33,7 @@ pub struct ReviewedBatch {
     reviewed: Instant,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum ResultKind {
-    Renamed,
-    Refused(String),
-    Unverified,
-    NotAttempted,
-}
-
-#[derive(Debug)]
-pub struct ResultRow {
-    pub before: String,
-    pub after: String,
-    pub kind: ResultKind,
-}
-
-#[derive(Debug)]
-pub struct Outcome {
-    pub rows: Vec<ResultRow>,
-    pub warning: Option<String>,
-}
+pub use crate::batch_rename::{Outcome, ResultKind, ResultRow};
 
 fn inspect_source(folder: &LocalFolder, name: &str) -> Result<(File, Revision), String> {
     let mut remaining = io::MAX_SUBTREE_ENTRIES;

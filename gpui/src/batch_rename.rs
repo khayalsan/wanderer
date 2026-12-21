@@ -191,6 +191,27 @@ fn valid_name(name: &str) -> bool {
         && !name.chars().any(char::is_control)
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum ResultKind {
+    Renamed,
+    Refused(String),
+    Unverified,
+    NotAttempted,
+}
+
+#[derive(Debug)]
+pub struct ResultRow {
+    pub before: String,
+    pub after: String,
+    pub kind: ResultKind,
+}
+
+#[derive(Debug)]
+pub struct Outcome {
+    pub rows: Vec<ResultRow>,
+    pub warning: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

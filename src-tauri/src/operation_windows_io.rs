@@ -1,26 +1,17 @@
-//! Handle-bound, no-replace primitives for reviewed Windows file batches.
+//! Directory-specific checked Windows operations for reviewed batches.
 use crate::{
-    editor_save_as_windows::same_bound_volume_path,
     external_drop_windows::checked_children,
     operation_journal::{Identity, Revision},
-    workspace_paths_windows::{LocalFolder, check_component},
+    operation_windows_handles::open_exact,
+    workspace_paths_windows::LocalFolder,
+};
+pub(super) use crate::operation_windows_handles::{
+    checked_name, file_name, folder_id, inspect, rename, requires_vacant,
 };
 use sha2::{Digest, Sha256};
-use std::{
-    fs::{File, OpenOptions}, io, mem::{MaybeUninit, size_of},
-    os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
-    path::{Path, PathBuf},
-};
-use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, HANDLE};
-use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
-    FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO,
-    FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
-    FILE_RENAME_INFO, FILE_RENAME_INFO_0, FILE_SHARE_READ, FileBasicInfo, FileIdInfo,
-    GetFileInformationByHandle, GetFileInformationByHandleEx, GetFinalPathNameByHandleW, VOLUME_NAME_GUID,
-};
+use std::{fs::File, io, mem::size_of, os::windows::io::AsRawHandle, path::{Path, PathBuf}};
+use windows_sys::Win32::Foundation::HANDLE;
 
-const FILE_RENAME_INFORMATION: u32 = 10;
 const FILE_EA_INFORMATION: u32 = 7;
 
 #[repr(C)]
@@ -31,81 +22,12 @@ struct RenameIoStatus {
 
 #[link(name = "ntdll")]
 unsafe extern "system" {
-    fn NtSetInformationFile(file: HANDLE, io: *mut RenameIoStatus,
-        information: *mut core::ffi::c_void, length: u32, class: u32) -> i32;
     fn NtQueryInformationFile(file: HANDLE, io: *mut RenameIoStatus,
         information: *mut core::ffi::c_void, length: u32, class: u32) -> i32;
-    fn RtlNtStatusToDosError(status: i32) -> u32;
-}
-
-pub(super) fn checked_name(name: &str) -> Result<(), String> {
-    check_component(name)?;
-    if name.contains('~') || name.split('.').next().is_some_and(|stem| stem.trim_end().eq_ignore_ascii_case("CLOCK$")) {
-        return Err("Choose a name without short-name aliases or device names".into());
-    }
-    Ok(())
-}
-
-pub(super) fn file_name(path: &Path) -> Result<&str, String> {
-    let name = path.file_name().and_then(|value| value.to_str()).ok_or("File name is unavailable")?;
-    checked_name(name)?;
-    Ok(name)
-}
-
-pub(super) fn inspect(file: &File, path: &Path, volume: &Path, directory: bool) -> Result<Revision, String> {
-    let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    let mut id = MaybeUninit::<FILE_ID_INFO>::zeroed();
-    let mut stamps = MaybeUninit::<FILE_BASIC_INFO>::zeroed();
-    let handle = file.as_raw_handle();
-    let mut observed = vec![0u16; 32_768];
-    let len = unsafe {
-        GetFinalPathNameByHandleW(handle, observed.as_mut_ptr(), observed.len() as u32, VOLUME_NAME_GUID)
-    } as usize;
-    if len == 0 || len >= observed.len() || !same_bound_volume_path(&observed[..len], path) {
-        return Err("The item moved or could not be identified".into());
-    }
-    if unsafe { GetFileInformationByHandle(handle, &mut info) } == 0
-        || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
-        || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0) != directory
-        || (!directory && info.nNumberOfLinks != 1)
-    {
-        return Err("Only ordinary local items without links are supported".into());
-    }
-    if unsafe {
-        GetFileInformationByHandleEx(handle, FileIdInfo, id.as_mut_ptr().cast(), size_of::<FILE_ID_INFO>() as u32)
-    } == 0 || unsafe {
-        GetFileInformationByHandleEx(handle, FileBasicInfo, stamps.as_mut_ptr().cast(), size_of::<FILE_BASIC_INFO>() as u32)
-    } == 0 {
-        return Err("Stable item identity is unavailable on this volume".into());
-    }
-    // Both Win32 calls above succeeded and initialized their output structs.
-    let (id, stamps) = unsafe { (id.assume_init(), stamps.assume_init()) };
-    if id.FileId.Identifier == [0; 16] { return Err("Stable item identity is unavailable on this volume".into()); }
-    Ok(Revision {
-        identity: Identity {
-            volume: volume.to_str().ok_or("Volume identity is unavailable")?.to_owned(),
-            serial: id.VolumeSerialNumber, file_id: id.FileId.Identifier, created: stamps.CreationTime,
-        },
-        size: (u64::from(info.nFileSizeHigh) << 32) | u64::from(info.nFileSizeLow),
-        change_time: stamps.ChangeTime, last_write: stamps.LastWriteTime,
-        fingerprint: None,
-    })
-}
-
-pub(super) fn folder_id(folder: &LocalFolder) -> Result<Identity, String> {
-    Ok(inspect(folder.directory(), &folder.io_path(), folder.volume_root(), true)?.identity)
 }
 
 pub(super) const MAX_SUBTREE_ENTRIES: usize = 512;
 const MAX_SUBTREE_DEPTH: usize = 24;
-
-fn open_exact(path: &Path, moving: bool, directory: bool) -> Result<File, String> {
-    OpenOptions::new()
-        .access_mode(FILE_READ_ATTRIBUTES | (if moving { DELETE } else { 0 }) | (if directory { FILE_LIST_DIRECTORY } else { 0 }))
-        .share_mode(FILE_SHARE_READ)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | if directory { FILE_FLAG_BACKUP_SEMANTICS } else { 0 })
-        .open(path).map_err(|error| format!("The item is unavailable or in use ({error})"))
-}
 
 /// An exact ordinary folder open with FILE_LIST_DIRECTORY. Unlike a
 /// traversal-only scope handle, this can prove the folder is empty.
@@ -200,46 +122,4 @@ pub(super) fn open_item(parent: &LocalFolder, name: &str, moving: bool, director
     let file = open_exact(&path, moving, directory)?;
     let revision = inspect_item(&file, &path, parent.volume_root(), directory, left)?;
     Ok((file, path, revision))
-}
-
-pub(super) fn requires_vacant(parent: &Path, name: &str) -> Result<(), String> {
-    match std::fs::symlink_metadata(parent.join(name)) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Ok(_) => Err("That name already exists. Nothing was replaced.".into()),
-        Err(error) => Err(format!("Could not check the destination ({error})")),
-    }
-}
-
-pub(super) fn rename(file: &File, output: &File, name: &str) -> Result<(), String> {
-    checked_name(name)?;
-    let wide: Vec<u16> = name.encode_utf16().collect();
-    let filename_bytes = wide.len() * size_of::<u16>();
-    // The native FILE_RENAME_INFORMATION layout matches these Win32 fields.
-    // Pass the full structure plus the counted name and keep room for NUL.
-    let size = size_of::<FILE_RENAME_INFO>() + filename_bytes + size_of::<u16>();
-    let mut buffer = vec![0u64; size.div_ceil(size_of::<u64>())];
-    let info = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
-    let status = unsafe {
-        std::ptr::write(info, FILE_RENAME_INFO {
-            Anonymous: FILE_RENAME_INFO_0 { ReplaceIfExists: false },
-            RootDirectory: output.as_raw_handle(),
-            FileNameLength: filename_bytes as u32,
-            FileName: [0],
-        });
-        std::ptr::copy_nonoverlapping(wide.as_ptr(), std::ptr::addr_of_mut!((*info).FileName).cast::<u16>(), wide.len());
-        // Keep the destination bound to the checked directory handle. The
-        // native call accepts a simple relative leaf with this root, without
-        // the Win32 wrapper's path handling. open_exact is synchronous.
-        let mut io = RenameIoStatus { status_or_pointer: 0, information: 0 };
-        NtSetInformationFile(file.as_raw_handle(), &mut io, info.cast(), size as u32, FILE_RENAME_INFORMATION)
-    };
-    if status < 0 {
-        let code = unsafe { RtlNtStatusToDosError(status) };
-        if matches!(code, ERROR_ALREADY_EXISTS | ERROR_FILE_EXISTS) {
-            return Err("That name already exists. Nothing was replaced.".into());
-        }
-        let error = io::Error::from_raw_os_error(code as i32);
-        return Err(format!("Windows could not move this item ({error}; NTSTATUS 0x{:08X})", status as u32));
-    }
-    Ok(())
 }

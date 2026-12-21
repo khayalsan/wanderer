@@ -117,6 +117,10 @@ mod linux_drop_copy;
 mod operation_journal;
 #[cfg(target_os = "windows")]
 mod operation_windows_io;
+#[cfg(target_os = "windows")]
+mod operation_windows_handles;
+#[cfg(target_os = "windows")]
+mod windows_batch_child;
 #[cfg(target_os = "linux")]
 mod operation_linux_io;
 #[cfg(any(target_os = "linux", target_os = "windows"))]

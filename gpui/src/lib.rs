@@ -61,6 +61,17 @@ mod search_windows;
 #[path = "../../src-tauri/src/windows_streams.rs"]
 mod windows_streams;
 
+#[cfg(target_os = "windows")]
+#[allow(dead_code)]
+#[path = "../../src-tauri/src/operation_windows_handles.rs"]
+mod operation_windows_handles;
+#[cfg(target_os = "windows")]
+#[allow(dead_code)]
+#[path = "../../src-tauri/src/windows_batch_child.rs"]
+mod windows_batch_child;
+#[cfg(target_os = "windows")]
+pub mod windows_batch_review;
+
 pub mod appearance;
 #[cfg(target_os = "linux")]
 pub mod appimage_desktop;
@@ -86,7 +97,7 @@ pub mod navigation;
 #[cfg(target_os = "linux")]
 #[path = "../../src-tauri/src/open_terminal_linux.rs"]
 mod open_terminal_linux;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 #[allow(dead_code)]
 #[path = "../../src-tauri/src/operation_journal.rs"]
 mod operation_journal;
