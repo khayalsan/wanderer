@@ -1,14 +1,21 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use gpui::{
-    App, Bounds, Context, Div, FocusHandle, KeyBinding, Render, ScrollStrategy, SharedString,
-    Stateful, TitlebarOptions, UniformListScrollHandle, Window, WindowBounds, WindowOptions,
-    actions, div, prelude::*, px, rgb, rgba, size, svg, uniform_list,
+    App, Bounds, Context, DispatchPhase, Div, FocusHandle, KeyBinding, Render, ScrollEvent,
+    ScrollStrategy, SharedString, Stateful, TitlebarOptions, UniformListScrollHandle, Window,
+    WindowBounds, WindowOptions, actions, canvas, div, point, prelude::*, px, rgb, rgba, size, svg,
+    uniform_list,
 };
-use std::{collections::HashMap, ops::Range, path::PathBuf};
+use std::{
+    collections::HashMap,
+    ops::Range,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 use wanderer_gpui::{
     folder_view::{Filter, FolderView, Layout, Sort},
     navigation::{self, Kind, Row},
+    pane_zoom::{Zoom, anchored_scroll},
     panes::{PaneId, Panes},
     workspace::Intent,
 };
@@ -26,7 +33,6 @@ const SELECTED: u32 = 0x26334a;
 const ACCENT: u32 = 0x9ab8ee;
 const SIDEBAR_WIDTH: f32 = 182.;
 const DETAILS_WIDTH: f32 = 218.;
-const TILE_WIDTH: f32 = 112.;
 
 actions!(
     workspace,
@@ -49,12 +55,52 @@ actions!(
     ]
 );
 
+#[derive(Default)]
+struct PaneZoom {
+    level: Zoom,
+    delta: f32,
+    last: Option<Instant>,
+}
+impl PaneZoom {
+    fn wheel(&mut self, event: &ScrollEvent) -> Option<Zoom> {
+        let step = match event.delta {
+            gpui::ScrollDelta::Lines(delta) if delta.y != 0. => delta.y > 0.,
+            gpui::ScrollDelta::Pixels(delta) if delta.y != px(0.) => {
+                let now = Instant::now();
+                let delta = f32::from(delta.y).clamp(-180., 180.);
+                if self
+                    .last
+                    .is_none_or(|last| now.duration_since(last) > Duration::from_millis(180))
+                    || self.delta.signum() != delta.signum()
+                {
+                    self.delta = 0.;
+                }
+                self.last = Some(now);
+                self.delta += delta;
+                if self.delta.abs() < 45. {
+                    return None;
+                }
+                self.delta > 0.
+            }
+            _ => return None,
+        };
+        self.delta = 0.;
+        let next = self.level.step(step);
+        (next != self.level).then_some(next)
+    }
+}
+
+fn zoom_owner(pane: PaneId) -> usize {
+    usize::from(pane != PaneId::Primary)
+}
+
 struct Browser {
     home: Option<PathBuf>,
     home_error: Option<String>,
     focus: FocusHandle,
     state: Panes,
     scroll: HashMap<(PaneId, u64), UniformListScrollHandle>,
+    zoom: [PaneZoom; 2],
 }
 
 impl Browser {
@@ -71,6 +117,7 @@ impl Browser {
             focus,
             state: Panes::new(),
             scroll: HashMap::new(),
+            zoom: Default::default(),
         };
         if let Some(path) = start {
             if path.is_absolute() {
@@ -197,17 +244,16 @@ impl Browser {
         }
     }
 
-    fn grid_columns(&self, window: &Window) -> usize {
+    fn file_width(&self, window: &Window) -> f32 {
         let panes = if self.state.other_id().is_some() {
             2
         } else {
             1
         };
         let width = f32::from(window.viewport_size().width);
-        let file_width = (width - SIDEBAR_WIDTH - DETAILS_WIDTH - 16. - 8. * (panes + 1) as f32)
-            / panes as f32
-            - 10.;
-        ((file_width / TILE_WIDTH) as usize).max(1)
+        ((width - SIDEBAR_WIDTH - DETAILS_WIDTH - 16. - 8. * (panes + 1) as f32) / panes as f32
+            - 10.)
+            .max(0.)
     }
 
     fn change_view(
@@ -217,7 +263,7 @@ impl Browser {
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut FolderView),
     ) {
-        let columns = self.grid_columns(window);
+        let width = self.file_width(window);
         let Some(model) = self.state.get_mut(pane) else {
             return;
         };
@@ -229,11 +275,10 @@ impl Browser {
         {
             tab.refresh_view();
         }
-        let stride = if tab.view.layout == Layout::Grid {
-            columns
-        } else {
-            1
-        };
+        let stride = self.zoom[zoom_owner(pane)]
+            .level
+            .geometry(tab.view.layout, width)
+            .columns;
         let selected = tab
             .chosen
             .as_ref()
@@ -251,16 +296,15 @@ impl Browser {
         cx: &mut Context<Self>,
     ) {
         let pane = self.state.active_id();
-        let columns = self.grid_columns(window);
+        let width = self.file_width(window);
         let tab = self.state.active_mut().tab_mut();
         if !vertical && tab.view.layout == Layout::List {
             return;
         }
-        let stride = if tab.view.layout == Layout::Grid {
-            columns
-        } else {
-            1
-        };
+        let stride = self.zoom[zoom_owner(pane)]
+            .level
+            .geometry(tab.view.layout, width)
+            .columns;
         let order = tab.visible_order();
         let Some(folder) = &tab.location else {
             return;
@@ -307,6 +351,7 @@ impl Browser {
         row: &Row,
         index: usize,
         grid: bool,
+        zoom: Zoom,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let selected = self
@@ -321,6 +366,7 @@ impl Browser {
             .flex()
             .items_center()
             .gap_2()
+            .text_size(px(zoom.pixels(14.)))
             .cursor_pointer()
             .rounded_md()
             .border_l_2()
@@ -330,14 +376,14 @@ impl Browser {
                 style.bg(rgb(SELECTED)).border_color(rgb(ACCENT))
             })
             .when(grid, |tile| {
-                tile.w(px(TILE_WIDTH - 6.))
-                    .h(px(91.))
+                tile.w(px(zoom.pixels(112.) - 6.))
+                    .h(px(zoom.pixels(97.) - 6.))
                     .mx(px(3.))
                     .flex_shrink_0()
                     .flex_col()
                     .justify_center()
                     .px_2()
-                    .child(icon(30.))
+                    .child(icon(zoom.pixels(30.)))
                     .child(
                         div()
                             .w_full()
@@ -348,9 +394,14 @@ impl Browser {
             })
             .when(!grid, |list| {
                 list.w_full()
-                    .h(px(36.))
+                    .h(px(zoom.pixels(36.)))
                     .px_3()
-                    .child(div().w(px(22.)).flex_shrink_0().child(icon(16.)))
+                    .child(
+                        div()
+                            .w(px(22.))
+                            .flex_shrink_0()
+                            .child(icon(zoom.pixels(16.))),
+                    )
                     .child(div().flex_1().min_w_0().truncate().child(row.name.clone()))
                     .child(
                         div()
@@ -432,7 +483,7 @@ fn file_size(size: Option<u64>) -> String {
 }
 
 impl Browser {
-    fn files(&mut self, pane: PaneId, columns: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn files(&mut self, pane: PaneId, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         let tab = self.state.get(pane).expect("rendered pane exists").tab();
         let active_tab = tab.id;
         let current = tab.location.clone();
@@ -441,7 +492,10 @@ impl Browser {
         let total = current.as_ref().map_or(0, |folder| folder.rows.len());
         let view = tab.view;
         let grid = view.layout == Layout::Grid;
-        let stride = if grid { columns } else { 1 };
+        let owner = zoom_owner(pane);
+        let zoom = self.zoom[owner].level;
+        let geometry = zoom.geometry(view.layout, width);
+        let stride = geometry.columns;
         let status = tab
             .error
             .clone()
@@ -456,6 +510,8 @@ impl Browser {
                 }
             });
         let scroll = self.scroll.entry((pane, active_tab)).or_default().clone();
+        let base_scroll = scroll.0.borrow().base_handle.clone();
+        let browser = cx.entity().downgrade();
         let selected = self.state.active_id() == pane;
         let split = self.state.other_id().is_some();
         let file_location = current.clone();
@@ -621,36 +677,98 @@ impl Browser {
                     .p_1()
                     .when(count != 0, |view_el| {
                         view_el.child(
-                            uniform_list(
-                                ("files", active_tab as usize),
-                                count.div_ceil(stride),
-                                cx.processor(move |this, range: Range<usize>, _, cx| {
-                                    let Some(folder) = &file_location else {
-                                        return Vec::new();
-                                    };
-                                    range
-                                        .map(|index| {
-                                            let start = index * stride;
-                                            let end = (start + stride).min(count);
-                                            div()
-                                                .w_full()
-                                                .flex()
-                                                .when(grid, |line| line.h(px(97.)).items_center())
-                                                .children((start..end).map(|i| {
-                                                    this.row(
-                                                        pane,
-                                                        &folder.rows[order[i]],
-                                                        i,
-                                                        grid,
-                                                        cx,
-                                                    )
-                                                }))
-                                        })
-                                        .collect()
-                                }),
-                            )
-                            .size_full()
-                            .track_scroll(&scroll),
+                            div()
+                                .relative()
+                                .size_full()
+                                .child(
+                                    uniform_list(
+                                        ("files", active_tab as usize),
+                                        count.div_ceil(stride),
+                                        cx.processor(move |this, range: Range<usize>, _, cx| {
+                                            let Some(folder) = &file_location else {
+                                                return Vec::new();
+                                            };
+                                            range
+                                                .map(|index| {
+                                                    let start = index * stride;
+                                                    let end = (start + stride).min(count);
+                                                    div()
+                                                        .w_full()
+                                                        .flex()
+                                                        .when(grid, |line| {
+                                                            line.h(px(geometry.row_height))
+                                                                .items_center()
+                                                        })
+                                                        .children((start..end).map(|i| {
+                                                            this.row(
+                                                                pane,
+                                                                &folder.rows[order[i]],
+                                                                i,
+                                                                grid,
+                                                                zoom,
+                                                                cx,
+                                                            )
+                                                        }))
+                                                })
+                                                .collect()
+                                        }),
+                                    )
+                                    .size_full()
+                                    .track_scroll(&scroll),
+                                )
+                                .child(
+                                    canvas(
+                                        |_, _, _| (),
+                                        move |bounds, (), window, _| {
+                                            window.on_mouse_event(
+                                                move |event: &ScrollEvent, phase, _, cx| {
+                                                    if phase != DispatchPhase::Capture
+                                                        || !event.modifiers.control
+                                                        || !bounds.contains(&event.position)
+                                                    {
+                                                        return;
+                                                    }
+                                                    // Consume the wheel before UniformList can scroll the old layout.
+                                                    cx.stop_propagation();
+                                                    let _ = browser.update(cx, |this, cx| {
+                                                        if this.zoom[owner].level != zoom
+                                                            || this.state.get(pane).is_none_or(
+                                                                |p| p.tab().id != active_tab,
+                                                            )
+                                                        {
+                                                            return;
+                                                        }
+                                                        let Some(next) =
+                                                            this.zoom[owner].wheel(event)
+                                                        else {
+                                                            return;
+                                                        };
+                                                        let old_offset = base_scroll.offset();
+                                                        let relative =
+                                                            event.position - bounds.origin;
+                                                        let offset = anchored_scroll(
+                                                            geometry,
+                                                            next.geometry(view.layout, width),
+                                                            count,
+                                                            -f32::from(old_offset.y),
+                                                            f32::from(bounds.size.height),
+                                                            f32::from(relative.x),
+                                                            f32::from(relative.y),
+                                                        );
+                                                        base_scroll.set_offset(point(
+                                                            old_offset.x,
+                                                            px(-offset),
+                                                        ));
+                                                        this.zoom[owner].level = next;
+                                                        cx.notify();
+                                                    });
+                                                },
+                                            );
+                                        },
+                                    )
+                                    .absolute()
+                                    .inset_0(),
+                                ),
                         )
                     })
                     .when(count == 0 && current.is_some(), |view_el| {
@@ -679,19 +797,22 @@ impl Browser {
                     .items_center()
                     .text_xs()
                     .text_color(rgb(MUTED))
-                    .child(status),
+                    .child(div().flex_1().truncate().child(status))
+                    .when(zoom != Zoom::default(), |bar| {
+                        bar.child(format!("{}%", zoom.percent()))
+                    }),
             )
     }
 }
 
 impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let columns = self.grid_columns(window);
-        let left = self.files(PaneId::Primary, columns, cx);
+        let width = self.file_width(window);
+        let left = self.files(PaneId::Primary, width, cx);
         let right = self
             .state
             .other_id()
-            .map(|pane| self.files(pane, columns, cx));
+            .map(|pane| self.files(pane, width, cx));
         let active = self.state.primary().active;
         let tab = self.state.active().tab();
         let current = tab.location.clone();

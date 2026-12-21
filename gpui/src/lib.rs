@@ -25,5 +25,6 @@ mod workspace_paths_windows;
 
 pub mod folder_view;
 pub mod navigation;
+pub mod pane_zoom;
 pub mod panes;
 pub mod workspace;
