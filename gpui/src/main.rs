@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod desktop_open_view;
 mod dock_view;
 mod file_action_dialog;
 mod file_activity_view;
@@ -249,6 +250,8 @@ struct Browser {
     sidebar: sidebar_view::Sidebar,
     tree: folder_tree_view::TreeState,
     folder_usage: folder_usage_view::FolderUsage,
+    #[cfg(target_os = "windows")]
+    open_with_working: bool,
     session: session_view::Session,
     tab_motion: wanderer_gpui::reorder::Motion,
     suppress_tab_release: bool,
@@ -309,6 +312,8 @@ impl Browser {
             sidebar: Default::default(),
             tree: folder_tree_view::TreeState::new(cx),
             folder_usage: Default::default(),
+            #[cfg(target_os = "windows")]
+            open_with_working: false,
             session,
             tab_motion: Default::default(),
             suppress_tab_release: false,
@@ -1866,6 +1871,7 @@ impl Render for Browser {
                 .when(chosen.is_some_and(|row| row.kind == Kind::Folder), |view| {
                     view.child(self.folder_usage_control(cx))
                 })
+                .children(chosen.and_then(|row| self.open_with_control(row, cx)))
         };
         let details = details_rect.map(|_| details_view());
         let mut lifted_panel = None;

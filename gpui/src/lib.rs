@@ -8,6 +8,15 @@ mod drive_places;
 #[allow(dead_code)]
 #[path = "../../src-tauri/src/editor_save_as.rs"]
 mod editor_save_as;
+
+#[cfg(target_os = "windows")]
+#[allow(dead_code)]
+#[path = "../../src-tauri/src/desktop_open_windows.rs"]
+mod desktop_open_windows;
+#[cfg(target_os = "windows")]
+#[allow(dead_code)]
+#[path = "../../src-tauri/src/editor_save_as_windows.rs"]
+mod editor_save_as_windows;
 #[allow(dead_code)]
 #[path = "../../src-tauri/src/file_actions.rs"]
 mod file_actions;
@@ -45,6 +54,7 @@ mod search_windows;
 mod windows_streams;
 
 pub mod copy_core;
+pub mod desktop_open;
 pub mod dock_placement;
 pub mod dock_widths;
 pub mod file_action_request;
@@ -52,8 +62,8 @@ pub mod file_action_request;
 pub mod file_action_view;
 pub mod file_activity;
 pub mod folder_compare;
-pub mod folder_usage;
 pub mod folder_tree;
+pub mod folder_usage;
 pub mod folder_view;
 pub mod move_core;
 pub mod named_workspaces;
