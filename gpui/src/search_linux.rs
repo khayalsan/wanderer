@@ -19,7 +19,7 @@ const WALK_BUDGET: Duration = Duration::from_secs(3);
 const INVALID_ROOT: &str = "Choose a local folder, not a system-managed location.";
 const CHANGED_ROOT: &str = "The searched folder moved or is no longer available.";
 
-fn mount_id(file: &File) -> Result<u64, String> {
+pub(super) fn mount_id(file: &File) -> Result<u64, String> {
     let data = fs::read_to_string(format!("/proc/self/fdinfo/{}", file.as_raw_fd()))
         .map_err(|_| "Mount identity is unavailable")?;
     data.lines().find_map(|line| line.strip_prefix("mnt_id:"))

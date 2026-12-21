@@ -40,7 +40,7 @@ fn same_bound_volume_path(observed: &[u16], requested: &Path) -> bool {
 
 fn expired(started: Instant) -> bool { started.elapsed() >= TRAVERSAL_LIMIT }
 
-fn open_checked(path: &Path, directory: bool, list: bool, path_buffer: &mut [u16]) -> Result<File, ()> {
+pub(super) fn open_checked(path: &Path, directory: bool, list: bool, path_buffer: &mut [u16]) -> Result<File, ()> {
     open_checked_with_sharing(path, directory, list, path_buffer, FILE_SHARE_READ | FILE_SHARE_WRITE)
 }
 

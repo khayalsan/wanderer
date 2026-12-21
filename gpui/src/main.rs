@@ -6,6 +6,7 @@ mod file_activity_view;
 mod find_input;
 mod folder_compare_view;
 mod folder_tree_view;
+mod folder_usage_view;
 mod named_workspace_view;
 mod quick_preview_view;
 mod search_dialog;
@@ -247,6 +248,7 @@ struct Browser {
     dock_layout: Option<DockLayout>,
     sidebar: sidebar_view::Sidebar,
     tree: folder_tree_view::TreeState,
+    folder_usage: folder_usage_view::FolderUsage,
     session: session_view::Session,
     tab_motion: wanderer_gpui::reorder::Motion,
     suppress_tab_release: bool,
@@ -306,6 +308,7 @@ impl Browser {
                 .and_then(|snapshot| snapshot.dock_layout()),
             sidebar: Default::default(),
             tree: folder_tree_view::TreeState::new(cx),
+            folder_usage: Default::default(),
             session,
             tab_motion: Default::default(),
             suppress_tab_release: false,
@@ -1690,6 +1693,7 @@ impl Browser {
 impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.preview_anchor.clear();
+        self.sync_folder_usage();
         let quick_preview = self.quick_preview_overlay(window, cx);
         let file_activity = self.file_activity_overlay(window, cx);
         let workspace_dialog = self.workspace_dialog_overlay(window, cx);
@@ -1858,6 +1862,9 @@ impl Render for Browser {
                         Kind::Link => "Link".into(),
                         Kind::File => file_size(row.size),
                     }))
+                })
+                .when(chosen.is_some_and(|row| row.kind == Kind::Folder), |view| {
+                    view.child(self.folder_usage_control(cx))
                 })
         };
         let details = details_rect.map(|_| details_view());
