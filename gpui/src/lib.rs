@@ -23,6 +23,15 @@ mod workspace_paths_linux;
 #[path = "../../src-tauri/src/workspace_paths_windows.rs"]
 mod workspace_paths_windows;
 
+#[allow(dead_code)]
+#[path = "../../src-tauri/src/folder_search.rs"]
+mod folder_search;
+#[cfg(target_os = "linux")]
+mod search_linux;
+#[cfg(target_os = "windows")]
+mod search_windows;
+pub mod search;
+
 pub mod dock_placement;
 pub mod dock_widths;
 pub mod folder_view;
