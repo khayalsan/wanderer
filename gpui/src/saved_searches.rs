@@ -68,6 +68,13 @@ impl<T: SearchDraft> Presets<T> {
         self.entries.iter().filter(move |entry| entry.root == root)
     }
 
+    pub fn remove(&mut self, root: &Path, name: &str) -> bool {
+        let before = self.entries.len();
+        self.entries
+            .retain(|entry| entry.root != root || entry.name != name);
+        self.entries.len() != before
+    }
+
     pub fn add(&mut self, root: PathBuf, name: &str, draft: T) -> Result<(), String> {
         let name = name.trim();
         if !valid_root(&root) || !draft.valid_preset() || !valid_name(name) {
@@ -124,6 +131,22 @@ mod tests {
         fn valid_preset(&self) -> bool {
             self == "fixture"
         }
+    }
+
+    #[test]
+    fn removing_a_preset_affects_only_its_exact_scope_and_name() {
+        let mut data = Presets::<String>::default();
+        data.add("/docs".into(), "Reports", "fixture".into())
+            .unwrap();
+        data.add("/other".into(), "Reports", "fixture".into())
+            .unwrap();
+        assert!(!data.remove(Path::new("/docs"), "REPORTS"));
+        assert!(data.remove(Path::new("/docs"), "Reports"));
+        assert!(!data.remove(Path::new("/docs"), "Reports"));
+        assert_eq!(
+            data.in_folder(Path::new("/other")).next().unwrap().name,
+            "Reports"
+        );
     }
 
     #[test]

@@ -335,6 +335,7 @@ pub struct SearchView {
     presets_busy: bool,
     presets: Option<Presets<Draft>>,
     preset_name: String,
+    removing_preset: Option<String>,
     preset_message: Option<String>,
 }
 impl EventEmitter<SearchViewEvent> for SearchView {}
@@ -417,6 +418,7 @@ impl SearchView {
             presets_busy: false,
             presets: None,
             preset_name: String::new(),
+            removing_preset: None,
             preset_message: None,
         }
     }
@@ -434,6 +436,7 @@ impl SearchView {
     fn run(&mut self, cx: &mut Context<Self>) {
         self.preset_message = None;
         self.presets_open = false;
+        self.removing_preset = None;
         self.invalidate();
         let (filters, description) = match self.draft.prepare() {
             Ok(prepared) => prepared,
@@ -479,6 +482,7 @@ impl SearchView {
 
     fn toggle_presets(&mut self, cx: &mut Context<Self>) {
         self.presets_open = !self.presets_open;
+        self.removing_preset = None;
         cx.notify();
         if !self.presets_open || self.presets_loaded || self.presets_busy {
             return;
@@ -511,7 +515,11 @@ impl SearchView {
     }
 
     fn save_preset(&mut self, cx: &mut Context<Self>) {
-        if self.presets_busy || !self.presets_loaded || self.searching {
+        if self.presets_busy
+            || !self.presets_loaded
+            || self.searching
+            || self.removing_preset.is_some()
+        {
             return;
         }
         let Some(draft) = self.submitted.clone() else {
@@ -527,7 +535,49 @@ impl SearchView {
             cx.notify();
             return;
         }
+        self.persist_presets(store, before, after, "Search saved.", cx);
+    }
+
+    fn ask_remove_preset(&mut self, name: String, cx: &mut Context<Self>) {
+        if !self.presets_busy && self.presets_loaded && self.presets_open {
+            self.preset_message = None;
+            self.removing_preset = Some(name);
+            cx.notify();
+        }
+    }
+
+    fn remove_preset(&mut self, cx: &mut Context<Self>) {
+        if self.presets_busy || !self.presets_open || !self.presets_loaded {
+            return;
+        }
+        let Some(name) = self.removing_preset.take() else {
+            return;
+        };
+        let Some(store) = self.preset_store.clone() else {
+            return;
+        };
+        let before = self.presets.clone();
+        let Some(mut after) = before.clone() else {
+            return;
+        };
+        if after.remove(&self.scope, &name) {
+            self.persist_presets(store, before, after, "Saved search removed.", cx);
+        } else {
+            self.preset_message = Some("That saved search is no longer available.".into());
+            cx.notify();
+        }
+    }
+
+    fn persist_presets(
+        &mut self,
+        store: SavedSearchStore,
+        before: Option<Presets<Draft>>,
+        after: Presets<Draft>,
+        success: &'static str,
+        cx: &mut Context<Self>,
+    ) {
         self.presets_busy = true;
+        self.preset_message = None;
         let task = cx
             .background_executor()
             .spawn(async move { (store.save(before.as_ref(), &after), after) });
@@ -537,18 +587,22 @@ impl SearchView {
                 view.presets_busy = false;
                 if outcome.is_ok() {
                     view.presets = Some(after);
-                    view.preset_message = Some("Search saved.".into());
+                    view.preset_message = Some(success.into());
                 } else {
                     view.preset_message =
-                        Some("Couldn’t save the search. Reopen Search to reload.".into());
+                        Some("Couldn’t change saved searches. Reopen Search to reload.".into());
                 }
                 cx.notify();
             });
         })
         .detach();
+        cx.notify();
     }
 
     fn load_preset(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.presets_busy || self.removing_preset.is_some() {
+            return;
+        }
         let Some(draft) = self
             .presets
             .as_ref()
@@ -572,17 +626,20 @@ impl SearchView {
     }
 
     fn preset_panel(&self, cx: &Context<Self>) -> gpui::Div {
-        let rows = self
+        let editing = self.removing_preset.is_some();
+        let ready = self.presets_loaded && !self.presets_busy && !editing;
+        let rows: Vec<_> = self
             .presets
             .iter()
-            .flat_map(|data| data.in_folder(&self.scope));
+            .flat_map(|data| data.in_folder(&self.scope))
+            .collect();
         div()
             .flex()
             .flex_col()
             .gap_2()
             .flex_1()
             .min_h_0()
-            .when(self.submitted.is_some() && self.presets_loaded, |body| {
+            .when(self.submitted.is_some() && ready, |body| {
                 body.child(
                     div()
                         .flex()
@@ -601,7 +658,7 @@ impl SearchView {
                         ),
                 )
             })
-            .when(self.submitted.is_none() && self.presets_loaded, |body| {
+            .when(self.submitted.is_none() && ready, |body| {
                 body.child(
                     div()
                         .text_xs()
@@ -610,7 +667,43 @@ impl SearchView {
                 )
             })
             .when(self.presets_busy, |body| {
-                body.child("Loading saved searches…")
+                body.child(if self.presets_loaded {
+                    "Updating saved searches…"
+                } else {
+                    "Loading saved searches…"
+                })
+            })
+            .when_some(self.removing_preset.as_ref(), |body, name| {
+                body.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
+                            "Remove “{name}” from saved searches? Files won’t change."
+                        )))
+                        .child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .child(
+                                    Self::button("cancel-remove-saved-search", "Cancel").on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            this.removing_preset = None;
+                                            cx.notify();
+                                        }),
+                                    ),
+                                )
+                                .child(
+                                    Self::button(
+                                        "confirm-remove-saved-search",
+                                        "Remove saved search",
+                                    )
+                                    .text_color(rgb(0xe9bb82))
+                                    .on_click(cx.listener(|this, _, _, cx| this.remove_preset(cx))),
+                                ),
+                        ),
+                )
             })
             .child(
                 div()
@@ -618,7 +711,15 @@ impl SearchView {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .children(rows.enumerate().map(|(index, entry)| {
+                    .when(ready && rows.is_empty(), |list| {
+                        list.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(MUTED))
+                                .child("No saved searches for this folder."),
+                        )
+                    })
+                    .children(rows.into_iter().enumerate().map(|(index, entry)| {
                         let label = entry.name.clone();
                         div()
                             .flex()
@@ -626,14 +727,23 @@ impl SearchView {
                             .items_center()
                             .border_b_1()
                             .border_color(rgb(LINE))
-                            .child(div().truncate().child(label.clone()))
-                            .child(
-                                Self::button(("load-search", index), "Load")
-                                    .aria_label(format!("Load {label}"))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.load_preset(index, cx)
-                                    })),
-                            )
+                            .child(div().flex_1().min_w_0().truncate().child(label.clone()))
+                            .when(ready, |row| {
+                                row.child(
+                                    Self::button(("load-search", index), "Load")
+                                        .aria_label(format!("Load {label}"))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.load_preset(index, cx)
+                                        })),
+                                )
+                                .child(
+                                    Self::button(("remove-search", index), "Remove")
+                                        .aria_label(format!("Remove {label}"))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.ask_remove_preset(label.clone(), cx)
+                                        })),
+                                )
+                            })
                     })),
             )
     }
