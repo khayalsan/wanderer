@@ -35,6 +35,8 @@ mod open_terminal_linux;
 use tauri::Manager;
 #[cfg(target_os = "linux")]
 mod editor_save_as;
+#[cfg(target_os = "linux")]
+mod appimage_desktop;
 #[cfg(all(target_os = "linux", feature = "dev-editor-save-as"))]
 mod editor_save_linux;
 #[cfg(target_os = "windows")]
@@ -1114,7 +1116,7 @@ pub fn run() {
     let builder = builder.invoke_handler(tauri::generate_handler![
         thumbnail_file, media_preview::read_media_preview,
         capture_tag_item, check_tag_items, reveal_tag_item, search_system_files, reveal_system_search_item, folder_search_linux::search_folder_tree, folder_size::folder_size, folder_size::cancel_folder_size,
-        desktop_open_linux::open_file_with, native_drag_out_linux::start_external_drag,
+        desktop_open_linux::open_file_with, native_drag_out_linux::start_external_drag, appimage_desktop::create_appimage_desktop,
         copy_selection_to_clipboard, cut_selection_to_clipboard, external_drop_linux::offer_clipboard_paste, external_drop_linux::offer_pane_transfer,
         external_drop_linux::prepare_external_drop, external_drop_linux::copy_external_drop, external_drop_linux::discard_external_drop,
         operation_linux_io::linux_batch_destination, linux_move_mounts_differ, move_file_across_drives, move_folder_across_drives, cross_drive_progress::cancel_cross_drive_move,

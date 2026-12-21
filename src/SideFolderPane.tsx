@@ -33,6 +33,7 @@ type Props = {
   transferDestination: TransferPane | null;
   refreshVersion: number;
   onTransferPaneChange: (pane: Folder | null) => void;
+  onDesktopEntry?: (item: Entry, source: Folder, opener: HTMLElement | null) => void;
   onTransfer: (mode: PaneTransferMode, source: TransferPane, entries: Entry[], opener: HTMLElement | null) => void;
   transferTarget: boolean;
   onSuppressClick: () => boolean;
@@ -46,7 +47,7 @@ type Props = {
 
 const overscan = 10;
 
-export function SideFolderPane({ dock, dockHandle, start, primaryPath, native, hidden, closing, showHidden, sizesAvailable, automaticFolderSizes, transferEnabled, transferBlocked, transferDestination, refreshVersion, onTransferPaneChange, onTransfer, transferTarget, onSuppressClick, onDragStart, resolve, onClose, onCompare, icon }: Props) {
+export function SideFolderPane({ dock, dockHandle, start, primaryPath, native, hidden, closing, showHidden, sizesAvailable, automaticFolderSizes, transferEnabled, transferBlocked, transferDestination, refreshVersion, onTransferPaneChange, onTransfer, onDesktopEntry, transferTarget, onSuppressClick, onDragStart, resolve, onClose, onCompare, icon }: Props) {
   const prefix = useId();
   const [workspace, setWorkspace] = useState(createWorkspace<Folder>);
   const latest = useRef(workspace);
@@ -67,7 +68,7 @@ export function SideFolderPane({ dock, dockHandle, start, primaryPath, native, h
   const list = useRef<HTMLDivElement>(null);
   const fileZoom = useFolderPaneZoom("split", list);
   const rowHeight = fileZoom.layout.sideHeight;
-  const [menu, setMenu] = useState<{ x: number; y: number; source: Folder; target: string; items: Entry[] } | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; source: Folder; target: string | null; items: Entry[] } | null>(null);
   const currentPane = useRef<Folder | null>(null);
   const pathInput = useRef<HTMLInputElement>(null);
   const recoveryButton = useRef<HTMLButtonElement>(null);
@@ -248,13 +249,19 @@ export function SideFolderPane({ dock, dockHandle, start, primaryPath, native, h
     if (!selected.has(entry.path)) return [entry];
     return transferItems.length === selection.length ? transferItems : [];
   }
-  function openTransferMenu(entry: Entry, x: number, y: number) {
-    if (!canTransfer || !readyForTransfer || !transferDestination) return;
-    const items = itemsFor(entry);
-    if (!items.length || items.some(item => item.kind === "link")) return;
-    setMenu({ x, y, source: readyForTransfer, target: transferDestination.path, items });
+  function canCreateDesktopEntry(items: Entry[]) {
+    return Boolean(onDesktopEntry && readyForTransfer && !transferBlocked && items.length === 1
+      && items[0].kind === "file" && /\.appimage$/i.test(items[0].name));
   }
-  const menuVisible = menu && canTransfer && menu.source === readyForTransfer && transferDestination?.path === menu.target;
+  function openTransferMenu(entry: Entry, x: number, y: number) {
+    if (!readyForTransfer) return;
+    const items = itemsFor(entry);
+    if (!items.length || items.some(item => item.kind === "link") || (!canTransfer && !canCreateDesktopEntry(items))) return;
+    setMenu({ x, y, source: readyForTransfer, target: canTransfer ? transferDestination.path : null, items });
+  }
+  const menuTransfer = menu && canTransfer && transferDestination.path === menu.target;
+  const menuDesktopEntry = menu && canCreateDesktopEntry(menu.items);
+  const menuVisible = menu && menu.source === readyForTransfer && (menuTransfer || menuDesktopEntry);
   useEffect(() => { if (!menuVisible) setMenu(null); }, [menuVisible]);
   const canRecover = !folder && Boolean(tab.error) && !waiting;
   const canUsePrimary = Boolean(primaryPath && primaryPath !== initialTarget);
@@ -303,7 +310,8 @@ export function SideFolderPane({ dock, dockHandle, start, primaryPath, native, h
     {menu && menuVisible && <PaneTransferMenu x={menu.x} y={menu.y}
       host={list.current?.closest(".app-shell") ?? null}
       close={restore => { setMenu(null); if (restore) list.current?.focus({ preventScroll: true }); }}
-      transfer={mode => { setMenu(null); onTransfer(mode, menu.source, menu.items, list.current); }}/>}
+      transfer={menuTransfer ? mode => { setMenu(null); onTransfer(mode, menu.source, menu.items, list.current); } : undefined}
+      createDesktopEntry={menuDesktopEntry ? () => { setMenu(null); onDesktopEntry?.(menu.items[0], menu.source, list.current); } : undefined}/>}
     {(message || tab.error) && <p className="side-folder-message" role="alert">{message || tab.error}</p>}
     {canRecover && <div className="side-folder-recovery">
       {canUsePrimary && <button ref={recoveryButton} type="button" className="new-folder-button"
@@ -317,7 +325,7 @@ export function SideFolderPane({ dock, dockHandle, start, primaryPath, native, h
       }} onKeyDown={event => {
         if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
           const entry = selectedIndex >= 0 ? entries[selectedIndex] : transferItems[0];
-          if (!entry || !canTransfer) return;
+          if (!entry || (!canTransfer && !canCreateDesktopEntry(itemsFor(entry)))) return;
           const rect = event.currentTarget.getBoundingClientRect();
           const row = activeElement && document.getElementById(activeElement)?.getBoundingClientRect();
           event.preventDefault();
@@ -366,7 +374,7 @@ export function SideFolderPane({ dock, dockHandle, start, primaryPath, native, h
               });
             }}
             onContextMenu={event => {
-              if (!canTransfer) return;
+              if (!canTransfer && !canCreateDesktopEntry(itemsFor(entry))) return;
               event.preventDefault(); event.stopPropagation();
               if (!selected.has(entry.path)) selectIndex(first + offset);
               openTransferMenu(entry, event.clientX, event.clientY);
