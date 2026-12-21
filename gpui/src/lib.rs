@@ -28,5 +28,6 @@ pub mod folder_view;
 pub mod navigation;
 pub mod pane_zoom;
 pub mod panes;
+pub mod sidebar;
 pub mod split_layout;
 pub mod workspace;

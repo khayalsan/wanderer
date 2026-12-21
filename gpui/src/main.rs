@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod find_input;
+mod sidebar_view;
 
 use find_input::{FindEvent, FindInput};
 use gpui::{
@@ -176,6 +177,7 @@ struct Browser {
     dock_widths: DockWidths,
     dock_focus: [FocusHandle; 2],
     dock_resize: Option<DockGesture>,
+    sidebar: sidebar_view::Sidebar,
 }
 
 impl Browser {
@@ -202,7 +204,9 @@ impl Browser {
             dock_widths: DockWidths::default(),
             dock_focus: [cx.focus_handle(), cx.focus_handle()],
             dock_resize: None,
+            sidebar: Default::default(),
         };
+        browser.load_sidebar(cx);
         if let Some(path) = start {
             if path.is_absolute() {
                 browser.go(path, Intent::Open, cx);
@@ -1696,26 +1700,8 @@ impl Render for Browser {
                     .min_h_0()
                     .p_2()
                     .when_some(frame.docks.width(Dock::Places), |body, width| {
-                        body.child(
-                            panel(SIDE)
-                                .w(px(width))
-                                .overflow_hidden()
-                                .flex_shrink_0()
-                                .p_3()
-                                .gap_2()
-                                .child(div().text_xs().text_color(rgb(MUTED)).child("PLACES"))
-                                .child(
-                                    button("home", "Home")
-                                        .justify_start()
-                                        .on_click(cx.listener(|this, _, _, cx| this.home(cx))),
-                                ),
-                        )
-                        .child(self.dock_divider(
-                            Dock::Places,
-                            width,
-                            window,
-                            cx,
-                        ))
+                        body.child(self.sidebar_view(width, cx))
+                            .child(self.dock_divider(Dock::Places, width, window, cx))
                     })
                     .child(
                         div()
