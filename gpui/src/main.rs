@@ -179,6 +179,7 @@ impl Browser {
         let is_folder = row.kind == Kind::Folder;
         div()
             .id(("file-row", index))
+            .w_full()
             .h(px(36.))
             .px_3()
             .flex()
@@ -207,6 +208,7 @@ impl Browser {
             .child(
                 div()
                     .w(px(100.))
+                    .flex_shrink_0()
                     .text_right()
                     .text_color(rgb(MUTED))
                     .child(file_size(row.size)),
@@ -425,7 +427,7 @@ impl Render for Browser {
                                     .flex()
                                     .items_center()
                                     .justify_between()
-                                    .px_3()
+                                    .px_4()
                                     .h(px(36.))
                                     .border_b_1()
                                     .border_color(rgb(LINE))
