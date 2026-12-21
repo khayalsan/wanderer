@@ -61,6 +61,7 @@ pub enum FindEvent {
 
 pub struct FindInput {
     pub focus: FocusHandle,
+    label: &'static str,
     text: String,
     anchor: usize,
     caret: usize,
@@ -73,8 +74,13 @@ impl EventEmitter<FindEvent> for FindInput {}
 
 impl FindInput {
     pub fn new(text: String, cx: &mut Context<Self>) -> Self {
+        Self::new_labeled(text, "Find in folder", cx)
+    }
+
+    pub fn new_labeled(text: String, label: &'static str, cx: &mut Context<Self>) -> Self {
         Self {
             focus: cx.focus_handle(),
+            label,
             anchor: text.len(),
             caret: text.len(),
             text,
@@ -304,7 +310,7 @@ impl Render for FindInput {
         let entity = cx.entity();
         let focused = self.focus.is_focused(window);
         let display: gpui::SharedString = if self.text.is_empty() {
-            "Find in folder".into()
+            self.label.into()
         } else {
             self.text.clone().into()
         };
@@ -327,7 +333,7 @@ impl Render for FindInput {
             .border_color(rgb(if focused { 0x5e7091 } else { 0x343740 }))
             .id("folder-find-input")
             .role(gpui::Role::TextInput)
-            .aria_label("Find in folder")
+            .aria_label(self.label)
             .aria_value(self.text.clone())
             .key_context("FindInput")
             .track_focus(&self.focus)

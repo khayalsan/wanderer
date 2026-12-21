@@ -2,6 +2,8 @@
 
 mod dock_view;
 mod find_input;
+mod search_dialog;
+mod search_view;
 mod session_view;
 mod sidebar_view;
 mod tab_strip;
@@ -198,6 +200,7 @@ struct Browser {
     scroll: HashMap<(PaneId, u64), UniformListScrollHandle>,
     zoom: [PaneZoom; 2],
     find: HashMap<(PaneId, u64), (Entity<FindInput>, Subscription)>,
+    search_dialog: Option<search_dialog::SearchDialog>,
     sort_menu: Option<PaneId>,
     sort_cursor: Option<Sort>,
     split_layout: SplitLayout,
@@ -240,6 +243,7 @@ impl Browser {
             scroll: HashMap::new(),
             zoom: Default::default(),
             find: HashMap::new(),
+            search_dialog: None,
             sort_menu: None,
             sort_cursor: None,
             split_layout,
@@ -279,6 +283,17 @@ impl Browser {
     }
 
     fn go_in(&mut self, pane: PaneId, path: PathBuf, intent: Intent, cx: &mut Context<Self>) {
+        self.go_in_with_reveal(pane, path, intent, None, cx);
+    }
+
+    fn go_in_with_reveal(
+        &mut self,
+        pane: PaneId,
+        path: PathBuf,
+        intent: Intent,
+        reveal: Option<(PathBuf, usize)>,
+        cx: &mut Context<Self>,
+    ) {
         self.sort_menu = None;
         let Some(home) = self.home.clone() else {
             return;
@@ -286,6 +301,7 @@ impl Browser {
         let Some(request) = self.state.begin(pane, path.clone(), intent) else {
             return;
         };
+        let parent = path.clone();
         let background = cx
             .background_executor()
             .spawn(async move { navigation::read_location(&home, &path) });
@@ -305,6 +321,45 @@ impl Browser {
                     if reset {
                         browser.scroll.remove(&key);
                         browser.find.remove(&key);
+                    }
+                    if let Some((hit, stride)) = reveal {
+                        let mut selected = None;
+                        if let Some(tab) = browser
+                            .state
+                            .get_mut(key.0)
+                            .filter(|workspace| workspace.active == key.1)
+                            .map(|workspace| workspace.tab_mut())
+                        {
+                            if tab
+                                .location
+                                .as_ref()
+                                .is_some_and(|folder| folder.path == parent)
+                            {
+                                if tab.location.as_ref().is_some_and(|folder| {
+                                    folder
+                                        .rows
+                                        .iter()
+                                        .any(|row| row.path == hit && row.kind != Kind::Link)
+                                }) {
+                                    tab.view.filter = Filter::All;
+                                    tab.set_query(String::new());
+                                    tab.chosen = Some(hit.clone());
+                                    selected = tab.visible_rows().position(|row| row.path == hit);
+                                } else {
+                                    tab.error = Some(
+                                        "Search result changed or is hidden in this folder.".into(),
+                                    );
+                                }
+                            }
+                        }
+                        if let Some(index) = selected {
+                            browser.find.remove(&key);
+                            browser
+                                .scroll
+                                .entry(key)
+                                .or_default()
+                                .scroll_to_item(index / stride.max(1), ScrollStrategy::Top);
+                        }
                     }
                     cx.notify();
                 }
@@ -1585,6 +1640,7 @@ impl Browser {
 
 impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let search_overlay = self.search_overlay(window, cx);
         let frame = self.file_frame(window);
         if self
             .dock_resize
@@ -1775,6 +1831,7 @@ impl Render for Browser {
             });
 
         div()
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -1783,7 +1840,11 @@ impl Render for Browser {
             .text_color(rgb(INK))
             .key_context("Wanderer")
             .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &DismissSort, _, cx| {
+            .on_action(cx.listener(|this, _: &DismissSort, window, cx| {
+                if this.search_dialog.is_some() {
+                    this.close_search_dialog(window, cx);
+                    return;
+                }
                 if !this.cancel_dock_drag(cx)
                     && !this.cancel_tab_drag(cx)
                     && !this.cancel_sidebar_drag(cx)
@@ -1822,6 +1883,7 @@ impl Render for Browser {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &FindInFolder, window, cx| {
+                this.close_search_dialog(window, cx);
                 this.start_find(this.state.active_id(), window, cx);
             }))
             .on_action(cx.listener(|this, _: &NewTab, _, cx| this.new_tab(cx)))
@@ -1910,6 +1972,11 @@ impl Render for Browser {
                     ))
                     .children(crumbs)
                     .child(div().flex_1())
+                    .when(current.is_some(), |nav| {
+                        nav.child(button("subfolder-search", "Search subfolders").on_click(
+                            cx.listener(|this, _, window, cx| this.open_search_dialog(window, cx)),
+                        ))
+                    })
                     .when(has_right && frame.width >= ACROSS_MIN_WIDTH, |nav| {
                         nav.child(
                             button(
@@ -1936,6 +2003,7 @@ impl Render for Browser {
                     ),
             )
             .child(div().flex_1().min_h_0().p_2().child(body))
+            .children(search_overlay)
     }
 }
 
