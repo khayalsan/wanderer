@@ -83,7 +83,7 @@ impl Browser {
         })
     }
 
-    pub(super) fn preview_icon(&self, pane: PaneId, row: &Row, width: f32) -> Div {
+    pub(super) fn preview_icon(&self, pane: PaneId, row: &Row, width: f32, cx: &App) -> Div {
         let tab = self.state.active().tab();
         let scope = (pane == self.state.active_id()
             && row.kind == Kind::File
@@ -100,7 +100,7 @@ impl Browser {
             .relative()
             .size(px(width))
             .flex_shrink_0()
-            .child(file_icon(row.kind, width))
+            .child(file_icon(cx, row.kind, width))
             .when_some(scope, |icon, scope| {
                 icon.child(self.preview_anchor.capture(scope))
             })
@@ -228,6 +228,7 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
+        let palette = crate::workspace_palette::get(cx);
         if self
             .quick_preview
             .as_ref()
@@ -268,12 +269,18 @@ impl Browser {
         let pane_height = lerp(40., height);
 
         let content = match &preview.phase {
-            Phase::Loading => div().p_4().text_color(rgb(MUTED)).child("Loading preview…"),
+            Phase::Loading => div()
+                .p_4()
+                .text_color(rgb(palette.muted))
+                .child("Loading preview…"),
             Phase::Unsupported => div()
                 .p_4()
-                .text_color(rgb(MUTED))
+                .text_color(rgb(palette.muted))
                 .child("No preview for this file type"),
-            Phase::Failed(message) => div().p_4().text_color(rgb(MUTED)).child(message.clone()),
+            Phase::Failed(message) => div()
+                .p_4()
+                .text_color(rgb(palette.muted))
+                .child(message.clone()),
             Phase::Text { value, truncated } => div()
                 .flex_1()
                 .min_h_0()
@@ -285,7 +292,7 @@ impl Browser {
                             .px_4()
                             .py_2()
                             .text_xs()
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(palette.muted))
                             .child("Showing the first 64 KiB"),
                     )
                 })
@@ -313,9 +320,9 @@ impl Browser {
                             .px_4()
                             .py_2()
                             .border_b_1()
-                            .border_color(rgb(LINE))
+                            .border_color(rgb(palette.line))
                             .text_xs()
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(palette.muted))
                             .child(format!(
                                 "{count} {} · ZIP contents · read-only",
                                 if count == 1 { "entry" } else { "entries" }
@@ -326,7 +333,7 @@ impl Browser {
                     })
                     .when(count > 0, |body| {
                         body.child(
-                            uniform_list("zip-preview-members", count, move |range, _, _| {
+                            uniform_list("zip-preview-members", count, move |range, _, cx| {
                                 range
                                     .map(|index| {
                                         let item = &members[index];
@@ -338,8 +345,9 @@ impl Browser {
                                             .items_center()
                                             .gap_2()
                                             .border_b_1()
-                                            .border_color(rgb(LINE))
+                                            .border_color(rgb(palette.line))
                                             .child(file_icon(
+                                                cx,
                                                 if item.directory {
                                                     Kind::Folder
                                                 } else {
@@ -358,7 +366,7 @@ impl Browser {
                                                 div()
                                                     .flex_shrink_0()
                                                     .text_xs()
-                                                    .text_color(rgb(MUTED))
+                                                    .text_color(rgb(palette.muted))
                                                     .child(if item.directory {
                                                         "Folder".into()
                                                     } else {
@@ -375,11 +383,16 @@ impl Browser {
                         )
                     })
             }
-            Phase::Raster(image) => div().flex_1().min_h_0().p_3().bg(rgb(CANVAS)).child(
-                img(image.clone())
-                    .size_full()
-                    .object_fit(ObjectFit::Contain),
-            ),
+            Phase::Raster(image) => div()
+                .flex_1()
+                .min_h_0()
+                .p_3()
+                .bg(rgb(palette.canvas))
+                .child(
+                    img(image.clone())
+                        .size_full()
+                        .object_fit(ObjectFit::Contain),
+                ),
         };
         Some(
             div()
@@ -391,9 +404,9 @@ impl Browser {
                 .on_key_down(
                     cx.listener(|this, event, _, cx| this.scroll_preview_with_key(event, cx)),
                 )
-                .bg(rgba(0x000000b0).opacity(t))
+                .bg(rgba(palette.scrim).opacity(t))
                 .child(
-                    panel(DETAILS)
+                    panel(cx, palette.inspector)
                         .absolute()
                         .left(px(x))
                         .top(px(y))
@@ -411,9 +424,9 @@ impl Browser {
                                 .h(px(48.))
                                 .flex_shrink_0()
                                 .border_b_1()
-                                .border_color(rgb(LINE))
+                                .border_color(rgb(palette.line))
                                 .child(div().truncate().child(preview.name.clone()))
-                                .child(button("close-preview", "Close").on_click(cx.listener(
+                                .child(button(cx, "close-preview", "Close").on_click(cx.listener(
                                     |this, _, window, cx| this.close_quick_preview(window, cx),
                                 ))),
                         )

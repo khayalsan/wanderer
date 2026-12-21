@@ -130,6 +130,7 @@ pub mod split_layout;
 #[cfg(target_os = "linux")]
 #[path = "../../src-tauri/src/terminal_linux_pty.rs"]
 pub mod terminal_linux_pty;
+pub mod theme_palette;
 #[cfg(target_os = "linux")]
 pub mod trash_core;
 pub mod workspace;

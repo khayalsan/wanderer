@@ -191,6 +191,7 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
+        let palette = crate::workspace_palette::get(cx);
         if self
             .search_dialog
             .as_ref()
@@ -206,7 +207,7 @@ impl Browser {
                 .absolute()
                 .inset_0()
                 .occlude()
-                .bg(rgba(0x000000b0))
+                .bg(rgba(palette.scrim))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -215,7 +216,7 @@ impl Browser {
                         .w(px(width))
                         .h(px(height))
                         .border_1()
-                        .border_color(rgb(LINE))
+                        .border_color(rgb(palette.line))
                         .rounded_xl()
                         .shadow_lg()
                         .overflow_hidden()

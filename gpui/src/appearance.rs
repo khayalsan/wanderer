@@ -1,5 +1,5 @@
 //! Native appearance settings use an independent, versioned profile.
-use crate::profile;
+use crate::{profile, theme_palette::ThemeChoice};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -92,6 +92,24 @@ pub struct Preferences {
     version: u8,
     pub logo: LogoColor,
     pub reduce_motion: bool,
+    #[serde(default, with = "theme_id")]
+    pub theme: ThemeChoice,
+}
+
+mod theme_id {
+    use super::ThemeChoice;
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+
+    pub fn serialize<S: Serializer>(value: &ThemeChoice, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(value.id())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<ThemeChoice, D::Error> {
+        let id = String::deserialize(d)?;
+        ThemeChoice::from_id(&id)
+            .filter(|choice| choice.is_available())
+            .ok_or_else(|| D::Error::custom("Unknown or unavailable theme"))
+    }
 }
 
 impl Default for Preferences {
@@ -100,7 +118,14 @@ impl Default for Preferences {
             version: 1,
             logo: LogoColor::Blue,
             reduce_motion: false,
+            theme: ThemeChoice::default(),
         }
+    }
+}
+
+impl Preferences {
+    fn valid(&self) -> bool {
+        self.version == 1 && self.theme.is_available()
     }
 }
 
@@ -113,7 +138,7 @@ impl Store {
     }
 
     pub fn load(&self) -> io::Result<Option<Preferences>> {
-        profile::load(&self.0, |prefs: &Preferences| prefs.version == 1)
+        profile::load(&self.0, Preferences::valid)
     }
 
     pub fn save(&self, expected: Option<&Preferences>, prefs: &Preferences) -> io::Result<()> {
@@ -121,7 +146,7 @@ impl Store {
             &self.0,
             || Ok(self.load()?.as_ref() == expected),
             prefs,
-            |prefs| prefs.version == 1,
+            Preferences::valid,
         )
     }
 }
@@ -147,12 +172,61 @@ mod tests {
     }
 
     #[test]
+    fn pre_theme_profile_defaults_to_obsidian_and_upgrades_without_resetting_options() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("appearance.json");
+        std::fs::write(
+            &path,
+            br#"{"version":1,"logo":"olive","reduce_motion":true}"#,
+        )
+        .unwrap();
+        let store = Store(path.clone());
+        let old = store.load().unwrap().unwrap();
+        assert_eq!(old.theme, ThemeChoice::Obsidian);
+        assert_eq!(old.logo, LogoColor::Olive);
+        assert!(old.reduce_motion);
+
+        let next = Preferences {
+            theme: ThemeChoice::CatppuccinLatte,
+            ..old.clone()
+        };
+        store.save(Some(&old), &next).unwrap();
+        assert_eq!(store.load().unwrap(), Some(next));
+        let current: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(current["theme"], "catppuccin-latte");
+        assert_eq!(current["logo"], "olive");
+        assert_eq!(current["reduce_motion"], true);
+    }
+
+    #[test]
+    fn rejects_unavailable_themes_without_overwriting_profile() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("appearance.json");
+        let store = Store(path.clone());
+        for theme in ["custom", "unknown", "CatppuccinMocha"] {
+            let current =
+                format!(r#"{{"version":1,"logo":"blue","reduce_motion":false,"theme":"{theme}"}}"#);
+            std::fs::write(&path, current.as_bytes()).unwrap();
+            assert!(store.load().is_err());
+            assert!(store.save(None, &Preferences::default()).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), current.as_bytes());
+        }
+        let next = Preferences {
+            theme: ThemeChoice::Custom,
+            ..Preferences::default()
+        };
+        assert!(store.save(None, &next).is_err());
+    }
+
+    #[test]
     fn persists_independent_options_without_overwriting_stale_or_newer_preferences() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("appearance.json");
         let store = Store(path.clone());
         let a = Preferences {
             logo: LogoColor::Olive,
+            theme: ThemeChoice::System,
             ..Preferences::default()
         };
         assert_eq!(store.load().unwrap(), None);

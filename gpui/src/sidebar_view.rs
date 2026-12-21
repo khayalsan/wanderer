@@ -1,4 +1,4 @@
-use super::{Browser, MUTED, SELECTED, SIDE, button, panel};
+use super::{Browser, button, panel};
 use gpui::{
     Bounds, Context, DispatchPhase, Div, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     Pixels, ScrollHandle, SharedString, Window, canvas, div, prelude::*, px, rgb,
@@ -202,6 +202,7 @@ impl Browser {
     }
 
     pub fn sidebar_view(&mut self, width: f32, window: &mut Window, cx: &Context<Self>) -> Div {
+        let palette = crate::workspace_palette::get(cx);
         let prefs = self.sidebar.preview.as_ref().unwrap_or(&self.sidebar.prefs);
         let places = prefs
             .ordered_places(&self.sidebar.discovered)
@@ -225,7 +226,7 @@ impl Browser {
             .filter(|path| !prefs.pins().contains(path) && prefs.pins().len() < sidebar::MAX_PINS);
         let places = self.sidebar_section(Section::Places, places, &[], editable, window, cx);
         let pins = self.sidebar_section(Section::Pins, pins, &rollback, editable, window, cx);
-        panel(SIDE)
+        panel(cx, palette.sidebar)
             .w(px(width))
             .overflow_hidden()
             .flex_shrink_0()
@@ -250,10 +251,10 @@ impl Browser {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .child(div().text_xs().text_color(rgb(MUTED)).child("PINS"))
+                            .child(div().text_xs().text_color(rgb(palette.muted)).child("PINS"))
                             .when_some(current, |header, path| {
                                 header.child(
-                                    button("pin-folder", "+")
+                                    button(cx, "pin-folder", "+")
                                         .aria_label("Pin current folder")
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.edit_sidebar(cx, |prefs, _| {
@@ -265,7 +266,7 @@ impl Browser {
                     )
                     .child(pins)
                     .when_some(self.sidebar.error, |body, error| {
-                        body.child(div().text_xs().text_color(rgb(MUTED)).child(error))
+                        body.child(div().text_xs().text_color(rgb(palette.muted)).child(error))
                     }),
             )
     }
@@ -280,6 +281,7 @@ impl Browser {
         window: &mut Window,
         cx: &Context<Self>,
     ) -> Div {
+        let palette = crate::workspace_palette::get(cx);
         let reduce_motion = self.reduce_motion(cx);
         let rows = &mut self.sidebar.motion[section as usize];
         rows.configure(&items, rollback, reduce_motion);
@@ -414,7 +416,11 @@ impl Browser {
                     .top(px(painted[&slot.id]))
                     .h(px(ROW))
                     .rounded_md()
-                    .bg(rgb(if lifted { SELECTED } else { SIDE }));
+                    .bg(rgb(if lifted {
+                        palette.accent_soft
+                    } else {
+                        palette.sidebar
+                    }));
                 (lifted, element)
             })
             .collect::<Vec<_>>();
@@ -454,7 +460,7 @@ impl Browser {
         let remove = path.clone();
         let move_row = |name: &'static str, glyph: &'static str, delta: isize, enabled: bool| {
             let path = path.clone();
-            button(name, glyph)
+            button(cx, name, glyph)
                 .w(px(20.))
                 .px_0()
                 .flex_shrink_0()
@@ -475,7 +481,7 @@ impl Browser {
             .min_w_0()
             .items_center()
             .child(
-                button("open", "")
+                button(cx, "open", "")
                     .flex_1()
                     .min_w_0()
                     .justify_start()
@@ -515,7 +521,7 @@ impl Browser {
             ))
             .when(matches!(section, Section::Pins), |row| {
                 row.child(
-                    button("unpin", "×")
+                    button(cx, "unpin", "×")
                         .w(px(20.))
                         .px_0()
                         .flex_shrink_0()

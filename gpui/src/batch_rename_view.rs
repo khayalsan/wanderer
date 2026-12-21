@@ -122,12 +122,17 @@ impl BatchRenameView {
     }
 }
 
-fn action(id: impl Into<gpui::ElementId>, title: impl Into<SharedString>) -> Stateful<Div> {
-    button(id, title)
+fn action(
+    cx: &App,
+    id: impl Into<gpui::ElementId>,
+    title: impl Into<SharedString>,
+) -> Stateful<Div> {
+    let palette = crate::workspace_palette::get(cx);
+    button(cx, id, title)
         .focusable()
         .tab_stop(true)
         .role(gpui::Role::Button)
-        .focus(|style| style.bg(rgb(HOVER)))
+        .focus(|style| style.bg(rgb(palette.file_hover)))
 }
 
 impl Browser {
@@ -506,36 +511,42 @@ impl Browser {
 
     #[cfg(target_os = "linux")]
     fn checked_rename_header(view: &BatchRenameView, cx: &Context<Self>) -> Div {
+        let palette = crate::workspace_palette::get(cx);
         let mut controls = div().flex().items_center().gap_2();
         match &view.checked.phase {
             ReviewPhase::Draft if view.proposals().is_some() => {
                 controls =
                     controls.child(
-                        action("review-rename", "Review names")
+                        action(cx, "review-rename", "Review names")
                             .track_focus(&view.checked.controls[0])
-                            .bg(rgb(SELECTED))
+                            .bg(rgb(palette.accent_soft))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.start_checked_review(window, cx)
                             })),
                     );
             }
             ReviewPhase::Reviewed(plan) => {
-                controls = controls
-                    .child(
-                        action("edit-rename-draft", "Back")
-                            .track_focus(&view.checked.controls[0])
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.edit_checked_review(window, cx)
-                            })),
-                    )
-                    .child(
-                        action("apply-reviewed-rename", format!("Rename {}", plan.count()))
+                controls =
+                    controls
+                        .child(
+                            action(cx, "edit-rename-draft", "Back")
+                                .track_focus(&view.checked.controls[0])
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.edit_checked_review(window, cx)
+                                })),
+                        )
+                        .child(
+                            action(
+                                cx,
+                                "apply-reviewed-rename",
+                                format!("Rename {}", plan.count()),
+                            )
                             .track_focus(&view.checked.controls[1])
-                            .bg(rgb(SELECTED))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.apply_checked_review(window, cx)
-                            })),
-                    );
+                            .bg(rgb(palette.accent_soft))
+                            .on_click(cx.listener(
+                                |this, _, window, cx| this.apply_checked_review(window, cx),
+                            )),
+                        );
             }
             _ => {}
         }
@@ -543,7 +554,8 @@ impl Browser {
     }
 
     #[cfg(target_os = "linux")]
-    fn checked_rename_result(outcome: &Outcome) -> Div {
+    fn checked_rename_result(cx: &App, outcome: &Outcome) -> Div {
+        let palette = crate::workspace_palette::get(cx);
         let renamed = outcome
             .rows
             .iter()
@@ -554,7 +566,11 @@ impl Browser {
             outcome.rows.len()
         ));
         if let Some(warning) = &outcome.warning {
-            body = body.child(div().text_color(rgb(0xe9bb82)).child(warning.clone()));
+            body = body.child(
+                div()
+                    .text_color(rgb(palette.warning()))
+                    .child(warning.clone()),
+            );
         }
         body.children(outcome.rows.iter().map(|row| {
             let label = match &row.kind {
@@ -569,7 +585,7 @@ impl Browser {
                 .gap_1()
                 .py_2()
                 .border_b_1()
-                .border_color(rgb(LINE))
+                .border_color(rgb(palette.line))
                 .child(
                     div()
                         .truncate()
@@ -579,7 +595,7 @@ impl Browser {
                     div()
                         .text_xs()
                         .text_color(rgb(if row.kind == ResultKind::Renamed {
-                            MUTED
+                            palette.muted
                         } else {
                             0xe9bb82
                         }))
@@ -589,6 +605,7 @@ impl Browser {
     }
 
     pub(super) fn batch_rename_overlay(&self, window: &Window, cx: &Context<Self>) -> Option<Div> {
+        let palette = crate::workspace_palette::get(cx);
         let view = self.batch_rename.as_ref()?;
         let width = (f32::from(window.viewport_size().width) - 24.).clamp(280., 820.);
         let height = (f32::from(window.viewport_size().height) - 24.).clamp(240., 620.);
@@ -612,13 +629,13 @@ impl Browser {
                 } else {
                     format!("    {name}")
                 };
-                let name = action(("rename-source", index), label)
+                let name = action(cx, ("rename-source", index), label)
                     .track_focus(&view.row_focus[index])
                     .w_1_2()
                     .justify_start()
                     .overflow_hidden()
                     .aria_selected(*included)
-                    .when(*included, |row| row.bg(rgb(SELECTED)))
+                    .when(*included, |row| row.bg(rgb(palette.accent_soft)))
                     .when(view.editable(), |row| {
                         row.on_click(
                             cx.listener(move |this, _, _, cx| this.toggle_rename_source(index, cx)),
@@ -633,7 +650,7 @@ impl Browser {
                     .items_center()
                     .gap_2()
                     .border_b_1()
-                    .border_color(rgb(LINE))
+                    .border_color(rgb(palette.line))
                     .child(name)
                     .child(div().flex_1().min_w_0().truncate().child(after))
                     .when_some(
@@ -644,7 +661,7 @@ impl Browser {
                                     .flex_shrink_0()
                                     .text_xs()
                                     .text_color(rgb(if state == Status::Unchanged {
-                                        MUTED
+                                        palette.muted
                                     } else {
                                         0xe9bb82
                                     }))
@@ -672,7 +689,7 @@ impl Browser {
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(rgb(MUTED))
+                                    .text_color(rgb(palette.muted))
                                     .child(Field::ALL[index].label()),
                             )
                             .child(div().h(px(30.)).child(view.inputs[index].0.clone()))
@@ -709,7 +726,7 @@ impl Browser {
                 "Batch rename result",
                 "Check the results before starting another batch.",
                 true,
-                Some(Self::checked_rename_result(result)),
+                Some(Self::checked_rename_result(cx, result)),
             ),
         };
         #[cfg(not(target_os = "linux"))]
@@ -723,7 +740,7 @@ impl Browser {
             (true, view.rules.numbering, "Number files"),
             (false, view.rules.keep_extension, "Keep extensions"),
         ];
-        Some(div().absolute().inset_0().occlude().bg(rgba(0x000000b0))
+        Some(div().absolute().inset_0().occlude().bg(rgba(palette.scrim))
             .key_context("BatchRenamePreview")
             .track_focus(&self.batch_rename_focus)
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
@@ -735,9 +752,9 @@ impl Browser {
                 cx.stop_propagation();
             }))
             .flex().items_center().justify_center()
-            .child(panel(DETAILS).w(px(width)).h(px(height)).shadow_lg().overflow_hidden()
+            .child(panel(cx, palette.inspector).w(px(width)).h(px(height)).shadow_lg().overflow_hidden()
                 .child(div().px_4().h(px(48.)).flex_shrink_0().flex().items_center().justify_between()
-                    .border_b_1().border_color(rgb(LINE))
+                    .border_b_1().border_color(rgb(palette.line))
                     .child(div().text_lg().child(heading))
                     .child({
                         #[cfg(target_os = "linux")]
@@ -745,35 +762,35 @@ impl Browser {
                         #[cfg(not(target_os = "linux"))]
                         { div() }
                     })
-                    .when(allow_close, |header| header.child(action("close-rename-preview", "Close")
+                    .when(allow_close, |header| header.child(action(cx, "close-rename-preview", "Close")
                         .track_focus(&view.close_focus)
                         .on_click(cx.listener(|this, _, window, cx| this.close_batch_rename(window, cx))))))
                 .child(div().id("rename-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(&view.scroll).p_4()
                     .flex().flex_col().gap_2()
-                    .child(div().text_color(rgb(MUTED)).truncate().child(format!("{} · {hint}", view.folder)))
+                    .child(div().text_color(rgb(palette.muted)).truncate().child(format!("{} · {hint}", view.folder)))
                     .when(view.editable(), |body| body.child(fields)
                     .child(div().flex().flex_wrap().gap_2().children(toggles.into_iter().map(|(numbering, active, label)| {
-                        action(("rename-option", usize::from(numbering)), format!("{} {label}", if active { "✓" } else { "○" }))
+                        action(cx, ("rename-option", usize::from(numbering)), format!("{} {label}", if active { "✓" } else { "○" }))
                             .track_focus(&view.controls[usize::from(!numbering)])
                             .aria_selected(active)
-                            .when(active, |row| row.bg(rgb(SELECTED)))
+                            .when(active, |row| row.bg(rgb(palette.accent_soft)))
                             .on_click(cx.listener(move |this, _, _, cx| this.toggle_rename_rule(numbering, cx)))
                     })))
                     .child(div().flex().items_center().justify_between()
                         .child(format!("{} selected", view.selected_count))
-                        .child(action("toggle-rename-all", if view.selected_count == view.sources.len() { "Clear selection" } else { "Select all shown" })
+                        .child(action(cx, "toggle-rename-all", if view.selected_count == view.sources.len() { "Clear selection" } else { "Select all shown" })
                             .track_focus(&view.controls[2])
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_all_rename_sources(cx)))))
-                    .when_some(status, |view, status| view.child(div().text_color(rgb(0xe9bb82)).child(status)))
-                    .when(view.truncated, |view| view.child(div().text_color(rgb(MUTED)).child("First 256 matching files. Use Find in folder to narrow the list."))))
+                    .when_some(status, |view, status| view.child(div().text_color(rgb(palette.warning())).child(status)))
+                    .when(view.truncated, |view| view.child(div().text_color(rgb(palette.muted)).child("First 256 matching files. Use Find in folder to narrow the list."))))
                     .when_some({
                         #[cfg(target_os = "linux")]
                         { view.checked.message.clone() }
                         #[cfg(not(target_os = "linux"))]
                         { None::<String> }
-                    }, |body, message| body.child(div().text_color(rgb(0xe9bb82)).child(message)))
+                    }, |body, message| body.child(div().text_color(rgb(palette.warning())).child(message)))
                     .when(completed.is_none(), |body| body
-                    .child(div().flex().gap_2().text_xs().text_color(rgb(MUTED))
+                    .child(div().flex().gap_2().text_xs().text_color(rgb(palette.muted))
                         .child(div().w_1_2().px_2().child("Before"))
                         .child("After"))
                     .children(rows))

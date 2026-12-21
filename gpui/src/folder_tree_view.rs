@@ -225,6 +225,7 @@ impl Browser {
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
+        let palette = crate::workspace_palette::get(cx);
         let active = self
             .state
             .active()
@@ -272,9 +273,9 @@ impl Browser {
                             .flex()
                             .items_center()
                             .rounded_md()
-                            .when(accent, |row| row.bg(rgb(SELECTED)))
+                            .when(accent, |row| row.bg(rgb(palette.accent_soft)))
                             .child(
-                                button("tree-expand", marker)
+                                button(cx, "tree-expand", marker)
                                     .aria_label(if visible.expanded {
                                         "Collapse folder"
                                     } else {
@@ -306,10 +307,16 @@ impl Browser {
                             ),
                     )
                     .when_some(status, |row, status| {
-                        row.child(div().pl_2().text_xs().text_color(rgb(MUTED)).child(status))
+                        row.child(
+                            div()
+                                .pl_2()
+                                .text_xs()
+                                .text_color(rgb(palette.muted))
+                                .child(status),
+                        )
                     })
             }));
-        panel(SIDE)
+        panel(cx, palette.sidebar)
             .w(px(width))
             .overflow_hidden()
             .flex_shrink_0()

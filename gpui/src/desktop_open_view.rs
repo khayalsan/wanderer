@@ -4,14 +4,15 @@ impl Browser {
     pub(super) fn open_with_control(&self, row: &Row, cx: &Context<Self>) -> Option<Stateful<Div>> {
         #[cfg(target_os = "windows")]
         {
+            let palette = crate::workspace_palette::get(cx);
             if row.kind != Kind::File || !wanderer_gpui::desktop_open::supports(&row.path) {
                 return None;
             }
             Some(if self.open_with_working {
-                button("open-with-busy", "App chooser open").text_color(rgb(MUTED))
+                button(cx, "open-with-busy", "App chooser open").text_color(rgb(palette.muted))
             } else {
                 let path = row.path.clone();
-                button("open-with", "Open with").on_click(
+                button(cx, "open-with", "Open with").on_click(
                     cx.listener(move |this, _, window, cx| {
                         this.open_with(path.clone(), window, cx)
                     }),

@@ -323,6 +323,7 @@ impl EntityInputHandler for FindInput {
 impl Render for FindInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entity = cx.entity();
+        let palette = crate::workspace_palette::get(cx);
         let focused = self.focus.is_focused(window);
         let display: gpui::SharedString = if self.text.is_empty() {
             self.label.into()
@@ -330,9 +331,9 @@ impl Render for FindInput {
             self.text.clone().into()
         };
         let color = rgb(if self.text.is_empty() {
-            0xb5b8c4
+            palette.muted
         } else {
-            0xf0f1f4
+            palette.ink
         });
         div()
             .w_full()
@@ -343,9 +344,13 @@ impl Render for FindInput {
             .items_center()
             .overflow_hidden()
             .rounded_md()
-            .bg(rgb(0x111217))
+            .bg(rgb(palette.control))
             .border_1()
-            .border_color(rgb(if focused { 0x5e7091 } else { 0x343740 }))
+            .border_color(rgb(if focused {
+                palette.focus
+            } else {
+                palette.control_border
+            }))
             .id("folder-find-input")
             .role(gpui::Role::TextInput)
             .aria_label(self.label)
@@ -496,7 +501,7 @@ impl Render for FindInput {
                             if !selection.is_empty() {
                                 window.paint_quad(fill(
                                     range_bounds(selection.clone()),
-                                    rgb(0x304873),
+                                    rgb(palette.accent_soft),
                                 ));
                             }
                             if let Some(mark) = marked {
@@ -506,7 +511,7 @@ impl Render for FindInput {
                                         point(underline.left(), underline.bottom() - px(1.)),
                                         size(underline.size.width, px(1.)),
                                     ),
-                                    rgb(0x9ab8ee),
+                                    rgb(palette.accent),
                                 ));
                             }
                         }
@@ -514,7 +519,7 @@ impl Render for FindInput {
                         if focused && selection.is_empty() {
                             window.paint_quad(fill(
                                 Bounds::new(point(origin.x + at, origin.y), size(px(1.), height)),
-                                rgb(0x9ab8ee),
+                                rgb(palette.accent),
                             ));
                         }
                         entity.update(cx, |input, _| {

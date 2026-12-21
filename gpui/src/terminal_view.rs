@@ -185,17 +185,18 @@ impl Browser {
     }
 
     pub(super) fn embedded_terminal_button(&self, cx: &Context<Self>) -> Option<Stateful<Div>> {
+        let palette = crate::workspace_palette::get(cx);
         if self.terminal.is_none()
             && (self.home.is_none() || self.state.active().tab().location.is_none())
         {
             return None;
         }
         Some(
-            button("embedded-terminal", "Terminal")
+            button(cx, "embedded-terminal", "Terminal")
                 .flex_shrink_0()
                 .role(gpui::Role::Button)
                 .aria_selected(self.terminal.is_some())
-                .when(self.terminal.is_some(), |b| b.bg(rgb(SELECTED)))
+                .when(self.terminal.is_some(), |b| b.bg(rgb(palette.accent_soft)))
                 .on_click(
                     cx.listener(|this, _, window, cx| this.toggle_embedded_terminal(window, cx)),
                 ),
@@ -301,6 +302,7 @@ impl Browser {
         window: &Window,
         cx: &Context<Self>,
     ) -> Option<Div> {
+        let palette = crate::workspace_palette::get(cx);
         let terminal = self.terminal.as_ref()?;
         terminal
             .dimensions
@@ -333,10 +335,14 @@ impl Browser {
                 .px_2()
                 .pb_2()
                 .child(
-                    panel(CANVAS)
+                    panel(cx, palette.canvas)
                         .size_full()
                         .overflow_hidden()
-                        .border_color(rgb(if focused { ACCENT } else { LINE }))
+                        .border_color(rgb(if focused {
+                            palette.accent
+                        } else {
+                            palette.line
+                        }))
                         .child(
                             div()
                                 .h(px(34.))
@@ -346,7 +352,7 @@ impl Browser {
                                 .flex()
                                 .items_center()
                                 .border_b_1()
-                                .border_color(rgb(LINE))
+                                .border_color(rgb(palette.line))
                                 .child(div().flex_shrink_0().child(if ended {
                                     "Bash · ended"
                                 } else {
@@ -357,13 +363,15 @@ impl Browser {
                                         .flex_1()
                                         .min_w_0()
                                         .truncate()
-                                        .text_color(rgb(MUTED))
+                                        .text_color(rgb(palette.muted))
                                         .child(terminal.cwd.clone()),
                                 )
                                 .when(terminal.from_latest != 0, |header| {
-                                    header.child(div().text_color(rgb(MUTED)).child("Scrollback"))
+                                    header.child(
+                                        div().text_color(rgb(palette.muted)).child("Scrollback"),
+                                    )
                                 })
-                                .child(button("close-embedded-terminal", "Close").on_click(
+                                .child(button(cx, "close-embedded-terminal", "Close").on_click(
                                     cx.listener(|this, _, window, cx| {
                                         this.toggle_embedded_terminal(window, cx);
                                     }),
@@ -452,8 +460,13 @@ impl Browser {
                                 .child(screen),
                         )
                         .when_some(message, |panel, message| {
-                            panel
-                                .child(div().px_2().text_xs().text_color(rgb(MUTED)).child(message))
+                            panel.child(
+                                div()
+                                    .px_2()
+                                    .text_xs()
+                                    .text_color(rgb(palette.muted))
+                                    .child(message),
+                            )
                         }),
                 ),
         )

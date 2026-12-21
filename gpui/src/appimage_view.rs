@@ -22,7 +22,7 @@ impl Browser {
         }
         let source = row.path.clone();
         Some(
-            button("create-desktop", "Create .desktop").on_click(cx.listener(
+            button(cx, "create-desktop", "Create .desktop").on_click(cx.listener(
                 move |this, _, window, cx| this.open_appimage_dialog(source.clone(), window, cx),
             )),
         )
@@ -201,6 +201,7 @@ impl Browser {
     }
 
     pub(super) fn appimage_overlay(&self, window: &Window, cx: &Context<Self>) -> Option<Div> {
+        let palette = crate::workspace_palette::get(cx);
         let dialog = self.appimage_dialog.as_ref()?;
         let w = (f32::from(window.viewport_size().width) - 24.).clamp(240., 560.);
         let h = (f32::from(window.viewport_size().height) - 24.).clamp(240., 460.);
@@ -212,12 +213,12 @@ impl Browser {
                 .inset_0()
                 .occlude()
                 .key_context("AppImageExport")
-                .bg(rgba(0x000000b0))
+                .bg(rgba(palette.scrim))
                 .flex()
                 .items_center()
                 .justify_center()
                 .child(
-                    panel(DETAILS)
+                    panel(cx, palette.inspector)
                         .w(px(w))
                         .max_h(px(h))
                         .overflow_hidden()
@@ -231,14 +232,16 @@ impl Browser {
                                 .items_center()
                                 .justify_between()
                                 .border_b_1()
-                                .border_color(rgb(LINE))
+                                .border_color(rgb(palette.line))
                                 .child(div().text_lg().child("Create .desktop file"))
                                 .when(!dialog.writing, |head| {
-                                    head.child(button("close-appimage-export", "Close").on_click(
-                                        cx.listener(|this, _, window, cx| {
-                                            this.close_appimage_dialog(window, cx)
-                                        }),
-                                    ))
+                                    head.child(
+                                        button(cx, "close-appimage-export", "Close").on_click(
+                                            cx.listener(|this, _, window, cx| {
+                                                this.close_appimage_dialog(window, cx)
+                                            }),
+                                        ),
+                                    )
                                 }),
                         )
                         .child(
@@ -251,7 +254,12 @@ impl Browser {
                                 .flex()
                                 .flex_col()
                                 .gap_2()
-                                .child(div().text_color(rgb(MUTED)).truncate().child(source_name))
+                                .child(
+                                    div()
+                                        .text_color(rgb(palette.muted))
+                                        .truncate()
+                                        .child(source_name),
+                                )
                                 .child(div().child("Save to"))
                                 .children(dialog.folders.iter().enumerate().map(|(i, path)| {
                                     let label = self
@@ -262,9 +270,11 @@ impl Browser {
                                             || path.display().to_string(),
                                             |rel| format!("~/{}", rel.display()),
                                         );
-                                    button(("appimage-destination", i), label)
+                                    button(cx, ("appimage-destination", i), label)
                                         .aria_selected(dialog.target == i)
-                                        .when(dialog.target == i, |choice| choice.bg(rgb(SELECTED)))
+                                        .when(dialog.target == i, |choice| {
+                                            choice.bg(rgb(palette.accent_soft))
+                                        })
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             if let Some(d) =
                                                 this.appimage_dialog.as_mut().filter(|d| !d.writing)
@@ -281,21 +291,21 @@ impl Browser {
                                         .h(px(34.))
                                         .rounded_md()
                                         .px_2()
-                                        .bg(rgb(CANVAS))
+                                        .bg(rgb(palette.canvas))
                                         .border_1()
-                                        .border_color(rgb(LINE))
+                                        .border_color(rgb(palette.line))
                                         .child(dialog.input.clone()),
                                 )
                                 .when(!dialog.writing && !dialog.created, |view| {
                                     view.child(
-                                        button("save-desktop-entry", "Create file").on_click(
+                                        button(cx, "save-desktop-entry", "Create file").on_click(
                                             cx.listener(|this, _, _, cx| this.export_appimage(cx)),
                                         ),
                                     )
                                 })
                                 .when(dialog.writing, |view| view.child("Writing desktop file…"))
                                 .when_some(status, |view, status| {
-                                    view.child(div().text_color(rgb(MUTED)).child(status))
+                                    view.child(div().text_color(rgb(palette.muted)).child(status))
                                 }),
                         ),
                 ),

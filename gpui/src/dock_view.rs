@@ -144,6 +144,7 @@ impl Browser {
     }
 
     pub(super) fn dock_header(&self, dock: Dock, cx: &Context<Self>) -> Stateful<Div> {
+        let palette = crate::workspace_palette::get(cx);
         let (key, name) = match dock {
             Dock::Places => (
                 "places-dock-header",
@@ -160,9 +161,9 @@ impl Browser {
             .items_center()
             .rounded_sm()
             .cursor(gpui::CursorStyle::OpenHand)
-            .hover(|header| header.bg(rgb(HOVER)))
+            .hover(|header| header.bg(rgb(palette.file_hover)))
             .text_xs()
-            .text_color(rgb(MUTED))
+            .text_color(rgb(palette.muted))
             .child(name)
             .on_mouse_down(
                 gpui::MouseButton::Left,

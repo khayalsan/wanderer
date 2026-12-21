@@ -134,6 +134,7 @@ impl Browser {
     }
 
     pub(super) fn folder_usage_control(&self, cx: &Context<Self>) -> Div {
+        let palette = crate::workspace_palette::get(cx);
         let scope = self.folder_usage_scope();
         let waiting = self.folder_usage.running.as_ref();
         let result = self
@@ -160,15 +161,21 @@ impl Browser {
                         div()
                             .child(size_label(*value))
                             .when_some(detail, |label, detail| {
-                                label.child(div().text_xs().text_color(rgb(MUTED)).child(detail))
+                                label.child(
+                                    div().text_xs().text_color(rgb(palette.muted)).child(detail),
+                                )
                             })
                     }
-                    Err(error) => div().text_xs().text_color(rgb(MUTED)).child(error.clone()),
+                    Err(error) => div()
+                        .text_xs()
+                        .text_color(rgb(palette.muted))
+                        .child(error.clone()),
                 })
             })
             .when(waiting.is_none(), |view| {
                 view.child(
                     button(
+                        cx,
                         "folder-size",
                         if result.is_some() {
                             "Recalculate"
@@ -183,21 +190,23 @@ impl Browser {
                 view.child(
                     div()
                         .text_xs()
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(palette.muted))
                         .child("Calculating size…"),
                 )
-                .child(button("cancel-folder-size", "Stop").on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.folder_usage.cancel();
-                        cx.notify();
-                    },
-                )))
+                .child(
+                    button(cx, "cancel-folder-size", "Stop").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.folder_usage.cancel();
+                            cx.notify();
+                        },
+                    )),
+                )
             })
             .when(waiting.is_some() && (stopped || !busy_here), |view| {
                 view.child(
                     div()
                         .text_xs()
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(palette.muted))
                         .child("Stopping calculation…"),
                 )
             })

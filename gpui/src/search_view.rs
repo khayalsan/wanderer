@@ -13,14 +13,6 @@ use wanderer_gpui::indexed_search;
 use wanderer_gpui::saved_searches::{Presets, SavedSearchStore, SearchDraft};
 use wanderer_gpui::search::{SearchMode, SearchResult, search_with_mode};
 
-const INK: u32 = 0xf0f1f4;
-const MUTED: u32 = 0xb5b8c4;
-const SIDE: u32 = 0x121316;
-const LINE: u32 = 0x343740;
-const HOVER: u32 = 0x1a1d23;
-const SELECTED: u32 = 0x26334a;
-const ACCENT: u32 = 0x9ab8ee;
-
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 enum Kind {
     #[default]
@@ -696,6 +688,7 @@ impl SearchView {
     }
 
     fn preset_panel(&self, cx: &Context<Self>) -> gpui::Div {
+        let palette = crate::workspace_palette::get(cx);
         let editing = self.removing_preset.is_some();
         let ready = self.presets_loaded && !self.presets_busy && !editing;
         let rows: Vec<_> = self
@@ -716,14 +709,13 @@ impl SearchView {
                         .gap_2()
                         .items_center()
                         .min_h_0()
+                        .child(div().flex_1().min_w_0().child(self.field(
+                            cx,
+                            5,
+                            "Saved search name",
+                        )))
                         .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(self.field(5, "Saved search name")),
-                        )
-                        .child(
-                            Self::button("save-search-preset", "Save last search")
+                            Self::button(cx, "save-search-preset", "Save last search")
                                 .on_click(cx.listener(|this, _, _, cx| this.save_preset(cx))),
                         ),
                 )
@@ -732,7 +724,7 @@ impl SearchView {
                 body.child(
                     div()
                         .text_xs()
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(palette.muted))
                         .child("Run a search before saving it."),
                 )
             })
@@ -749,27 +741,32 @@ impl SearchView {
                         .flex()
                         .flex_col()
                         .gap_1()
-                        .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
-                            "Remove “{name}” from saved searches? Files won’t change."
-                        )))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(palette.muted))
+                                .child(format!(
+                                    "Remove “{name}” from saved searches? Files won’t change."
+                                )),
+                        )
                         .child(
                             div()
                                 .flex()
                                 .gap_2()
                                 .child(
-                                    Self::button("cancel-remove-saved-search", "Cancel").on_click(
-                                        cx.listener(|this, _, _, cx| {
+                                    Self::button(cx, "cancel-remove-saved-search", "Cancel")
+                                        .on_click(cx.listener(|this, _, _, cx| {
                                             this.removing_preset = None;
                                             cx.notify();
-                                        }),
-                                    ),
+                                        })),
                                 )
                                 .child(
                                     Self::button(
+                                        cx,
                                         "confirm-remove-saved-search",
                                         "Remove saved search",
                                     )
-                                    .text_color(rgb(0xe9bb82))
+                                    .text_color(rgb(palette.warning()))
                                     .on_click(cx.listener(|this, _, _, cx| this.remove_preset(cx))),
                                 ),
                         ),
@@ -785,7 +782,7 @@ impl SearchView {
                         list.child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(MUTED))
+                                .text_color(rgb(palette.muted))
                                 .child("No saved searches for this folder."),
                         )
                     })
@@ -796,18 +793,18 @@ impl SearchView {
                             .justify_between()
                             .items_center()
                             .border_b_1()
-                            .border_color(rgb(LINE))
+                            .border_color(rgb(palette.line))
                             .child(div().flex_1().min_w_0().truncate().child(label.clone()))
                             .when(ready, |row| {
                                 row.child(
-                                    Self::button(("load-search", index), "Load")
+                                    Self::button(cx, ("load-search", index), "Load")
                                         .aria_label(format!("Load {label}"))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.load_preset(index, cx)
                                         })),
                                 )
                                 .child(
-                                    Self::button(("remove-search", index), "Remove")
+                                    Self::button(cx, ("remove-search", index), "Remove")
                                         .aria_label(format!("Remove {label}"))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.ask_remove_preset(label.clone(), cx)
@@ -819,9 +816,11 @@ impl SearchView {
     }
 
     fn button(
+        cx: &gpui::App,
         id: impl Into<gpui::ElementId>,
         label: impl Into<gpui::SharedString>,
     ) -> gpui::Stateful<gpui::Div> {
+        let palette = crate::workspace_palette::get(cx);
         div()
             .id(id)
             .h(px(30.))
@@ -831,7 +830,7 @@ impl SearchView {
             .justify_center()
             .rounded_md()
             .cursor_pointer()
-            .hover(|style| style.bg(rgb(HOVER)))
+            .hover(|style| style.bg(rgb(palette.file_hover)))
             .child(label.into())
     }
 
@@ -839,8 +838,9 @@ impl SearchView {
         index: usize,
         name: String,
         parent: String,
-        _: &Context<Self>,
+        cx: &Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
+        let palette = crate::workspace_palette::get(cx);
         div()
             .id(("search-hit", index))
             .w_full()
@@ -850,30 +850,32 @@ impl SearchView {
             .gap_1()
             .role(gpui::Role::Button)
             .cursor_pointer()
-            .hover(|style| style.bg(rgb(HOVER)))
-            .child(div().truncate().text_color(rgb(INK)).child(name))
+            .hover(|style| style.bg(rgb(palette.file_hover)))
+            .child(div().truncate().text_color(rgb(palette.ink)).child(name))
             .child(
                 div()
                     .truncate()
                     .text_xs()
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(palette.muted))
                     .child(parent),
             )
     }
 
-    fn field(&self, index: usize, label: &'static str) -> gpui::Div {
+    fn field(&self, cx: &gpui::App, index: usize, label: &'static str) -> gpui::Div {
+        let palette = crate::workspace_palette::get(cx);
         div()
             .flex()
             .flex_col()
             .gap_1()
             .min_w_0()
-            .child(div().text_xs().text_color(rgb(MUTED)).child(label))
+            .child(div().text_xs().text_color(rgb(palette.muted)).child(label))
             .child(self.inputs[index].clone())
     }
 }
 
 impl Render for SearchView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = crate::workspace_palette::get(cx);
         let contents = self.draft.mode == SearchMode::Contents;
         let folder_only = self.draft.kind == Kind::Folders;
         let status = if self.searching {
@@ -953,8 +955,8 @@ impl Render for SearchView {
         };
         div()
             .size_full()
-            .bg(rgb(SIDE))
-            .text_color(rgb(INK))
+            .bg(rgb(palette.sidebar))
+            .text_color(rgb(palette.ink))
             .flex()
             .flex_col()
             .gap_3()
@@ -966,19 +968,19 @@ impl Render for SearchView {
                     .child(div().text_lg().child(if self.indexed { "Search this PC" } else { "Search subfolders" }))
                     .child(div().flex_1())
                     .child(
-                        Self::button("close-search", "Close")
+                        Self::button(cx, "close-search", "Close")
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(SearchViewEvent::Close))),
                     ),
             )
             .child(
                 div()
                     .text_xs()
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(palette.muted))
                                         .child(if self.indexed {
                         "Uses the operating system’s filename index. Does not scan unindexed folders.".to_owned()
                     } else { self.scope.to_string_lossy().into_owned() }),
             )
-            .child(self.field(0, if contents { "Text" } else { "Name" }))
+            .child(self.field(cx, 0, if contents { "Text" } else { "Name" }))
             .child(
                 div()
                     .flex()
@@ -993,7 +995,7 @@ impl Render for SearchView {
                             .p_1()
                             .rounded_md()
                             .border_1()
-                            .border_color(rgb(LINE))
+                            .border_color(rgb(palette.line))
                             .children(
                                 [
                                     (SearchMode::Names, "Names"),
@@ -1002,11 +1004,11 @@ impl Render for SearchView {
                                 .into_iter()
                                 .enumerate()
                                 .map(|(index, (mode, label))| {
-                                    Self::button(("search-mode", index), label)
+                                    Self::button(cx, ("search-mode", index), label)
                                         .role(gpui::Role::Button)
                                         .aria_selected(self.draft.mode == mode)
                                         .when(self.draft.mode == mode, |button| {
-                                            button.bg(rgb(SELECTED)).text_color(rgb(ACCENT))
+                                            button.bg(rgb(palette.accent_soft)).text_color(rgb(palette.accent))
                                         })
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.change_mode(mode, window, cx)
@@ -1016,7 +1018,7 @@ impl Render for SearchView {
                     ))
                     .when(!contents, |row| {
                         row.child(
-                            Self::button(
+                            Self::button(cx,
                                 "search-kind",
                                 format!("Type: {}", self.draft.kind.label()),
                             )
@@ -1028,7 +1030,7 @@ impl Render for SearchView {
                         )
                     })
                     .when(!self.indexed, |row| row.child(
-                        Self::button(
+                        Self::button(cx,
                             "search-hidden",
                             if self.draft.hidden {
                                 "Hidden: on"
@@ -1043,16 +1045,16 @@ impl Render for SearchView {
                         })),
                     )),
             )
-            .child(self.field(2, "Modified since"))
+            .child(self.field(cx, 2, "Modified since"))
             .when(!folder_only, |view| {
-                view.child(self.field(1, "Extensions")).child(
+                view.child(self.field(cx, 1, "Extensions")).child(
                     div()
                         .flex()
                         .gap_2()
                         .min_w_0()
-                        .child(div().flex_1().child(self.field(3, "Minimum file size")))
+                        .child(div().flex_1().child(self.field(cx, 3, "Minimum file size")))
                         .child(
-                            Self::button("min-unit", self.draft.min_unit.label()).on_click(
+                            Self::button(cx, "min-unit", self.draft.min_unit.label()).on_click(
                                 cx.listener(|this, _, _, cx| {
                                     this.draft.min_unit = this.draft.min_unit.next();
                                     this.invalidate();
@@ -1060,9 +1062,9 @@ impl Render for SearchView {
                                 }),
                             ),
                         )
-                        .child(div().flex_1().child(self.field(4, "Maximum file size")))
+                        .child(div().flex_1().child(self.field(cx, 4, "Maximum file size")))
                         .child(
-                            Self::button("max-unit", self.draft.max_unit.label()).on_click(
+                            Self::button(cx, "max-unit", self.draft.max_unit.label()).on_click(
                                 cx.listener(|this, _, _, cx| {
                                     this.draft.max_unit = this.draft.max_unit.next();
                                     this.invalidate();
@@ -1077,13 +1079,13 @@ impl Render for SearchView {
                     .flex()
                     .gap_2()
                     .child(
-                        Self::button("search-run", "Search")
-                            .bg(rgb(SELECTED))
-                            .text_color(rgb(ACCENT))
+                        Self::button(cx, "search-run", "Search")
+                            .bg(rgb(palette.accent_soft))
+                            .text_color(rgb(palette.accent))
                             .on_click(cx.listener(|this, _, _, cx| this.run(cx))),
                     )
                     .when(!self.indexed, |row| row.child(
-                        Self::button(
+                        Self::button(cx,
                             "show-saved-searches",
                             if self.presets_open {
                                 "Search results"
@@ -1095,7 +1097,7 @@ impl Render for SearchView {
                     ))
                     .when(self.searching, |v| {
                         v.child(
-                            Self::button("search-cancel", "Cancel").on_click(cx.listener(
+                            Self::button(cx, "search-cancel", "Cancel").on_click(cx.listener(
                                 |this, _, _, cx| {
                                     this.invalidate();
                                     this.error = Some("Search cancelled.".into());
@@ -1105,22 +1107,22 @@ impl Render for SearchView {
                         )
                     }),
             )
-            .child(div().border_b_1().border_color(rgb(LINE)))
+            .child(div().border_b_1().border_color(rgb(palette.line)))
             .when_some(self.preset_message.clone(), |body, message| {
-                body.child(div().text_xs().text_color(rgb(MUTED)).child(message))
+                body.child(div().text_xs().text_color(rgb(palette.muted)).child(message))
             })
             .when(self.presets_open, |body| body.child(self.preset_panel(cx)))
             .when(!self.presets_open, |body| {
                 body.child(
                     div()
-                        .text_color(rgb(if self.error.is_some() { ACCENT } else { MUTED }))
+                        .text_color(rgb(if self.error.is_some() { palette.accent } else { palette.muted }))
                         .child(status),
                 )
                 .when(!self.applied.is_empty() && self.result.is_some(), |view| {
                     view.child(
                         div()
                             .text_xs()
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(palette.muted))
                             .child(self.applied.clone()),
                     )
                 })

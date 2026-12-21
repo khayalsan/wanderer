@@ -62,6 +62,7 @@ impl Browser {
     }
 
     pub(super) fn desktop_terminal_control(&self, cx: &Context<Self>) -> Option<Div> {
+        let palette = crate::workspace_palette::get(cx);
         let path = self.terminal_target()?;
         let pending = self.desktop_terminal.opening.as_ref() == Some(&path);
         let busy = self.desktop_terminal.opening.is_some();
@@ -78,6 +79,7 @@ impl Browser {
                 .gap_1()
                 .child(
                     button(
+                        cx,
                         "desktop-terminal",
                         if pending {
                             "Opening Terminal…"
@@ -94,7 +96,12 @@ impl Browser {
                     }),
                 )
                 .when_some(message, |view, message| {
-                    view.child(div().text_xs().text_color(rgb(MUTED)).child(message))
+                    view.child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(palette.muted))
+                            .child(message),
+                    )
                 }),
         )
     }

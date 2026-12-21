@@ -319,6 +319,7 @@ impl Browser {
         window: &Window,
         cx: &Context<Self>,
     ) -> Option<Div> {
+        let palette = crate::workspace_palette::get(cx);
         let dialog = self.workspace_dialog.as_ref()?;
         let width = (f32::from(window.viewport_size().width) - 24.).clamp(180., 550.);
         let height = (f32::from(window.viewport_size().height) - 24.).clamp(200., 450.);
@@ -347,12 +348,12 @@ impl Browser {
                         cx.stop_propagation();
                     }
                 }))
-                .bg(rgba(0x000000b0))
+                .bg(rgba(palette.scrim))
                 .flex()
                 .items_center()
                 .justify_center()
                 .child(
-                    panel(DETAILS)
+                    panel(cx, palette.inspector)
                         .w(px(width))
                         .h(px(height))
                         .overflow_hidden()
@@ -366,10 +367,10 @@ impl Browser {
                                 .h(px(48.))
                                 .flex_shrink_0()
                                 .border_b_1()
-                                .border_color(rgb(LINE))
+                                .border_color(rgb(palette.line))
                                 .child(div().text_lg().child("Workspaces"))
                                 .when(!dialog.saving, |head| {
-                                    head.child(button("close-workspaces", "Close").on_click(
+                                    head.child(button(cx, "close-workspaces", "Close").on_click(
                                         cx.listener(|this, _, window, cx| {
                                             this.close_workspace_dialog(window, cx)
                                         }),
@@ -387,40 +388,40 @@ impl Browser {
                                     form.child(
                                         div().flex().gap_2().items_center()
                                             .child(div().flex_1().min_w_0().h(px(34.)).rounded_md()
-                                                .px_2().border_1().border_color(rgb(LINE)).bg(rgb(CANVAS))
+                                                .px_2().border_1().border_color(rgb(palette.line)).bg(rgb(palette.canvas))
                                                 .child(dialog.input.clone()))
-                                            .child(button("save-workspace", if adding { "Save current" } else { "Save name" })
+                                            .child(button(cx, "save-workspace", if adding { "Save current" } else { "Save name" })
                                                 .when(ready, |button| button.on_click(cx.listener(
                                                     |this, _, window, cx| this.save_named_workspace(window, cx),
                                                 )))),
                                     )
                                 })
                                 .when_some(removing, |form, name| {
-                                    form.child(div().text_color(rgb(MUTED)).child(format!(
+                                    form.child(div().text_color(rgb(palette.muted)).child(format!(
                                         "Remove the saved workspace “{name}”? This leaves open tabs and files unchanged.",
                                     )))
-                                    .when(ready, |form| form.child(button("confirm-remove-workspace", "Remove saved workspace")
+                                    .when(ready, |form| form.child(button(cx, "confirm-remove-workspace", "Remove saved workspace")
                                         .track_focus(&dialog.remove_focus)
                                         .role(gpui::Role::Button)
-                                        .focus(|style| style.bg(rgb(HOVER)))
-                                        .text_color(rgb(0xe9bb82))
+                                        .focus(|style| style.bg(rgb(palette.file_hover)))
+                                        .text_color(rgb(palette.warning()))
                                         .on_click(cx.listener(|this, _, window, cx| this.commit_workspace_change(true, window, cx)))))
                                 })
                                 .when(!adding && ready, |form| form.child(
-                                    button("cancel-workspace-edit", "Cancel")
+                                    button(cx, "cancel-workspace-edit", "Cancel")
                                         .track_focus(&dialog.cancel_focus)
                                         .role(gpui::Role::Button)
-                                        .focus(|style| style.bg(rgb(HOVER)))
+                                        .focus(|style| style.bg(rgb(palette.file_hover)))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.edit_named_workspace(WorkspaceEdit::Save, window, cx);
                                         }))
                                 ))
                                 .when_some(dialog.status.clone(), |form, status| {
-                                    form.child(div().text_color(rgb(MUTED)).child(status))
+                                    form.child(div().text_color(rgb(palette.muted)).child(status))
                                 })
                                 .when(dialog.saving, |form| {
                                     form.child(
-                                        div().text_color(rgb(MUTED)).child("Saving workspace…"),
+                                        div().text_color(rgb(palette.muted)).child("Saving workspace…"),
                                     )
                                 }),
                         )
@@ -440,7 +441,7 @@ impl Browser {
                                     |view| {
                                         view.child(
                                             div()
-                                                .text_color(rgb(MUTED))
+                                                .text_color(rgb(palette.muted))
                                                 .child("No saved workspaces"),
                                         )
                                     },
@@ -461,23 +462,23 @@ impl Browser {
                                                 .justify_between()
                                                 .items_center()
                                                 .border_b_1()
-                                                .border_color(rgb(LINE))
+                                                .border_color(rgb(palette.line))
                                                 .child(div().min_w_0().flex_1().truncate().child(name.clone()))
                                                 .when(ready && adding, |row| row.child(
                                                     div().flex().flex_wrap().justify_end()
-                                                        .child(button(("rename-workspace", i), "Rename")
+                                                        .child(button(cx, ("rename-workspace", i), "Rename")
                                                             .aria_label(format!("Rename workspace {rename}"))
                                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                                 this.edit_named_workspace(WorkspaceEdit::Rename(rename.clone()), window, cx);
                                                             })))
-                                                        .child(button(("remove-workspace", i), "Remove")
+                                                        .child(button(cx, ("remove-workspace", i), "Remove")
                                                             .aria_label(format!("Remove workspace {remove}"))
                                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                                 this.edit_named_workspace(WorkspaceEdit::Remove(remove.clone()), window, cx);
                                                             })))
                                                 ))
                                                 .child(
-                                                    button(("open-workspace", i), "Open")
+                                                    button(cx, ("open-workspace", i), "Open")
                                                         .aria_label(format!(
                                                             "Open workspace {name}"
                                                         ))

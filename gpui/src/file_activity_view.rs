@@ -141,6 +141,7 @@ impl Browser {
     }
 
     pub(super) fn file_activity_overlay(&self, window: &Window, cx: &Context<Self>) -> Option<Div> {
+        let palette = crate::workspace_palette::get(cx);
         let activity = self.file_activity.as_ref()?;
         let width = (f32::from(window.viewport_size().width) - 24.).clamp(180., 660.);
         let height = (f32::from(window.viewport_size().height) - 24.).clamp(200., 580.);
@@ -173,12 +174,12 @@ impl Browser {
                         cx.stop_propagation();
                     }
                 }))
-                .bg(rgba(0x000000b0))
+                .bg(rgba(palette.scrim))
                 .flex()
                 .items_center()
                 .justify_center()
                 .child(
-                    panel(DETAILS)
+                    panel(cx, palette.inspector)
                         .w(px(width))
                         .h(px(height))
                         .overflow_hidden()
@@ -193,7 +194,7 @@ impl Browser {
                                 .h(px(49.))
                                 .flex_shrink_0()
                                 .border_b_1()
-                                .border_color(rgb(LINE))
+                                .border_color(rgb(palette.line))
                                 .child(div().text_lg().child("File activity"))
                                 .when(
                                     !activity.confirm
@@ -203,16 +204,15 @@ impl Browser {
                                         }),
                                     |header| {
                                         header.child(
-                                            button("ask-clear-activity", "Clear history").on_click(
-                                                cx.listener(|this, _, window, cx| {
+                                            button(cx, "ask-clear-activity", "Clear history")
+                                                .on_click(cx.listener(|this, _, window, cx| {
                                                     this.confirm_clear_activity(window, cx)
-                                                }),
-                                            ),
+                                                })),
                                         )
                                     },
                                 )
                                 .when(!activity.clearing, |header| {
-                                    header.child(button("close-activity", "Close").on_click(
+                                    header.child(button(cx, "close-activity", "Close").on_click(
                                         cx.listener(|this, _, window, cx| {
                                             this.close_file_activity(window, cx)
                                         }),
@@ -228,7 +228,7 @@ impl Browser {
                                     .gap_2()
                                     .child("Clear this activity history?")
                                     .child(
-                                        div().text_xs().text_color(rgb(MUTED)).child(
+                                        div().text_xs().text_color(rgb(palette.muted)).child(
                                             "Files and batch recovery records won’t change.",
                                         ),
                                     )
@@ -237,10 +237,10 @@ impl Browser {
                                             .flex()
                                             .gap_2()
                                             .child(
-                                                button("cancel-clear-activity", "Cancel")
+                                                button(cx, "cancel-clear-activity", "Cancel")
                                                     .track_focus(&activity.confirm_focus[0])
                                                     .role(gpui::Role::Button)
-                                                    .focus(|row| row.bg(rgb(HOVER)))
+                                                    .focus(|row| row.bg(rgb(palette.file_hover)))
                                                     .on_click(cx.listener(
                                                         |this, _, window, cx| {
                                                             this.close_file_activity(window, cx)
@@ -248,16 +248,18 @@ impl Browser {
                                                     )),
                                             )
                                             .child(
-                                                button("confirm-clear-activity", "Clear history")
-                                                    .track_focus(&activity.confirm_focus[1])
-                                                    .role(gpui::Role::Button)
-                                                    .focus(|row| row.bg(rgb(HOVER)))
-                                                    .text_color(rgb(0xe9bb82))
-                                                    .on_click(cx.listener(
-                                                        |this, _, window, cx| {
-                                                            this.clear_file_activity(window, cx)
-                                                        },
-                                                    )),
+                                                button(
+                                                    cx,
+                                                    "confirm-clear-activity",
+                                                    "Clear history",
+                                                )
+                                                .track_focus(&activity.confirm_focus[1])
+                                                .role(gpui::Role::Button)
+                                                .focus(|row| row.bg(rgb(palette.file_hover)))
+                                                .text_color(rgb(palette.warning()))
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.clear_file_activity(window, cx)
+                                                })),
                                             ),
                                     ),
                             )
@@ -273,7 +275,7 @@ impl Browser {
                                 .min_h_0()
                                 .p_4()
                                 .when_some(status, |body, status| {
-                                    body.child(div().text_color(rgb(MUTED)).child(status))
+                                    body.child(div().text_color(rgb(palette.muted)).child(status))
                                 })
                                 .children(records.into_iter().flat_map(|r| r.newest_first()).map(
                                     |record| {
@@ -306,7 +308,7 @@ impl Browser {
                                             .gap_1()
                                             .py_3()
                                             .border_b_1()
-                                            .border_color(rgb(LINE))
+                                            .border_color(rgb(palette.line))
                                             .child(
                                                 div()
                                                     .flex()
@@ -316,7 +318,7 @@ impl Browser {
                                                     .child(
                                                         div()
                                                             .text_xs()
-                                                            .text_color(rgb(MUTED))
+                                                            .text_color(rgb(palette.muted))
                                                             .child(time),
                                                     ),
                                             )
@@ -324,7 +326,7 @@ impl Browser {
                                                 div()
                                                     .truncate()
                                                     .text_xs()
-                                                    .text_color(rgb(MUTED))
+                                                    .text_color(rgb(palette.muted))
                                                     .child(record.source.clone()),
                                             )
                                             .child(
@@ -337,7 +339,7 @@ impl Browser {
                                                 entry.child(
                                                     div()
                                                         .text_xs()
-                                                        .text_color(rgb(MUTED))
+                                                        .text_color(rgb(palette.muted))
                                                         .child(error),
                                                 )
                                             })

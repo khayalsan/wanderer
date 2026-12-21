@@ -25,6 +25,7 @@ mod tab_strip;
 mod terminal_display;
 #[cfg(target_os = "linux")]
 mod terminal_view;
+mod workspace_palette;
 
 use find_input::{FindEvent, FindInput};
 use gpui::{
@@ -54,17 +55,6 @@ use wanderer_gpui::{
     workspace::Intent,
 };
 
-const FRAME: u32 = 0x050506;
-const TOOLBAR: u32 = 0x101114;
-const SIDE: u32 = 0x121316;
-const CANVAS: u32 = 0x0a0a0c;
-const DETAILS: u32 = 0x141519;
-const LINE: u32 = 0x343740;
-const INK: u32 = 0xf0f1f4;
-const MUTED: u32 = 0xb5b8c4;
-const HOVER: u32 = 0x1a1d23;
-const SELECTED: u32 = 0x26334a;
-const ACCENT: u32 = 0x9ab8ee;
 const TITLE_HEIGHT: f32 = 39.;
 const NAV_HEIGHT: f32 = 52.;
 const PANE_INSETS: f32 = 10.;
@@ -263,6 +253,7 @@ struct Browser {
     #[cfg(target_os = "linux")]
     terminal: Option<terminal_view::TerminalPane>,
     settings: settings_view::Settings,
+    _appearance_subscription: Subscription,
     session: session_view::Session,
     tab_motion: wanderer_gpui::reorder::Motion,
     tab_scroll: gpui::ScrollHandle,
@@ -341,6 +332,7 @@ impl Browser {
             #[cfg(target_os = "linux")]
             terminal: None,
             settings,
+            _appearance_subscription: cx.observe_window_appearance(window, |_, _, cx| cx.notify()),
             desktop_terminal,
             session,
             tab_motion: Default::default(),
@@ -724,6 +716,7 @@ impl Browser {
         window: &Window,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
+        let palette = crate::workspace_palette::get(cx);
         let (index, label) = match dock {
             Dock::Places => (0, "Resize Places"),
             Dock::Details => (1, "Resize Details"),
@@ -762,14 +755,18 @@ impl Browser {
             } else {
                 gpui::CursorStyle::ResizeUpDown
             })
-            .hover(|divider| divider.bg(rgb(HOVER)))
-            .when(active, |divider| divider.bg(rgb(SELECTED)))
+            .hover(|divider| divider.bg(rgb(palette.file_hover)))
+            .when(active, |divider| divider.bg(rgb(palette.accent_soft)))
             .child(
                 div()
                     .w(px(if axis == Axis::Across { 2. } else { 36. }))
                     .h(px(if axis == Axis::Across { 36. } else { 2. }))
                     .rounded_full()
-                    .bg(rgb(if highlighted { ACCENT } else { LINE })),
+                    .bg(rgb(if highlighted {
+                        palette.accent
+                    } else {
+                        palette.line
+                    })),
             )
             .on_mouse_down(
                 gpui::MouseButton::Left,
@@ -895,6 +892,7 @@ impl Browser {
         window: &Window,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
+        let palette = crate::workspace_palette::get(cx);
         let across = geometry.axis == Axis::Across;
         let focused = self.divider_focus.is_focused(window);
         let busy = self.resize.is_some();
@@ -929,11 +927,15 @@ impl Browser {
             })
             .when(across, |divider| divider.w(px(DIVIDER)).h_full())
             .when(!across, |divider| divider.h(px(DIVIDER)).w_full())
-            .hover(|divider| divider.bg(rgb(HOVER)))
-            .when(busy, |divider| divider.bg(rgb(SELECTED)))
+            .hover(|divider| divider.bg(rgb(palette.file_hover)))
+            .when(busy, |divider| divider.bg(rgb(palette.accent_soft)))
             .child(
                 div()
-                    .bg(rgb(if focused || busy { ACCENT } else { LINE }))
+                    .bg(rgb(if focused || busy {
+                        palette.accent
+                    } else {
+                        palette.line
+                    }))
                     .rounded_full()
                     .when(across, |bar| bar.w(px(2.)).h(px(36.)))
                     .when(!across, |bar| bar.h(px(2.)).w(px(36.))),
@@ -1163,13 +1165,14 @@ impl Browser {
         zoom: Zoom,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
+        let palette = crate::workspace_palette::get(cx);
         let selected = self
             .state
             .get(pane)
             .is_some_and(|workspace| workspace.tab().chosen.as_ref() == Some(&row.path));
         let path = row.path.clone();
         let is_folder = row.kind == Kind::Folder;
-        let icon = |width| self.preview_icon(pane, row, width);
+        let icon = |width| self.preview_icon(pane, row, width, cx);
         div()
             .id(("file-row", index))
             .flex()
@@ -1180,9 +1183,11 @@ impl Browser {
             .rounded_md()
             .border_l_2()
             .border_color(rgba(0))
-            .hover(|style| style.bg(rgb(HOVER)))
+            .hover(|style| style.bg(rgb(palette.file_hover)))
             .when(selected, |style| {
-                style.bg(rgb(SELECTED)).border_color(rgb(ACCENT))
+                style
+                    .bg(rgb(palette.accent_soft))
+                    .border_color(rgb(palette.accent))
             })
             .when(grid, |tile| {
                 tile.w(px(zoom.pixels(112.) - 6.))
@@ -1217,7 +1222,7 @@ impl Browser {
                             .w(px(100.))
                             .flex_shrink_0()
                             .text_right()
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(palette.muted))
                             .child(file_size(row.size)),
                     )
             })
@@ -1243,11 +1248,12 @@ impl Browser {
     }
 }
 
-fn file_icon(kind: Kind, width: f32) -> gpui::Svg {
+fn file_icon(cx: &App, kind: Kind, width: f32) -> gpui::Svg {
+    let palette = workspace_palette::get(cx);
     let (data, color): (&[u8], _) = match kind {
-        Kind::Folder => (b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M3 5h6l2 2h10v12H3z' fill='none' stroke='black' stroke-width='1.6' stroke-linejoin='round'/></svg>", ACCENT),
-        Kind::File => (b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6' fill='none' stroke='black' stroke-width='1.5' stroke-linejoin='round' stroke-linecap='round'/></svg>", MUTED),
-        Kind::Link => (b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M12 5h7v7 M19 5l-8 8 M9 7H5v12h12v-4' fill='none' stroke='black' stroke-width='1.6' stroke-linejoin='round' stroke-linecap='round'/></svg>", MUTED),
+        Kind::Folder => (b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M3 5h6l2 2h10v12H3z' fill='none' stroke='black' stroke-width='1.6' stroke-linejoin='round'/></svg>", palette.folder),
+        Kind::File => (b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6' fill='none' stroke='black' stroke-width='1.5' stroke-linejoin='round' stroke-linecap='round'/></svg>", palette.muted),
+        Kind::Link => (b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M12 5h7v7 M19 5l-8 8 M9 7H5v12h12v-4' fill='none' stroke='black' stroke-width='1.6' stroke-linejoin='round' stroke-linecap='round'/></svg>", palette.muted),
     };
     svg()
         .data(data)
@@ -1256,7 +1262,12 @@ fn file_icon(kind: Kind, width: f32) -> gpui::Svg {
         .text_color(rgb(color))
 }
 
-fn button(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+fn button(
+    cx: &App,
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+) -> Stateful<Div> {
+    let hover = workspace_palette::get(cx).control_hover;
     div()
         .id(id)
         .h(px(30.))
@@ -1266,11 +1277,11 @@ fn button(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>) -> Sta
         .justify_center()
         .rounded_md()
         .cursor_pointer()
-        .hover(|style| style.bg(rgb(HOVER)))
+        .hover(|style| style.bg(rgb(hover)))
         .child(label.into())
 }
 
-fn panel(color: u32) -> Div {
+fn panel(cx: &App, color: u32) -> Div {
     div()
         .flex()
         .flex_col()
@@ -1278,7 +1289,7 @@ fn panel(color: u32) -> Div {
         .min_w_0()
         .bg(rgb(color))
         .border_1()
-        .border_color(rgb(LINE))
+        .border_color(rgb(workspace_palette::get(cx).line))
         .rounded_xl()
 }
 
@@ -1293,6 +1304,7 @@ fn file_size(size: Option<u64>) -> String {
 
 impl Browser {
     fn sort_picker(&self, pane: PaneId, view: FolderView, cx: &Context<Self>) -> Stateful<Div> {
+        let palette = crate::workspace_palette::get(cx);
         let opened = self.sort_menu == Some(pane);
         let trigger = Rc::new(Cell::new(None::<Bounds<gpui::Pixels>>));
         let trigger_for_paint = Rc::clone(&trigger);
@@ -1304,6 +1316,7 @@ impl Browser {
             .flex_shrink_0()
             .child(
                 button(
+                    cx,
                     "sort-trigger",
                     format!(
                         "Sort {} {}",
@@ -1322,7 +1335,7 @@ impl Browser {
                     }
                 ))
                 .aria_expanded(opened)
-                .when(opened, |b| b.bg(rgb(SELECTED)))
+                .when(opened, |b| b.bg(rgb(palette.accent_soft)))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.sort_cursor = None;
                     this.sort_menu = if this.sort_menu == Some(pane) {
@@ -1360,8 +1373,8 @@ impl Browser {
                                         .p_1()
                                         .rounded_md()
                                         .border_1()
-                                        .border_color(rgb(LINE))
-                                        .bg(rgb(TOOLBAR))
+                                        .border_color(rgb(palette.line))
+                                        .bg(rgb(palette.toolbar))
                                         .shadow_lg()
                                         .on_mouse_down_out(cx.listener(
                                             move |this, event: &gpui::MouseDownEvent, _, cx| {
@@ -1375,14 +1388,14 @@ impl Browser {
                                         ))
                                         .children(Sort::ALL.into_iter().map(|sort| {
                                             let current = sort == view.sort;
-                                            button(("sort-option", sort as usize), sort.label())
+                                            button(cx, ("sort-option", sort as usize), sort.label())
                                                 .justify_between()
                                                 .when(self.sort_cursor == Some(sort), |row| {
-                                                    row.bg(rgb(HOVER))
+                                                    row.bg(rgb(palette.file_hover))
                                                 })
                                                 .border_l_2()
                                                 .border_color(if current {
-                                                    rgb(ACCENT).into()
+                                                    rgb(palette.accent).into()
                                                 } else {
                                                     rgba(0)
                                                 })
@@ -1413,6 +1426,7 @@ impl Browser {
     }
 
     fn files(&mut self, pane: PaneId, frame: FileFrame, cx: &mut Context<Self>) -> Stateful<Div> {
+        let palette = crate::workspace_palette::get(cx);
         let tab = self.state.get(pane).expect("rendered pane exists").tab();
         let active_tab = tab.id;
         let current = tab.location.clone();
@@ -1456,13 +1470,13 @@ impl Browser {
             PaneId::Split(lifetime) => ("right-pane", lifetime),
         };
 
-        panel(CANVAS)
+        panel(cx, palette.canvas)
             .id(id)
             .flex_shrink_0()
             .w(px(pane_width))
             .h(px(pane_height))
             .overflow_hidden()
-            .when(split && selected, |p| p.border_color(rgb(ACCENT)))
+            .when(split && selected, |p| p.border_color(rgb(palette.accent)))
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(move |this, _, window, cx| {
@@ -1481,21 +1495,21 @@ impl Browser {
                         .gap_1()
                         .px_2()
                         .border_b_1()
-                        .border_color(rgb(LINE))
-                        .bg(rgb(TOOLBAR))
-                        .child(button("pane-back", "←").on_click(cx.listener(
+                        .border_color(rgb(palette.line))
+                        .bg(rgb(palette.toolbar))
+                        .child(button(cx, "pane-back", "←").on_click(cx.listener(
                             move |this, _, _, cx| this.move_in_pane(pane, Intent::Back, cx),
                         )))
-                        .child(button("pane-forward", "→").on_click(cx.listener(
+                        .child(button(cx, "pane-forward", "→").on_click(cx.listener(
                             move |this, _, _, cx| this.move_in_pane(pane, Intent::Forward, cx),
                         )))
-                        .child(button("pane-up", "↑").on_click(cx.listener(
+                        .child(button(cx, "pane-up", "↑").on_click(cx.listener(
                             move |this, _, _, cx| this.move_in_pane(pane, Intent::Open, cx),
                         )))
                         .child(div().flex_1().min_w_0().truncate().px_1().child(label))
                         .when(pane != PaneId::Primary, |header| {
                             header.child(
-                                button("close-right-pane", "×")
+                                button(cx, "close-right-pane", "×")
                                     .on_click(cx.listener(|this, _, _, cx| this.toggle_split(cx))),
                             )
                         }),
@@ -1512,13 +1526,13 @@ impl Browser {
                     .flex_wrap()
                     .py(px(3.))
                     .border_b_1()
-                    .border_color(rgb(LINE))
+                    .border_color(rgb(palette.line))
                     .children(
                         [(Layout::List, "List"), (Layout::Grid, "Grid")]
                             .into_iter()
                             .map(|(layout, label)| {
-                                button(label, label)
-                                    .when(view.layout == layout, |b| b.bg(rgb(SELECTED)))
+                                button(cx, label, label)
+                                    .when(view.layout == layout, |b| b.bg(rgb(palette.accent_soft)))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.change_view(pane, window, cx, |view| {
                                             view.layout = layout
@@ -1528,7 +1542,7 @@ impl Browser {
                     )
                     .when(current.is_some() && find.is_none(), |toolbar| {
                         toolbar.child(
-                            button("find-folder", "Find")
+                            button(cx, "find-folder", "Find")
                                 .aria_label("Find in folder")
                                 .aria_keyshortcuts("Control+F")
                                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -1539,6 +1553,7 @@ impl Browser {
                     .child(div().flex_1().min_w_0())
                     .child(
                         button(
+                            cx,
                             "kind-filter",
                             match view.filter {
                                 Filter::All => "All types",
@@ -1572,7 +1587,7 @@ impl Browser {
                         .py_1()
                         .child(div().flex_1().min_w_0().child(input))
                         .child(
-                            button("close-find", "×")
+                            button(cx, "close-find", "×")
                                 .aria_label("Close Find in folder")
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.set_find_query((pane, active_tab), String::new());
@@ -1592,8 +1607,8 @@ impl Browser {
                         .px_2()
                         .h(px(33.))
                         .border_b_1()
-                        .border_color(rgb(LINE))
-                        .text_color(rgb(MUTED))
+                        .border_color(rgb(palette.line))
+                        .text_color(rgb(palette.muted))
                         .children(
                             [(Sort::Name, "Name"), (Sort::Size, "Size")]
                                 .into_iter()
@@ -1605,7 +1620,7 @@ impl Browser {
                                     } else {
                                         " ↑"
                                     };
-                                    button(name, format!("{name}{direction}")).on_click(
+                                    button(cx, name, format!("{name}{direction}")).on_click(
                                         cx.listener(move |this, _, window, cx| {
                                             this.change_view(pane, window, cx, |view| {
                                                 view.sort_by(sort)
@@ -1724,7 +1739,7 @@ impl Browser {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .text_color(rgb(MUTED))
+                                .text_color(rgb(palette.muted))
                                 .child(if total == 0 {
                                     "This folder is empty"
                                 } else {
@@ -1736,13 +1751,13 @@ impl Browser {
             .child(
                 div()
                     .border_t_1()
-                    .border_color(rgb(LINE))
+                    .border_color(rgb(palette.line))
                     .h(px(30.))
                     .px_3()
                     .flex()
                     .items_center()
                     .text_xs()
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(palette.muted))
                     .child(div().flex_1().truncate().child(status))
                     .when_some(self.session.error.filter(|_| selected), |bar, message| {
                         bar.child(div().truncate().child(message))
@@ -1757,6 +1772,8 @@ impl Browser {
 impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.preview_anchor.clear();
+        let palette = self.settings.palette(settings_view::system_dark(window));
+        workspace_palette::set(palette, cx);
         #[cfg(target_os = "linux")]
         let terminal_panel = self.embedded_terminal_panel(window, cx);
         #[cfg(target_os = "linux")]
@@ -1849,7 +1866,7 @@ impl Render for Browser {
             .enumerate()
             .map(|(index, (label, path))| {
                 let path = path.clone();
-                button(("crumb", index), label.clone()).on_click(cx.listener(
+                button(cx, ("crumb", index), label.clone()).on_click(cx.listener(
                     move |this, _, _, cx| {
                         this.go(path.clone(), Intent::Open, cx);
                     },
@@ -1921,7 +1938,7 @@ impl Render for Browser {
             .map(|(_, rect)| rect)
             .or_else(|| frame.panel(Panel::Dock(Dock::Details)));
         let details_view = || {
-            panel(DETAILS)
+            panel(cx, palette.inspector)
                 .size_full()
                 .overflow_hidden()
                 .flex_shrink_0()
@@ -1934,7 +1951,7 @@ impl Render for Browser {
                         .child(chosen.map_or("Nothing selected".into(), |row| row.name.clone())),
                 )
                 .when_some(chosen, |view, row| {
-                    view.child(div().text_color(rgb(MUTED)).child(match row.kind {
+                    view.child(div().text_color(rgb(palette.muted)).child(match row.kind {
                         Kind::Folder => "Folder".into(),
                         Kind::Link => "Link".into(),
                         Kind::File => file_size(row.size),
@@ -1997,9 +2014,9 @@ impl Render for Browser {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(FRAME))
+            .bg(rgb(palette.backdrop))
             .text_sm()
-            .text_color(rgb(INK))
+            .text_color(rgb(palette.ink))
             .key_context(
                 if !terminal_focused && self.batch_rename.is_none() && !self.settings.is_open() {
                     "Wanderer"
@@ -2143,7 +2160,7 @@ impl Render for Browser {
                     .h(px(TITLE_HEIGHT))
                     .flex_shrink_0()
                     .px_3()
-                    .bg(rgb(TOOLBAR))
+                    .bg(rgb(palette.toolbar))
                     .overflow_hidden()
                     .child(settings_view::brand_icon(self.settings.logo(), 26.))
                     .child(
@@ -2157,13 +2174,13 @@ impl Render for Browser {
                             .overflow_hidden()
                             .child(tabs)
                             .child(
-                                button("new-tab", "+")
+                                button(cx, "new-tab", "+")
                                     .flex_shrink_0()
                                     .on_click(cx.listener(|this, _, _, cx| this.new_tab(cx))),
                             ),
                     )
                     .child(
-                        button("system-search", "Search this PC")
+                        button(cx, "system-search", "Search this PC")
                             .flex_shrink_0()
                             .role(gpui::Role::Button)
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -2181,7 +2198,7 @@ impl Render for Browser {
                         }
                     })
                     .child(
-                        button("settings", "Settings")
+                        button(cx, "settings", "Settings")
                             .flex_shrink_0()
                             .role(gpui::Role::Button)
                             .on_click(
@@ -2197,38 +2214,43 @@ impl Render for Browser {
                     .h(px(NAV_HEIGHT))
                     .flex_shrink_0()
                     .px_3()
-                    .bg(rgb(TOOLBAR))
+                    .bg(rgb(palette.toolbar))
                     .overflow_hidden()
-                    .child(button("back", "←").on_click(
+                    .child(button(cx, "back", "←").on_click(
                         cx.listener(|this, _, _, cx| this.move_in_history(Intent::Back, cx)),
                     ))
-                    .child(button("forward", "→").on_click(
+                    .child(button(cx, "forward", "→").on_click(
                         cx.listener(|this, _, _, cx| this.move_in_history(Intent::Forward, cx)),
                     ))
-                    .child(button("up", "↑").on_click(
+                    .child(button(cx, "up", "↑").on_click(
                         cx.listener(|this, _, _, cx| this.move_in_history(Intent::Open, cx)),
                     ))
                     .children(crumbs)
                     .child(div().flex_1())
                     .when(self.can_batch_rename(), |nav| {
-                        nav.child(button("batch-rename-preview", "Rename preview").on_click(
-                            cx.listener(|this, _, window, cx| this.open_batch_rename(window, cx)),
-                        ))
+                        nav.child(
+                            button(cx, "batch-rename-preview", "Rename preview").on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.open_batch_rename(window, cx)
+                                }),
+                            ),
+                        )
                     })
                     .when(self.can_compare(), |nav| {
-                        nav.child(button("compare-folders", "Compare").on_click(
+                        nav.child(button(cx, "compare-folders", "Compare").on_click(
                             cx.listener(|this, _, window, cx| this.open_compare(window, cx)),
                         ))
                     })
-                    .child(button("workspaces", "Workspaces").on_click(
+                    .child(button(cx, "workspaces", "Workspaces").on_click(
                         cx.listener(|this, _, window, cx| this.open_workspace_dialog(window, cx)),
                     ))
-                    .child(button("file-activity", "Activity").on_click(
+                    .child(button(cx, "file-activity", "Activity").on_click(
                         cx.listener(|this, _, window, cx| this.open_file_activity(window, cx)),
                     ))
                     .when(sidebar_rect.is_some(), |nav| {
                         nav.child(
                             button(
+                                cx,
                                 "toggle-tree",
                                 if self.tree.open { "Places" } else { "Tree" },
                             )
@@ -2238,18 +2260,25 @@ impl Render for Browser {
                         )
                     })
                     .when(chosen.is_some_and(|row| row.kind == Kind::File), |nav| {
-                        nav.child(button("file-action", "Copy / move").on_click(cx.listener(
-                            |this, _, window, cx| this.open_file_action_dialog(window, cx),
-                        )))
+                        nav.child(
+                            button(cx, "file-action", "Copy / move").on_click(cx.listener(
+                                |this, _, window, cx| this.open_file_action_dialog(window, cx),
+                            )),
+                        )
                     })
                     .when(current.is_some(), |nav| {
-                        nav.child(button("subfolder-search", "Search subfolders").on_click(
-                            cx.listener(|this, _, window, cx| this.open_search_dialog(window, cx)),
-                        ))
+                        nav.child(
+                            button(cx, "subfolder-search", "Search subfolders").on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.open_search_dialog(window, cx)
+                                }),
+                            ),
+                        )
                     })
                     .when(has_right && frame.width >= ACROSS_MIN_WIDTH, |nav| {
                         nav.child(
                             button(
+                                cx,
                                 "split-axis",
                                 if self.split_layout.preferred == Axis::Across {
                                     "Stack"
@@ -2268,7 +2297,7 @@ impl Render for Browser {
                         )
                     })
                     .child(
-                        button("toggle-split", split_label)
+                        button(cx, "toggle-split", split_label)
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_split(cx))),
                     ),
             )
@@ -2478,7 +2507,7 @@ fn main() {
                         app_id: Some("dev.khayal.wanderer.gpui".into()),
                         ..Default::default()
                     },
-                    |window, cx| cx.new(|cx| Browser::new(window, start, home, session, settings, desktop_terminal, cx)),
+                    |window, cx| cx.new(|cx| Browser::new(window, start, home, session, settings_view::Settings::from_loaded(settings), desktop_terminal, cx)),
                 )
                 .detach_and_log_err(cx);
                 cx.activate(true);

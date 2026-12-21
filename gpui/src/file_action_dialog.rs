@@ -125,6 +125,7 @@ impl Browser {
     }
 
     pub(super) fn file_action_overlay(&self, window: &Window, cx: &Context<Self>) -> Option<Div> {
+        let palette = crate::workspace_palette::get(cx);
         let dialog = self.file_action_dialog.as_ref()?;
         let width = (f32::from(window.viewport_size().width) - 24.).clamp(240., 660.);
         let height = (f32::from(window.viewport_size().height) - 24.).clamp(240., 620.);
@@ -134,12 +135,12 @@ impl Browser {
                 .absolute()
                 .inset_0()
                 .occlude()
-                .bg(rgba(0x000000b0))
+                .bg(rgba(palette.scrim))
                 .flex()
                 .items_center()
                 .justify_center()
                 .child(
-                    panel(DETAILS)
+                    panel(cx, palette.inspector)
                         .w(px(width))
                         .max_h(px(height))
                         .overflow_hidden()
@@ -154,7 +155,7 @@ impl Browser {
                                 .pt_3()
                                 .child(div().text_lg().child("Copy or move a file"))
                                 .when(!busy, |header| {
-                                    header.child(button("close-file-action", "Close").on_click(
+                                    header.child(button(cx, "close-file-action", "Close").on_click(
                                         cx.listener(|this, _, window, cx| {
                                             this.close_file_action_dialog(window, cx)
                                         }),

@@ -1,4 +1,4 @@
-use super::{ACCENT, Browser, CANVAS, LINE, SELECTED, TOOLBAR, button, file_icon};
+use super::{Browser, button, file_icon};
 use gpui::{
     Bounds, Context, DispatchPhase, Div, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     Pixels, Window, canvas, div, prelude::*, px, rgb,
@@ -66,6 +66,7 @@ impl Browser {
     }
 
     pub fn tab_strip(&mut self, window: &mut Window, cx: &Context<Self>) -> gpui::Stateful<Div> {
+        let palette = crate::workspace_palette::get(cx);
         let slots = self.tab_slots();
         let now = Instant::now();
         let painted = self.tab_motion.paint(&slots, now, self.reduce_motion(cx));
@@ -226,23 +227,28 @@ impl Browser {
                         .flex()
                         .items_center()
                         .rounded_t_md()
-                        .bg(rgb(TOOLBAR))
+                        .bg(rgb(palette.toolbar))
                         .when(id == active, |style| {
-                            style.bg(rgb(CANVAS)).border_t_2().border_color(rgb(ACCENT))
+                            style
+                                .bg(rgb(palette.canvas))
+                                .border_t_2()
+                                .border_color(rgb(palette.accent))
                         })
                         .when(id != active, |style| {
-                            style.border_t_2().border_color(rgb(TOOLBAR))
+                            style.border_t_2().border_color(rgb(palette.toolbar))
                         })
                         .when(dragged, |style| {
-                            style.bg(rgb(SELECTED)).border_color(rgb(LINE))
+                            style
+                                .bg(rgb(palette.accent_soft))
+                                .border_color(rgb(palette.line))
                         })
                         .child(
-                            button(("tab", id as usize), "")
+                            button(cx, ("tab", id as usize), "")
                                 .flex_1()
                                 .min_w_0()
                                 .justify_start()
                                 .aria_label(format!("Open tab {label}"))
-                                .child(file_icon(Kind::Folder, 15.))
+                                .child(file_icon(cx, Kind::Folder, 15.))
                                 .child(div().w_full().truncate().child(label))
                                 .on_mouse_down(
                                     MouseButton::Left,
@@ -269,7 +275,7 @@ impl Browser {
                         )
                         .when(show_close, |style| {
                             style.child(
-                                button(("close-tab", id as usize), "×")
+                                button(cx, ("close-tab", id as usize), "×")
                                     .flex_shrink_0()
                                     .aria_label("Close tab")
                                     .on_click(

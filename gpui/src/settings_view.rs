@@ -1,6 +1,9 @@
 use super::*;
 use std::sync::OnceLock;
-use wanderer_gpui::appearance::{LogoColor, Preferences, Store};
+use wanderer_gpui::{
+    appearance::{LogoColor, Preferences, Store},
+    theme_palette::{Palette, ThemeChoice},
+};
 
 pub(super) struct Settings {
     store: Option<Store>,
@@ -9,23 +12,59 @@ pub(super) struct Settings {
     dialog: Option<SettingsDialog>,
 }
 
+pub(super) struct LoadedSettings {
+    store: Option<Store>,
+    persisted: Option<Preferences>,
+    readable: bool,
+}
+
 struct SettingsDialog {
     close: FocusHandle,
     page_switch: FocusHandle,
-    show_shortcuts: bool,
+    theme_switch: FocusHandle,
+    page: SettingsPage,
+    themes: Vec<FocusHandle>,
+    theme_scroll: gpui::ScrollHandle,
     logos: [FocusHandle; LogoColor::ALL.len()],
     motion: FocusHandle,
     saving: bool,
     status: Option<&'static str>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SettingsPage {
+    Appearance,
+    Shortcuts,
+    Themes,
+}
+
+enum Change {
+    Logo(LogoColor),
+    Motion,
+    Theme(ThemeChoice),
+}
+
 impl Settings {
-    pub(super) fn load(home: Option<&std::path::Path>) -> Self {
+    pub(super) fn load(home: Option<&std::path::Path>) -> LoadedSettings {
         let store = Store::for_user(home);
         let (persisted, readable) = match store.as_ref().map(Store::load) {
             Some(Ok(prefs)) => (prefs, true),
             _ => (None, false),
         };
+        LoadedSettings {
+            store,
+            persisted,
+            readable,
+        }
+    }
+
+    pub(super) fn from_loaded(
+        LoadedSettings {
+            store,
+            persisted,
+            readable,
+        }: LoadedSettings,
+    ) -> Self {
         Self {
             store,
             persisted,
@@ -40,6 +79,20 @@ impl Settings {
             .map_or(LogoColor::default(), |prefs| prefs.logo)
     }
 
+    pub(super) fn theme(&self) -> ThemeChoice {
+        self.persisted
+            .as_ref()
+            .map_or_else(ThemeChoice::default, |prefs| prefs.theme)
+    }
+
+    pub(super) fn palette(&self, system_dark: bool) -> Palette {
+        self.theme().preset(system_dark).unwrap_or_else(|| {
+            ThemeChoice::Obsidian
+                .preset(false)
+                .expect("built-in palette")
+        })
+    }
+
     fn reduce_motion(&self) -> bool {
         self.persisted
             .as_ref()
@@ -49,6 +102,33 @@ impl Settings {
     pub(super) fn is_open(&self) -> bool {
         self.dialog.is_some()
     }
+}
+
+pub(super) fn system_dark(window: &Window) -> bool {
+    matches!(
+        window.appearance(),
+        gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
+    )
+}
+
+fn selectable_themes() -> impl Iterator<Item = ThemeChoice> {
+    ThemeChoice::ALL
+        .into_iter()
+        .filter(|choice| choice.is_available())
+}
+
+fn settings_button(id: &'static str, label: &'static str, frame: Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .h(px(30.))
+        .px_2()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_md()
+        .cursor_pointer()
+        .hover(|style| style.bg(rgb(frame.control_hover)))
+        .child(label)
 }
 
 pub(super) fn brand_icon(color: LogoColor, size: f32) -> gpui::Img {
@@ -105,7 +185,10 @@ impl Browser {
         self.settings.dialog = Some(SettingsDialog {
             close,
             page_switch: cx.focus_handle(),
-            show_shortcuts: false,
+            theme_switch: cx.focus_handle(),
+            page: SettingsPage::Appearance,
+            themes: selectable_themes().map(|_| cx.focus_handle()).collect(),
+            theme_scroll: gpui::ScrollHandle::new(),
             logos: std::array::from_fn(|_| cx.focus_handle()),
             motion: cx.focus_handle(),
             saving: false,
@@ -126,7 +209,7 @@ impl Browser {
         }
     }
 
-    fn change_settings(&mut self, color: Option<LogoColor>, cx: &mut Context<Self>) {
+    fn change_settings(&mut self, change: Change, cx: &mut Context<Self>) {
         let Some(dialog) = self
             .settings
             .dialog
@@ -140,13 +223,13 @@ impl Browser {
         };
         let prior = self.settings.persisted.clone();
         let mut next = prior.clone().unwrap_or_default();
-        if let Some(color) = color {
-            if next.logo == color {
-                return;
+        match change {
+            Change::Logo(color) if next.logo != color => next.logo = color,
+            Change::Motion => next.reduce_motion = !next.reduce_motion,
+            Change::Theme(theme) if theme.is_available() && next.theme != theme => {
+                next.theme = theme
             }
-            next.logo = color;
-        } else {
-            next.reduce_motion = !next.reduce_motion;
+            _ => return,
         }
         dialog.saving = true;
         dialog.status = None;
@@ -173,15 +256,187 @@ impl Browser {
         cx.notify();
     }
 
-    fn toggle_settings_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn toggle_settings_page(
+        &mut self,
+        page: SettingsPage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(dialog) = self.settings.dialog.as_mut().filter(|d| !d.saving) {
-            dialog.show_shortcuts = !dialog.show_shortcuts;
-            dialog.page_switch.focus(window, cx);
+            if dialog.page == page {
+                dialog.page = SettingsPage::Appearance;
+            } else {
+                dialog.page = page;
+            }
+            let switch = if page == SettingsPage::Themes {
+                &dialog.theme_switch
+            } else {
+                &dialog.page_switch
+            };
+            switch.focus(window, cx);
             cx.notify();
         }
     }
 
-    fn shortcut_guide() -> Div {
+    fn theme_swatch(choice: ThemeChoice, palette: Palette) -> Div {
+        let triple = |palette: Palette| {
+            div()
+                .flex()
+                .items_center()
+                .size_full()
+                .bg(rgb(palette.canvas))
+                .child(div().w_full().h_full().flex_1().bg(rgb(palette.sidebar)))
+                .child(
+                    div()
+                        .w(px(24.))
+                        .h(px(9.))
+                        .flex_shrink_0()
+                        .rounded_sm()
+                        .bg(rgb(palette.accent)),
+                )
+                .child(div().w_full().h_full().flex_1().bg(rgb(palette.inspector)))
+        };
+
+        div()
+            .w_full()
+            .h(px(19.))
+            .border_1()
+            .border_color(rgb(palette.line))
+            .rounded_sm()
+            .overflow_hidden()
+            .flex()
+            .items_center()
+            .when_else(
+                choice == ThemeChoice::System,
+                |swatch| {
+                    swatch
+                        .child(triple(
+                            ThemeChoice::Light.preset(false).expect("built-in palette"),
+                        ))
+                        .child(triple(
+                            ThemeChoice::Dark.preset(true).expect("built-in palette"),
+                        ))
+                },
+                |swatch| swatch.child(triple(palette)),
+            )
+    }
+
+    fn theme_picker(
+        &self,
+        dialog: &SettingsDialog,
+        width: f32,
+        columns: usize,
+        dark: bool,
+        enabled: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        let chosen = self.settings.theme();
+        let frame = self.settings.palette(dark);
+        let choice_width = (width - 36. - 8. * (columns - 1) as f32) / columns as f32;
+        let choices: Vec<_> = selectable_themes().enumerate().collect();
+
+        div()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .flex_1()
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .px_4()
+                    .pt_3()
+                    .pb_2()
+                    .child("Theme")
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(frame.muted))
+                            .child("System follows your operating system’s appearance."),
+                    ),
+            )
+            .child(
+                div()
+                    .id("theme-settings-scroll")
+                    .track_scroll(&dialog.theme_scroll)
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px_4()
+                    .pb_3()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .children(choices.chunks(columns).map(|row| {
+                        div()
+                            .flex()
+                            .gap_2()
+                            .flex_shrink_0()
+                            .children(row.iter().copied().map(|(index, choice)| {
+                                let selected = choice == chosen;
+                                let colors = choice.preset(dark).expect("available theme");
+                                div()
+                                    .id(("theme-choice", index))
+                                    .w(px(choice_width))
+                                    .min_h(px(55.))
+                                    .p_1()
+                                    .track_focus(&dialog.themes[index])
+                                    .role(gpui::Role::Button)
+                                    .aria_label(choice.label())
+                                    .aria_selected(selected)
+                                    .border_1()
+                                    .rounded_md()
+                                    .bg(rgb(if selected {
+                                        frame.accent_soft
+                                    } else {
+                                        frame.control
+                                    }))
+                                    .border_color(rgb(if selected {
+                                        frame.accent
+                                    } else {
+                                        frame.line
+                                    }))
+                                    .text_color(rgb(if selected {
+                                        frame.accent_ink
+                                    } else {
+                                        frame.ink
+                                    }))
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .focus(|style| style.border_color(rgb(frame.focus)))
+                                    .child(Self::theme_swatch(choice, colors))
+                                    .child(div().text_xs().child(choice.label()))
+                                    .when(enabled, |button| {
+                                        button
+                                            .cursor_pointer()
+                                            .hover(|style| style.bg(rgb(frame.control_hover)))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.change_settings(Change::Theme(choice), cx);
+                                            }))
+                                    })
+                            }))
+                    })),
+            )
+            .when(dialog.saving, |picker| {
+                picker.child(
+                    div()
+                        .text_color(rgb(frame.muted))
+                        .px_4()
+                        .pb_2()
+                        .child("Saving settings…"),
+                )
+            })
+            .when_some(dialog.status, |picker, message| {
+                picker.child(
+                    div()
+                        .text_color(rgb(frame.muted))
+                        .px_4()
+                        .pb_2()
+                        .child(message),
+                )
+            })
+    }
+
+    fn shortcut_guide(frame: Palette) -> Div {
         div().flex().flex_col().min_h_0().child(
             div()
                 .id("shortcut-settings-scroll")
@@ -192,7 +447,7 @@ impl Browser {
                 .flex_col()
                 .child(
                     div()
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(frame.muted))
                         .text_xs()
                         .pb_2()
                         .child("Current shortcuts"),
@@ -206,15 +461,15 @@ impl Browser {
                         .items_center()
                         .justify_between()
                         .border_b_1()
-                        .border_color(rgb(LINE))
+                        .border_color(rgb(frame.line))
                         .child(div().py_1().child(*action))
                         .child(div().flex().items_center().gap_1().children(
                             shortcut.split('-').map(|key| {
                                 div()
                                     .rounded_md()
-                                    .bg(rgb(CANVAS))
+                                    .bg(rgb(frame.canvas))
                                     .border_1()
-                                    .border_color(rgb(LINE))
+                                    .border_color(rgb(frame.line))
                                     .px_2()
                                     .py_1()
                                     .text_xs()
@@ -232,10 +487,22 @@ impl Browser {
         let enabled = self.settings.readable && !dialog.saving;
         let active = self.settings.logo();
         let motion = self.settings.reduce_motion();
-        let mut focus_chain = vec![dialog.close.clone(), dialog.page_switch.clone()];
-        if !dialog.show_shortcuts {
-            focus_chain.extend(dialog.logos.iter().cloned());
-            focus_chain.push(dialog.motion.clone());
+        let dark = system_dark(window);
+        let frame = self.settings.palette(dark);
+        let mut focus_chain = vec![
+            dialog.close.clone(),
+            dialog.page_switch.clone(),
+            dialog.theme_switch.clone(),
+        ];
+        let header_focus_count = focus_chain.len();
+        let columns = if width < 340. { 2 } else { 3 };
+        match dialog.page {
+            SettingsPage::Appearance => {
+                focus_chain.extend(dialog.logos.iter().cloned());
+                focus_chain.push(dialog.motion.clone());
+            }
+            SettingsPage::Themes => focus_chain.extend(dialog.themes.iter().cloned()),
+            SettingsPage::Shortcuts => {}
         }
         let choices = LogoColor::ALL
             .into_iter()
@@ -250,28 +517,32 @@ impl Browser {
                     .role(gpui::Role::Button)
                     .aria_label(color.label())
                     .aria_selected(chosen)
-                    .bg(rgb(if chosen { SELECTED } else { CANVAS }))
+                    .bg(rgb(if chosen {
+                        frame.accent_soft
+                    } else {
+                        frame.canvas
+                    }))
                     .border_1()
-                    .border_color(rgb(if chosen { ACCENT } else { LINE }))
+                    .border_color(rgb(if chosen { frame.accent } else { frame.line }))
                     .rounded_md()
                     .flex()
                     .flex_col()
                     .items_center()
                     .justify_center()
                     .gap_1()
-                    .focus(|style| style.border_color(rgb(ACCENT)))
+                    .focus(|style| style.border_color(rgb(frame.accent)))
                     .child(brand_icon(color, 28.))
                     .child(div().text_xs().child(color.label()))
                     .when(enabled, |choice| {
                         choice
                             .cursor_pointer()
-                            .hover(|style| style.bg(rgb(HOVER)))
+                            .hover(|style| style.bg(rgb(frame.control_hover)))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.change_settings(Some(color), cx)
+                                this.change_settings(Change::Logo(color), cx)
                             }))
                     })
             });
-        Some(div().absolute().inset_0().occlude().bg(rgba(0x000000b0))
+        Some(div().absolute().inset_0().occlude().bg(rgba(frame.scrim))
             .key_context("AppearanceSettings").flex().items_center().justify_center()
             .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
                 match event.keystroke.key.as_str() {
@@ -280,38 +551,50 @@ impl Browser {
                         let count = focus_chain.len();
                         let i = focus_chain.iter().position(|handle| handle.is_focused(window)).unwrap_or(0);
                         let step = if event.keystroke.modifiers.shift { count - 1 } else { 1 };
-                        focus_chain[(i + step) % count].focus(window, cx);
+                        let next = (i + step) % count;
+                        if let Some(dialog) = this.settings.dialog.as_ref().filter(|d| d.page == SettingsPage::Themes) {
+                            if let Some(choice) = next.checked_sub(header_focus_count) {
+                                dialog.theme_scroll.scroll_to_item(choice / columns);
+                                cx.notify();
+                            }
+                        }
+                        focus_chain[next].focus(window, cx);
                     }
                     _ => return,
                 }
                 cx.stop_propagation();
             }))
-            .child(panel(DETAILS).w(px(width)).max_h(px(height)).overflow_hidden().shadow_lg()
-                .child(div().px_4().h(px(48.)).flex_shrink_0().flex().items_center().justify_between()
-                    .border_b_1().border_color(rgb(LINE))
+            .child(panel(cx, frame.inspector).border_color(rgb(frame.line)).text_color(rgb(frame.ink)).w(px(width)).max_h(px(height)).overflow_hidden().shadow_lg()
+                .child(div().px_4().py_1().min_h(px(48.)).flex_shrink_0().flex().flex_wrap().items_center().justify_between()
+                    .border_b_1().border_color(rgb(frame.line))
                     .child(div().text_lg().child("Settings"))
-                    .child(button("settings-page-switch", if dialog.show_shortcuts { "Appearance" } else { "Keyboard shortcuts" })
+                    .child(settings_button("settings-page-switch", if dialog.page == SettingsPage::Shortcuts { "Appearance" } else { "Keyboard shortcuts" }, frame)
                         .track_focus(&dialog.page_switch).role(gpui::Role::Button)
-                        .focus(|style| style.bg(rgb(HOVER)))
-                        .on_click(cx.listener(|this, _, window, cx| this.toggle_settings_page(window, cx))))
-                    .child(button("close-settings", "Close").track_focus(&dialog.close).role(gpui::Role::Button)
-                        .focus(|style| style.bg(rgb(HOVER)))
+                        .focus(|style| style.bg(rgb(frame.control_hover)))
+                        .on_click(cx.listener(|this, _, window, cx| this.toggle_settings_page(SettingsPage::Shortcuts, window, cx))))
+                    .child(settings_button("settings-theme-switch", if dialog.page == SettingsPage::Themes { "Appearance" } else { "Themes" }, frame)
+                        .track_focus(&dialog.theme_switch).role(gpui::Role::Button)
+                        .focus(|style| style.bg(rgb(frame.control_hover)))
+                        .on_click(cx.listener(|this, _, window, cx| this.toggle_settings_page(SettingsPage::Themes, window, cx))))
+                    .child(settings_button("close-settings", "Close", frame).track_focus(&dialog.close).role(gpui::Role::Button)
+                        .focus(|style| style.bg(rgb(frame.control_hover)))
                         .on_click(cx.listener(|this, _, window, cx| this.close_settings(window, cx)))))
-                .when(dialog.show_shortcuts, |panel| panel.child(Self::shortcut_guide()))
-                .when(!dialog.show_shortcuts, |panel| panel.child(div().id("appearance-settings-scroll").min_h_0().overflow_y_scroll().p_4()
+                .when(dialog.page == SettingsPage::Shortcuts, |panel| panel.child(Self::shortcut_guide(frame)))
+                .when(dialog.page == SettingsPage::Themes, |panel| panel.child(self.theme_picker(dialog, width, columns, dark, enabled, cx)))
+                .when(dialog.page == SettingsPage::Appearance, |panel| panel.child(div().id("appearance-settings-scroll").min_h_0().overflow_y_scroll().p_4()
                     .flex().flex_col().gap_2()
                     .child("App logo")
-                    .child(div().text_xs().text_color(rgb(MUTED)).child("Changes the logo in the title bar."))
+                    .child(div().text_xs().text_color(rgb(frame.muted)).child("Changes the logo in the title bar."))
                     .child(div().flex().flex_wrap().gap_2().children(choices))
-                    .child(div().mt_2().border_t_1().border_color(rgb(LINE)).pt_2().child("Motion"))
+                    .child(div().mt_2().border_t_1().border_color(rgb(frame.line)).pt_2().child("Motion"))
                     .child(div().flex().gap_2().items_center()
-                        .child(button("reduce-motion", if motion { "✓ Reduce motion" } else { "○ Reduce motion" })
+                        .child(settings_button("reduce-motion", if motion { "✓ Reduce motion" } else { "○ Reduce motion" }, frame)
                             .track_focus(&dialog.motion).role(gpui::Role::Button).aria_selected(motion)
-                            .focus(|style| style.bg(rgb(HOVER)))
-                            .when(motion, |row| row.bg(rgb(SELECTED)))
-                            .when(enabled, |row| row.on_click(cx.listener(|this, _, _, cx| this.change_settings(None, cx)))))
-                        .child(div().text_xs().text_color(rgb(MUTED)).child("Stops tab and sidebar settling and Quick Preview animations.")))
-                    .when(dialog.saving, |body| body.child(div().text_color(rgb(MUTED)).child("Saving settings…")))
-                    .when_some(dialog.status, |body, message| body.child(div().text_color(rgb(MUTED)).child(message)))))))
+                            .focus(|style| style.bg(rgb(frame.control_hover)))
+                            .when(motion, |row| row.bg(rgb(frame.accent_soft)))
+                            .when(enabled, |row| row.on_click(cx.listener(|this, _, _, cx| this.change_settings(Change::Motion, cx)))))
+                        .child(div().text_xs().text_color(rgb(frame.muted)).child("Stops tab and sidebar settling and Quick Preview animations.")))
+                    .when(dialog.saving, |body| body.child(div().text_color(rgb(frame.muted)).child("Saving settings…")))
+                    .when_some(dialog.status, |body, message| body.child(div().text_color(rgb(frame.muted)).child(message)))))))
     }
 }
