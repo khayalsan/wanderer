@@ -128,6 +128,9 @@ pub mod session;
 pub mod sidebar;
 pub mod split_layout;
 #[cfg(target_os = "linux")]
+#[path = "../../src-tauri/src/terminal_linux_pty.rs"]
+pub mod terminal_linux_pty;
+#[cfg(target_os = "linux")]
 pub mod trash_core;
 pub mod workspace;
 #[allow(dead_code)]

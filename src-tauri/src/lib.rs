@@ -34,6 +34,8 @@ mod zip_extract_all_windows;
 #[cfg(target_os = "linux")]
 mod terminal;
 #[cfg(target_os = "linux")]
+mod terminal_linux_pty;
+#[cfg(target_os = "linux")]
 mod open_terminal_linux;
 use tauri::Manager;
 #[cfg(target_os = "linux")]
