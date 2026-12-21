@@ -121,7 +121,7 @@ impl FolderView {
 }
 
 // Compare digit runs without parsing them into fixed-width integers.
-fn natural_cmp(left: &str, right: &str) -> Ordering {
+pub(crate) fn natural_cmp(left: &str, right: &str) -> Ordering {
     let (mut left, mut right) = (left.as_bytes(), right.as_bytes());
     while let (Some(&a), Some(&b)) = (left.first(), right.first()) {
         if a.is_ascii_digit() && b.is_ascii_digit() {

@@ -50,6 +50,7 @@ pub mod file_action_request;
 #[cfg(feature = "ui")]
 pub mod file_action_view;
 pub mod file_activity;
+pub mod folder_compare;
 pub mod folder_tree;
 pub mod folder_view;
 pub mod move_core;

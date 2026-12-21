@@ -4,6 +4,7 @@ mod dock_view;
 mod file_action_dialog;
 mod file_activity_view;
 mod find_input;
+mod folder_compare_view;
 mod folder_tree_view;
 mod named_workspace_view;
 mod quick_preview_view;
@@ -231,6 +232,9 @@ struct Browser {
     file_activity_id: u64,
     workspace_dialog: Option<named_workspace_view::WorkspaceDialog>,
     workspace_dialog_id: u64,
+    compare_dialog: Option<folder_compare_view::CompareDialog>,
+    compare_focus: FocusHandle,
+    compare_id: u64,
     sort_menu: Option<PaneId>,
     sort_cursor: Option<Sort>,
     split_layout: SplitLayout,
@@ -285,6 +289,9 @@ impl Browser {
             file_activity_id: 0,
             workspace_dialog: None,
             workspace_dialog_id: 0,
+            compare_dialog: None,
+            compare_focus: cx.focus_handle(),
+            compare_id: 0,
             sort_menu: None,
             sort_cursor: None,
             split_layout,
@@ -1686,6 +1693,7 @@ impl Render for Browser {
         let quick_preview = self.quick_preview_overlay(window, cx);
         let file_activity = self.file_activity_overlay(window, cx);
         let workspace_dialog = self.workspace_dialog_overlay(window, cx);
+        let compare_overlay = self.compare_overlay(window, cx);
         let search_overlay = self.search_overlay(window, cx);
         let file_action_overlay = self.file_action_overlay(window, cx);
         let frame = self.file_frame(window);
@@ -1899,6 +1907,10 @@ impl Render for Browser {
             .key_context("Wanderer")
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &DismissSort, window, cx| {
+                if this.compare_dialog.is_some() {
+                    this.close_compare(window, cx);
+                    return;
+                }
                 if this.workspace_dialog.is_some() {
                     this.close_workspace_dialog(window, cx);
                     return;
@@ -2049,6 +2061,11 @@ impl Render for Browser {
                     ))
                     .children(crumbs)
                     .child(div().flex_1())
+                    .when(self.can_compare(), |nav| {
+                        nav.child(button("compare-folders", "Compare").on_click(
+                            cx.listener(|this, _, window, cx| this.open_compare(window, cx)),
+                        ))
+                    })
                     .child(button("workspaces", "Workspaces").on_click(
                         cx.listener(|this, _, window, cx| this.open_workspace_dialog(window, cx)),
                     ))
@@ -2107,6 +2124,7 @@ impl Render for Browser {
             .children(quick_preview)
             .children(file_activity)
             .children(workspace_dialog)
+            .children(compare_overlay)
     }
 }
 
@@ -2118,7 +2136,7 @@ fn main() {
             KeyBinding::new(
                 "ctrl-f6",
                 FocusDivider,
-                Some("Wanderer && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace"),
+                Some("Wanderer && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders"),
             ),
             KeyBinding::new("left", DividerBack, Some("SplitDivider")),
             KeyBinding::new("left", DividerBack, Some("DockDivider")),
@@ -2137,12 +2155,12 @@ fn main() {
             KeyBinding::new(
                 "space",
                 ToggleQuickPreview,
-                Some("Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !FileActivity && !NamedWorkspace"),
+                Some("Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !FileActivity && !NamedWorkspace && !CompareFolders"),
             ),
             KeyBinding::new(
                 "ctrl-f",
                 FindInFolder,
-                Some("Wanderer && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace"),
+                Some("Wanderer && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders"),
             ),
             KeyBinding::new(
                 "escape",
@@ -2153,105 +2171,105 @@ fn main() {
                 "ctrl-t",
                 NewTab,
                 Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace",
+                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders",
                 ),
             ),
             KeyBinding::new(
                 "ctrl-w",
                 CloseTab,
                 Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace",
+                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders",
                 ),
             ),
             KeyBinding::new(
                 "alt-left",
                 Back,
                 Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace",
+                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders",
                 ),
             ),
             KeyBinding::new(
                 "alt-right",
                 Forward,
                 Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace",
+                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders",
                 ),
             ),
             KeyBinding::new(
                 "alt-up",
                 Up,
                 Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace",
+                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders",
                 ),
             ),
             KeyBinding::new(
                 "f5",
                 Refresh,
                 Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace",
+                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders",
                 ),
             ),
             KeyBinding::new(
                 "enter",
                 OpenFolder,
                 Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace",
+                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders",
                 ),
             ),
             KeyBinding::new(
                 "up",
                 SelectUp,
                 Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace",
+                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders",
                 ),
             ),
             KeyBinding::new(
                 "down",
                 SelectDown,
                 Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace",
+                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders",
                 ),
             ),
             KeyBinding::new(
                 "ctrl-1",
                 ListView,
                 Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace",
+                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders",
                 ),
             ),
             KeyBinding::new(
                 "ctrl-2",
                 GridView,
                 Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace",
+                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders",
                 ),
             ),
             KeyBinding::new(
                 "left",
                 SelectLeft,
                 Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace",
+                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders",
                 ),
             ),
             KeyBinding::new(
                 "right",
                 SelectRight,
                 Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace",
+                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders",
                 ),
             ),
             KeyBinding::new(
                 "ctrl-shift-f6",
                 ToggleSplit,
                 Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace",
+                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders",
                 ),
             ),
             KeyBinding::new(
                 "f6",
                 SwitchPane,
                 Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace",
+                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders",
                 ),
             ),
         ]);

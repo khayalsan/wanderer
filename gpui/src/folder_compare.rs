@@ -1,0 +1,171 @@
+//! Read-only comparison of two already-listed folders. Never opens file contents.
+use crate::navigation::{Kind, Row};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ResultKind {
+    LeftOnly,
+    RightOnly,
+    Different,
+    SameMetadata,
+    NotCompared,
+}
+
+impl ResultKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::LeftOnly => "Left only",
+            Self::RightOnly => "Right only",
+            Self::Different => "Different",
+            Self::SameMetadata => "Same size and date",
+            Self::NotCompared => "Not compared",
+        }
+    }
+
+    pub fn difference(self) -> bool {
+        matches!(self, Self::LeftOnly | Self::RightOnly | Self::Different)
+    }
+}
+
+pub struct Pair {
+    pub name: String,
+    pub kind: ResultKind,
+    pub left: String,
+    pub right: String,
+}
+
+fn metadata(rows: &[&Row]) -> String {
+    match rows {
+        [] => "—".into(),
+        [one] => match one.kind {
+            Kind::Folder => "Folder".into(),
+            Kind::Link => "Link".into(),
+            Kind::File => one
+                .size
+                .map_or_else(|| "Unknown size".into(), |value| format!("{value} B")),
+        },
+        many => format!("{} entries", many.len()),
+    }
+}
+
+fn classify(left: &[&Row], right: &[&Row]) -> ResultKind {
+    if left.len() > 1 || right.len() > 1 {
+        return ResultKind::NotCompared;
+    }
+    let Some(a) = left.first() else {
+        return ResultKind::RightOnly;
+    };
+    let Some(b) = right.first() else {
+        return ResultKind::LeftOnly;
+    };
+    if a.kind != b.kind {
+        return ResultKind::Different;
+    }
+    if a.kind != Kind::File {
+        return ResultKind::NotCompared;
+    }
+    let size = a.size.zip(b.size);
+    let time = a.modified.zip(b.modified);
+    if size.is_some_and(|(x, y)| x != y) || time.is_some_and(|(x, y)| x != y) {
+        ResultKind::Different
+    } else if size.is_some() && time.is_some() {
+        ResultKind::SameMetadata
+    } else {
+        ResultKind::NotCompared
+    }
+}
+
+pub fn compare<'a>(left: &'a [Row], right: &'a [Row]) -> Vec<Pair> {
+    let mut names: BTreeMap<&str, (Vec<&Row>, Vec<&Row>)> = BTreeMap::new();
+    for entry in left {
+        names.entry(&entry.name).or_default().0.push(entry);
+    }
+    for entry in right {
+        names.entry(&entry.name).or_default().1.push(entry);
+    }
+    let mut rows = names
+        .into_iter()
+        .map(|(name, (left, right))| Pair {
+            name: name.into(),
+            kind: classify(&left, &right),
+            left: metadata(&left),
+            right: metadata(&right),
+        })
+        .collect::<Vec<_>>();
+    rows.sort_by(|a, b| {
+        crate::folder_view::natural_cmp(&a.name.to_lowercase(), &b.name.to_lowercase())
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(name: &str, kind: Kind, size: Option<u64>, modified: Option<u64>) -> Row {
+        Row {
+            name: name.into(),
+            kind,
+            size,
+            modified,
+            path: name.into(),
+        }
+    }
+
+    #[test]
+    fn metadata_matches_never_claim_contents_match() {
+        let left = [
+            row("a", Kind::File, Some(30), Some(40)),
+            row("b", Kind::File, Some(30), None),
+            row("c", Kind::Folder, None, None),
+            row("d", Kind::File, None, Some(40)),
+            row("f", Kind::Link, None, None),
+        ];
+        let right = [
+            row("a", Kind::File, Some(30), Some(40)),
+            row("b", Kind::File, Some(40), None),
+            row("c", Kind::Folder, None, None),
+            row("d", Kind::File, None, None),
+            row("e", Kind::File, None, None),
+            row("f", Kind::Folder, None, None),
+        ];
+        assert_eq!(
+            compare(&left, &right)
+                .into_iter()
+                .map(|p| p.kind)
+                .collect::<Vec<_>>(),
+            [
+                ResultKind::SameMetadata,
+                ResultKind::Different,
+                ResultKind::NotCompared,
+                ResultKind::NotCompared,
+                ResultKind::RightOnly,
+                ResultKind::Different
+            ]
+        );
+    }
+
+    #[test]
+    fn exact_names_remain_distinct_and_ambiguous_duplicates_are_not_compared() {
+        let left = [
+            row("A", Kind::File, Some(1), Some(1)),
+            row("dup", Kind::File, Some(1), Some(1)),
+            row("dup", Kind::File, Some(1), Some(1)),
+            row("item10", Kind::File, None, None),
+        ];
+        let right = [
+            row("a", Kind::File, Some(1), Some(1)),
+            row("dup", Kind::File, Some(1), Some(1)),
+            row("item2", Kind::File, None, None),
+        ];
+        let rows = compare(&left, &right);
+        assert_eq!(
+            rows.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+            ["A", "a", "dup", "item2", "item10"]
+        );
+        assert_eq!(rows[0].kind, ResultKind::LeftOnly);
+        assert_eq!(rows[1].kind, ResultKind::RightOnly);
+        assert_eq!(rows[2].kind, ResultKind::NotCompared);
+    }
+}
