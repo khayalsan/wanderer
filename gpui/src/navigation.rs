@@ -1,0 +1,114 @@
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Kind {
+    Folder,
+    File,
+    Link,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Row {
+    pub name: String,
+    pub path: PathBuf,
+    pub kind: Kind,
+    pub size: Option<u64>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Location {
+    pub name: String,
+    pub path: PathBuf,
+    pub parent: Option<PathBuf>,
+    pub crumbs: Vec<(String, PathBuf)>,
+    pub rows: Vec<Row>,
+}
+
+pub fn home_path() -> Result<PathBuf, String> {
+    crate::filesystem::home()
+}
+
+/// No WebView or IPC; the same checked handles, link policy and drive identity
+/// that 1.x uses remain authoritative.
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+pub fn read_location(home: &Path, path: &Path) -> Result<Location, String> {
+    #[cfg(target_os = "linux")]
+    let (target, listing) = {
+        let target = crate::workspace_paths_linux::resolve(
+            home,
+            home,
+            path.to_str().ok_or("Invalid folder path")?,
+        )?;
+        let listing = crate::workspace_paths_linux::list_folder(home, &target.identity)?;
+        (target, listing)
+    };
+    #[cfg(target_os = "windows")]
+    let (target, listing) = {
+        use crate::workspace_paths_windows as paths;
+        let target =
+            paths::resolve_folder_path(home, home, path.to_str().ok_or("Invalid folder path")?)?;
+        let listing = paths::list_folder(&target.identity)?;
+        (target, listing)
+    };
+    if Path::new(&listing.path) != target.identity {
+        return Err("The folder changed while opening it".into());
+    }
+    Ok(Location {
+        name: listing.name,
+        path: target.identity,
+        parent: listing.parent.map(PathBuf::from),
+        crumbs: target
+            .ancestors
+            .into_iter()
+            .map(|item| (item.label, item.path))
+            .collect(),
+        rows: listing
+            .entries
+            .into_iter()
+            .filter(|row| !row.hidden)
+            .map(|row| Row {
+                name: row.name,
+                path: PathBuf::from(row.path),
+                kind: match row.kind {
+                    "folder" => Kind::Folder,
+                    "file" => Kind::File,
+                    _ => Kind::Link,
+                },
+                size: row.size,
+            })
+            .collect(),
+    })
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+pub fn read_location(_home: &Path, _path: &Path) -> Result<Location, String> {
+    Err("The GPUI migration currently supports Linux and Windows builds".into())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    #[test]
+    fn checked_listing_keeps_link_as_a_non_navigable_entry() {
+        let root = std::env::temp_dir().join(format!("wanderer-gpui-nav-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _root = Cleanup(root.clone());
+        let folder = root.join("Real Folder");
+        std::fs::create_dir(&folder).unwrap();
+        std::os::unix::fs::symlink(&folder, root.join("Link")).unwrap();
+        std::fs::write(root.join(".hidden"), b"fixture").unwrap();
+        let location = read_location(&root, &root).unwrap();
+        assert_eq!(
+            location.rows.iter().map(|row| row.kind).collect::<Vec<_>>(),
+            [Kind::Folder, Kind::Link]
+        );
+        assert!(read_location(&root, &root.join("Link")).is_err());
+        assert_eq!(read_location(&root, &folder).unwrap().parent, Some(root));
+    }
+}

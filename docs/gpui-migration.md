@@ -1,0 +1,40 @@
+# Wanderer 2.0: GPUI migration
+
+Develop the port on `gpui`. Keep `main`, `dev` and published 1.x artifacts independent. This branch combines the Windows file-protection fixes and current reference UI from `main` with the Linux AppImage desktop-entry export from `dev`. Keep running the Tauri build as the behavior and design reference until the native app meets the acceptance checks below.
+
+## Try the first slice
+
+From the repository root:
+
+```sh
+cargo test --locked --manifest-path gpui/Cargo.toml --lib
+cargo run --locked --manifest-path gpui/Cargo.toml --features ui
+```
+
+The native entry point uses GPUI 0.3.0 and its default platform backends. Linux needs the GPUI build dependencies for Wayland/X11 and a Vulkan-capable desktop session. Windows uses MSVC and the Windows SDK; run from x64 Native Tools CMD or Developer PowerShell. The non-UI tests do not need a GPU or either desktop backend.
+
+The first slice is intentionally read-only: tabs, history, breadcrumb navigation, a virtualized file list, basic Details, and selected shortcuts. It uses Obsidian surface and selection colors from `src/ThemePresets.css` and the same checked path readers used by Wanderer 1.x. It does not ship file mutation, integration actions, an updater, or full visual/motion parity.
+
+## Migration order
+
+| Slice | Reference and acceptance |
+| --- | --- |
+| Workspace and browsing | Port tab navigation and restoration, per-tab state, sorting/filtering, list/grid/zoom, Tree/Places/Pins, split panes, named workspaces, Joined/Islands and drag/resize. A late tab/directory response must not replace a newer selection or resurrect a closed tab. Match the 1.5 screenshots and document intentional platform differences. |
+| Input, motion and appearance | Match `WorkspaceVisual.css`, theme tokens, logo variants, window chrome, menus, shortcut editing and keyboard focus restoration. Compare tab/sidebar neighbor motion, drop settling, popup direction, Quick Preview origin, and reduced motion. Test dense lists, narrow layouts, and mixed DPI. |
+| File operations and recovery | Extract transport-free services with checked paths, scoped action tickets, no-follow/no-overwrite behavior, staged writes, deliberate conflict choices, cancellation, recovery, and identity-bound Undo. Preserve Windows stream/EFS protection checks; do not implement a second permissive path. Port batch rename, file activity, history, comparison, tags, folder sizes, archives and AppImage desktop-entry export. |
+| Native integration | Verify Windows Explorer and Linux Wayland/X11 drag and file clipboard separately. Reuse OLE/checked Windows paths where appropriate. Replace Linux GTK/WebView-dependent clipboard, drag-out and chooser transports explicitly. Preserve `Open With`, terminal working-directory follow, scrollback and session teardown; keep PTY/ConPTY separate from emulation. |
+| Search, editing and Quick Preview | Port file lists, indexed/scoped search and filters; keep scan bounds and stale-response protection. Replace PDF.js, browser media code and Canvas editing with native equivalents, retaining text/image/ZIP preview, cancellation and safe editing/export. Test representative and unsupported inputs. |
+| User data and releases | Port validated, versioned app data independently of GPUI view state; preserve settings/tabs/pins/tags/history/workspaces through explicit 1.x migration. Never replay historical file paths as writes. Verify separate Windows and Linux packages, retained update trust, and a signed 1.5-to-2.0 install and restart on both platforms before release. Do not substitute a same-version manifest check for an upgrade test. |
+
+## Engineering boundaries
+
+- Keep navigation, file capabilities, and session ownership independent of UI otherwise. App handles/events are an adapter, not the authority to access a path.
+- Until a file operation is backed by its checked service and acceptance cases, don't add a shortcut or menu item that appears to perform it.
+- Run I/O outside render. Track request revisions per pane or tab. Keep committed titles, paths, rows and focus stable through short reads and surface actual errors.
+- The existing `TODO.md`, `scripts/` fixtures, screenshot artifacts and native checks stay the baseline. Verify each completed slice on its actual entry point, and distinguish model tests, build checks, and native runtime checks.
+
+## Current checkpoint
+
+- The standalone GPUI crate runs without Tauri or Node. The existing Tauri entry point remains a separate reference. For a read-only smoke test, pass a disposable absolute folder to the native binary: `cargo run --locked --manifest-path gpui/Cargo.toml --features ui -- "/path/to/test folder"`.
+- The model tests cover stale reads, tab closure, independent background tabs, failed navigation history, and checked Linux link handling. Windows cross-target checking of the read-only core is not a native Windows window test.
+- Next: independent split-pane sessions, list/grid and sort/filter behavior, then dock state and motion. Keep the current file layout and per-pane snapshot authoritative; don't wire up a transfer UI until checked transfers are available.

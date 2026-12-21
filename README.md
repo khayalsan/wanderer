@@ -12,6 +12,8 @@
   · <a href="docs/development.md">Build from source</a>
 </p>
 
+> **GPUI migration branch:** This branch contains the native Wanderer 2.0 preview and keeps 1.x as the reference. [Run the preview and see the parity checklist](docs/gpui-migration.md). The downloads below are the stable 1.x release.
+
 ![Wanderer 1.5 browsing two folders side by side in a sample workspace](artifacts/wanderer-1-5-workspace.png)
 
 *Screenshots show the 1.5 interface with sample files. See the [1.5.0 release](https://github.com/khayalsan/wanderer/releases/tag/v1.5.0) for what’s new.*

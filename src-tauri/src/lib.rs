@@ -1,4 +1,6 @@
 #[cfg(any(target_os = "linux", target_os = "windows"))]
+mod storage_place_types;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 mod drive_places;
 mod filesystem;
 mod file_actions;

@@ -1,26 +1,6 @@
 //! Read-only inventory. Activating a row uses the ordinary checked folder
 //! navigation; merely being listed does not grant a read or write capability.
-use serde::Serialize;
-
-#[derive(Serialize)]
-pub(crate) struct DrivePlace {
-    pub(crate) name: String,
-    pub(crate) path: String,
-    pub(crate) detail: &'static str,
-}
-
-#[derive(Serialize)]
-pub(crate) struct SharePlace {
-    pub(crate) name: String,
-    pub(crate) path: Option<String>,
-    pub(crate) detail: &'static str,
-}
-
-#[derive(Default, Serialize)]
-pub(crate) struct StoragePlaces {
-    pub(crate) drives: Vec<DrivePlace>,
-    pub(crate) shares: Vec<SharePlace>,
-}
+pub(crate) use crate::storage_place_types::{DrivePlace, SharePlace, StoragePlaces};
 
 #[tauri::command]
 pub(crate) async fn list_storage_places(window: tauri::Window) -> Result<StoragePlaces, String> {

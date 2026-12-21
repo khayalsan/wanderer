@@ -1,0 +1,27 @@
+//! The first GPUI slice consumes the same checked navigation as 1.x.
+//! The shared source is transitional: move it into a core crate as adapters split.
+#[cfg(target_os = "windows")]
+#[allow(dead_code)]
+#[path = "../../src-tauri/src/storage_place_types.rs"]
+mod drive_places;
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+#[path = "../../src-tauri/src/editor_save_as.rs"]
+mod editor_save_as;
+#[allow(dead_code)]
+#[path = "../../src-tauri/src/filesystem.rs"]
+mod filesystem;
+#[allow(dead_code)]
+#[path = "../../src-tauri/src/path_navigation.rs"]
+mod path_navigation;
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+#[path = "../../src-tauri/src/workspace_paths_linux.rs"]
+mod workspace_paths_linux;
+#[cfg(target_os = "windows")]
+#[allow(dead_code)]
+#[path = "../../src-tauri/src/workspace_paths_windows.rs"]
+mod workspace_paths_windows;
+
+pub mod navigation;
+pub mod workspace;
