@@ -229,7 +229,9 @@ impl FolderTree {
                 let mut rows: Vec<Row> = location
                     .rows
                     .into_iter()
-                    .filter(|row| row.path.parent() == Some(ticket.path.as_path()))
+                    .filter(|row| {
+                        row.kind == Kind::Folder && row.path.parent() == Some(ticket.path.as_path())
+                    })
                     .take(MAX_CHILDREN + 1)
                     .collect();
                 let truncated = rows.len() > MAX_CHILDREN;

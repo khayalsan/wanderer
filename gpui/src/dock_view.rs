@@ -140,7 +140,10 @@ impl Browser {
 
     pub(super) fn dock_header(&self, dock: Dock, cx: &Context<Self>) -> Stateful<Div> {
         let (key, name) = match dock {
-            Dock::Places => ("places-dock-header", "PLACES"),
+            Dock::Places => (
+                "places-dock-header",
+                if self.tree.open { "TREE" } else { "PLACES" },
+            ),
             Dock::Details => ("details-dock-header", "DETAILS"),
         };
         div()

@@ -3,6 +3,7 @@
 mod dock_view;
 mod file_action_dialog;
 mod find_input;
+mod folder_tree_view;
 mod search_dialog;
 mod search_view;
 mod session_view;
@@ -14,7 +15,8 @@ use gpui::{
     Anchor, AnchoredPositionMode, App, Bounds, Context, DispatchPhase, Div, Entity, FocusHandle,
     KeyBinding, Render, ScrollEvent, ScrollStrategy, SharedString, Stateful, Subscription,
     TitlebarOptions, UniformListScrollHandle, Window, WindowBounds, WindowOptions, actions,
-    anchored, canvas, deferred, div, img, point, prelude::*, px, rgb, rgba, size, svg, uniform_list,
+    anchored, canvas, deferred, div, img, point, prelude::*, px, rgb, rgba, size, svg,
+    uniform_list,
 };
 use std::{
     cell::Cell,
@@ -227,6 +229,7 @@ struct Browser {
     dock_drag: Option<dock_view::DockDrag>,
     dock_layout: Option<DockLayout>,
     sidebar: sidebar_view::Sidebar,
+    tree: folder_tree_view::TreeState,
     session: session_view::Session,
     tab_motion: wanderer_gpui::reorder::Motion,
     suppress_tab_release: bool,
@@ -273,6 +276,7 @@ impl Browser {
                 .restored()
                 .and_then(|snapshot| snapshot.dock_layout()),
             sidebar: Default::default(),
+            tree: folder_tree_view::TreeState::new(cx),
             session,
             tab_motion: Default::default(),
             suppress_tab_release: false,
@@ -1680,6 +1684,7 @@ impl Render for Browser {
                 }
             }
         }
+        self.sync_tree(cx);
         self.checkpoint_session(cx);
         let lift = self
             .dock_drag
@@ -1691,7 +1696,11 @@ impl Render for Browser {
             .map(|(_, rect)| rect)
             .or_else(|| frame.panel(Panel::Dock(Dock::Places)));
         let sidebar = if let Some(rect) = sidebar_rect {
-            Some(self.sidebar_view(rect.width, window, cx))
+            Some(if self.tree.open {
+                self.folder_tree_panel(rect.width, false, window, cx)
+            } else {
+                self.sidebar_view(rect.width, window, cx)
+            })
         } else {
             self.cancel_sidebar_drag(cx);
             None
@@ -1699,7 +1708,13 @@ impl Render for Browser {
         let mut preview_sidebar = lift
             .filter(|(dock, _)| *dock == Dock::Places)
             .and_then(|_| frame.placement?.panel(Panel::Dock(Dock::Places)))
-            .map(|rect| self.sidebar_view(rect.width, window, cx));
+            .map(|rect| {
+                if self.tree.open {
+                    self.folder_tree_panel(rect.width, true, window, cx)
+                } else {
+                    self.sidebar_view(rect.width, window, cx)
+                }
+            });
         let left = self.files(PaneId::Primary, frame, cx);
         let right = self
             .state
@@ -1993,6 +2008,17 @@ impl Render for Browser {
                     ))
                     .children(crumbs)
                     .child(div().flex_1())
+                    .when(sidebar_rect.is_some(), |nav| {
+                        nav.child(
+                            button(
+                                "toggle-tree",
+                                if self.tree.open { "Places" } else { "Tree" },
+                            )
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.toggle_tree(window, cx)),
+                            ),
+                        )
+                    })
                     .when(chosen.is_some_and(|row| row.kind == Kind::File), |nav| {
                         nav.child(button("file-action", "Copy / move").on_click(cx.listener(
                             |this, _, window, cx| this.open_file_action_dialog(window, cx),
@@ -2066,7 +2092,7 @@ fn main() {
             KeyBinding::new(
                 "escape",
                 DismissSort,
-                Some("Wanderer && !FindInput && !SplitDivider && !DockDivider"),
+                Some("Wanderer && !FindInput && !SplitDivider && !DockDivider && !FolderTree"),
             ),
             KeyBinding::new(
                 "ctrl-t",
@@ -2107,28 +2133,28 @@ fn main() {
                 "f5",
                 Refresh,
                 Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog",
+                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree",
                 ),
             ),
             KeyBinding::new(
                 "enter",
                 OpenFolder,
                 Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog",
+                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree",
                 ),
             ),
             KeyBinding::new(
                 "up",
                 SelectUp,
                 Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog",
+                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree",
                 ),
             ),
             KeyBinding::new(
                 "down",
                 SelectDown,
                 Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog",
+                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree",
                 ),
             ),
             KeyBinding::new(
@@ -2149,14 +2175,14 @@ fn main() {
                 "left",
                 SelectLeft,
                 Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog",
+                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree",
                 ),
             ),
             KeyBinding::new(
                 "right",
                 SelectRight,
                 Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog",
+                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree",
                 ),
             ),
             KeyBinding::new(
