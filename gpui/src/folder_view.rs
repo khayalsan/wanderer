@@ -2,14 +2,14 @@
 use crate::navigation::{Kind, Row};
 use std::cmp::Ordering;
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub enum Layout {
     #[default]
     List,
     Grid,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub enum Sort {
     #[default]
     Name,
@@ -31,7 +31,7 @@ impl Sort {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub enum Filter {
     #[default]
     All,
@@ -39,7 +39,8 @@ pub enum Filter {
     Folders,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct FolderView {
     pub layout: Layout,
     pub sort: Sort,

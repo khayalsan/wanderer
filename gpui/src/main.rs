@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod find_input;
+mod session_view;
 mod sidebar_view;
 
 use find_input::{FindEvent, FindInput};
@@ -178,33 +179,45 @@ struct Browser {
     dock_focus: [FocusHandle; 2],
     dock_resize: Option<DockGesture>,
     sidebar: sidebar_view::Sidebar,
+    session: session_view::Session,
 }
 
 impl Browser {
-    fn new(window: &mut Window, start: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
+    fn new(
+        window: &mut Window,
+        start: Option<PathBuf>,
+        home: Result<PathBuf, String>,
+        session: session_view::Session,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        let (home, home_error) = match navigation::home_path() {
+        let (home, home_error) = match home {
             Ok(path) => (Some(path), None),
             Err(error) => (None, Some(error)),
         };
+        let (state, split_layout, dock_widths) = session.restored().map_or_else(
+            || (Panes::new(), SplitLayout::default(), DockWidths::default()),
+            |snapshot| snapshot.restore(),
+        );
         let mut browser = Self {
             home,
             home_error,
             focus,
-            state: Panes::new(),
+            state,
             scroll: HashMap::new(),
             zoom: Default::default(),
             find: HashMap::new(),
             sort_menu: None,
             sort_cursor: None,
-            split_layout: SplitLayout::default(),
+            split_layout,
             divider_focus: cx.focus_handle(),
             resize: None,
-            dock_widths: DockWidths::default(),
+            dock_widths,
             dock_focus: [cx.focus_handle(), cx.focus_handle()],
             dock_resize: None,
             sidebar: Default::default(),
+            session,
         };
         browser.load_sidebar(cx);
         if let Some(path) = start {
@@ -215,7 +228,10 @@ impl Browser {
                     Some("Use an absolute startup folder path".into());
             }
         } else {
-            browser.home(cx);
+            browser.open_restored_tab(PaneId::Primary, cx);
+            if let Some(pane) = browser.state.other_id() {
+                browser.open_restored_tab(pane, cx);
+            }
         }
         browser
     }
@@ -302,6 +318,7 @@ impl Browser {
                 PaneId::Primary
             };
             self.state.activate(target);
+            self.open_restored_tab(target, cx);
             cx.notify();
         }
     }
@@ -327,6 +344,7 @@ impl Browser {
                 .location
                 .as_ref()
                 .map(|folder| folder.path.clone())
+                .or_else(|| tab.reopen_path().map(std::path::Path::to_path_buf))
                 .or_else(|| self.home.clone()),
         };
         if let Some(path) = path {
@@ -848,6 +866,7 @@ impl Browser {
     fn close(&mut self, id: u64, cx: &mut Context<Self>) {
         self.sort_menu = None;
         self.state.primary_mut().close_tab(id);
+        self.open_restored_tab(PaneId::Primary, cx);
         if !self.state.primary().tabs.iter().any(|tab| tab.id == id) {
             self.scroll.remove(&(PaneId::Primary, id));
             self.find.remove(&(PaneId::Primary, id));
@@ -1151,10 +1170,7 @@ impl Browser {
         let selected = self.state.active_id() == pane;
         let split = self.state.other_id().is_some();
         let file_location = current.clone();
-        let label = current
-            .as_ref()
-            .map_or("Home", |folder| folder.name.as_str())
-            .to_owned();
+        let label = tab.caption();
         let id = match pane {
             PaneId::Primary => ("primary-pane", 0),
             PaneId::Split(lifetime) => ("right-pane", lifetime),
@@ -1448,6 +1464,9 @@ impl Browser {
                     .text_xs()
                     .text_color(rgb(MUTED))
                     .child(div().flex_1().truncate().child(status))
+                    .when_some(self.session.error.filter(|_| selected), |bar, message| {
+                        bar.child(div().truncate().child(message))
+                    })
                     .when(zoom != Zoom::default(), |bar| {
                         bar.child(format!("{}%", zoom.percent()))
                     }),
@@ -1468,6 +1487,7 @@ impl Render for Browser {
                 }
             }
         }
+        self.checkpoint_session(cx);
         let left = self.files(PaneId::Primary, frame, cx);
         let right = self
             .state
@@ -1487,11 +1507,7 @@ impl Render for Browser {
                 .iter()
                 .map(|tab| {
                     let id = tab.id;
-                    let label = tab
-                        .location
-                        .as_ref()
-                        .map_or("Home", |folder| folder.name.as_str())
-                        .to_owned();
+                    let label = tab.caption();
                     div()
                         .flex()
                         .items_center()
@@ -1508,6 +1524,7 @@ impl Render for Browser {
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.state.activate(PaneId::Primary);
                                     this.state.primary_mut().activate(id);
+                                    this.open_restored_tab(PaneId::Primary, cx);
                                     cx.notify();
                                 })),
                         )
@@ -1850,20 +1867,35 @@ fn main() {
                 Some("Wanderer && !FindInput && !SplitDivider && !DockDivider"),
             ),
         ]);
-        let bounds = Bounds::centered(None, size(px(1200.), px(770.)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Wanderer · GPUI".into()),
-                    ..Default::default()
-                }),
-                app_id: Some("dev.khayal.wanderer.gpui".into()),
-                ..Default::default()
-            },
-            |window, cx| cx.new(|cx| Browser::new(window, start, cx)),
-        )
-        .detach_and_log_err(cx);
-        cx.activate(true);
+        let boot = cx.background_executor().spawn(async move {
+            let home = navigation::home_path();
+            let session = if start.is_some() {
+                session_view::Session::default()
+            } else {
+                session_view::Session::load(home.as_ref().ok().map(PathBuf::as_path))
+            };
+            (start, home, session)
+        });
+        cx.spawn(async move |cx| {
+            let (start, home, session) = boot.await;
+            let _ = cx.update(|cx| {
+                let bounds = Bounds::centered(None, size(px(1200.), px(770.)), cx);
+                cx.open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(bounds)),
+                        titlebar: Some(TitlebarOptions {
+                            title: Some("Wanderer · GPUI".into()),
+                            ..Default::default()
+                        }),
+                        app_id: Some("dev.khayal.wanderer.gpui".into()),
+                        ..Default::default()
+                    },
+                    |window, cx| cx.new(|cx| Browser::new(window, start, home, session, cx)),
+                )
+                .detach_and_log_err(cx);
+                cx.activate(true);
+            });
+        })
+        .detach();
     });
 }

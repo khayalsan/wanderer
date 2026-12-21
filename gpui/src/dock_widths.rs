@@ -35,7 +35,7 @@ impl Dock {
 const MAX_WIDTH: f32 = 420.;
 const SINGLE_MIN: f32 = 416.;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct DockWidths([f32; 2]);
 
 impl Default for DockWidths {
@@ -71,6 +71,12 @@ impl DockFrame {
 }
 
 impl DockWidths {
+    pub(crate) fn valid(self) -> bool {
+        Dock::ALL
+            .into_iter()
+            .all(|dock| (dock.min()..=MAX_WIDTH).contains(&self.preferred(dock)))
+    }
+
     pub fn preferred(self, dock: Dock) -> f32 {
         self.0[dock.index()]
     }

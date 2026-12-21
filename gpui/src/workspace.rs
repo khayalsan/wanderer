@@ -32,6 +32,7 @@ impl Request {
 pub struct Tab {
     pub id: TabId,
     pub location: Option<Arc<Location>>,
+    pub(crate) resume: Option<PathBuf>,
     pub chosen: Option<PathBuf>,
     pub view: FolderView,
     query: String,
@@ -48,6 +49,7 @@ impl Tab {
         Self {
             id,
             location: None,
+            resume: None,
             chosen: None,
             view: FolderView::default(),
             query: String::new(),
@@ -90,6 +92,17 @@ impl Tab {
         self.location = location;
         self.refresh_view();
     }
+    pub fn caption(&self) -> String {
+        self.location
+            .as_ref()
+            .map(|folder| folder.name.clone())
+            .or_else(|| self.resume.as_deref().map(crate::sidebar::label))
+            .unwrap_or_else(|| "Home".into())
+    }
+
+    pub fn reopen_path(&self) -> Option<&std::path::Path> {
+        self.resume.as_deref()
+    }
     pub fn back(&self) -> Option<PathBuf> {
         self.back.last().cloned()
     }
@@ -111,6 +124,19 @@ impl Workspace {
             active: 1,
             next_id: 2,
         }
+    }
+    pub(crate) fn rehydrate(snapshot: &crate::session::PaneSnapshot) -> Self {
+        let mut workspace = Self::new();
+        for (index, saved) in snapshot.tabs.iter().enumerate() {
+            if index != 0 {
+                workspace.open_tab();
+            }
+            let tab = workspace.tab_mut();
+            tab.resume = saved.path.clone();
+            tab.view = saved.view;
+        }
+        workspace.active = workspace.tabs[snapshot.active].id;
+        workspace
     }
     pub fn tab(&self) -> &Tab {
         self.tabs
@@ -205,6 +231,7 @@ impl Workspace {
         {
             tab.chosen = None;
         }
+        tab.resume = None;
         tab.set_location(Some(Arc::new(location)));
         true
     }

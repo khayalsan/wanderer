@@ -2,14 +2,15 @@
 pub const DIVIDER: f32 = 8.;
 pub const ACROSS_MIN_WIDTH: f32 = 475.;
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub enum Axis {
     #[default]
     Across,
     Down,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct SplitLayout {
     pub preferred: Axis,
     across: f32,

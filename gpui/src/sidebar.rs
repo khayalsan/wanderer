@@ -1,14 +1,13 @@
 //! Only discovered Places can be opened. Pins are explicit saved paths.
+use crate::profile;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
-    fs::{self, File, OpenOptions},
-    io::{self, Read, Write},
+    io,
     path::{Path, PathBuf},
 };
 
 const VERSION: u8 = 1;
-const MAX_BYTES: u64 = 512 * 1024;
 pub const MAX_PINS: usize = 100;
 const MAX_RANKS: usize = 512;
 
@@ -158,89 +157,27 @@ pub struct SidebarStore(PathBuf);
 
 impl SidebarStore {
     pub fn for_user(home: Option<&Path>) -> Option<Self> {
-        fn absolute_var(key: &str) -> Option<PathBuf> {
-            std::env::var_os(key)
-                .map(PathBuf::from)
-                .filter(|path| path.is_absolute())
-        }
-        #[cfg(target_os = "windows")]
-        let root = absolute_var("LOCALAPPDATA")
-            .or_else(|| home.map(|path| path.join("AppData").join("Local")))?;
-        #[cfg(not(target_os = "windows"))]
-        let root =
-            absolute_var("XDG_CONFIG_HOME").or_else(|| home.map(|path| path.join(".config")))?;
-        Some(Self(root.join("wanderer-gpui").join("sidebar.json")))
+        Some(Self(profile::directory(home)?.join("sidebar.json")))
     }
 
     pub fn load(&self) -> io::Result<SidebarPrefs> {
-        let file = match File::open(&self.0) {
-            Ok(file) => file,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(SidebarPrefs::default()),
-            Err(e) => return Err(e),
-        };
-        if !file.metadata()?.is_file() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "Invalid sidebar file",
-            ));
-        }
-        let mut data = Vec::new();
-        file.take(MAX_BYTES + 1).read_to_end(&mut data)?;
-        if data.len() as u64 > MAX_BYTES {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "Sidebar file is too large",
-            ));
-        }
-        let prefs: SidebarPrefs = serde_json::from_slice(&data)?;
-        if !prefs.valid() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "Unsupported sidebar data",
-            ));
-        }
-        Ok(prefs)
+        profile::load(&self.0, SidebarPrefs::valid).map(Option::unwrap_or_default)
     }
 
     pub fn save(&self, expected: &SidebarPrefs, next: &SidebarPrefs) -> io::Result<()> {
-        let dir = self
-            .0
-            .parent()
-            .expect("sidebar config lives in a directory");
-        fs::create_dir_all(dir)?;
-        let lock = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(dir.join("sidebar.lock"))?;
-        lock.try_lock()
-            .map_err(|_| io::Error::new(io::ErrorKind::WouldBlock, "Sidebar is being saved"))?;
-        if &self.load()? != expected {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "Sidebar changed in another window",
-            ));
-        }
-        let data = serde_json::to_vec(next)?;
-        if data.len() as u64 > MAX_BYTES || !next.valid() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "Invalid sidebar data",
-            ));
-        }
-        let mut staged = tempfile::NamedTempFile::new_in(dir)?;
-        staged.write_all(&data)?;
-        staged.as_file().sync_all()?;
-        staged.persist(&self.0)?;
-        drop(lock);
-        Ok(())
+        profile::save(
+            &self.0,
+            || Ok(&self.load()? == expected),
+            next,
+            SidebarPrefs::valid,
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn place(path: PathBuf) -> Place {
         Place {
