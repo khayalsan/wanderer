@@ -1,24 +1,89 @@
-use super::{Browser, MUTED, SIDE, button, panel};
-use gpui::{Context, Div, SharedString, div, prelude::*, px, rgb};
-use std::path::PathBuf;
+use super::{Browser, MUTED, SELECTED, SIDE, button, panel};
+use gpui::{
+    Bounds, Context, DispatchPhase, Div, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, ScrollHandle, SharedString, Window, canvas, div, prelude::*, px, rgb,
+};
+use std::{cell::Cell, collections::HashMap, path::PathBuf, rc::Rc, time::Instant};
 use wanderer_gpui::{
+    reorder::{Motion, Slot},
     sidebar::{self, Place, SidebarPrefs, SidebarStore},
     workspace::Intent,
 };
+
+const ROW: f32 = 30.;
+const GAP: f32 = 4.;
 
 #[derive(Default)]
 pub struct Sidebar {
     discovered: Vec<Place>,
     prefs: SidebarPrefs,
+    preview: Option<SidebarPrefs>,
     store: Option<SidebarStore>,
     saving: bool,
     error: Option<&'static str>,
+    scroll: ScrollHandle,
+    motion: [RowsMotion; 2],
+    suppress_release: bool,
+}
+
+struct RowsMotion {
+    motion: Motion,
+    ids: HashMap<PathBuf, u64>,
+    next_id: u64,
+    slots: Vec<Slot>,
+    paint_origin: Rc<Cell<Option<Pixels>>>,
+    pointer_y: Option<Pixels>,
+}
+
+impl Default for RowsMotion {
+    fn default() -> Self {
+        Self {
+            motion: Motion::with_gap(GAP),
+            ids: HashMap::new(),
+            next_id: 0,
+            slots: Vec::new(),
+            paint_origin: Default::default(),
+            pointer_y: None,
+        }
+    }
+}
+
+impl RowsMotion {
+    fn configure(&mut self, rows: &[(PathBuf, String)], rollback: &[PathBuf], reduced: bool) {
+        self.ids
+            .retain(|path, _| rows.iter().any(|(row, _)| row == path) || rollback.contains(path));
+        let next = rows
+            .iter()
+            .map(|(path, _)| {
+                let id = *self.ids.entry(path.clone()).or_insert_with(|| {
+                    self.next_id += 1;
+                    self.next_id
+                });
+                Slot { id, size: ROW }
+            })
+            .collect::<Vec<_>>();
+        if next != self.slots {
+            self.motion
+                .removed_or_inserted(&next, Instant::now(), reduced);
+            self.slots = next;
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
 enum Section {
-    Places,
-    Pins,
+    Places = 0,
+    Pins = 1,
+}
+
+impl Section {
+    const ALL: [Self; 2] = [Self::Places, Self::Pins];
+    fn label(self) -> &'static str {
+        match self {
+            Self::Places => "place",
+            Self::Pins => "pin",
+        }
+    }
 }
 
 impl Browser {
@@ -63,6 +128,7 @@ impl Browser {
             return;
         }
         self.sidebar.saving = true;
+        self.sidebar.preview = Some(next.clone());
         let save = cx.background_executor().spawn(async move {
             let result = store.save(&before, &next);
             let reloaded = result
@@ -77,6 +143,7 @@ impl Browser {
             let _ = this.update(cx, |browser, cx| {
                 let state = &mut browser.sidebar;
                 state.saving = false;
+                state.preview = None;
                 state.error = match (result, reloaded) {
                     (Ok(()), _) => {
                         state.prefs = next;
@@ -95,9 +162,57 @@ impl Browser {
         cx.notify();
     }
 
-    pub fn sidebar_view(&self, width: f32, cx: &Context<Self>) -> Div {
-        let places = self.sidebar.prefs.ordered_places(&self.sidebar.discovered);
-        let pins = self.sidebar.prefs.pins();
+    pub fn cancel_sidebar_drag(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut canceled = false;
+        for section in Section::ALL {
+            if self.sidebar.motion[section as usize].motion.grabbing() {
+                let dragged = self.finish_sidebar_drag(section, false, cx);
+                self.sidebar.suppress_release |= dragged;
+                canceled = true;
+            }
+        }
+        canceled
+    }
+
+    fn finish_sidebar_drag(
+        &mut self,
+        section: Section,
+        accept: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let rows = &mut self.sidebar.motion[section as usize];
+        rows.pointer_y = None;
+        let (dragged, target) =
+            rows.motion
+                .release(&rows.slots, accept, Instant::now(), cx.reduce_motion());
+        if let Some((id, index)) = target
+            && let Some(path) = rows
+                .ids
+                .iter()
+                .find_map(|(path, &v)| (v == id).then(|| path.clone()))
+        {
+            self.edit_sidebar(cx, |prefs, places| match section {
+                Section::Places => prefs.reorder_place(places, &path, index),
+                Section::Pins => prefs.reorder_pin(&path, index),
+            });
+        }
+        cx.notify();
+        dragged
+    }
+
+    pub fn sidebar_view(&mut self, width: f32, window: &mut Window, cx: &Context<Self>) -> Div {
+        let prefs = self.sidebar.preview.as_ref().unwrap_or(&self.sidebar.prefs);
+        let places = prefs
+            .ordered_places(&self.sidebar.discovered)
+            .into_iter()
+            .map(|place| (place.path, place.label))
+            .collect::<Vec<_>>();
+        let pins = prefs
+            .pins()
+            .iter()
+            .map(|path| (path.clone(), sidebar::label(path)))
+            .collect::<Vec<_>>();
+        let rollback = self.sidebar.prefs.pins().to_vec();
         let editable = self.sidebar.store.is_some() && !self.sidebar.saving;
         let current = self
             .state
@@ -106,7 +221,9 @@ impl Browser {
             .location
             .as_ref()
             .map(|folder| folder.path.clone())
-            .filter(|path| !pins.contains(path) && pins.len() < sidebar::MAX_PINS);
+            .filter(|path| !prefs.pins().contains(path) && prefs.pins().len() < sidebar::MAX_PINS);
+        let places = self.sidebar_section(Section::Places, places, &[], editable, window, cx);
+        let pins = self.sidebar_section(Section::Pins, pins, &rollback, editable, window, cx);
         panel(SIDE)
             .w(px(width))
             .overflow_hidden()
@@ -119,23 +236,16 @@ impl Browser {
                     .flex_col()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.sidebar.scroll)
                     .gap_1()
                     .p_3()
                     .child(div().text_xs().text_color(rgb(MUTED)).child("PLACES"))
-                    .children(places.iter().enumerate().map(|(index, place)| {
-                        self.sidebar_row(
-                            Section::Places,
-                            place.path.clone(),
-                            &place.label,
-                            index,
-                            places.len(),
-                            editable,
-                            cx,
-                        )
-                    }))
+                    .child(places)
                     .child(
                         div()
                             .mt_2()
+                            .h(px(ROW))
+                            .flex_shrink_0()
                             .flex()
                             .items_center()
                             .justify_between()
@@ -147,26 +257,180 @@ impl Browser {
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.edit_sidebar(cx, |prefs, _| {
                                                 prefs.pin(path.clone())
-                                            });
+                                            })
                                         })),
                                 )
                             }),
                     )
-                    .children(pins.iter().enumerate().map(|(index, path)| {
-                        self.sidebar_row(
-                            Section::Pins,
-                            path.clone(),
-                            &sidebar::label(path),
-                            index,
-                            pins.len(),
-                            editable,
-                            cx,
-                        )
-                    }))
+                    .child(pins)
                     .when_some(self.sidebar.error, |body, error| {
                         body.child(div().text_xs().text_color(rgb(MUTED)).child(error))
                     }),
             )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn sidebar_section(
+        &mut self,
+        section: Section,
+        items: Vec<(PathBuf, String)>,
+        rollback: &[PathBuf],
+        editable: bool,
+        window: &mut Window,
+        cx: &Context<Self>,
+    ) -> Div {
+        let rows = &mut self.sidebar.motion[section as usize];
+        rows.configure(&items, rollback, cx.reduce_motion());
+        let painted = rows
+            .motion
+            .paint(&rows.slots, Instant::now(), cx.reduce_motion());
+        if rows.motion.animating() && !cx.reduce_motion() {
+            window.request_animation_frame();
+        }
+        let dragged = rows.motion.dragged();
+        let paint_origin = rows.paint_origin.clone();
+        let slots = rows.slots.clone();
+        let viewport = self.sidebar.scroll.clone();
+        let bounds = Rc::new(Cell::new(None::<Bounds<Pixels>>));
+        let capture = bounds.clone();
+        let browser = cx.entity().downgrade();
+        let sensor = canvas(
+            move |bounds, _, _| {
+                capture.set(Some(bounds));
+                bounds
+            },
+            move |_, bounds, window, _| {
+                // Content bounds already include the scroll offset. A wheel
+                // scroll can change that origin without moving the pointer.
+                if paint_origin
+                    .replace(Some(bounds.origin.y))
+                    .is_some_and(|old| old != bounds.origin.y)
+                {
+                    let scroll_drag = browser.clone();
+                    window.on_next_frame(move |_, cx| {
+                        let _ = scroll_drag.update(cx, |this, cx| {
+                            let rows = &mut this.sidebar.motion[section as usize];
+                            if rows.motion.dragged().is_some()
+                                && let Some(pointer_y) = rows.pointer_y
+                            {
+                                rows.motion.move_pointer(
+                                    f32::from(pointer_y - bounds.origin.y),
+                                    Instant::now(),
+                                    cx.reduce_motion(),
+                                );
+                                cx.notify();
+                            }
+                        });
+                    });
+                }
+                let update = browser.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
+                    let _ = update.update(cx, |this, cx| {
+                        let rows = &mut this.sidebar.motion[section as usize];
+                        if !rows.motion.grabbing() {
+                            return;
+                        }
+                        if event.pressed_button != Some(MouseButton::Left) {
+                            this.finish_sidebar_drag(section, false, cx);
+                            return;
+                        }
+                        rows.pointer_y = Some(event.position.y);
+                        let y = f32::from(event.position.y - bounds.origin.y);
+                        if rows
+                            .motion
+                            .move_pointer(y, Instant::now(), cx.reduce_motion())
+                        {
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                    });
+                });
+                let reset = browser.clone();
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                        let _ = reset.update(cx, |this, _| this.sidebar.suppress_release = false);
+                    }
+                });
+                let release = browser.clone();
+                let viewport = viewport.clone();
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                    if phase != DispatchPhase::Capture || event.button != MouseButton::Left {
+                        return;
+                    }
+                    let _ = release.update(cx, |this, cx| {
+                        if std::mem::take(&mut this.sidebar.suppress_release) {
+                            cx.stop_propagation();
+                            return;
+                        }
+                        let motion = &mut this.sidebar.motion[section as usize].motion;
+                        if !motion.grabbing() {
+                            return;
+                        }
+                        let valid = viewport.bounds().contains(&event.position)
+                            && bounds.contains(&event.position);
+                        if valid && motion.dragged().is_some() {
+                            motion.move_pointer(
+                                f32::from(event.position.y - bounds.origin.y),
+                                Instant::now(),
+                                cx.reduce_motion(),
+                            );
+                        }
+                        if this.finish_sidebar_drag(section, valid, cx) {
+                            cx.stop_propagation();
+                        }
+                    });
+                });
+            },
+        )
+        .absolute()
+        .inset_0();
+        let count = slots.len();
+        let mut painted_rows = items
+            .into_iter()
+            .zip(slots)
+            .enumerate()
+            .map(|(index, ((path, label), slot))| {
+                let lifted = dragged == Some(slot.id);
+                let element = self
+                    .sidebar_row(
+                        section,
+                        path,
+                        &label,
+                        index,
+                        count,
+                        editable,
+                        slot.id,
+                        bounds.clone(),
+                        cx,
+                    )
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top(px(painted[&slot.id]))
+                    .h(px(ROW))
+                    .rounded_md()
+                    .bg(rgb(if lifted { SELECTED } else { SIDE }));
+                (lifted, element)
+            })
+            .collect::<Vec<_>>();
+        painted_rows.sort_by_key(|(lifted, _)| *lifted);
+        let committed_height = ROW * count as f32 + GAP * count.saturating_sub(1) as f32;
+        // Retiring a slot must not clip a survivor while it slides up.
+        let height = painted
+            .iter()
+            .filter(|(id, _)| Some(**id) != dragged)
+            .map(|(_, top)| top + ROW)
+            .fold(committed_height, f32::max);
+        div()
+            .relative()
+            .h(px(height))
+            .flex_shrink_0()
+            .overflow_hidden()
+            .child(sensor)
+            .children(painted_rows.into_iter().map(|(_, element)| element))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -178,12 +442,11 @@ impl Browser {
         index: usize,
         count: usize,
         editable: bool,
+        item_id: u64,
+        bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
         cx: &Context<Self>,
     ) -> gpui::Stateful<Div> {
-        let kind = match section {
-            Section::Places => "place",
-            Section::Pins => "pin",
-        };
+        let kind = section.label();
         let id: SharedString = format!("{kind}:{}", path.display()).into();
         let open = path.clone();
         let remove = path.clone();
@@ -216,6 +479,26 @@ impl Browser {
                     .justify_start()
                     .aria_label(format!("Open {label}"))
                     .child(div().w_full().truncate().child(label.to_owned()))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            if editable
+                                && count > 1
+                                && let Some(bounds) = bounds.get()
+                            {
+                                this.sidebar.suppress_release = false;
+                                this.focus.focus(window, cx);
+                                let rows = &mut this.sidebar.motion[section as usize];
+                                rows.pointer_y = Some(event.position.y);
+                                rows.motion.press(
+                                    &rows.slots,
+                                    item_id,
+                                    f32::from(event.position.y - bounds.origin.y),
+                                );
+                                cx.notify();
+                            }
+                        }),
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         // A read can update its originating pane, never the saved sidebar.
                         this.go(open.clone(), Intent::Open, cx);

@@ -1500,6 +1500,12 @@ impl Render for Browser {
             }
         }
         self.checkpoint_session(cx);
+        let sidebar = if let Some(width) = frame.docks.width(Dock::Places) {
+            Some(self.sidebar_view(width, window, cx))
+        } else {
+            self.cancel_sidebar_drag(cx);
+            None
+        };
         let left = self.files(PaneId::Primary, frame, cx);
         let right = self
             .state
@@ -1541,7 +1547,10 @@ impl Render for Browser {
             .key_context("Wanderer")
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &DismissSort, _, cx| {
-                if !this.cancel_tab_drag(cx) && this.sort_menu.take().is_some() {
+                if !this.cancel_tab_drag(cx)
+                    && !this.cancel_sidebar_drag(cx)
+                    && this.sort_menu.take().is_some()
+                {
                     cx.notify();
                 }
             }))
@@ -1691,10 +1700,17 @@ impl Render for Browser {
                     .flex()
                     .min_h_0()
                     .p_2()
-                    .when_some(frame.docks.width(Dock::Places), |body, width| {
-                        body.child(self.sidebar_view(width, cx))
-                            .child(self.dock_divider(Dock::Places, width, window, cx))
-                    })
+                    .when_some(
+                        sidebar.zip(frame.docks.width(Dock::Places)),
+                        |body, (sidebar, width)| {
+                            body.child(sidebar).child(self.dock_divider(
+                                Dock::Places,
+                                width,
+                                window,
+                                cx,
+                            ))
+                        },
+                    )
                     .child(
                         div()
                             .flex()

@@ -62,9 +62,13 @@ impl SidebarPrefs {
     }
 
     pub fn move_pin(&mut self, path: &Path, delta: isize) {
-        if let Some((a, b)) = neighbor(&self.pins, path, delta) {
-            self.pins.swap(a, b);
+        if let Some((_, target)) = neighbor(&self.pins, path, delta) {
+            self.reorder_pin(path, target);
         }
+    }
+
+    pub fn reorder_pin(&mut self, path: &Path, target: usize) {
+        move_to(&mut self.pins, path, target);
     }
 
     pub fn move_place(&mut self, discovered: &[Place], path: &Path, delta: isize) {
@@ -73,19 +77,39 @@ impl SidebarPrefs {
             .into_iter()
             .map(|p| p.path)
             .collect();
-        if let Some((a, b)) = neighbor(&visible, path, delta) {
-            let mut ranks = self.place_order.clone();
-            for path in &visible {
-                if !ranks.contains(path) {
-                    ranks.push(path.clone());
-                }
+        if let Some((_, target)) = neighbor(&visible, path, delta) {
+            self.reorder_place(discovered, path, target);
+        }
+    }
+
+    pub fn reorder_place(&mut self, discovered: &[Place], path: &Path, target: usize) {
+        let mut visible: Vec<_> = self
+            .ordered_places(discovered)
+            .into_iter()
+            .map(|p| p.path)
+            .collect();
+        if !move_to(&mut visible, path, target) {
+            return;
+        }
+
+        let mut ranked = self.place_order.clone();
+        let present: HashSet<_> = visible.iter().collect();
+        for path in &visible {
+            if !ranked.contains(path) {
+                ranked.push(path.clone());
             }
-            let x = ranks.iter().position(|p| p == &visible[a]).unwrap();
-            let y = ranks.iter().position(|p| p == &visible[b]).unwrap();
-            ranks.swap(x, y);
-            if ranks.len() <= MAX_RANKS {
-                self.place_order = ranks;
+        }
+        let mut next = visible.iter();
+        for rank in &mut ranked {
+            if present.contains(rank) {
+                *rank = next
+                    .next()
+                    .expect("one rank for each visible Place")
+                    .clone();
             }
+        }
+        if ranked.len() <= MAX_RANKS {
+            self.place_order = ranked;
         }
     }
 
@@ -100,6 +124,19 @@ impl SidebarPrefs {
         self.version == VERSION
             && valid_paths(&self.pins, MAX_PINS)
             && valid_paths(&self.place_order, MAX_RANKS)
+    }
+}
+
+fn move_to(items: &mut Vec<PathBuf>, path: &Path, target: usize) -> bool {
+    if let Some(from) = items.iter().position(|item| item == path)
+        && target < items.len()
+        && from != target
+    {
+        let item = items.remove(from);
+        items.insert(target, item);
+        true
+    } else {
+        false
     }
 }
 
@@ -209,6 +246,25 @@ mod tests {
         restored.unpin(&lost);
         store.save(&prefs, &restored).unwrap();
         assert_eq!(store.load().unwrap(), restored);
+    }
+
+    #[test]
+    fn multi_slot_drop_shifts_neighbors_and_does_not_materialize_absent_ranks() {
+        let root = tempfile::tempdir().unwrap();
+        let [a, b, c, d] = ["A", "B", "C", "D"].map(|label| place(root.path().join(label)));
+        let mut prefs = SidebarPrefs::default();
+        for place in [&a, &b, &c, &d] {
+            prefs.pin(place.path.clone());
+        }
+        let all = [a.clone(), b.clone(), c.clone(), d.clone()];
+        prefs.reorder_place(&all, &a.path, 3);
+        prefs.reorder_place(&[a.clone(), c.clone(), d.clone()], &a.path, 0);
+        assert_eq!(
+            prefs.ordered_places(&all),
+            [b.clone(), a.clone(), c.clone(), d.clone()]
+        );
+        prefs.reorder_pin(&a.path, 3);
+        assert_eq!(prefs.pins(), &[b.path, c.path, d.path, a.path]);
     }
 
     #[test]

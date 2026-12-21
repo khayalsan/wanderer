@@ -9,7 +9,7 @@ const THRESHOLD: f32 = 5.;
 const SLIDE: Duration = Duration::from_millis(145);
 const SETTLE: Duration = Duration::from_millis(185);
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Slot {
     pub id: u64,
     pub size: f32,
@@ -42,17 +42,17 @@ struct Grab {
     committed: Vec<Slot>,
 }
 
-#[derive(Default)]
 pub struct Motion {
+    gap: f32,
     tweens: HashMap<u64, Tween>,
     last_painted: HashMap<u64, f32>,
     grab: Option<Grab>,
 }
 
-pub fn offsets(slots: &[Slot]) -> impl Iterator<Item = (Slot, f32)> + '_ {
-    slots.iter().copied().scan(0., |offset, slot| {
+fn offsets(slots: &[Slot], gap: f32) -> impl Iterator<Item = (Slot, f32)> + '_ {
+    slots.iter().copied().scan(0., move |offset, slot| {
         let position = *offset;
-        *offset += slot.size + GAP;
+        *offset += slot.size + gap;
         Some((slot, position))
     })
 }
@@ -67,7 +67,22 @@ fn changed_slots(slots: &[Slot], id: u64, target: usize) -> Vec<Slot> {
     slots
 }
 
+impl Default for Motion {
+    fn default() -> Self {
+        Self::with_gap(GAP)
+    }
+}
+
 impl Motion {
+    pub fn with_gap(gap: f32) -> Self {
+        Self {
+            gap,
+            tweens: HashMap::new(),
+            last_painted: HashMap::new(),
+            grab: None,
+        }
+    }
+
     pub fn grabbing(&self) -> bool {
         self.grab.is_some()
     }
@@ -85,7 +100,7 @@ impl Motion {
                 .last_painted
                 .get(&id)
                 .copied()
-                .or_else(|| offsets(slots).nth(target).map(|(_, x)| x))
+                .or_else(|| offsets(slots, self.gap).nth(target).map(|(_, x)| x))
                 .unwrap_or(0.);
             self.grab = Some(Grab {
                 id,
@@ -113,7 +128,7 @@ impl Motion {
             return false;
         };
         let center = grab.paint + dragged.size / 2.;
-        let target = offsets(&grab.committed)
+        let target = offsets(&grab.committed, self.gap)
             .filter(|(slot, x)| slot.id != grab.id && center > x + slot.size / 2.)
             .count();
         if target != grab.target {
@@ -170,7 +185,7 @@ impl Motion {
         self.tweens = if reduced {
             HashMap::new()
         } else {
-            offsets(targets)
+            offsets(targets, self.gap)
                 .filter_map(|(slot, to)| {
                     if except == Some(slot.id) {
                         return None;
@@ -199,7 +214,7 @@ impl Motion {
             .as_ref()
             .filter(|grab| grab.armed)
             .map(|grab| changed_slots(slots, grab.id, grab.target));
-        let position = offsets(preview.as_deref().unwrap_or(slots))
+        let position = offsets(preview.as_deref().unwrap_or(slots), self.gap)
             .map(|(slot, x)| {
                 let x = if let Some(grab) = self.grab.as_ref().filter(|grab| grab.id == slot.id) {
                     grab.paint
