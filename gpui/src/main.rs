@@ -90,7 +90,9 @@ actions!(
         FocusDivider,
         ToggleSplit,
         SwitchPane,
-        OpenSettings
+        OpenSettings,
+        NextTab,
+        PreviousTab
     ]
 );
 
@@ -254,6 +256,10 @@ struct Browser {
     settings: settings_view::Settings,
     session: session_view::Session,
     tab_motion: wanderer_gpui::reorder::Motion,
+    tab_scroll: gpui::ScrollHandle,
+    tab_reveal: Option<u64>,
+    tab_pointer: Option<gpui::Pixels>,
+    tab_content_origin: Rc<Cell<Option<gpui::Pixels>>>,
     suppress_tab_release: bool,
 }
 
@@ -276,6 +282,7 @@ impl Browser {
             || (Panes::new(), SplitLayout::default(), DockWidths::default()),
             |snapshot| snapshot.restore(),
         );
+        let initial_tab = state.primary().active;
         let mut browser = Self {
             home,
             home_error,
@@ -324,6 +331,10 @@ impl Browser {
             settings,
             session,
             tab_motion: Default::default(),
+            tab_scroll: gpui::ScrollHandle::new(),
+            tab_reveal: Some(initial_tab),
+            tab_pointer: None,
+            tab_content_origin: Default::default(),
             suppress_tab_release: false,
         };
         browser.load_sidebar(cx);
@@ -443,6 +454,7 @@ impl Browser {
         self.sort_menu = None;
         self.state.activate(PaneId::Primary);
         self.state.primary_mut().open_tab();
+        self.tab_reveal = Some(self.state.primary().active);
         self.tab_motion.removed_or_inserted(
             &self.tab_slots(),
             Instant::now(),
@@ -1092,7 +1104,11 @@ impl Browser {
 
     fn close(&mut self, id: u64, cx: &mut Context<Self>) {
         self.sort_menu = None;
+        let previous = self.state.primary().active;
         self.state.primary_mut().close_tab(id);
+        if self.state.primary().active != previous {
+            self.tab_reveal = Some(self.state.primary().active);
+        }
         self.open_restored_tab(PaneId::Primary, cx);
         if !self.state.primary().tabs.iter().any(|tab| tab.id == id) {
             self.tab_motion.removed_or_inserted(
@@ -2026,6 +2042,8 @@ impl Render for Browser {
                 this.start_find(this.state.active_id(), window, cx);
             }))
             .on_action(cx.listener(|this, _: &NewTab, _, cx| this.new_tab(cx)))
+            .on_action(cx.listener(|this, _: &NextTab, _, cx| this.cycle_tabs(false, cx)))
+            .on_action(cx.listener(|this, _: &PreviousTab, _, cx| this.cycle_tabs(true, cx)))
             .on_action(cx.listener(|this, _: &ListView, window, cx| {
                 this.change_view(this.state.active_id(), window, cx, |view| {
                     view.layout = Layout::List
@@ -2096,6 +2114,7 @@ impl Render for Browser {
                             .child(tabs)
                             .child(
                                 button("new-tab", "+")
+                                    .flex_shrink_0()
                                     .on_click(cx.listener(|this, _, _, cx| this.new_tab(cx))),
                             ),
                     )
@@ -2217,7 +2236,10 @@ fn main() {
     let start = std::env::args_os().nth(1).map(PathBuf::from);
     gpui_platform::application().run(move |cx: &mut App| {
         find_input::bind(cx);
+        let tab_keys = "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport";
         cx.bind_keys([
+            KeyBinding::new("ctrl-tab", NextTab, Some(tab_keys)),
+            KeyBinding::new("ctrl-shift-tab", PreviousTab, Some(tab_keys)),
             KeyBinding::new("ctrl-,", OpenSettings, Some("Wanderer && !FindInput && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport")),
             KeyBinding::new(
                 "ctrl-f6",

@@ -299,6 +299,7 @@ impl Browser {
         self.find.clear();
         self.zoom = Default::default();
         self.tab_motion = Default::default();
+        self.tab_reveal = Some(self.state.primary().active);
         self.suppress_tab_release = false;
         self.preview_anchor.clear();
         let opened_tree = self.tree.open;
