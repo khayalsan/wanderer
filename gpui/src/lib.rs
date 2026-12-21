@@ -15,6 +15,9 @@ mod file_actions;
 #[path = "../../src-tauri/src/filesystem.rs"]
 mod filesystem;
 #[allow(dead_code)]
+#[path = "../../src-tauri/src/image_preview.rs"]
+mod image_preview;
+#[allow(dead_code)]
 #[path = "../../src-tauri/src/path_navigation.rs"]
 mod path_navigation;
 #[cfg(target_os = "linux")]
@@ -54,6 +57,7 @@ pub mod navigation;
 pub mod pane_zoom;
 pub mod panes;
 mod profile;
+pub mod quick_preview;
 pub mod reorder;
 pub mod session;
 pub mod sidebar;

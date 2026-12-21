@@ -1,0 +1,298 @@
+use super::*;
+use gpui::{Image, ImageFormat, ObjectFit, StyledImage};
+use std::{cell::RefCell, sync::Arc};
+use wanderer_gpui::quick_preview::{self, Data};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Scope {
+    pane: PaneId,
+    tab: u64,
+    path: PathBuf,
+}
+
+type IconBounds = Bounds<gpui::Pixels>;
+
+#[derive(Default)]
+pub(super) struct PreviewAnchor(Rc<RefCell<Option<(Scope, IconBounds)>>>);
+
+impl PreviewAnchor {
+    pub fn clear(&self) {
+        self.0.borrow_mut().take();
+    }
+
+    fn capture(&self, scope: Scope) -> impl IntoElement {
+        let bounds_cache = self.0.clone();
+        canvas(
+            |_, _, _| (),
+            move |bounds, (), _, _| {
+                *bounds_cache.borrow_mut() = Some((scope, bounds));
+            },
+        )
+        .absolute()
+        .inset_0()
+    }
+}
+
+enum Phase {
+    Loading,
+    Text {
+        value: SharedString,
+        truncated: bool,
+    },
+    Raster(Arc<Image>),
+    Unsupported,
+    Failed(String),
+}
+
+pub(super) struct QuickPreview {
+    id: u64,
+    scope: Scope,
+    name: String,
+    phase: Phase,
+    origin: Option<IconBounds>,
+    started: Instant,
+}
+
+impl Browser {
+    fn preview_scope(&self) -> Option<Scope> {
+        let tab = self.state.active().tab();
+        let path = tab.chosen.as_ref().filter(|_| !tab.pending)?;
+        tab.visible_rows()
+            .find(|row| row.kind == Kind::File && &row.path == path)?;
+        Some(Scope {
+            pane: self.state.active_id(),
+            tab: tab.id,
+            path: path.clone(),
+        })
+    }
+
+    pub(super) fn preview_icon(&self, pane: PaneId, row: &Row, width: f32) -> Div {
+        let tab = self.state.active().tab();
+        let scope = (pane == self.state.active_id()
+            && row.kind == Kind::File
+            && !tab.pending
+            && tab.chosen.as_ref() == Some(&row.path))
+        .then(|| Scope {
+            pane,
+            tab: tab.id,
+            path: row.path.clone(),
+        });
+        // A layout-time probe records the actual visible icon or grid tile;
+        // keyboard-selected offscreen files simply use a centered origin.
+        div()
+            .relative()
+            .size(px(width))
+            .flex_shrink_0()
+            .child(file_icon(row.kind, width))
+            .when_some(scope, |icon, scope| {
+                icon.child(self.preview_anchor.capture(scope))
+            })
+    }
+
+    pub(super) fn toggle_quick_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.quick_preview.is_some() {
+            self.close_quick_preview(window, cx);
+            return;
+        }
+        if self.search_dialog.is_some() || self.file_action_dialog.is_some() {
+            return;
+        }
+        let Some(scope) = self.preview_scope() else {
+            return;
+        };
+        let Some(row) = self
+            .state
+            .active()
+            .tab()
+            .visible_rows()
+            .find(|row| row.path == scope.path)
+        else {
+            return;
+        };
+        let name = row.name.clone();
+        let origin = self
+            .preview_anchor
+            .0
+            .borrow()
+            .as_ref()
+            .and_then(|(painted, bounds)| (*painted == scope).then_some(*bounds));
+        self.preview_epoch = self
+            .preview_epoch
+            .checked_add(1)
+            .expect("preview IDs exhausted");
+        let id = self.preview_epoch;
+        let path = scope.path.clone();
+        self.sort_menu = None;
+        self.quick_preview = Some(QuickPreview {
+            id,
+            scope,
+            name,
+            phase: Phase::Loading,
+            origin,
+            started: Instant::now(),
+        });
+        self.preview_focus.focus(window, cx);
+        let task = cx
+            .background_executor()
+            .spawn(async move { quick_preview::read(&path) });
+        cx.spawn(async move |browser, cx| {
+            let result = task.await;
+            let _ = browser.update(cx, |browser, cx| {
+                let current = browser.preview_scope();
+                let Some(preview) = browser
+                    .quick_preview
+                    .as_mut()
+                    .filter(|p| p.id == id && current.as_ref() == Some(&p.scope))
+                else {
+                    return;
+                };
+                preview.phase = match result {
+                    Ok(Data::Text { value, truncated }) => Phase::Text {
+                        value: value.into(),
+                        truncated,
+                    },
+                    Ok(Data::Raster { bytes, png }) => Phase::Raster(Arc::new(Image::from_bytes(
+                        if png {
+                            ImageFormat::Png
+                        } else {
+                            ImageFormat::Jpeg
+                        },
+                        bytes,
+                    ))),
+                    Ok(Data::Unsupported) => Phase::Unsupported,
+                    Err(message) => Phase::Failed(message),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(super) fn close_quick_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.quick_preview.take().is_some() {
+            self.focus.focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn quick_preview_overlay(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        if self
+            .quick_preview
+            .as_ref()
+            .is_some_and(|preview| self.preview_scope().as_ref() != Some(&preview.scope))
+        {
+            self.close_quick_preview(window, cx);
+        }
+        let preview = self.quick_preview.as_ref()?;
+        let viewport = window.viewport_size();
+        let w = f32::from(viewport.width);
+        let h = f32::from(viewport.height);
+        let width = (w - 28.).clamp(120., 820.);
+        let height = (h - 32.).clamp(120., 600.);
+        let duration = 0.20;
+        let position = if cx.reduce_motion() {
+            1.
+        } else {
+            (preview.started.elapsed().as_secs_f32() / duration).clamp(0., 1.)
+        };
+        if position < 1. {
+            window.request_animation_frame();
+        }
+        let t = 1. - (1. - position).powi(3);
+        let origin = preview
+            .origin
+            .map(|bounds| bounds.center())
+            .filter(|point| {
+                point.x >= px(0.)
+                    && point.x <= viewport.width
+                    && point.y >= px(TITLE_HEIGHT + NAV_HEIGHT)
+                    && point.y <= viewport.height
+            })
+            .unwrap_or(point(px(w * 0.5), px(h * 0.5)));
+        let lerp = |a, b| a + (b - a) * t;
+        let x = lerp(f32::from(origin.x) - 28., (w - width) * 0.5);
+        let y = lerp(f32::from(origin.y) - 20., (h - height) * 0.5);
+        let pane_width = lerp(56., width);
+        let pane_height = lerp(40., height);
+
+        let content = match &preview.phase {
+            Phase::Loading => div().p_4().text_color(rgb(MUTED)).child("Loading preview…"),
+            Phase::Unsupported => div()
+                .p_4()
+                .text_color(rgb(MUTED))
+                .child("No preview for this file type"),
+            Phase::Failed(message) => div().p_4().text_color(rgb(MUTED)).child(message.clone()),
+            Phase::Text { value, truncated } => div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .when(*truncated, |body| {
+                    body.child(
+                        div()
+                            .px_4()
+                            .py_2()
+                            .text_xs()
+                            .text_color(rgb(MUTED))
+                            .child("Showing the first 64 KiB"),
+                    )
+                })
+                .child(
+                    div()
+                        .id("preview-text-scroll")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .p_4()
+                        .font_family("monospace")
+                        .child(value.clone()),
+                ),
+            Phase::Raster(image) => div().flex_1().min_h_0().p_3().bg(rgb(CANVAS)).child(
+                img(image.clone())
+                    .size_full()
+                    .object_fit(ObjectFit::Contain),
+            ),
+        };
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .key_context("QuickPreview")
+                .track_focus(&self.preview_focus)
+                .bg(rgba(0x000000b0).opacity(t))
+                .child(
+                    panel(DETAILS)
+                        .absolute()
+                        .left(px(x))
+                        .top(px(y))
+                        .w(px(pane_width))
+                        .h(px(pane_height))
+                        .overflow_hidden()
+                        .shadow_lg()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .px_4()
+                                .h(px(48.))
+                                .flex_shrink_0()
+                                .border_b_1()
+                                .border_color(rgb(LINE))
+                                .child(div().truncate().child(preview.name.clone()))
+                                .child(button("close-preview", "Close").on_click(cx.listener(
+                                    |this, _, window, cx| this.close_quick_preview(window, cx),
+                                ))),
+                        )
+                        .child(content),
+                ),
+        )
+    }
+}

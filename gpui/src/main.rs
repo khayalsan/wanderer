@@ -4,6 +4,7 @@ mod dock_view;
 mod file_action_dialog;
 mod find_input;
 mod folder_tree_view;
+mod quick_preview_view;
 mod search_dialog;
 mod search_view;
 mod session_view;
@@ -82,6 +83,7 @@ actions!(
         ListView,
         GridView,
         FindInFolder,
+        ToggleQuickPreview,
         DismissSort,
         DividerBack,
         DividerForward,
@@ -217,6 +219,10 @@ struct Browser {
     zoom: [PaneZoom; 2],
     find: HashMap<(PaneId, u64), (Entity<FindInput>, Subscription)>,
     search_dialog: Option<search_dialog::SearchDialog>,
+    quick_preview: Option<quick_preview_view::QuickPreview>,
+    preview_anchor: quick_preview_view::PreviewAnchor,
+    preview_focus: FocusHandle,
+    preview_epoch: u64,
     file_action_dialog: Option<file_action_dialog::FileActionDialog>,
     sort_menu: Option<PaneId>,
     sort_cursor: Option<Sort>,
@@ -262,6 +268,10 @@ impl Browser {
             zoom: Default::default(),
             find: HashMap::new(),
             search_dialog: None,
+            quick_preview: None,
+            preview_anchor: Default::default(),
+            preview_focus: cx.focus_handle(),
+            preview_epoch: 0,
             file_action_dialog: None,
             sort_menu: None,
             sort_cursor: None,
@@ -1073,7 +1083,7 @@ impl Browser {
             .is_some_and(|workspace| workspace.tab().chosen.as_ref() == Some(&row.path));
         let path = row.path.clone();
         let is_folder = row.kind == Kind::Folder;
-        let icon = |width| file_icon(row.kind, width);
+        let icon = |width| self.preview_icon(pane, row, width);
         div()
             .id(("file-row", index))
             .flex()
@@ -1660,6 +1670,8 @@ impl Browser {
 
 impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.preview_anchor.clear();
+        let quick_preview = self.quick_preview_overlay(window, cx);
         let search_overlay = self.search_overlay(window, cx);
         let file_action_overlay = self.file_action_overlay(window, cx);
         let frame = self.file_frame(window);
@@ -1873,6 +1885,10 @@ impl Render for Browser {
             .key_context("Wanderer")
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &DismissSort, window, cx| {
+                if this.quick_preview.is_some() {
+                    this.close_quick_preview(window, cx);
+                    return;
+                }
                 if this.file_action_dialog.is_some() {
                     this.close_file_action_dialog(window, cx);
                     return;
@@ -1917,6 +1933,9 @@ impl Render for Browser {
                     .unwrap_or(&this.focus)
                     .focus(window, cx);
                 cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ToggleQuickPreview, window, cx| {
+                this.toggle_quick_preview(window, cx);
             }))
             .on_action(cx.listener(|this, _: &FindInFolder, window, cx| {
                 this.close_search_dialog(window, cx);
@@ -2057,6 +2076,7 @@ impl Render for Browser {
             .child(div().flex_1().min_h_0().p_2().child(body))
             .children(search_overlay)
             .children(file_action_overlay)
+            .children(quick_preview)
     }
 }
 
@@ -2068,7 +2088,7 @@ fn main() {
             KeyBinding::new(
                 "ctrl-f6",
                 FocusDivider,
-                Some("Wanderer && !FileActionDialog"),
+                Some("Wanderer && !FileActionDialog && !QuickPreview"),
             ),
             KeyBinding::new("left", DividerBack, Some("SplitDivider")),
             KeyBinding::new("left", DividerBack, Some("DockDivider")),
@@ -2085,9 +2105,14 @@ fn main() {
             KeyBinding::new("escape", DividerCancel, Some("SplitDivider")),
             KeyBinding::new("escape", DividerCancel, Some("DockDivider")),
             KeyBinding::new(
+                "space",
+                ToggleQuickPreview,
+                Some("Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree"),
+            ),
+            KeyBinding::new(
                 "ctrl-f",
                 FindInFolder,
-                Some("Wanderer && !FileActionDialog"),
+                Some("Wanderer && !FileActionDialog && !QuickPreview"),
             ),
             KeyBinding::new(
                 "escape",
@@ -2098,105 +2123,105 @@ fn main() {
                 "ctrl-t",
                 NewTab,
                 Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog",
+                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview",
                 ),
             ),
             KeyBinding::new(
                 "ctrl-w",
                 CloseTab,
                 Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog",
+                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview",
                 ),
             ),
             KeyBinding::new(
                 "alt-left",
                 Back,
                 Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog",
+                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview",
                 ),
             ),
             KeyBinding::new(
                 "alt-right",
                 Forward,
                 Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog",
+                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview",
                 ),
             ),
             KeyBinding::new(
                 "alt-up",
                 Up,
                 Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog",
+                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview",
                 ),
             ),
             KeyBinding::new(
                 "f5",
                 Refresh,
                 Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree",
+                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview",
                 ),
             ),
             KeyBinding::new(
                 "enter",
                 OpenFolder,
                 Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree",
+                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview",
                 ),
             ),
             KeyBinding::new(
                 "up",
                 SelectUp,
                 Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree",
+                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview",
                 ),
             ),
             KeyBinding::new(
                 "down",
                 SelectDown,
                 Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree",
+                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview",
                 ),
             ),
             KeyBinding::new(
                 "ctrl-1",
                 ListView,
                 Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog",
+                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview",
                 ),
             ),
             KeyBinding::new(
                 "ctrl-2",
                 GridView,
                 Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog",
+                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview",
                 ),
             ),
             KeyBinding::new(
                 "left",
                 SelectLeft,
                 Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree",
+                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview",
                 ),
             ),
             KeyBinding::new(
                 "right",
                 SelectRight,
                 Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree",
+                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview",
                 ),
             ),
             KeyBinding::new(
                 "ctrl-shift-f6",
                 ToggleSplit,
                 Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog",
+                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview",
                 ),
             ),
             KeyBinding::new(
                 "f6",
                 SwitchPane,
                 Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog",
+                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview",
                 ),
             ),
         ]);
