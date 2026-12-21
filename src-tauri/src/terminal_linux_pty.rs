@@ -54,6 +54,18 @@ pub struct Chunk {
     ended: bool,
 }
 
+impl Started {
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+}
+
+impl Chunk {
+    pub fn into_parts(self) -> (Vec<u8>, bool, bool) {
+        (self.bytes, self.dropped, self.ended)
+    }
+}
+
 fn bash() -> Result<&'static str, String> {
     let path = Path::new("/bin/bash");
     let resolved = fs::canonicalize(path).map_err(|_| "Bash is not installed at /bin/bash")?;
@@ -165,6 +177,12 @@ impl TerminalState {
             ws_xpixel: 0,
             ws_ypixel: 0,
         };
+        // The GUI can be started by an asynchronous shell job, which leaves
+        // SIGINT and SIGQUIT ignored across exec. A terminal child must have
+        // independent, normal job-control signal disposition.
+        let mut defaults: libc::sigaction = unsafe { std::mem::zeroed() };
+        defaults.sa_sigaction = libc::SIG_DFL;
+        unsafe { libc::sigemptyset(&mut defaults.sa_mask) };
         let mut fd = -1;
         let child =
             unsafe { libc::forkpty(&mut fd, std::ptr::null_mut(), std::ptr::null(), &size) };
@@ -174,6 +192,24 @@ impl TerminalState {
         if child == 0 {
             // Only async-signal-safe libc calls after fork in the multithreaded app.
             unsafe {
+                for signal in [
+                    libc::SIGHUP,
+                    libc::SIGINT,
+                    libc::SIGQUIT,
+                    libc::SIGPIPE,
+                    libc::SIGTSTP,
+                    libc::SIGTTIN,
+                    libc::SIGTTOU,
+                ] {
+                    if libc::sigaction(signal, &defaults, std::ptr::null_mut()) != 0 {
+                        libc::_exit(126);
+                    }
+                }
+                if libc::sigprocmask(libc::SIG_SETMASK, &defaults.sa_mask, std::ptr::null_mut())
+                    != 0
+                {
+                    libc::_exit(126);
+                }
                 if libc::fchdir(dir_fd) != 0 {
                     libc::_exit(126);
                 }

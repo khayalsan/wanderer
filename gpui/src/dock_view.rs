@@ -68,9 +68,14 @@ pub(super) fn dock_slot(rect: Rect) -> Div {
 impl Browser {
     pub(super) fn dock_area(&self, window: &Window) -> Rect {
         let viewport = window.viewport_size();
+        #[cfg(target_os = "linux")]
+        let terminal_height = self.embedded_terminal_height(window);
+        #[cfg(not(target_os = "linux"))]
+        let terminal_height = 0.;
         Rect::workspace(
             (f32::from(viewport.width) - 16.).max(0.),
-            (f32::from(viewport.height) - TITLE_HEIGHT - NAV_HEIGHT - 16.).max(0.),
+            (f32::from(viewport.height) - TITLE_HEIGHT - NAV_HEIGHT - terminal_height - 16.)
+                .max(0.),
         )
     }
 

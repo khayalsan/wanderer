@@ -21,6 +21,10 @@ mod settings_view;
 mod shortcut_keys;
 mod sidebar_view;
 mod tab_strip;
+#[cfg(target_os = "linux")]
+mod terminal_display;
+#[cfg(target_os = "linux")]
+mod terminal_view;
 
 use find_input::{FindEvent, FindInput};
 use gpui::{
@@ -256,6 +260,8 @@ struct Browser {
     #[cfg(target_os = "linux")]
     appimage_dialog_id: u64,
     desktop_terminal: desktop_terminal_view::DesktopTerminal,
+    #[cfg(target_os = "linux")]
+    terminal: Option<terminal_view::TerminalPane>,
     settings: settings_view::Settings,
     session: session_view::Session,
     tab_motion: wanderer_gpui::reorder::Motion,
@@ -332,6 +338,8 @@ impl Browser {
             appimage_dialog: None,
             #[cfg(target_os = "linux")]
             appimage_dialog_id: 0,
+            #[cfg(target_os = "linux")]
+            terminal: None,
             settings,
             desktop_terminal,
             session,
@@ -1749,6 +1757,15 @@ impl Browser {
 impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.preview_anchor.clear();
+        #[cfg(target_os = "linux")]
+        let terminal_panel = self.embedded_terminal_panel(window, cx);
+        #[cfg(target_os = "linux")]
+        let terminal_focused = self
+            .terminal
+            .as_ref()
+            .is_some_and(|terminal| terminal.focused(window));
+        #[cfg(not(target_os = "linux"))]
+        let terminal_focused = false;
         self.sync_folder_usage();
         let quick_preview = self.quick_preview_overlay(window, cx);
         let file_activity = self.file_activity_overlay(window, cx);
@@ -1983,11 +2000,13 @@ impl Render for Browser {
             .bg(rgb(FRAME))
             .text_sm()
             .text_color(rgb(INK))
-            .key_context(if self.batch_rename.is_none() && !self.settings.is_open() {
-                "Wanderer"
-            } else {
-                "WandererModal"
-            })
+            .key_context(
+                if !terminal_focused && self.batch_rename.is_none() && !self.settings.is_open() {
+                    "Wanderer"
+                } else {
+                    "WandererModal"
+                },
+            )
             .track_focus(&self.focus)
             .on_action(
                 cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx)),
@@ -2151,6 +2170,16 @@ impl Render for Browser {
                                 this.open_indexed_search_dialog(window, cx)
                             })),
                     )
+                    .children({
+                        #[cfg(target_os = "linux")]
+                        {
+                            self.embedded_terminal_button(cx)
+                        }
+                        #[cfg(not(target_os = "linux"))]
+                        {
+                            None::<Stateful<Div>>
+                        }
+                    })
                     .child(
                         button("settings", "Settings")
                             .flex_shrink_0()
@@ -2244,6 +2273,16 @@ impl Render for Browser {
                     ),
             )
             .child(div().flex_1().min_h_0().p_2().child(body))
+            .children({
+                #[cfg(target_os = "linux")]
+                {
+                    terminal_panel
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    None::<Div>
+                }
+            })
             .children(search_overlay)
             .children(file_action_overlay)
             .children(quick_preview)
