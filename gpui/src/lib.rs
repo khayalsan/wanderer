@@ -29,6 +29,7 @@ pub mod navigation;
 pub mod pane_zoom;
 pub mod panes;
 mod profile;
+pub mod reorder;
 pub mod session;
 pub mod sidebar;
 pub mod split_layout;

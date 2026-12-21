@@ -3,6 +3,7 @@
 mod find_input;
 mod session_view;
 mod sidebar_view;
+mod tab_strip;
 
 use find_input::{FindEvent, FindInput};
 use gpui::{
@@ -180,6 +181,8 @@ struct Browser {
     dock_resize: Option<DockGesture>,
     sidebar: sidebar_view::Sidebar,
     session: session_view::Session,
+    tab_motion: wanderer_gpui::reorder::Motion,
+    suppress_tab_release: bool,
 }
 
 impl Browser {
@@ -218,6 +221,8 @@ impl Browser {
             dock_resize: None,
             sidebar: Default::default(),
             session,
+            tab_motion: Default::default(),
+            suppress_tab_release: false,
         };
         browser.load_sidebar(cx);
         if let Some(path) = start {
@@ -285,6 +290,8 @@ impl Browser {
         self.sort_menu = None;
         self.state.activate(PaneId::Primary);
         self.state.primary_mut().open_tab();
+        self.tab_motion
+            .removed_or_inserted(&self.tab_slots(), Instant::now(), cx.reduce_motion());
         self.home(cx);
         cx.notify();
     }
@@ -868,6 +875,11 @@ impl Browser {
         self.state.primary_mut().close_tab(id);
         self.open_restored_tab(PaneId::Primary, cx);
         if !self.state.primary().tabs.iter().any(|tab| tab.id == id) {
+            self.tab_motion.removed_or_inserted(
+                &self.tab_slots(),
+                Instant::now(),
+                cx.reduce_motion(),
+            );
             self.scroll.remove(&(PaneId::Primary, id));
             self.find.remove(&(PaneId::Primary, id));
         }
@@ -1493,50 +1505,13 @@ impl Render for Browser {
             .state
             .other_id()
             .map(|pane| self.files(pane, frame, cx));
-        let active = self.state.primary().active;
+        let tabs = self.tab_strip(window, cx);
         let tab = self.state.active().tab();
         let current = tab.location.clone();
         let chosen = tab
             .chosen
             .as_ref()
             .and_then(|chosen| tab.visible_rows().find(|row| &row.path == chosen));
-        let tabs =
-            self.state
-                .primary()
-                .tabs
-                .iter()
-                .map(|tab| {
-                    let id = tab.id;
-                    let label = tab.caption();
-                    div()
-                        .flex()
-                        .items_center()
-                        .w(px(160.))
-                        .h_full()
-                        .rounded_t_md()
-                        .when(id == active, |style| {
-                            style.bg(rgb(CANVAS)).border_t_2().border_color(rgb(ACCENT))
-                        })
-                        .child(
-                            button(("tab", id as usize), label)
-                                .flex_1()
-                                .justify_start()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.state.activate(PaneId::Primary);
-                                    this.state.primary_mut().activate(id);
-                                    this.open_restored_tab(PaneId::Primary, cx);
-                                    cx.notify();
-                                })),
-                        )
-                        .when(self.state.primary().tabs.len() > 1, |style| {
-                            style.child(button(("close-tab", id as usize), "×").on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    this.close(id, cx);
-                                }),
-                            ))
-                        })
-                })
-                .collect::<Vec<_>>();
         let crumbs = current
             .iter()
             .flat_map(|folder| folder.crumbs.iter())
@@ -1566,7 +1541,7 @@ impl Render for Browser {
             .key_context("Wanderer")
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &DismissSort, _, cx| {
-                if this.sort_menu.take().is_some() {
+                if !this.cancel_tab_drag(cx) && this.sort_menu.take().is_some() {
                     cx.notify();
                 }
             }))
@@ -1658,7 +1633,7 @@ impl Render for Browser {
                     .bg(rgb(TOOLBAR))
                     .overflow_hidden()
                     .child(div().text_color(rgb(ACCENT)).child("W"))
-                    .children(tabs)
+                    .child(tabs)
                     .child(
                         button("new-tab", "+")
                             .on_click(cx.listener(|this, _, _, cx| this.new_tab(cx))),

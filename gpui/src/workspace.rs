@@ -161,6 +161,12 @@ impl Workspace {
         self.tabs.push(Tab::new(id));
         self.active = id;
     }
+    pub fn reorder_tab(&mut self, id: TabId, target: usize) {
+        if let Some(index) = self.tabs.iter().position(|tab| tab.id == id) {
+            let tab = self.tabs.remove(index);
+            self.tabs.insert(target.min(self.tabs.len()), tab);
+        }
+    }
     pub fn close_tab(&mut self, id: TabId) {
         if self.tabs.len() == 1 {
             return;
