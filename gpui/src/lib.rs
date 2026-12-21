@@ -49,6 +49,7 @@ pub mod file_action_view;
 pub mod folder_tree;
 pub mod folder_view;
 pub mod move_core;
+pub mod named_workspaces;
 pub mod navigation;
 pub mod pane_zoom;
 pub mod panes;

@@ -101,7 +101,7 @@ impl Snapshot {
         self.dock_layout.clone()
     }
 
-    fn valid(&self) -> bool {
+    pub(crate) fn valid(&self) -> bool {
         self.version == VERSION
             && self.primary.valid()
             && self.other.as_ref().is_none_or(PaneSnapshot::valid)
