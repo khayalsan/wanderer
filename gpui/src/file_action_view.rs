@@ -1,6 +1,7 @@
 //! Isolated GPUI Copy/Move chooser. A host supplies checked folder snapshots.
 use crate::{
     file_action_request::{self, Action, Draft, Request, Status},
+    file_activity::{ActivityStore, Receipt},
     navigation::{Kind, Location, Row},
     panes::PaneId,
 };
@@ -29,6 +30,7 @@ pub struct FileActionView {
     draft: Draft,
     sources: Vec<Row>,
     folders: Vec<Location>,
+    history_error: bool,
 }
 impl EventEmitter<ActionEvent> for FileActionView {}
 
@@ -58,6 +60,7 @@ impl FileActionView {
                 .filter(|row| row.kind == Kind::File)
                 .collect(),
             folders: destinations,
+            history_error: false,
         }
     }
 
@@ -91,6 +94,7 @@ impl FileActionView {
             destinations.insert(0, source_location.clone());
         }
         self.draft.replace_pane(pane);
+        self.history_error = false;
         self.sources = source_location
             .rows
             .into_iter()
@@ -127,11 +131,15 @@ impl FileActionView {
             return;
         };
         let work = request.clone();
-        let job = cx
-            .background_executor()
-            .spawn(async move { file_action_request::execute(&work) });
+        self.history_error = false;
+        let job = cx.background_executor().spawn(async move {
+            let result = file_action_request::execute(&work);
+            let history_error = ActivityStore::for_user(Some(&work.home))
+                .is_none_or(|store| store.append(Receipt::from_action(&work, &result)).is_err());
+            (result, history_error)
+        });
         cx.spawn(async move |this, cx| {
-            let result = job.await;
+            let (result, history_error) = job.await;
             let _ = this.update(cx, |view, cx| {
                 let shown_in_view = view.draft.finish(&request, &result);
                 cx.emit(ActionEvent {
@@ -140,6 +148,7 @@ impl FileActionView {
                     shown_in_view,
                 });
                 if shown_in_view {
+                    view.history_error = history_error;
                     cx.notify();
                 }
             });
@@ -336,5 +345,12 @@ impl Render for FileActionView {
                     ),
             )
             .child(div().text_color(rgb(MUTED)).child(status))
+            .when(self.history_error, |view| {
+                view.child(
+                    div()
+                        .text_color(rgb(MUTED))
+                        .child("File activity could not be saved."),
+                )
+            })
     }
 }
