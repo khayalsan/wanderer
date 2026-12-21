@@ -1,5 +1,25 @@
 use super::*;
 use wanderer_gpui::batch_rename::{MAX_FILES, Names, Rules, Status};
+#[cfg(target_os = "linux")]
+use wanderer_gpui::checked_batch_rename::{self, Outcome, ResultKind, ReviewedBatch};
+
+#[cfg(target_os = "linux")]
+enum ReviewPhase {
+    Draft,
+    Checking,
+    Reviewed(ReviewedBatch),
+    Applying,
+    Finished(Outcome),
+}
+
+#[cfg(target_os = "linux")]
+struct CheckedReview {
+    path: PathBuf,
+    phase: ReviewPhase,
+    message: Option<String>,
+    controls: [FocusHandle; 2],
+    lifetime: Rc<()>,
+}
 
 #[derive(Clone, Copy)]
 enum Field {
@@ -56,6 +76,50 @@ pub(super) struct BatchRenameView {
     controls: [FocusHandle; 3],
     row_focus: Vec<FocusHandle>,
     scroll: gpui::ScrollHandle,
+    #[cfg(target_os = "linux")]
+    checked: CheckedReview,
+}
+
+impl BatchRenameView {
+    fn editable(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            matches!(self.checked.phase, ReviewPhase::Draft)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            true
+        }
+    }
+
+    fn draft_changed(&mut self) {
+        #[cfg(target_os = "linux")]
+        {
+            self.checked.message = None;
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn proposals(&self) -> Option<Vec<(String, String)>> {
+        let selected: Vec<_> = self
+            .sources
+            .iter()
+            .filter_map(|(name, included)| included.then_some(name.as_str()))
+            .collect();
+        if selected.len() < 2 {
+            return None;
+        }
+        let rows = self.names.preview(&selected, &self.rules).ok()?;
+        let mut proposals = Vec::new();
+        for (name, row) in selected.into_iter().zip(rows) {
+            match row.status {
+                Status::Changed => proposals.push((name.to_owned(), row.after)),
+                Status::Unchanged => {}
+                _ => return None,
+            }
+        }
+        (!proposals.is_empty()).then_some(proposals)
+    }
 }
 
 fn action(id: impl Into<gpui::ElementId>, title: impl Into<SharedString>) -> Stateful<Div> {
@@ -99,6 +163,8 @@ impl Browser {
             return;
         };
         let folder_label = folder.name.clone();
+        #[cfg(target_os = "linux")]
+        let checked_path = folder.path.clone();
         let names = Names::from_folder(folder.rows.iter().map(|row| row.name.as_str()));
         let mut eligible = tab.visible_rows().filter(|row| {
             row.kind == Kind::File
@@ -125,8 +191,10 @@ impl Browser {
                     window,
                     move |this, _, event: &FindEvent, window, cx| match event {
                         FindEvent::Changed(value) => {
-                            if let Some(view) = this.batch_rename.as_mut() {
+                            if let Some(view) = this.batch_rename.as_mut().filter(|v| v.editable())
+                            {
                                 *field.value(&mut view.rules) = value.clone();
+                                view.draft_changed();
                                 cx.notify();
                             }
                         }
@@ -151,12 +219,146 @@ impl Browser {
             controls: std::array::from_fn(|_| cx.focus_handle()),
             row_focus,
             scroll: gpui::ScrollHandle::new(),
+            #[cfg(target_os = "linux")]
+            checked: CheckedReview {
+                path: checked_path,
+                phase: ReviewPhase::Draft,
+                message: None,
+                controls: std::array::from_fn(|_| cx.focus_handle()),
+                lifetime: Rc::new(()),
+            },
         });
         self.batch_rename_focus.focus(window, cx);
         cx.notify();
     }
 
+    #[cfg(target_os = "linux")]
+    fn start_checked_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(home) = self.home.clone() else {
+            return;
+        };
+        let Some(view) = self
+            .batch_rename
+            .as_mut()
+            .filter(|v| matches!(v.checked.phase, ReviewPhase::Draft))
+        else {
+            return;
+        };
+        let Some(proposals) = view.proposals() else {
+            return;
+        };
+        let folder = view.checked.path.clone();
+        let life = view.checked.lifetime.clone();
+        view.checked.phase = ReviewPhase::Checking;
+        view.checked.message = None;
+        let job = cx
+            .background_executor()
+            .spawn(async move { checked_batch_rename::review(&home, &folder, proposals) });
+        self.batch_rename_focus.focus(window, cx);
+        cx.spawn_in(window, async move |browser, cx| {
+            let outcome = job.await;
+            let _ = browser.update_in(cx, |this, window, cx| {
+                let Some(view) = this.batch_rename.as_mut().filter(|v| {
+                    Rc::ptr_eq(&v.checked.lifetime, &life)
+                        && matches!(v.checked.phase, ReviewPhase::Checking)
+                }) else {
+                    return;
+                };
+                view.checked.phase = match outcome {
+                    Ok(plan) => ReviewPhase::Reviewed(plan),
+                    Err(message) => {
+                        view.checked.message = Some(message);
+                        ReviewPhase::Draft
+                    }
+                };
+                view.checked.controls[0].focus(window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    #[cfg(target_os = "linux")]
+    fn apply_checked_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self
+            .batch_rename
+            .as_mut()
+            .filter(|v| matches!(v.checked.phase, ReviewPhase::Reviewed(_)))
+        else {
+            return;
+        };
+        let ReviewPhase::Reviewed(review) =
+            std::mem::replace(&mut view.checked.phase, ReviewPhase::Applying)
+        else {
+            return;
+        };
+        let folder = view.checked.path.clone();
+        let life = view.checked.lifetime.clone();
+        let job = cx
+            .background_executor()
+            .spawn(async move { review.apply() });
+        self.batch_rename_focus.focus(window, cx);
+        cx.spawn_in(window, async move |browser, cx| {
+            let outcome = job.await;
+            let _ = browser.update_in(cx, |this, window, cx| {
+                let Some(view) = this.batch_rename.as_mut().filter(|v| {
+                    Rc::ptr_eq(&v.checked.lifetime, &life)
+                        && matches!(v.checked.phase, ReviewPhase::Applying)
+                }) else {
+                    return;
+                };
+                let refresh = outcome.is_ok();
+                view.checked.phase = match outcome {
+                    Ok(result) => ReviewPhase::Finished(result),
+                    Err(message) => {
+                        view.checked.message = Some(message);
+                        ReviewPhase::Draft
+                    }
+                };
+                view.close_focus.focus(window, cx);
+                if refresh {
+                    for pane in [Some(PaneId::Primary), this.state.other_id()]
+                        .into_iter()
+                        .flatten()
+                    {
+                        let active = this.state.get(pane).map(|p| p.tab());
+                        if active.is_some_and(|tab| {
+                            !tab.pending
+                                && tab.location.as_ref().is_some_and(|dir| dir.path == folder)
+                        }) {
+                            this.go_in(pane, folder.clone(), Intent::Refresh, cx);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    #[cfg(target_os = "linux")]
+    fn edit_checked_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(view) = &mut self.batch_rename
+            && matches!(view.checked.phase, ReviewPhase::Reviewed(_))
+        {
+            view.checked.phase = ReviewPhase::Draft;
+            view.checked.controls[0].focus(window, cx);
+            view.checked.message = None;
+            cx.notify();
+        }
+    }
+
     fn close_batch_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        if self
+            .batch_rename
+            .as_ref()
+            .is_some_and(|view| matches!(view.checked.phase, ReviewPhase::Applying))
+        {
+            return;
+        }
         if self.batch_rename.take().is_some() {
             self.focus.focus(window, cx);
             cx.notify();
@@ -164,7 +366,7 @@ impl Browser {
     }
 
     fn toggle_rename_source(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(view) = self.batch_rename.as_mut() else {
+        let Some(view) = self.batch_rename.as_mut().filter(|v| v.editable()) else {
             return;
         };
         let Some((_, selected)) = view.sources.get_mut(index) else {
@@ -176,11 +378,12 @@ impl Browser {
         } else {
             view.selected_count -= 1;
         }
+        view.draft_changed();
         cx.notify();
     }
 
     fn toggle_all_rename_sources(&mut self, cx: &mut Context<Self>) {
-        let Some(view) = self.batch_rename.as_mut() else {
+        let Some(view) = self.batch_rename.as_mut().filter(|v| v.editable()) else {
             return;
         };
         let include = view.selected_count != view.sources.len();
@@ -188,11 +391,12 @@ impl Browser {
             *selected = include;
         }
         view.selected_count = if include { view.sources.len() } else { 0 };
+        view.draft_changed();
         cx.notify();
     }
 
     fn toggle_rename_rule(&mut self, numbering: bool, cx: &mut Context<Self>) {
-        let Some(view) = self.batch_rename.as_mut() else {
+        let Some(view) = self.batch_rename.as_mut().filter(|v| v.editable()) else {
             return;
         };
         if numbering {
@@ -200,6 +404,7 @@ impl Browser {
         } else {
             view.rules.keep_extension = !view.rules.keep_extension;
         }
+        view.draft_changed();
         cx.notify();
     }
 
@@ -208,6 +413,24 @@ impl Browser {
             return;
         };
         let mut stops = vec![view.close_focus.clone()];
+        #[cfg(target_os = "linux")]
+        match &view.checked.phase {
+            ReviewPhase::Draft if view.proposals().is_some() => {
+                stops.push(view.checked.controls[0].clone())
+            }
+            ReviewPhase::Reviewed(_) => stops.extend(view.checked.controls.iter().cloned()),
+            _ => {}
+        }
+        let header_count = stops.len();
+        if !view.editable() {
+            let count = stops.len();
+            let index = stops
+                .iter()
+                .position(|handle| handle.is_focused(window))
+                .unwrap_or(0);
+            stops[(index + if backwards { count - 1 } else { 1 }) % count].focus(window, cx);
+            return;
+        }
         let field_count = if view.rules.numbering { 6 } else { 4 };
         stops.extend(
             view.inputs
@@ -239,15 +462,99 @@ impl Browser {
             );
         } else {
             let item = match next {
-                0 => 0,
-                n if n <= field_count => 1,
-                n if n == field_count + 3 => 3,
+                n if n < header_count => 0,
+                n if n < header_count + field_count => 1,
+                n if n == header_count + field_count + 2 => 3,
                 _ => 2,
             };
             view.scroll.scroll_to_item(item);
         }
         stops[next].focus(window, cx);
         cx.notify();
+    }
+
+    #[cfg(target_os = "linux")]
+    fn checked_rename_header(view: &BatchRenameView, cx: &Context<Self>) -> Div {
+        let mut controls = div().flex().items_center().gap_2();
+        match &view.checked.phase {
+            ReviewPhase::Draft if view.proposals().is_some() => {
+                controls =
+                    controls.child(
+                        action("review-rename", "Review names")
+                            .track_focus(&view.checked.controls[0])
+                            .bg(rgb(SELECTED))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.start_checked_review(window, cx)
+                            })),
+                    );
+            }
+            ReviewPhase::Reviewed(plan) => {
+                controls = controls
+                    .child(
+                        action("edit-rename-draft", "Back")
+                            .track_focus(&view.checked.controls[0])
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.edit_checked_review(window, cx)
+                            })),
+                    )
+                    .child(
+                        action("apply-reviewed-rename", format!("Rename {}", plan.count()))
+                            .track_focus(&view.checked.controls[1])
+                            .bg(rgb(SELECTED))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.apply_checked_review(window, cx)
+                            })),
+                    );
+            }
+            _ => {}
+        }
+        controls
+    }
+
+    #[cfg(target_os = "linux")]
+    fn checked_rename_result(outcome: &Outcome) -> Div {
+        let renamed = outcome
+            .rows
+            .iter()
+            .filter(|row| row.kind == ResultKind::Renamed)
+            .count();
+        let mut body = div().flex().flex_col().gap_2().child(format!(
+            "{renamed} of {} names changed.",
+            outcome.rows.len()
+        ));
+        if let Some(warning) = &outcome.warning {
+            body = body.child(div().text_color(rgb(0xe9bb82)).child(warning.clone()));
+        }
+        body.children(outcome.rows.iter().map(|row| {
+            let label = match &row.kind {
+                ResultKind::Renamed => "Renamed".to_string(),
+                ResultKind::Refused(reason) => reason.clone(),
+                ResultKind::Unverified => "Could not verify. Check this folder.".into(),
+                ResultKind::NotAttempted => "Not attempted".into(),
+            };
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .py_2()
+                .border_b_1()
+                .border_color(rgb(LINE))
+                .child(
+                    div()
+                        .truncate()
+                        .child(format!("{} → {}", row.before, row.after)),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(if row.kind == ResultKind::Renamed {
+                            MUTED
+                        } else {
+                            0xe9bb82
+                        }))
+                        .child(label),
+                )
+        }))
     }
 
     pub(super) fn batch_rename_overlay(&self, window: &Window, cx: &Context<Self>) -> Option<Div> {
@@ -266,6 +573,7 @@ impl Browser {
             .sources
             .iter()
             .enumerate()
+            .filter(|(_, (_, included))| view.editable() || *included)
             .map(|(index, (name, included))| {
                 let preview = if *included { proposed.next() } else { None };
                 let label = if *included {
@@ -280,9 +588,11 @@ impl Browser {
                     .overflow_hidden()
                     .aria_selected(*included)
                     .when(*included, |row| row.bg(rgb(SELECTED)))
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.toggle_rename_source(index, cx)),
-                    );
+                    .when(view.editable(), |row| {
+                        row.on_click(
+                            cx.listener(move |this, _, _, cx| this.toggle_rename_source(index, cx)),
+                        )
+                    });
                 let (after, status) =
                     preview.map_or((String::new(), None), |row| (row.after, Some(row.status)));
                 div()
@@ -338,6 +648,46 @@ impl Browser {
                     })),
             );
         }
+        #[cfg(target_os = "linux")]
+        let (heading, hint, allow_close, completed) = match &view.checked.phase {
+            ReviewPhase::Draft => (
+                "Batch rename preview",
+                "Review names before applying changes.",
+                true,
+                None,
+            ),
+            ReviewPhase::Checking => (
+                "Checking rename",
+                "Checking the original files and proposed names…",
+                true,
+                None,
+            ),
+            ReviewPhase::Reviewed(_) => (
+                "Review batch rename",
+                "The files will stay in this folder. Existing names will not be replaced.",
+                true,
+                None,
+            ),
+            ReviewPhase::Applying => (
+                "Renaming files",
+                "Applying the reviewed names…",
+                false,
+                None,
+            ),
+            ReviewPhase::Finished(result) => (
+                "Batch rename result",
+                "Check the results before starting another batch.",
+                true,
+                Some(Self::checked_rename_result(result)),
+            ),
+        };
+        #[cfg(not(target_os = "linux"))]
+        let (heading, hint, allow_close, completed) = (
+            "Batch rename preview",
+            "Preview only. No files will be renamed.",
+            true,
+            None::<Div>,
+        );
         let toggles = [
             (true, view.rules.numbering, "Number files"),
             (false, view.rules.keep_extension, "Keep extensions"),
@@ -357,14 +707,20 @@ impl Browser {
             .child(panel(DETAILS).w(px(width)).h(px(height)).shadow_lg().overflow_hidden()
                 .child(div().px_4().h(px(48.)).flex_shrink_0().flex().items_center().justify_between()
                     .border_b_1().border_color(rgb(LINE))
-                    .child(div().text_lg().child("Batch rename preview"))
-                    .child(action("close-rename-preview", "Close")
+                    .child(div().text_lg().child(heading))
+                    .child({
+                        #[cfg(target_os = "linux")]
+                        { Self::checked_rename_header(view, cx) }
+                        #[cfg(not(target_os = "linux"))]
+                        { div() }
+                    })
+                    .when(allow_close, |header| header.child(action("close-rename-preview", "Close")
                         .track_focus(&view.close_focus)
-                        .on_click(cx.listener(|this, _, window, cx| this.close_batch_rename(window, cx)))))
+                        .on_click(cx.listener(|this, _, window, cx| this.close_batch_rename(window, cx))))))
                 .child(div().id("rename-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(&view.scroll).p_4()
                     .flex().flex_col().gap_2()
-                    .child(div().text_color(rgb(MUTED)).truncate().child(format!("{} · Preview only. No files will be renamed.", view.folder)))
-                    .child(fields)
+                    .child(div().text_color(rgb(MUTED)).truncate().child(format!("{} · {hint}", view.folder)))
+                    .when(view.editable(), |body| body.child(fields)
                     .child(div().flex().flex_wrap().gap_2().children(toggles.into_iter().map(|(numbering, active, label)| {
                         action(("rename-option", usize::from(numbering)), format!("{} {label}", if active { "✓" } else { "○" }))
                             .track_focus(&view.controls[usize::from(!numbering)])
@@ -378,10 +734,18 @@ impl Browser {
                             .track_focus(&view.controls[2])
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_all_rename_sources(cx)))))
                     .when_some(status, |view, status| view.child(div().text_color(rgb(0xe9bb82)).child(status)))
-                    .when(view.truncated, |view| view.child(div().text_color(rgb(MUTED)).child("First 256 matching files. Use Find in folder to narrow the list.")))
+                    .when(view.truncated, |view| view.child(div().text_color(rgb(MUTED)).child("First 256 matching files. Use Find in folder to narrow the list."))))
+                    .when_some({
+                        #[cfg(target_os = "linux")]
+                        { view.checked.message.clone() }
+                        #[cfg(not(target_os = "linux"))]
+                        { None::<String> }
+                    }, |body, message| body.child(div().text_color(rgb(0xe9bb82)).child(message)))
+                    .when(completed.is_none(), |body| body
                     .child(div().flex().gap_2().text_xs().text_color(rgb(MUTED))
                         .child(div().w_1_2().px_2().child("Before"))
                         .child("After"))
-                    .children(rows))))
+                    .children(rows))
+                    .children(completed))))
     }
 }

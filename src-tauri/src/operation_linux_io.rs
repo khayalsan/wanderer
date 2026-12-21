@@ -7,7 +7,7 @@ use crate::{
 use sha2::{Digest, Sha256};
 use std::{
     ffi::CString, fs::{self, File, Metadata}, io,
-    os::{fd::{AsRawFd, FromRawFd}, unix::fs::MetadataExt},
+    os::{fd::AsRawFd, unix::fs::MetadataExt},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -296,8 +296,12 @@ pub(super) fn clean_empty(parent: &LocalFolder, name: &str, folder: &File) -> Re
 
 /// Journals live under the real Home, never in a shared temporary directory.
 pub(super) fn create_log_file(name: &str) -> Result<File, String> {
-    let home = crate::filesystem::home()?;
-    let root = local_scope(&home)?;
+    create_log_file_at(&crate::filesystem::home()?, name)
+}
+
+/// The caller supplies the already selected application Home (not the batch folder).
+pub(super) fn create_log_file_at(home: &Path, name: &str) -> Result<File, String> {
+    let root = local_scope(home)?;
     let directory_name = JOURNAL_DIRECTORY;
     let directory = match open_child(root.directory(), directory_name, true) {
         Ok(file) => file,
@@ -313,11 +317,27 @@ pub(super) fn create_log_file(name: &str) -> Result<File, String> {
     Ok(file)
 }
 
-#[tauri::command]
-pub(crate) async fn linux_batch_destination(scope: String, path: String) -> Result<bool, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let scope = local_scope(Path::new(&scope))?;
-        let destination = local_scope(Path::new(&path))?;
-        Ok(scope.same_volume(&destination))
-    }).await.map_err(|_| "Could not check the destination mount")?
+pub(super) fn verify_published_entry(
+    parent: &std::fs::File, path: &Path, name: &str, expected_parent: &Identity,
+    expected_item: &Revision, directory: bool,
+) -> Result<(), String> {
+    let uncertain = || "A moved item could not be verified. Check both folders before trying again.".to_owned();
+    let volume = Path::new(&expected_parent.volume);
+    let visible_parent = crate::workspace_paths_linux::directory(path).map_err(|_| uncertain())?;
+    let held = inspect(parent, path, volume, true).map_err(|_| uncertain())?;
+    let visible = inspect(&visible_parent, path, volume, true).map_err(|_| uncertain())?;
+    if !held.identity.same_object(expected_parent) || !visible.identity.same_object(expected_parent) {
+        return Err(uncertain());
+    }
+    // Checking the original descriptor alone does not prove that the leaf
+    // visible through the reviewed destination parent is the same item.
+    let flags = if directory { libc::O_RDONLY | libc::O_DIRECTORY } else { libc::O_PATH };
+    let entry = crate::editor_save_as::open_beneath(&visible_parent, Path::new(name), flags, 0)
+        .map_err(|_| uncertain())?;
+    let observed = inspect(&entry, &path.join(name), volume, directory).map_err(|_| uncertain())?;
+    if !observed.identity.same_object(&expected_item.identity) || observed.size != expected_item.size
+        || observed.change_time != expected_item.change_time || observed.last_write != expected_item.last_write {
+        return Err(uncertain());
+    }
+    Ok(())
 }

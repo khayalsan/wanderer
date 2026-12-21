@@ -57,6 +57,8 @@ pub mod appearance;
 #[cfg(target_os = "linux")]
 pub mod appimage_desktop;
 pub mod batch_rename;
+#[cfg(target_os = "linux")]
+pub mod checked_batch_rename;
 pub mod copy_core;
 pub mod desktop_open;
 pub mod dock_placement;
@@ -72,6 +74,14 @@ pub mod folder_view;
 pub mod move_core;
 pub mod named_workspaces;
 pub mod navigation;
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+#[path = "../../src-tauri/src/operation_journal.rs"]
+mod operation_journal;
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+#[path = "../../src-tauri/src/operation_linux_io.rs"]
+mod operation_linux_io;
 pub mod pane_zoom;
 pub mod panes;
 mod profile;
