@@ -33,9 +33,9 @@
 ## Install
 
 - **Windows x64:** [Download the 1.5.0 installer](https://github.com/khayalsan/wanderer/releases/download/v1.5.0/Wanderer_1.5.0_x64-setup.exe).
-- **Linux x86-64:** The 1.5.0 AppImage is coming later. In the meantime, [download the 1.4.0 AppImage](https://github.com/khayalsan/wanderer/releases/download/v1.4.0/Wanderer_1.4.0_amd64.AppImage), make it executable, and run it.
+- **Linux x86-64:** [Download the 1.5.0 AppImage](https://github.com/khayalsan/wanderer/releases/download/v1.5.0/Wanderer_1.5.0_amd64.AppImage), make it executable, and run it.
 
-Install 1.5 manually if you’re upgrading from 1.4 or earlier. Signed in-app updates will be available in **Settings** once the 1.5 update feed is published.
+Install 1.5 manually if you’re upgrading from 1.4 or earlier. On official 1.5 builds, check for signed in-app updates in **Settings**.
 
 ## Platform notes
 
