@@ -23,6 +23,7 @@ mod workspace_paths_linux;
 #[path = "../../src-tauri/src/workspace_paths_windows.rs"]
 mod workspace_paths_windows;
 
+pub mod dock_placement;
 pub mod dock_widths;
 pub mod folder_view;
 pub mod navigation;

@@ -239,7 +239,7 @@ impl Browser {
                     .track_scroll(&self.sidebar.scroll)
                     .gap_1()
                     .p_3()
-                    .child(div().text_xs().text_color(rgb(MUTED)).child("PLACES"))
+                    .child(self.dock_header(super::Dock::Places, cx))
                     .child(places)
                     .child(
                         div()

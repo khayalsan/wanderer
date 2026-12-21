@@ -1,7 +1,7 @@
 //! Effective widths are derived without mutating the user's preferences.
 use crate::split_layout::{ACROSS_MIN_WIDTH, DIVIDER};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Dock {
     Places,
     Details,

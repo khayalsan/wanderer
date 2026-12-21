@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod dock_view;
 mod find_input;
 mod session_view;
 mod sidebar_view;
@@ -21,6 +22,7 @@ use std::{
     time::{Duration, Instant},
 };
 use wanderer_gpui::{
+    dock_placement::{DockResizer, Geometry as DockGeometry, Layout as DockLayout, Panel, Rect},
     dock_widths::{Dock, DockFrame, DockWidths},
     folder_view::{Filter, FolderView, Layout, Sort},
     navigation::{self, Kind, Row},
@@ -121,12 +123,13 @@ struct ResizeGesture {
     ratio: f32,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct DockGesture {
     dock: Dock,
     width: f32,
     pointer: f32,
     preferred: f32,
+    layout: Option<DockLayout>,
 }
 
 #[derive(Clone, Copy)]
@@ -134,10 +137,34 @@ struct FileFrame {
     width: f32,
     height: f32,
     docks: DockFrame,
+    area: Rect,
+    placement: Option<DockGeometry>,
     split: Option<SplitGeometry>,
 }
 
 impl FileFrame {
+    fn panel(self, panel: Panel) -> Option<Rect> {
+        if let Some(placement) = self.placement {
+            return placement.panel(panel);
+        }
+        let (x, width) = match panel {
+            Panel::Files => (
+                self.docks.width(Dock::Places).map_or(0., |w| w + DIVIDER),
+                self.width,
+            ),
+            Panel::Dock(Dock::Places) => (0., self.docks.width(Dock::Places)?),
+            Panel::Dock(Dock::Details) => {
+                let w = self.docks.width(Dock::Details)?;
+                (self.area.width - w, w)
+            }
+        };
+        Some(Rect {
+            x,
+            y: 0.,
+            width,
+            height: self.height,
+        })
+    }
     fn pane_size(self, pane: PaneId) -> (f32, f32) {
         match self.split {
             Some(split) => {
@@ -179,6 +206,8 @@ struct Browser {
     dock_widths: DockWidths,
     dock_focus: [FocusHandle; 2],
     dock_resize: Option<DockGesture>,
+    dock_drag: Option<dock_view::DockDrag>,
+    dock_layout: Option<DockLayout>,
     sidebar: sidebar_view::Sidebar,
     session: session_view::Session,
     tab_motion: wanderer_gpui::reorder::Motion,
@@ -219,6 +248,10 @@ impl Browser {
             dock_widths,
             dock_focus: [cx.focus_handle(), cx.focus_handle()],
             dock_resize: None,
+            dock_drag: None,
+            dock_layout: session
+                .restored()
+                .and_then(|snapshot| snapshot.dock_layout()),
             sidebar: Default::default(),
             session,
             tab_motion: Default::default(),
@@ -438,14 +471,24 @@ impl Browser {
     }
 
     fn file_frame(&self, window: &Window) -> FileFrame {
-        let viewport = window.viewport_size();
-        let viewport_width = f32::from(viewport.width);
-        let docks = self.dock_widths.frame(
-            (viewport_width - 16.).max(0.),
-            self.state.other_id().is_some(),
-        );
-        let width = docks.center;
-        let height = (f32::from(viewport.height) - TITLE_HEIGHT - NAV_HEIGHT - 16.).max(0.);
+        let area = self.dock_area(window);
+        let split_files = self.state.other_id().is_some();
+        let docks = self.dock_widths.frame(area.width, split_files);
+        let placement = self
+            .dock_drag
+            .as_ref()
+            .filter(|drag| drag.lifted)
+            .and_then(|drag| drag.preview(area, split_files))
+            .or_else(|| {
+                self.dock_layout
+                    .as_ref()
+                    .and_then(|layout| layout.geometry(area, split_files))
+            });
+        let (width, height) = placement
+            .and_then(|g| g.panel(Panel::Files))
+            .map_or((docks.center, area.height), |rect| {
+                (rect.width, rect.height)
+            });
         let split = self
             .state
             .other_id()
@@ -454,6 +497,8 @@ impl Browser {
             width,
             height,
             docks,
+            area,
+            placement,
             split,
         }
     }
@@ -471,6 +516,7 @@ impl Browser {
     fn cancel_dock_resize(&mut self) {
         if let Some(gesture) = self.dock_resize.take() {
             self.dock_widths.set(gesture.dock, gesture.preferred);
+            self.dock_layout = gesture.layout;
         }
     }
 
@@ -481,11 +527,23 @@ impl Browser {
         cx: &mut Context<Self>,
         step: impl FnOnce(f32, f32) -> f32,
     ) {
-        let docks = self.file_frame(window).docks;
-        if let (Some(width), Some(max)) = (docks.width(dock), docks.max(dock)) {
-            let next = step(width, max).clamp(dock.min(), max);
+        let frame = self.file_frame(window);
+        let custom = self.dock_layout.as_ref().and_then(|layout| {
+            frame
+                .placement
+                .and_then(|_| layout.dock_resizer(dock, frame.area, frame.split.is_some()))
+        });
+        let range = custom
+            .map(|r| (r.size, r.min, r.max))
+            .or_else(|| Some((frame.docks.width(dock)?, dock.min(), frame.docks.max(dock)?)));
+        if let Some((width, min, max)) = range {
+            let next = step(width, max).clamp(min, max);
             if next != width {
-                self.dock_widths.set(dock, next);
+                if let Some(layout) = self.dock_layout.as_mut().filter(|_| custom.is_some()) {
+                    layout.resize_dock(dock, next, frame.area, frame.split.is_some());
+                } else {
+                    self.dock_widths.set(dock, next);
+                }
                 cx.notify();
             }
         }
@@ -495,6 +553,7 @@ impl Browser {
         &self,
         dock: Dock,
         width: f32,
+        custom: Option<DockResizer>,
         window: &Window,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
@@ -503,32 +562,45 @@ impl Browser {
             Dock::Details => (1, "Resize Details"),
         };
         let focus = &self.dock_focus[index];
-        let active = self.dock_resize.is_some_and(|gesture| gesture.dock == dock);
+        let axis = custom.map_or(Axis::Across, DockResizer::axis);
+        let sign = custom.map_or(dock.sign(), DockResizer::sign);
+        let active = self
+            .dock_resize
+            .as_ref()
+            .is_some_and(|gesture| gesture.dock == dock);
         let highlighted = active || focus.is_focused(window);
         let browser = cx.entity().downgrade();
         div()
             .id(("dock-width-grip", index))
             .role(gpui::Role::Splitter)
             .aria_label(label)
-            .aria_orientation(gpui::Orientation::Vertical)
+            .aria_orientation(if axis == Axis::Across {
+                gpui::Orientation::Vertical
+            } else {
+                gpui::Orientation::Horizontal
+            })
             .aria_value(format!("{} pixels", width.round()))
             .aria_keyshortcuts("Control+F6")
             .key_context("DockDivider")
             .track_focus(focus)
             .tab_index(0)
-            .w(px(DIVIDER))
-            .h_full()
+            .when(axis == Axis::Across, |grip| grip.w(px(DIVIDER)).h_full())
+            .when(axis == Axis::Down, |grip| grip.w_full().h(px(DIVIDER)))
             .flex_shrink_0()
             .flex()
             .items_center()
             .justify_center()
-            .cursor(gpui::CursorStyle::ResizeLeftRight)
+            .cursor(if axis == Axis::Across {
+                gpui::CursorStyle::ResizeLeftRight
+            } else {
+                gpui::CursorStyle::ResizeUpDown
+            })
             .hover(|divider| divider.bg(rgb(HOVER)))
             .when(active, |divider| divider.bg(rgb(SELECTED)))
             .child(
                 div()
-                    .w(px(2.))
-                    .h(px(36.))
+                    .w(px(if axis == Axis::Across { 2. } else { 36. }))
+                    .h(px(if axis == Axis::Across { 36. } else { 2. }))
                     .rounded_full()
                     .bg(rgb(if highlighted { ACCENT } else { LINE })),
             )
@@ -541,11 +613,29 @@ impl Browser {
                     this.dock_resize = Some(DockGesture {
                         dock,
                         width,
-                        pointer: f32::from(event.position.x),
+                        pointer: if axis == Axis::Across {
+                            f32::from(event.position.x)
+                        } else {
+                            f32::from(event.position.y)
+                        },
                         preferred: this.dock_widths.preferred(dock),
+                        layout: this.dock_layout.clone(),
                     });
                     cx.stop_propagation();
                     cx.notify();
+                }),
+            )
+            .on_mouse_up(
+                gpui::MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    if this
+                        .dock_resize
+                        .as_ref()
+                        .is_some_and(|gesture| gesture.dock == dock)
+                    {
+                        this.dock_resize.take();
+                        cx.notify();
+                    }
                 }),
             )
             .when(active, |divider| {
@@ -572,7 +662,7 @@ impl Browser {
                                         return;
                                     }
                                     let _ = browser.update(cx, |this, cx| {
-                                        let Some(gesture) = this.dock_resize else {
+                                        let Some(gesture) = this.dock_resize.clone() else {
                                             return;
                                         };
                                         if event.pressed_button != Some(gpui::MouseButton::Left) {
@@ -580,8 +670,13 @@ impl Browser {
                                             cx.notify();
                                             return;
                                         }
-                                        let delta = f32::from(event.position.x) - gesture.pointer;
-                                        let requested = gesture.width + delta * gesture.dock.sign();
+                                        let pointer = if axis == Axis::Across {
+                                            f32::from(event.position.x)
+                                        } else {
+                                            f32::from(event.position.y)
+                                        };
+                                        let delta = pointer - gesture.pointer;
+                                        let requested = gesture.width + delta * sign;
                                         this.adjust_dock(gesture.dock, window, cx, |_, _| {
                                             requested
                                         });
@@ -595,13 +690,15 @@ impl Browser {
                 )
             })
             .on_action(cx.listener(move |this, _: &DividerBack, window, cx| {
-                this.adjust_dock(dock, window, cx, |width, _| width - 16. * dock.sign());
+                this.adjust_dock(dock, window, cx, |width, _| width - 16. * sign);
             }))
             .on_action(cx.listener(move |this, _: &DividerForward, window, cx| {
-                this.adjust_dock(dock, window, cx, |width, _| width + 16. * dock.sign());
+                this.adjust_dock(dock, window, cx, |width, _| width + 16. * sign);
             }))
             .on_action(cx.listener(move |this, _: &DividerStart, window, cx| {
-                this.adjust_dock(dock, window, cx, |_, _| dock.min());
+                this.adjust_dock(dock, window, cx, |_, _| {
+                    custom.map_or(dock.min(), |r| r.min)
+                });
             }))
             .on_action(cx.listener(move |this, _: &DividerEnd, window, cx| {
                 this.adjust_dock(dock, window, cx, |_, max| max);
@@ -1489,9 +1586,20 @@ impl Browser {
 impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let frame = self.file_frame(window);
+        if self
+            .dock_resize
+            .as_ref()
+            .is_some_and(|gesture| gesture.layout.is_some() && frame.placement.is_none())
+        {
+            self.cancel_dock_resize();
+        }
         for (index, dock) in Dock::ALL.into_iter().enumerate() {
-            if frame.docks.width(dock).is_none() {
-                if self.dock_resize.is_some_and(|gesture| gesture.dock == dock) {
+            if frame.panel(Panel::Dock(dock)).is_none() {
+                if self
+                    .dock_resize
+                    .as_ref()
+                    .is_some_and(|gesture| gesture.dock == dock)
+                {
                     self.cancel_dock_resize();
                 }
                 if self.dock_focus[index].is_focused(window) {
@@ -1500,17 +1608,31 @@ impl Render for Browser {
             }
         }
         self.checkpoint_session(cx);
-        let sidebar = if let Some(width) = frame.docks.width(Dock::Places) {
-            Some(self.sidebar_view(width, window, cx))
+        let lift = self
+            .dock_drag
+            .as_ref()
+            .filter(|drag| drag.lifted)
+            .map(|drag| (drag.dock, drag.overlay(frame.area)));
+        let sidebar_rect = lift
+            .filter(|(dock, _)| *dock == Dock::Places)
+            .map(|(_, rect)| rect)
+            .or_else(|| frame.panel(Panel::Dock(Dock::Places)));
+        let sidebar = if let Some(rect) = sidebar_rect {
+            Some(self.sidebar_view(rect.width, window, cx))
         } else {
             self.cancel_sidebar_drag(cx);
             None
         };
+        let mut preview_sidebar = lift
+            .filter(|(dock, _)| *dock == Dock::Places)
+            .and_then(|_| frame.placement?.panel(Panel::Dock(Dock::Places)))
+            .map(|rect| self.sidebar_view(rect.width, window, cx));
         let left = self.files(PaneId::Primary, frame, cx);
         let right = self
             .state
             .other_id()
             .map(|pane| self.files(pane, frame, cx));
+        let has_right = right.is_some();
         let tabs = self.tab_strip(window, cx);
         let tab = self.state.active().tab();
         let current = tab.location.clone();
@@ -1537,6 +1659,121 @@ impl Render for Browser {
             "Split"
         };
 
+        let files_rect = frame.panel(Panel::Files).expect("file workspace");
+        let mut body = div().relative().size_full().overflow_hidden().child(
+            dock_view::dock_slot(files_rect)
+                .flex()
+                .min_h_0()
+                .min_w_0()
+                .overflow_hidden()
+                .when(
+                    frame.split.is_some_and(|split| split.axis == Axis::Down),
+                    |p| p.flex_col(),
+                )
+                .child(left)
+                .when_some(frame.split, |p, split| {
+                    p.child(self.split_divider(split, window, cx))
+                })
+                .children(right),
+        );
+        if frame.placement.is_none() && lift.is_none() {
+            for dock in Dock::ALL {
+                if let Some(rect) = frame.panel(Panel::Dock(dock)) {
+                    let x = if dock == Dock::Places {
+                        rect.x + rect.width
+                    } else {
+                        rect.x - DIVIDER
+                    };
+                    body = body.child(
+                        dock_view::dock_slot(Rect {
+                            x,
+                            y: 0.,
+                            width: DIVIDER,
+                            height: rect.height,
+                        })
+                        .child(self.dock_divider(dock, rect.width, None, window, cx)),
+                    );
+                }
+            }
+        } else if self.dock_drag.is_none() {
+            for dock in Dock::ALL {
+                let Some(resizer) = self.dock_layout.as_ref().and_then(|layout| {
+                    layout.dock_resizer(dock, frame.area, frame.split.is_some())
+                }) else {
+                    continue;
+                };
+                body = body.child(
+                    dock_view::dock_slot(resizer.divider).child(self.dock_divider(
+                        dock,
+                        resizer.size,
+                        Some(resizer),
+                        window,
+                        cx,
+                    )),
+                );
+            }
+        }
+        let details_rect = lift
+            .filter(|(dock, _)| *dock == Dock::Details)
+            .map(|(_, rect)| rect)
+            .or_else(|| frame.panel(Panel::Dock(Dock::Details)));
+        let details_view = || {
+            panel(DETAILS)
+                .size_full()
+                .overflow_hidden()
+                .flex_shrink_0()
+                .p_3()
+                .gap_2()
+                .child(self.dock_header(Dock::Details, cx))
+                .child(
+                    div()
+                        .truncate()
+                        .child(chosen.map_or("Nothing selected".into(), |row| row.name.clone())),
+                )
+                .when_some(chosen, |view, row| {
+                    view.child(div().text_color(rgb(MUTED)).child(match row.kind {
+                        Kind::Folder => "Folder".into(),
+                        Kind::Link => "Link".into(),
+                        Kind::File => file_size(row.size),
+                    }))
+                })
+        };
+        let details = details_rect.map(|_| details_view());
+        let mut lifted_panel = None;
+        for (dock, view) in [
+            (Dock::Places, sidebar.zip(sidebar_rect)),
+            (Dock::Details, details.zip(details_rect)),
+        ] {
+            let Some((view, rect)) = view else {
+                continue;
+            };
+            if lift.is_some_and(|(moving, _)| moving == dock) {
+                if let Some(target) = frame.placement.and_then(|g| g.panel(Panel::Dock(dock))) {
+                    let preview = match dock {
+                        Dock::Places => preview_sidebar.take(),
+                        Dock::Details => Some(details_view()),
+                    };
+                    if let Some(preview) = preview {
+                        body = body.child(dock_view::dock_slot(target).child(preview.size_full()));
+                    }
+                }
+                lifted_panel = Some(
+                    dock_view::dock_slot(rect)
+                        .occlude()
+                        .shadow_lg()
+                        .rounded_xl()
+                        .child(view.size_full()),
+                );
+            } else {
+                body = body.child(dock_view::dock_slot(rect).child(view.size_full()));
+            }
+        }
+        body = body
+            .children(lifted_panel)
+            .when(self.dock_drag.is_some(), |body| {
+                body.child(self.dock_drag_events(cx))
+            });
+
         div()
             .size_full()
             .flex()
@@ -1547,7 +1784,8 @@ impl Render for Browser {
             .key_context("Wanderer")
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &DismissSort, _, cx| {
-                if !this.cancel_tab_drag(cx)
+                if !this.cancel_dock_drag(cx)
+                    && !this.cancel_tab_drag(cx)
                     && !this.cancel_sidebar_drag(cx)
                     && this.sort_menu.take().is_some()
                 {
@@ -1566,7 +1804,10 @@ impl Render for Browser {
                         .into_iter()
                         .enumerate()
                         .filter_map(|(index, dock)| {
-                            frame.docks.width(dock).map(|_| &this.dock_focus[index])
+                            frame
+                                .panel(Panel::Dock(dock))
+                                .is_some()
+                                .then_some(&this.dock_focus[index])
                         }),
                 );
                 let next = available
@@ -1669,7 +1910,7 @@ impl Render for Browser {
                     ))
                     .children(crumbs)
                     .child(div().flex_1())
-                    .when(right.is_some() && frame.width >= ACROSS_MIN_WIDTH, |nav| {
+                    .when(has_right && frame.width >= ACROSS_MIN_WIDTH, |nav| {
                         nav.child(
                             button(
                                 "split-axis",
@@ -1694,67 +1935,7 @@ impl Render for Browser {
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_split(cx))),
                     ),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .min_h_0()
-                    .p_2()
-                    .when_some(
-                        sidebar.zip(frame.docks.width(Dock::Places)),
-                        |body, (sidebar, width)| {
-                            body.child(sidebar).child(self.dock_divider(
-                                Dock::Places,
-                                width,
-                                window,
-                                cx,
-                            ))
-                        },
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_1()
-                            .min_h_0()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .when(
-                                frame.split.is_some_and(|split| split.axis == Axis::Down),
-                                |panes| panes.flex_col(),
-                            )
-                            .child(left)
-                            .when_some(frame.split, |panes, split| {
-                                panes.child(self.split_divider(split, window, cx))
-                            })
-                            .children(right),
-                    )
-                    .when_some(frame.docks.width(Dock::Details), |body, width| {
-                        body.child(self.dock_divider(Dock::Details, width, window, cx))
-                            .child(
-                                panel(DETAILS)
-                                    .w(px(width))
-                                    .overflow_hidden()
-                                    .flex_shrink_0()
-                                    .p_3()
-                                    .gap_2()
-                                    .child(div().text_xs().text_color(rgb(MUTED)).child("DETAILS"))
-                                    .child(div().truncate().child(
-                                        chosen.map_or("Nothing selected".into(), |row| {
-                                            row.name.clone()
-                                        }),
-                                    ))
-                                    .when_some(chosen, |view, row| {
-                                        view.child(div().text_color(rgb(MUTED)).child(
-                                            match row.kind {
-                                                Kind::Folder => "Folder".into(),
-                                                Kind::Link => "Link".into(),
-                                                Kind::File => file_size(row.size),
-                                            },
-                                        ))
-                                    }),
-                            )
-                    }),
-            )
+            .child(div().flex_1().min_h_0().p_2().child(body))
     }
 }
 
@@ -1767,9 +1948,11 @@ fn main() {
             KeyBinding::new("left", DividerBack, Some("SplitDivider")),
             KeyBinding::new("left", DividerBack, Some("DockDivider")),
             KeyBinding::new("up", DividerBack, Some("SplitDivider")),
+            KeyBinding::new("up", DividerBack, Some("DockDivider")),
             KeyBinding::new("right", DividerForward, Some("SplitDivider")),
             KeyBinding::new("right", DividerForward, Some("DockDivider")),
             KeyBinding::new("down", DividerForward, Some("SplitDivider")),
+            KeyBinding::new("down", DividerForward, Some("DockDivider")),
             KeyBinding::new("home", DividerStart, Some("SplitDivider")),
             KeyBinding::new("home", DividerStart, Some("DockDivider")),
             KeyBinding::new("end", DividerEnd, Some("SplitDivider")),

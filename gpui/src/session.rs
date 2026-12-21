@@ -1,5 +1,6 @@
 //! Session snapshots contain only checked-folder references and presentation state.
 use crate::{
+    dock_placement::Layout as DockLayout,
     dock_widths::DockWidths,
     folder_view::FolderView,
     panes::{PaneId, Panes},
@@ -71,6 +72,8 @@ pub struct Snapshot {
     other_active: bool,
     split: SplitLayout,
     docks: DockWidths,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dock_layout: Option<DockLayout>,
 }
 
 impl Snapshot {
@@ -85,7 +88,17 @@ impl Snapshot {
             other_active: panes.active_id() != PaneId::Primary,
             split,
             docks,
+            dock_layout: None,
         }
+    }
+
+    pub fn with_dock_layout(mut self, layout: Option<DockLayout>) -> Self {
+        self.dock_layout = layout;
+        self
+    }
+
+    pub fn dock_layout(&self) -> Option<DockLayout> {
+        self.dock_layout.clone()
     }
 
     fn valid(&self) -> bool {
@@ -97,6 +110,7 @@ impl Snapshot {
                 .into_iter()
                 .all(|axis| (0. ..=1.).contains(&self.split.ratio(axis)))
             && self.docks.valid()
+            && self.dock_layout.as_ref().is_none_or(DockLayout::valid)
     }
 
     pub fn restore(&self) -> (Panes, SplitLayout, DockWidths) {

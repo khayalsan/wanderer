@@ -58,13 +58,18 @@ impl Browser {
     }
 
     pub fn checkpoint_session(&mut self, cx: &mut Context<Self>) {
-        if self.session.writing || self.resize.is_some() || self.dock_resize.is_some() {
+        if self.session.writing
+            || self.resize.is_some()
+            || self.dock_resize.is_some()
+            || self.dock_drag.is_some()
+        {
             return;
         }
         let Some(store) = self.session.store.clone() else {
             return;
         };
-        let next = Snapshot::capture(&self.state, self.split_layout, self.dock_widths);
+        let next = Snapshot::capture(&self.state, self.split_layout, self.dock_widths)
+            .with_dock_layout(self.dock_layout.clone());
         if self.session.saved.as_ref() == Some(&next)
             || self.session.attempted.as_ref() == Some(&next)
         {
