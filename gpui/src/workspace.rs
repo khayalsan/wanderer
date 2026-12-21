@@ -34,6 +34,7 @@ pub struct Tab {
     pub location: Option<Arc<Location>>,
     pub chosen: Option<PathBuf>,
     pub view: FolderView,
+    query: String,
     visible: Arc<[usize]>,
     pub error: Option<String>,
     pub pending: bool,
@@ -49,6 +50,7 @@ impl Tab {
             location: None,
             chosen: None,
             view: FolderView::default(),
+            query: String::new(),
             visible: Arc::from([]),
             error: None,
             pending: false,
@@ -68,9 +70,22 @@ impl Tab {
     pub fn refresh_view(&mut self) {
         self.visible = self.location.as_ref().map_or_else(
             || Arc::from([]),
-            |folder| self.view.project(&folder.rows).into(),
+            |folder| self.view.project(&folder.rows, &self.query).into(),
         );
     }
+    pub fn query(&self) -> &str {
+        &self.query
+    }
+
+    pub fn set_query(&mut self, query: String) -> bool {
+        if self.query == query {
+            return false;
+        }
+        self.query = query;
+        self.refresh_view();
+        true
+    }
+
     pub fn set_location(&mut self, location: Option<Arc<Location>>) {
         self.location = location;
         self.refresh_view();
@@ -182,6 +197,7 @@ impl Workspace {
                 Intent::Refresh => {}
             }
             tab.chosen = None;
+            tab.query.clear();
         } else if tab
             .chosen
             .as_ref()
@@ -253,6 +269,23 @@ mod tests {
             tab.visible_rows()
                 .any(|row| Some(&row.path) == tab.chosen.as_ref())
         );
+    }
+
+    #[test]
+    fn name_filter_survives_refresh_but_not_a_confirmed_folder_change() {
+        let mut workspace = Workspace::new();
+        let first = workspace.begin("first".into(), Intent::Open);
+        workspace.finish(first, Ok(location("first")));
+        workspace.tab_mut().set_query("needles".into());
+        let failed = workspace.begin("other".into(), Intent::Open);
+        workspace.finish(failed, Err("not available".into()));
+        assert_eq!(workspace.tab().query(), "needles");
+        let refresh = workspace.begin("first".into(), Intent::Refresh);
+        workspace.finish(refresh, Ok(location("first")));
+        assert_eq!(workspace.tab().query(), "needles");
+        let next = workspace.begin("other".into(), Intent::Open);
+        workspace.finish(next, Ok(location("other")));
+        assert!(workspace.tab().query().is_empty());
     }
 
     #[test]

@@ -42,21 +42,25 @@ impl FolderView {
         self.sort = sort;
     }
 
-    pub fn project(&self, rows: &[Row]) -> Vec<usize> {
-        let mut order: Vec<_> = rows
-            .iter()
-            .enumerate()
-            .filter(|(_, row)| match self.filter {
-                Filter::All => true,
-                Filter::Files => row.kind == Kind::File,
-                Filter::Folders => row.kind == Kind::Folder,
-            })
-            .map(|(index, _)| index)
-            .collect();
+    pub fn project(&self, rows: &[Row], query: &str) -> Vec<usize> {
+        let term = query.trim().to_lowercase();
         let keys = rows
             .iter()
             .map(|row| row.name.to_lowercase())
             .collect::<Vec<_>>();
+        let mut order: Vec<_> = rows
+            .iter()
+            .enumerate()
+            .filter(|(index, row)| {
+                keys[*index].contains(&term)
+                    && match self.filter {
+                        Filter::All => true,
+                        Filter::Files => row.kind == Kind::File,
+                        Filter::Folders => row.kind == Kind::Folder,
+                    }
+            })
+            .map(|(index, _)| index)
+            .collect();
         order.sort_unstable_by(|&a, &b| {
             let left = &rows[a];
             let right = &rows[b];
@@ -134,15 +138,17 @@ mod tests {
             row("link", Kind::Link, None),
         ];
         let mut view = FolderView::default();
-        assert_eq!(view.project(&rows), [2, 1, 0, 3]);
+        assert_eq!(view.project(&rows, ""), [2, 1, 0, 3]);
         view.sort_by(Sort::Name);
-        assert_eq!(view.project(&rows), [2, 3, 0, 1]);
+        assert_eq!(view.project(&rows, ""), [2, 3, 0, 1]);
         view.sort_by(Sort::Size);
-        assert_eq!(view.project(&rows), [2, 1, 0, 3]);
+        assert_eq!(view.project(&rows, ""), [2, 1, 0, 3]);
         view.sort_by(Sort::Size);
-        assert_eq!(view.project(&rows), [2, 0, 1, 3]);
+        assert_eq!(view.project(&rows, ""), [2, 0, 1, 3]);
         view.filter = Filter::Files;
-        assert_eq!(view.project(&rows), [0, 1]);
+        assert_eq!(view.project(&rows, ""), [0, 1]);
+        assert_eq!(view.project(&rows, " fIlE2 "), [1]);
+        assert!(view.project(&rows, "dir").is_empty());
     }
 
     #[test]

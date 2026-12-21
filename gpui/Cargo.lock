@@ -5239,6 +5239,7 @@ dependencies = [
  "gpui_platform",
  "libc",
  "serde",
+ "unicode-segmentation",
  "windows-sys 0.61.2",
 ]
 

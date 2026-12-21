@@ -1,10 +1,13 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod find_input;
+
+use find_input::{FindEvent, FindInput};
 use gpui::{
-    App, Bounds, Context, DispatchPhase, Div, FocusHandle, KeyBinding, Render, ScrollEvent,
-    ScrollStrategy, SharedString, Stateful, TitlebarOptions, UniformListScrollHandle, Window,
-    WindowBounds, WindowOptions, actions, canvas, div, point, prelude::*, px, rgb, rgba, size, svg,
-    uniform_list,
+    App, Bounds, Context, DispatchPhase, Div, Entity, FocusHandle, KeyBinding, Render, ScrollEvent,
+    ScrollStrategy, SharedString, Stateful, Subscription, TitlebarOptions, UniformListScrollHandle,
+    Window, WindowBounds, WindowOptions, actions, canvas, div, point, prelude::*, px, rgb, rgba,
+    size, svg, uniform_list,
 };
 use std::{
     collections::HashMap,
@@ -50,6 +53,7 @@ actions!(
         SelectRight,
         ListView,
         GridView,
+        FindInFolder,
         ToggleSplit,
         SwitchPane
     ]
@@ -101,6 +105,7 @@ struct Browser {
     state: Panes,
     scroll: HashMap<(PaneId, u64), UniformListScrollHandle>,
     zoom: [PaneZoom; 2],
+    find: HashMap<(PaneId, u64), (Entity<FindInput>, Subscription)>,
 }
 
 impl Browser {
@@ -118,6 +123,7 @@ impl Browser {
             state: Panes::new(),
             scroll: HashMap::new(),
             zoom: Default::default(),
+            find: HashMap::new(),
         };
         if let Some(path) = start {
             if path.is_absolute() {
@@ -149,11 +155,19 @@ impl Browser {
         cx.spawn(async move |this, cx| {
             let response = background.await;
             let _ = this.update(cx, |browser, cx| {
-                let reset = response.is_ok() && request.ticket.intent() != Intent::Refresh;
                 let key = (request.pane, request.ticket.tab);
+                let reset = response.as_ref().is_ok_and(|folder| {
+                    browser
+                        .state
+                        .get(key.0)
+                        .and_then(|workspace| workspace.tabs.iter().find(|tab| tab.id == key.1))
+                        .and_then(|tab| tab.location.as_ref())
+                        .is_none_or(|previous| previous.path != folder.path)
+                });
                 if browser.state.finish(request, response) {
                     if reset {
                         browser.scroll.remove(&key);
+                        browser.find.remove(&key);
                     }
                     cx.notify();
                 }
@@ -177,6 +191,7 @@ impl Browser {
     fn toggle_split(&mut self, cx: &mut Context<Self>) {
         if let Some(pane) = self.state.close_split() {
             self.scroll.retain(|(owner, _), _| *owner != pane);
+            self.find.retain(|(owner, _), _| *owner != pane);
         } else {
             let pane = self.state.open_split();
             if self
@@ -241,6 +256,71 @@ impl Browser {
         });
         if let Some(path) = target {
             self.go(path, Intent::Open, cx);
+        }
+    }
+
+    fn start_find(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.state.activate(pane) {
+            return;
+        }
+        let tab = self.state.active().tab();
+        if tab.location.is_none() {
+            return;
+        }
+        let key = (pane, tab.id);
+        if !self.find.contains_key(&key) {
+            let query = tab.query().to_owned();
+            let input = cx.new(|cx| FindInput::new(query, cx));
+            let subscription =
+                cx.subscribe_in(&input, window, move |this, entity, event, window, cx| {
+                    if this.find.get(&key).is_none_or(|(input, _)| input != entity)
+                        || this
+                            .state
+                            .get(pane)
+                            .is_none_or(|model| model.active != key.1)
+                    {
+                        return;
+                    }
+                    match event {
+                        FindEvent::Active => {
+                            this.state.activate(pane);
+                        }
+                        FindEvent::Changed(query) => {
+                            this.set_find_query(key, query.clone());
+                        }
+                        FindEvent::Dismiss => {
+                            this.set_find_query(key, String::new());
+                            this.find.remove(&key);
+                            this.focus.focus(window, cx);
+                        }
+                        FindEvent::Done => this.focus.focus(window, cx),
+                    };
+                    cx.notify();
+                });
+            self.find.insert(key, (input, subscription));
+        }
+        if let Some((input, _)) = self.find.get(&key) {
+            input.read(cx).focus.clone().focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn set_find_query(&mut self, key: (PaneId, u64), query: String) {
+        let Some(model) = self
+            .state
+            .get_mut(key.0)
+            .filter(|model| model.active == key.1)
+        else {
+            return;
+        };
+        if model.tab_mut().set_query(query) {
+            if let Some(scroll) = self.scroll.get(&key) {
+                scroll
+                    .0
+                    .borrow()
+                    .base_handle
+                    .set_offset(point(px(0.), px(0.)));
+            }
         }
     }
 
@@ -341,6 +421,7 @@ impl Browser {
         self.state.primary_mut().close_tab(id);
         if !self.state.primary().tabs.iter().any(|tab| tab.id == id) {
             self.scroll.remove(&(PaneId::Primary, id));
+            self.find.remove(&(PaneId::Primary, id));
         }
         cx.notify();
     }
@@ -509,6 +590,10 @@ impl Browser {
                     format!("{count} items")
                 }
             });
+        let find = self
+            .find
+            .get(&(pane, active_tab))
+            .map(|(input, _)| input.clone());
         let scroll = self.scroll.entry((pane, active_tab)).or_default().clone();
         let base_scroll = scroll.0.borrow().base_handle.clone();
         let browser = cx.entity().downgrade();
@@ -589,6 +674,16 @@ impl Browser {
                                     }))
                             }),
                     )
+                    .when(current.is_some() && find.is_none(), |toolbar| {
+                        toolbar.child(
+                            button("find-folder", "Find")
+                                .aria_label("Find in folder")
+                                .aria_keyshortcuts("Control+F")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.start_find(pane, window, cx)
+                                })),
+                        )
+                    })
                     .child(div().flex_1())
                     .child(
                         button(
@@ -637,6 +732,27 @@ impl Browser {
                         )
                     }),
             )
+            .when_some(find, |panel, input| {
+                panel.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .px_2()
+                        .py_1()
+                        .child(div().flex_1().min_w_0().child(input))
+                        .child(
+                            button("close-find", "×")
+                                .aria_label("Close Find in folder")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.set_find_query((pane, active_tab), String::new());
+                                    this.find.remove(&(pane, active_tab));
+                                    this.focus.focus(window, cx);
+                                    cx.notify();
+                                })),
+                        ),
+                )
+            })
             .when(!grid, |pane_el| {
                 pane_el.child(
                     div()
@@ -888,6 +1004,9 @@ impl Render for Browser {
             .text_color(rgb(INK))
             .key_context("Wanderer")
             .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &FindInFolder, window, cx| {
+                this.start_find(this.state.active_id(), window, cx);
+            }))
             .on_action(cx.listener(|this, _: &NewTab, _, cx| this.new_tab(cx)))
             .on_action(cx.listener(|this, _: &ListView, window, cx| {
                 this.change_view(this.state.active_id(), window, cx, |view| {
@@ -1015,22 +1134,24 @@ impl Render for Browser {
 fn main() {
     let start = std::env::args_os().nth(1).map(PathBuf::from);
     gpui_platform::application().run(move |cx: &mut App| {
+        find_input::bind(cx);
         cx.bind_keys([
-            KeyBinding::new("ctrl-t", NewTab, Some("Wanderer")),
-            KeyBinding::new("ctrl-w", CloseTab, Some("Wanderer")),
-            KeyBinding::new("alt-left", Back, Some("Wanderer")),
-            KeyBinding::new("alt-right", Forward, Some("Wanderer")),
-            KeyBinding::new("alt-up", Up, Some("Wanderer")),
-            KeyBinding::new("f5", Refresh, Some("Wanderer")),
-            KeyBinding::new("enter", OpenFolder, Some("Wanderer")),
-            KeyBinding::new("up", SelectUp, Some("Wanderer")),
-            KeyBinding::new("down", SelectDown, Some("Wanderer")),
-            KeyBinding::new("ctrl-1", ListView, Some("Wanderer")),
-            KeyBinding::new("ctrl-2", GridView, Some("Wanderer")),
-            KeyBinding::new("left", SelectLeft, Some("Wanderer")),
-            KeyBinding::new("right", SelectRight, Some("Wanderer")),
-            KeyBinding::new("ctrl-shift-f6", ToggleSplit, Some("Wanderer")),
-            KeyBinding::new("f6", SwitchPane, Some("Wanderer")),
+            KeyBinding::new("ctrl-f", FindInFolder, Some("Wanderer")),
+            KeyBinding::new("ctrl-t", NewTab, Some("Wanderer && !FindInput")),
+            KeyBinding::new("ctrl-w", CloseTab, Some("Wanderer && !FindInput")),
+            KeyBinding::new("alt-left", Back, Some("Wanderer && !FindInput")),
+            KeyBinding::new("alt-right", Forward, Some("Wanderer && !FindInput")),
+            KeyBinding::new("alt-up", Up, Some("Wanderer && !FindInput")),
+            KeyBinding::new("f5", Refresh, Some("Wanderer && !FindInput")),
+            KeyBinding::new("enter", OpenFolder, Some("Wanderer && !FindInput")),
+            KeyBinding::new("up", SelectUp, Some("Wanderer && !FindInput")),
+            KeyBinding::new("down", SelectDown, Some("Wanderer && !FindInput")),
+            KeyBinding::new("ctrl-1", ListView, Some("Wanderer && !FindInput")),
+            KeyBinding::new("ctrl-2", GridView, Some("Wanderer && !FindInput")),
+            KeyBinding::new("left", SelectLeft, Some("Wanderer && !FindInput")),
+            KeyBinding::new("right", SelectRight, Some("Wanderer && !FindInput")),
+            KeyBinding::new("ctrl-shift-f6", ToggleSplit, Some("Wanderer && !FindInput")),
+            KeyBinding::new("f6", SwitchPane, Some("Wanderer && !FindInput")),
         ]);
         let bounds = Bounds::centered(None, size(px(1200.), px(770.)), cx);
         cx.open_window(
