@@ -77,6 +77,27 @@ impl NamedWorkspaces {
         Ok(())
     }
 
+    /// Rename a label without recapturing or replacing its saved layout.
+    pub fn rename(&mut self, exact_name: &str, new_name: &str) -> Result<(), &'static str> {
+        let name = checked_name(new_name).ok_or("Choose a workspace name of 1 to 64 characters")?;
+        let index = self
+            .entries
+            .iter()
+            .position(|entry| entry.name == exact_name)
+            .ok_or("That workspace is no longer available")?;
+        let folded = name.to_lowercase();
+        if self
+            .entries
+            .iter()
+            .enumerate()
+            .any(|(other, entry)| other != index && entry.name.to_lowercase() == folded)
+        {
+            return Err("A workspace with that name already exists");
+        }
+        self.entries[index].name = name.to_owned();
+        Ok(())
+    }
+
     pub fn remove(&mut self, exact_name: &str) -> bool {
         let before = self.entries.len();
         self.entries.retain(|entry| entry.name != exact_name);
@@ -165,6 +186,24 @@ mod tests {
             std::fs::read(profile.join("session.json")).unwrap(),
             b"current session untouched"
         );
+    }
+
+    #[test]
+    fn rename_relabels_only_the_exact_entry_and_keeps_layout() {
+        let layout =
+            Snapshot::capture(&Panes::new(), SplitLayout::default(), DockWidths::default());
+        let mut saved = NamedWorkspaces::default();
+        saved.add("Studio", layout.clone()).unwrap();
+        saved.add("Reports", layout.clone()).unwrap();
+        let original = saved.clone();
+        assert!(saved.rename("studio", "Design").is_err());
+        assert!(saved.rename("Studio", " reports ").is_err());
+        assert!(saved.rename("Studio", "bad\nname").is_err());
+        assert_eq!(saved, original);
+        saved.rename("Studio", "  Design  ").unwrap();
+        assert_eq!(saved.entries()[0].name(), "Design");
+        assert_eq!(saved.entries()[0].layout(), &layout);
+        assert_eq!(saved.entries()[1], original.entries()[1]);
     }
 
     #[test]
