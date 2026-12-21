@@ -4,7 +4,28 @@ use crate::{
     navigation::Location,
     workspace::{Intent, Request, Workspace},
 };
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+static NEXT_WORKSPACE_LIFETIME: AtomicU64 = AtomicU64::new(1);
+
+fn reserve_workspace_lifetime() -> u64 {
+    let mut id = NEXT_WORKSPACE_LIFETIME.load(Ordering::Relaxed);
+    loop {
+        let next = id.checked_add(1).expect("workspace lifetimes exhausted");
+        match NEXT_WORKSPACE_LIFETIME.compare_exchange_weak(
+            id,
+            next,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => return id,
+            Err(current) => id = current,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum PaneId {
@@ -13,11 +34,13 @@ pub enum PaneId {
 }
 
 pub struct PaneRead {
+    lifetime: u64,
     pub pane: PaneId,
     pub ticket: Request,
 }
 
 pub struct Panes {
+    lifetime: u64,
     primary: Workspace,
     split: Option<(PaneId, Workspace)>,
     active: PaneId,
@@ -27,11 +50,15 @@ pub struct Panes {
 impl Panes {
     pub fn new() -> Self {
         Self {
+            lifetime: reserve_workspace_lifetime(),
             primary: Workspace::new(),
             split: None,
             active: PaneId::Primary,
             next_generation: 1,
         }
+    }
+    pub fn lifetime(&self) -> u64 {
+        self.lifetime
     }
     pub fn active_id(&self) -> PaneId {
         self.active
@@ -105,13 +132,16 @@ impl Panes {
     }
     pub fn begin(&mut self, pane: PaneId, path: PathBuf, intent: Intent) -> Option<PaneRead> {
         Some(PaneRead {
+            lifetime: self.lifetime,
             pane,
             ticket: self.get_mut(pane)?.begin(path, intent),
         })
     }
     pub fn finish(&mut self, read: PaneRead, result: Result<Location, String>) -> bool {
-        self.get_mut(read.pane)
-            .is_some_and(|model| model.finish(read.ticket, result))
+        self.lifetime == read.lifetime
+            && self
+                .get_mut(read.pane)
+                .is_some_and(|model| model.finish(read.ticket, result))
     }
 }
 
@@ -141,6 +171,25 @@ mod tests {
             .location
             .as_ref()
             .map(|folder| folder.path.as_path())
+    }
+
+    #[test]
+    fn restored_workspace_rejects_an_old_primary_read_even_if_ids_repeat() {
+        let mut before = Panes::new();
+        let obsolete = before
+            .begin(PaneId::Primary, "old".into(), Intent::Open)
+            .unwrap();
+        let mut restored = Panes::new();
+        let current = restored
+            .begin(PaneId::Primary, "current".into(), Intent::Open)
+            .unwrap();
+        assert_eq!(obsolete.ticket.tab, current.ticket.tab);
+        assert!(!restored.finish(obsolete, Ok(location("old"))));
+        assert!(restored.finish(current, Ok(location("current"))));
+        assert_eq!(
+            path(&restored, PaneId::Primary),
+            Some(std::path::Path::new("current"))
+        );
     }
 
     #[test]

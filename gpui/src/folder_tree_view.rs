@@ -86,6 +86,7 @@ impl Browser {
         let Some(home) = self.home.clone() else {
             return;
         };
+        let lifetime = self.state.lifetime();
         let worker = ticket.clone();
         let job = cx
             .background_executor()
@@ -93,6 +94,9 @@ impl Browser {
         cx.spawn(async move |browser, cx| {
             let result = job.await;
             let _ = browser.update(cx, |browser, cx| {
+                if browser.state.lifetime() != lifetime {
+                    return;
+                }
                 if browser
                     .tree
                     .model
