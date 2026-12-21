@@ -4,6 +4,8 @@ Develop the port on `gpui`. Keep `main`, `dev` and published 1.x artifacts indep
 
 ## Try the first slice
 
+Use stable Rust 1.100 or newer (the Linux baseline was verified with 1.100.1). Update it with `rustup update stable`. If your default toolchain is older, use `cargo +stable` in the commands below without changing that default.
+
 From the repository root:
 
 ```sh
