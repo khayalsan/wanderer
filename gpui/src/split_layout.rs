@@ -1,5 +1,6 @@
 //! The preferred split survives a temporary narrow-window stack and clamping.
 pub const DIVIDER: f32 = 8.;
+pub const ACROSS_MIN_WIDTH: f32 = 475.;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Axis {
@@ -56,7 +57,7 @@ impl SplitLayout {
     }
 
     pub fn geometry(self, width: f32, height: f32) -> SplitGeometry {
-        let axis = if width < 475. {
+        let axis = if width < ACROSS_MIN_WIDTH {
             Axis::Down
         } else {
             self.preferred

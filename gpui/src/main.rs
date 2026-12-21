@@ -18,11 +18,12 @@ use std::{
     time::{Duration, Instant},
 };
 use wanderer_gpui::{
+    dock_widths::{Dock, DockFrame, DockWidths},
     folder_view::{Filter, FolderView, Layout, Sort},
     navigation::{self, Kind, Row},
     pane_zoom::{Zoom, anchored_scroll},
     panes::{PaneId, Panes},
-    split_layout::{Axis, DIVIDER, SplitGeometry, SplitLayout},
+    split_layout::{ACROSS_MIN_WIDTH, Axis, DIVIDER, SplitGeometry, SplitLayout},
     workspace::Intent,
 };
 
@@ -37,8 +38,6 @@ const MUTED: u32 = 0xb5b8c4;
 const HOVER: u32 = 0x1a1d23;
 const SELECTED: u32 = 0x26334a;
 const ACCENT: u32 = 0x9ab8ee;
-const SIDEBAR_WIDTH: f32 = 182.;
-const DETAILS_WIDTH: f32 = 218.;
 const TITLE_HEIGHT: f32 = 39.;
 const NAV_HEIGHT: f32 = 52.;
 const PANE_INSETS: f32 = 10.;
@@ -120,11 +119,18 @@ struct ResizeGesture {
 }
 
 #[derive(Clone, Copy)]
+struct DockGesture {
+    dock: Dock,
+    width: f32,
+    pointer: f32,
+    preferred: f32,
+}
+
+#[derive(Clone, Copy)]
 struct FileFrame {
     width: f32,
     height: f32,
-    sidebar: bool,
-    details: bool,
+    docks: DockFrame,
     split: Option<SplitGeometry>,
 }
 
@@ -167,6 +173,9 @@ struct Browser {
     split_layout: SplitLayout,
     divider_focus: FocusHandle,
     resize: Option<ResizeGesture>,
+    dock_widths: DockWidths,
+    dock_focus: [FocusHandle; 2],
+    dock_resize: Option<DockGesture>,
 }
 
 impl Browser {
@@ -190,6 +199,9 @@ impl Browser {
             split_layout: SplitLayout::default(),
             divider_focus: cx.focus_handle(),
             resize: None,
+            dock_widths: DockWidths::default(),
+            dock_focus: [cx.focus_handle(), cx.focus_handle()],
+            dock_resize: None,
         };
         if let Some(path) = start {
             if path.is_absolute() {
@@ -399,13 +411,11 @@ impl Browser {
     fn file_frame(&self, window: &Window) -> FileFrame {
         let viewport = window.viewport_size();
         let viewport_width = f32::from(viewport.width);
-        let sidebar = viewport_width >= 620.;
-        let details = viewport_width >= 760.;
-        let width = (viewport_width
-            - 16.
-            - if sidebar { SIDEBAR_WIDTH + 8. } else { 0. }
-            - if details { DETAILS_WIDTH + 8. } else { 0. })
-        .max(0.);
+        let docks = self.dock_widths.frame(
+            (viewport_width - 16.).max(0.),
+            self.state.other_id().is_some(),
+        );
+        let width = docks.center;
         let height = (f32::from(viewport.height) - TITLE_HEIGHT - NAV_HEIGHT - 16.).max(0.);
         let split = self
             .state
@@ -414,8 +424,7 @@ impl Browser {
         FileFrame {
             width,
             height,
-            sidebar,
-            details,
+            docks,
             split,
         }
     }
@@ -428,6 +437,151 @@ impl Browser {
         if let Some(gesture) = self.resize.take() {
             self.split_layout.set_ratio(gesture.axis, gesture.ratio);
         }
+    }
+
+    fn cancel_dock_resize(&mut self) {
+        if let Some(gesture) = self.dock_resize.take() {
+            self.dock_widths.set(gesture.dock, gesture.preferred);
+        }
+    }
+
+    fn adjust_dock(
+        &mut self,
+        dock: Dock,
+        window: &Window,
+        cx: &mut Context<Self>,
+        step: impl FnOnce(f32, f32) -> f32,
+    ) {
+        let docks = self.file_frame(window).docks;
+        if let (Some(width), Some(max)) = (docks.width(dock), docks.max(dock)) {
+            let next = step(width, max).clamp(dock.min(), max);
+            if next != width {
+                self.dock_widths.set(dock, next);
+                cx.notify();
+            }
+        }
+    }
+
+    fn dock_divider(
+        &self,
+        dock: Dock,
+        width: f32,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let (index, label) = match dock {
+            Dock::Places => (0, "Resize Places"),
+            Dock::Details => (1, "Resize Details"),
+        };
+        let focus = &self.dock_focus[index];
+        let active = self.dock_resize.is_some_and(|gesture| gesture.dock == dock);
+        let highlighted = active || focus.is_focused(window);
+        let browser = cx.entity().downgrade();
+        div()
+            .id(("dock-width-grip", index))
+            .role(gpui::Role::Splitter)
+            .aria_label(label)
+            .aria_orientation(gpui::Orientation::Vertical)
+            .aria_value(format!("{} pixels", width.round()))
+            .aria_keyshortcuts("Control+F6")
+            .key_context("DockDivider")
+            .track_focus(focus)
+            .tab_index(0)
+            .w(px(DIVIDER))
+            .h_full()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor(gpui::CursorStyle::ResizeLeftRight)
+            .hover(|divider| divider.bg(rgb(HOVER)))
+            .when(active, |divider| divider.bg(rgb(SELECTED)))
+            .child(
+                div()
+                    .w(px(2.))
+                    .h(px(36.))
+                    .rounded_full()
+                    .bg(rgb(if highlighted { ACCENT } else { LINE })),
+            )
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                    this.cancel_resize();
+                    this.dock_focus[index].focus(window, cx);
+                    this.sort_menu = None;
+                    this.dock_resize = Some(DockGesture {
+                        dock,
+                        width,
+                        pointer: f32::from(event.position.x),
+                        preferred: this.dock_widths.preferred(dock),
+                    });
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+            .when(active, |divider| {
+                divider.child(
+                    canvas(
+                        |_, _, _| (),
+                        move |_, (), window, _| {
+                            let release = browser.clone();
+                            window.on_mouse_event(
+                                move |event: &gpui::MouseUpEvent, phase, _, cx| {
+                                    if phase == DispatchPhase::Capture
+                                        && event.button == gpui::MouseButton::Left
+                                    {
+                                        let _ = release.update(cx, |this, cx| {
+                                            this.dock_resize.take();
+                                            cx.notify();
+                                        });
+                                    }
+                                },
+                            );
+                            window.on_mouse_event(
+                                move |event: &gpui::MouseMoveEvent, phase, window, cx| {
+                                    if phase != DispatchPhase::Capture {
+                                        return;
+                                    }
+                                    let _ = browser.update(cx, |this, cx| {
+                                        let Some(gesture) = this.dock_resize else {
+                                            return;
+                                        };
+                                        if event.pressed_button != Some(gpui::MouseButton::Left) {
+                                            this.dock_resize.take();
+                                            cx.notify();
+                                            return;
+                                        }
+                                        let delta = f32::from(event.position.x) - gesture.pointer;
+                                        let requested = gesture.width + delta * gesture.dock.sign();
+                                        this.adjust_dock(gesture.dock, window, cx, |_, _| {
+                                            requested
+                                        });
+                                    });
+                                },
+                            );
+                        },
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+            })
+            .on_action(cx.listener(move |this, _: &DividerBack, window, cx| {
+                this.adjust_dock(dock, window, cx, |width, _| width - 16. * dock.sign());
+            }))
+            .on_action(cx.listener(move |this, _: &DividerForward, window, cx| {
+                this.adjust_dock(dock, window, cx, |width, _| width + 16. * dock.sign());
+            }))
+            .on_action(cx.listener(move |this, _: &DividerStart, window, cx| {
+                this.adjust_dock(dock, window, cx, |_, _| dock.min());
+            }))
+            .on_action(cx.listener(move |this, _: &DividerEnd, window, cx| {
+                this.adjust_dock(dock, window, cx, |_, max| max);
+            }))
+            .on_action(cx.listener(|this, _: &DividerCancel, window, cx| {
+                this.cancel_dock_resize();
+                this.focus.focus(window, cx);
+                cx.notify();
+            }))
     }
 
     fn adjust_split(
@@ -1300,6 +1454,16 @@ impl Browser {
 impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let frame = self.file_frame(window);
+        for (index, dock) in Dock::ALL.into_iter().enumerate() {
+            if frame.docks.width(dock).is_none() {
+                if self.dock_resize.is_some_and(|gesture| gesture.dock == dock) {
+                    self.cancel_dock_resize();
+                }
+                if self.dock_focus[index].is_focused(window) {
+                    self.focus.focus(window, cx);
+                }
+            }
+        }
         let left = self.files(PaneId::Primary, frame, cx);
         let right = self
             .state
@@ -1386,15 +1550,30 @@ impl Render for Browser {
                 }
             }))
             .on_action(cx.listener(|this, _: &FocusDivider, window, cx| {
-                if this.state.other_id().is_some() {
-                    this.sort_menu = None;
-                    if this.divider_focus.is_focused(window) {
-                        this.focus.focus(window, cx);
-                    } else {
-                        this.divider_focus.focus(window, cx);
-                    }
-                    cx.notify();
+                this.sort_menu = None;
+                let frame = this.file_frame(window);
+                let mut available = vec![];
+                if frame.split.is_some() {
+                    available.push(&this.divider_focus);
                 }
+                available.extend(
+                    Dock::ALL
+                        .into_iter()
+                        .enumerate()
+                        .filter_map(|(index, dock)| {
+                            frame.docks.width(dock).map(|_| &this.dock_focus[index])
+                        }),
+                );
+                let next = available
+                    .iter()
+                    .position(|focus| focus.is_focused(window))
+                    .map_or(0, |index| index + 1);
+                available
+                    .get(next)
+                    .copied()
+                    .unwrap_or(&this.focus)
+                    .focus(window, cx);
+                cx.notify();
             }))
             .on_action(cx.listener(|this, _: &FindInFolder, window, cx| {
                 this.start_find(this.state.active_id(), window, cx);
@@ -1485,7 +1664,7 @@ impl Render for Browser {
                     ))
                     .children(crumbs)
                     .child(div().flex_1())
-                    .when(right.is_some() && frame.width >= 475., |nav| {
+                    .when(right.is_some() && frame.width >= ACROSS_MIN_WIDTH, |nav| {
                         nav.child(
                             button(
                                 "split-axis",
@@ -1515,12 +1694,12 @@ impl Render for Browser {
                     .flex_1()
                     .flex()
                     .min_h_0()
-                    .gap_2()
                     .p_2()
-                    .when(frame.sidebar, |body| {
+                    .when_some(frame.docks.width(Dock::Places), |body, width| {
                         body.child(
                             panel(SIDE)
-                                .w(px(SIDEBAR_WIDTH))
+                                .w(px(width))
+                                .overflow_hidden()
                                 .flex_shrink_0()
                                 .p_3()
                                 .gap_2()
@@ -1531,6 +1710,12 @@ impl Render for Browser {
                                         .on_click(cx.listener(|this, _, _, cx| this.home(cx))),
                                 ),
                         )
+                        .child(self.dock_divider(
+                            Dock::Places,
+                            width,
+                            window,
+                            cx,
+                        ))
                     })
                     .child(
                         div()
@@ -1549,29 +1734,31 @@ impl Render for Browser {
                             })
                             .children(right),
                     )
-                    .when(frame.details, |body| {
-                        body.child(
-                            panel(DETAILS)
-                                .w(px(DETAILS_WIDTH))
-                                .flex_shrink_0()
-                                .p_3()
-                                .gap_2()
-                                .child(div().text_xs().text_color(rgb(MUTED)).child("DETAILS"))
-                                .child(
-                                    div().truncate().child(
+                    .when_some(frame.docks.width(Dock::Details), |body, width| {
+                        body.child(self.dock_divider(Dock::Details, width, window, cx))
+                            .child(
+                                panel(DETAILS)
+                                    .w(px(width))
+                                    .overflow_hidden()
+                                    .flex_shrink_0()
+                                    .p_3()
+                                    .gap_2()
+                                    .child(div().text_xs().text_color(rgb(MUTED)).child("DETAILS"))
+                                    .child(div().truncate().child(
                                         chosen.map_or("Nothing selected".into(), |row| {
                                             row.name.clone()
                                         }),
-                                    ),
-                                )
-                                .when_some(chosen, |view, row| {
-                                    view.child(div().text_color(rgb(MUTED)).child(match row.kind {
-                                        Kind::Folder => "Folder".into(),
-                                        Kind::Link => "Link".into(),
-                                        Kind::File => file_size(row.size),
-                                    }))
-                                }),
-                        )
+                                    ))
+                                    .when_some(chosen, |view, row| {
+                                        view.child(div().text_color(rgb(MUTED)).child(
+                                            match row.kind {
+                                                Kind::Folder => "Folder".into(),
+                                                Kind::Link => "Link".into(),
+                                                Kind::File => file_size(row.size),
+                                            },
+                                        ))
+                                    }),
+                            )
                     }),
             )
     }
@@ -1584,92 +1771,97 @@ fn main() {
         cx.bind_keys([
             KeyBinding::new("ctrl-f6", FocusDivider, Some("Wanderer")),
             KeyBinding::new("left", DividerBack, Some("SplitDivider")),
+            KeyBinding::new("left", DividerBack, Some("DockDivider")),
             KeyBinding::new("up", DividerBack, Some("SplitDivider")),
             KeyBinding::new("right", DividerForward, Some("SplitDivider")),
+            KeyBinding::new("right", DividerForward, Some("DockDivider")),
             KeyBinding::new("down", DividerForward, Some("SplitDivider")),
             KeyBinding::new("home", DividerStart, Some("SplitDivider")),
+            KeyBinding::new("home", DividerStart, Some("DockDivider")),
             KeyBinding::new("end", DividerEnd, Some("SplitDivider")),
+            KeyBinding::new("end", DividerEnd, Some("DockDivider")),
             KeyBinding::new("escape", DividerCancel, Some("SplitDivider")),
+            KeyBinding::new("escape", DividerCancel, Some("DockDivider")),
             KeyBinding::new("ctrl-f", FindInFolder, Some("Wanderer")),
             KeyBinding::new(
                 "escape",
                 DismissSort,
-                Some("Wanderer && !FindInput && !SplitDivider"),
+                Some("Wanderer && !FindInput && !SplitDivider && !DockDivider"),
             ),
             KeyBinding::new(
                 "ctrl-t",
                 NewTab,
-                Some("Wanderer && !FindInput && !SplitDivider"),
+                Some("Wanderer && !FindInput && !SplitDivider && !DockDivider"),
             ),
             KeyBinding::new(
                 "ctrl-w",
                 CloseTab,
-                Some("Wanderer && !FindInput && !SplitDivider"),
+                Some("Wanderer && !FindInput && !SplitDivider && !DockDivider"),
             ),
             KeyBinding::new(
                 "alt-left",
                 Back,
-                Some("Wanderer && !FindInput && !SplitDivider"),
+                Some("Wanderer && !FindInput && !SplitDivider && !DockDivider"),
             ),
             KeyBinding::new(
                 "alt-right",
                 Forward,
-                Some("Wanderer && !FindInput && !SplitDivider"),
+                Some("Wanderer && !FindInput && !SplitDivider && !DockDivider"),
             ),
             KeyBinding::new(
                 "alt-up",
                 Up,
-                Some("Wanderer && !FindInput && !SplitDivider"),
+                Some("Wanderer && !FindInput && !SplitDivider && !DockDivider"),
             ),
             KeyBinding::new(
                 "f5",
                 Refresh,
-                Some("Wanderer && !FindInput && !SplitDivider"),
+                Some("Wanderer && !FindInput && !SplitDivider && !DockDivider"),
             ),
             KeyBinding::new(
                 "enter",
                 OpenFolder,
-                Some("Wanderer && !FindInput && !SplitDivider"),
+                Some("Wanderer && !FindInput && !SplitDivider && !DockDivider"),
             ),
             KeyBinding::new(
                 "up",
                 SelectUp,
-                Some("Wanderer && !FindInput && !SplitDivider"),
+                Some("Wanderer && !FindInput && !SplitDivider && !DockDivider"),
             ),
             KeyBinding::new(
                 "down",
                 SelectDown,
-                Some("Wanderer && !FindInput && !SplitDivider"),
+                Some("Wanderer && !FindInput && !SplitDivider && !DockDivider"),
             ),
             KeyBinding::new(
                 "ctrl-1",
                 ListView,
-                Some("Wanderer && !FindInput && !SplitDivider"),
+                Some("Wanderer && !FindInput && !SplitDivider && !DockDivider"),
             ),
             KeyBinding::new(
                 "ctrl-2",
                 GridView,
-                Some("Wanderer && !FindInput && !SplitDivider"),
+                Some("Wanderer && !FindInput && !SplitDivider && !DockDivider"),
             ),
             KeyBinding::new(
                 "left",
                 SelectLeft,
-                Some("Wanderer && !FindInput && !SplitDivider"),
+                Some("Wanderer && !FindInput && !SplitDivider && !DockDivider"),
             ),
             KeyBinding::new(
                 "right",
                 SelectRight,
-                Some("Wanderer && !FindInput && !SplitDivider"),
+                Some("Wanderer && !FindInput && !SplitDivider && !DockDivider"),
             ),
             KeyBinding::new(
                 "ctrl-shift-f6",
                 ToggleSplit,
-                Some("Wanderer && !FindInput && !SplitDivider"),
+                Some("Wanderer && !FindInput && !SplitDivider && !DockDivider"),
             ),
             KeyBinding::new(
                 "f6",
                 SwitchPane,
-                Some("Wanderer && !FindInput && !SplitDivider"),
+                Some("Wanderer && !FindInput && !SplitDivider && !DockDivider"),
             ),
         ]);
         let bounds = Bounds::centered(None, size(px(1200.), px(770.)), cx);
