@@ -28,6 +28,13 @@ The preview is intentionally read-only: tabs, independently navigable split pane
 | Search, editing and Quick Preview | Port file lists, indexed/scoped search and filters; keep scan bounds and stale-response protection. Replace PDF.js, browser media code and Canvas editing with native equivalents, retaining text/image/ZIP preview, cancellation and safe editing/export. Test representative and unsupported inputs. |
 | User data and releases | Port validated, versioned app data independently of GPUI view state; preserve settings/tabs/pins/tags/history/workspaces through explicit 1.x migration. Never replay historical file paths as writes. Verify separate Windows and Linux packages, retained update trust, and a signed 1.5-to-2.0 install and restart on both platforms before release. Do not substitute a same-version manifest check for an upgrade test. |
 
+## Dock acceptance
+
+- Folder split resizing keeps independent horizontal and vertical ratios. A narrow workspace may temporarily stack a horizontal split without changing its stored orientation or ratio. Exercise pointer and keyboard resizing, Home/End, Escape cancellation, and resize → narrow → widen while each pane holds a different folder, selection, and filter.
+- Dock placement must support workspace edges and nesting beside or above an existing dock. Terminal participates as a dock. The dragged dock lifts from its old slot and shrinks under the pointer; hovering a valid target previews the actual resized split, not just a label or marker.
+- Compute the candidate from the layout with the source removed and retain its measured size as input. Render and commit the same candidate tree. Cancel or drop outside a valid target to restore the original arrangement. Compare preview and committed bounds, and ensure that moving a dock does not recreate its view or restart its terminal session.
+- Joined and Islands change visual treatment and spacing, not available placements or resize behavior. Check normal and reduced motion separately.
+
 ## Engineering boundaries
 
 - Keep navigation, file capabilities, and session ownership independent of UI otherwise. App handles/events are an adapter, not the authority to access a path.
