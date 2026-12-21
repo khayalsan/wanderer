@@ -10,7 +10,7 @@ use std::{
     },
 };
 use wanderer_gpui::saved_searches::{Presets, SavedSearchStore, SearchDraft};
-use wanderer_gpui::search::{SearchResult, search_subfolders};
+use wanderer_gpui::search::{SearchMode, SearchResult, search_with_mode};
 
 const INK: u32 = 0xf0f1f4;
 const MUTED: u32 = 0xb5b8c4;
@@ -94,6 +94,19 @@ struct Draft {
     min_unit: Unit,
     max_unit: Unit,
     hidden: bool,
+    #[serde(default, skip_serializing_if = "names_mode")]
+    mode: SearchMode,
+}
+
+fn names_mode(mode: &SearchMode) -> bool {
+    *mode == SearchMode::Names
+}
+
+fn query_label(mode: SearchMode) -> &'static str {
+    match mode {
+        SearchMode::Names => "File or folder name",
+        SearchMode::Contents => "Text in files",
+    }
 }
 
 fn bytes(value: &str, unit: Unit) -> Result<Option<String>, String> {
@@ -230,7 +243,10 @@ fn platform_midnight(year: i32, month: i32, day: i32) -> Result<i64, String> {
 impl Draft {
     fn prepare(&self) -> Result<(Value, String), String> {
         let mut filters = json!({"kind": self.kind.value()});
-        let mut labels = vec![self.kind.label().to_string()];
+        let mut labels = vec![match self.mode {
+            SearchMode::Names => self.kind.label().to_string(),
+            SearchMode::Contents => "Contents · local text files".into(),
+        }];
         if self.kind != Kind::Folders {
             let source = self.fields[1].trim();
             if source.len() > 16 * 35 {
@@ -284,7 +300,7 @@ impl SearchDraft for Draft {
             .zip(limits)
             .all(|(value, limit)| value.len() <= limit && !value.chars().any(char::is_control))
             && self.prepare().is_ok_and(|(filters, _)| {
-                wanderer_gpui::search::validate_names(&self.fields[0], Some(filters)).is_ok()
+                wanderer_gpui::search::validate(self.mode, &self.fields[0], Some(filters)).is_ok()
             })
     }
 }
@@ -433,6 +449,26 @@ impl SearchView {
         self.error = None;
     }
 
+    fn change_mode(&mut self, mode: SearchMode, window: &mut Window, cx: &mut Context<Self>) {
+        if self.draft.mode != mode {
+            self.invalidate();
+            self.draft.mode = mode;
+            if mode == SearchMode::Contents {
+                self.draft.kind = Kind::Files;
+            }
+            self.result = None;
+            self.submitted = None;
+            self.applied.clear();
+            self.applied_query.clear();
+            self.preset_message = None;
+            self.removing_preset = None;
+            self.presets_open = false;
+            self.inputs[0].update(cx, |input, cx| input.set_label(query_label(mode), cx));
+            self.focus_query(window, cx);
+            cx.notify();
+        }
+    }
+
     fn run(&mut self, cx: &mut Context<Self>) {
         self.preset_message = None;
         self.presets_open = false;
@@ -450,11 +486,12 @@ impl SearchView {
         let query = self.draft.fields[0].clone();
         let folder = self.scope.to_string_lossy().into_owned();
         let hidden = self.draft.hidden;
+        let mode = self.draft.mode;
         let (revision, token) = self.gate.start();
         self.searching = true;
         cx.notify();
         let work = cx.background_executor().spawn(async move {
-            search_subfolders(&folder, &query, hidden, Some(filters), &token)
+            search_with_mode(&folder, mode, &query, hidden, Some(filters), &token)
         });
         cx.spawn(async move |this, cx| {
             let found = work.await;
@@ -619,6 +656,7 @@ impl SearchView {
         for (i, value) in draft.fields.iter().enumerate() {
             self.inputs[i].update(cx, |input, cx| input.replace_value(value.clone(), cx));
         }
+        self.inputs[0].update(cx, |input, cx| input.set_label(query_label(draft.mode), cx));
         self.draft = draft;
         self.presets_open = false;
         self.preset_message = Some("Loaded. Select Search to run it.".into());
@@ -778,6 +816,7 @@ impl SearchView {
 
 impl Render for SearchView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let contents = self.draft.mode == SearchMode::Contents;
         let folder_only = self.draft.kind == Kind::Folders;
         let status = if self.searching {
             "Searching…".to_string()
@@ -800,7 +839,12 @@ impl Render for SearchView {
                 }
             )
         } else {
-            "Enter a name to search this folder and its subfolders.".into()
+            if contents {
+                "Searches supported local text files. Linked folders and nested mounts are skipped."
+                    .into()
+            } else {
+                "Enter a name to search this folder and its subfolders.".into()
+            }
         };
         let rows = self
             .result
@@ -873,20 +917,55 @@ impl Render for SearchView {
                     .text_color(rgb(MUTED))
                     .child(self.scope.to_string_lossy().into_owned()),
             )
-            .child(self.field(0, "Name"))
+            .child(self.field(0, if contents { "Text" } else { "Name" }))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
                     .child(
-                        Self::button("search-kind", format!("Type: {}", self.draft.kind.label()))
+                        div()
+                            .id("search-mode")
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .p_1()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(rgb(LINE))
+                            .children(
+                                [
+                                    (SearchMode::Names, "Names"),
+                                    (SearchMode::Contents, "Contents"),
+                                ]
+                                .into_iter()
+                                .enumerate()
+                                .map(|(index, (mode, label))| {
+                                    Self::button(("search-mode", index), label)
+                                        .role(gpui::Role::Button)
+                                        .aria_selected(self.draft.mode == mode)
+                                        .when(self.draft.mode == mode, |button| {
+                                            button.bg(rgb(SELECTED)).text_color(rgb(ACCENT))
+                                        })
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.change_mode(mode, window, cx)
+                                        }))
+                                }),
+                            ),
+                    )
+                    .when(!contents, |row| {
+                        row.child(
+                            Self::button(
+                                "search-kind",
+                                format!("Type: {}", self.draft.kind.label()),
+                            )
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.draft.kind = this.draft.kind.next();
                                 this.invalidate();
                                 cx.notify();
                             })),
-                    )
+                        )
+                    })
                     .child(
                         Self::button(
                             "search-hidden",
@@ -1026,6 +1105,25 @@ mod tests {
         assert_eq!(filters["minimumBytes"], "2500");
         assert_eq!(filters["maximumBytes"], "3000");
         assert_eq!(filters["extensions"], json!([".pdf", ".png"]));
+    }
+
+    #[test]
+    fn existing_name_presets_load_without_mode_and_contents_remembers_its_mode() {
+        let json = json!({
+            "fields": ["report", "", "", "", ""], "kind": "Any",
+            "min_unit": "Mb", "max_unit": "Mb", "hidden": false
+        });
+        let names: Draft = serde_json::from_value(json.clone()).unwrap();
+        assert!(names.valid_preset());
+        assert_eq!(names.mode, SearchMode::Names);
+        assert_eq!(serde_json::to_value(&names).unwrap(), json);
+        let contents = Draft {
+            kind: Kind::Files,
+            mode: SearchMode::Contents,
+            ..names
+        };
+        assert!(contents.valid_preset());
+        assert_eq!(serde_json::to_value(&contents).unwrap()["mode"], "contents");
     }
 
     #[test]

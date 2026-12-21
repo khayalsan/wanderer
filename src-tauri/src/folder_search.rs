@@ -31,9 +31,9 @@ const MAX_CONTENT_FILE: u64 = 1024 * 1024;
 const MAX_CONTENT_READ: u64 = 24 * 1024 * 1024;
 const READ_CHUNK: usize = 16 * 1024;
 
-#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum SearchMode {
+pub enum SearchMode {
     #[default]
     Names,
     Contents,

@@ -91,6 +91,11 @@ impl FindInput {
         }
     }
 
+    pub fn set_label(&mut self, label: &'static str, cx: &mut Context<Self>) {
+        self.label = label;
+        cx.notify();
+    }
+
     pub fn replace_value(&mut self, value: String, cx: &mut Context<Self>) {
         self.text = value;
         self.anchor = self.text.len();

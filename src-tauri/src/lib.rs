@@ -95,6 +95,8 @@ mod system_search_windows;
 mod system_search_linux;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 mod folder_search;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+mod folder_search_commands;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 mod folder_size;
 #[cfg(target_os = "linux")]
@@ -1089,7 +1091,7 @@ pub fn run() {
     #[cfg(all(target_os = "windows", feature = "dev-windows-terminal"))]
     let builder = builder.invoke_handler(tauri::generate_handler![
         media_preview::read_media_preview,
-        thumbnail_file, search_system_files, folder_search_windows::search_folder_tree, folder_size::folder_size, folder_size::cancel_folder_size,
+        thumbnail_file, search_system_files, folder_search_commands::search_folder_tree, folder_size::folder_size, folder_size::cancel_folder_size,
         list_places, drive_places::list_storage_places, list_folder, resolve_folder_path, preview_file, pdf_preview::read_pdf_preview, browse_zip, open_file, editor_save_as_available, save_text_as, save_image_copy, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, open_folder_in_file_manager, move_folder_available, move_folder,
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member, zip_extract_all_available, extract_zip_all,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
@@ -1106,7 +1108,7 @@ pub fn run() {
     #[cfg(all(target_os = "windows", not(feature = "dev-windows-terminal")))]
     let builder = builder.invoke_handler(tauri::generate_handler![
         media_preview::read_media_preview,
-        thumbnail_file, search_system_files, folder_search_windows::search_folder_tree, folder_size::folder_size, folder_size::cancel_folder_size,
+        thumbnail_file, search_system_files, folder_search_commands::search_folder_tree, folder_size::folder_size, folder_size::cancel_folder_size,
         list_places, drive_places::list_storage_places, list_folder, resolve_folder_path, preview_file, pdf_preview::read_pdf_preview, browse_zip, open_file, editor_save_as_available, save_text_as, save_image_copy, editor_save_original_available, load_editor_snapshot, save_editor_original, terminal_available, external_terminal_available, open_folder_in_terminal, open_folder_in_file_manager, move_folder_available, move_folder,
         zip_create_available, zip_extract_available, compress_zip, extract_zip_member, zip_extract_all_available, extract_zip_all,
         file_actions_available, rename_file, move_file, trash_file, create_folder, copy_file, duplicate_file,
@@ -1121,7 +1123,7 @@ pub fn run() {
     #[cfg(target_os = "linux")]
     let builder = builder.invoke_handler(tauri::generate_handler![
         thumbnail_file, media_preview::read_media_preview,
-        capture_tag_item, check_tag_items, reveal_tag_item, search_system_files, reveal_system_search_item, folder_search_linux::search_folder_tree, folder_size::folder_size, folder_size::cancel_folder_size,
+        capture_tag_item, check_tag_items, reveal_tag_item, search_system_files, reveal_system_search_item, folder_search_commands::search_folder_tree, folder_size::folder_size, folder_size::cancel_folder_size,
         desktop_open_linux::open_file_with, native_drag_out_linux::start_external_drag, appimage_desktop::create_appimage_desktop,
         copy_selection_to_clipboard, cut_selection_to_clipboard, external_drop_linux::offer_clipboard_paste, external_drop_linux::offer_pane_transfer,
         external_drop_linux::prepare_external_drop, external_drop_linux::copy_external_drop, external_drop_linux::discard_external_drop,

@@ -1,7 +1,7 @@
 //! Explicit local search rooted in one checked directory. Only Contents
 //! reads files. Neither mode invokes a service or crosses a nested mount.
 use crate::{
-    folder_search::{ContentBudget, MAX_HITS, MAX_VISITED, SearchFilterInput, SearchFilters, SearchHit, SearchMode, SearchResult, text_name},
+    folder_search::{ContentBudget, MAX_HITS, MAX_VISITED, SearchFilters, SearchHit, SearchMode, SearchResult, text_name},
     operation_linux_io::mount_id,
     workspace_paths_linux as paths,
 };
@@ -22,9 +22,9 @@ const INVALID_ROOT: &str = "Choose a local folder, not a system-managed location
 const CHANGED_ROOT: &str = "The searched folder moved or is no longer available.";
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
-struct SearchSlot;
+pub(super) struct SearchSlot;
 impl SearchSlot {
-    fn begin() -> Result<Self, String> {
+    pub(super) fn begin() -> Result<Self, String> {
         ACTIVE.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
             .map(|_| Self).map_err(|_| "A folder search is still running.".into())
     }
@@ -109,7 +109,7 @@ fn match_contents(file: &File, path: &Path, metadata: &Metadata, term: &str, dea
     Ok(matched)
 }
 
-fn walk(folder: &str, term: &str, show_hidden: bool, filters: &SearchFilters, mode: SearchMode) -> Result<SearchResult, String> {
+pub(super) fn walk(folder: &str, term: &str, show_hidden: bool, filters: &SearchFilters, mode: SearchMode, cancelled: Option<&AtomicBool>) -> Result<SearchResult, String> {
     let (root_path, root) = checked_root(folder)?;
     let root_key = key(&root).map_err(|_| CHANGED_ROOT)?;
     let root_mount = mount_id(&root)?;
@@ -122,7 +122,7 @@ fn walk(folder: &str, term: &str, show_hidden: bool, filters: &SearchFilters, mo
     let root_frame = root.try_clone().map_err(|_| "The starting folder could not be held.")?;
     let mut stack = vec![Frame { path: root_path.clone(), directory: root_frame, entries }];
     while !stack.is_empty() {
-        if Instant::now() >= deadline { incomplete = true; break; }
+        if Instant::now() >= deadline || cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) { incomplete = true; break; }
         let frame = stack.last_mut().expect("the search stack is not empty");
         let Some(entry) = frame.entries.next() else {
             if paths::checked_path(&frame.directory, &frame.path).is_err() { incomplete = true; }
@@ -202,6 +202,7 @@ fn walk(folder: &str, term: &str, show_hidden: bool, filters: &SearchFilters, mo
     }
     let mut hits = Vec::with_capacity(matches.len());
     for Match { hit, handle, content } in matches {
+        if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) { incomplete = true; break; }
         let path = Path::new(&hit.path);
         let relative = path.strip_prefix(&root_path).map_err(|_| CHANGED_ROOT)?;
         let checked = open_item(&root, relative.as_os_str()).and_then(|file| key(&file));
@@ -228,21 +229,4 @@ fn walk(folder: &str, term: &str, show_hidden: bool, filters: &SearchFilters, mo
     }
     hits.sort_by_cached_key(|hit| (hit.name.to_lowercase(), hit.path.clone()));
     Ok(SearchResult { hits, incomplete })
-}
-
-#[tauri::command]
-pub(crate) async fn search_folder_tree(window: tauri::Window, folder: String, query: String, show_hidden: Option<bool>, filters: Option<SearchFilterInput>, mode: Option<SearchMode>) -> Result<SearchResult, String> {
-    if window.label() != "main" { return Err("Use the main window to search a folder.".into()); }
-    let mode = mode.unwrap_or_default();
-    let term = mode.query(&query)?;
-    if mode == SearchMode::Names && term.contains('/') {
-        return Err("Enter a file or folder name, not a path.".into());
-    }
-    let filters = SearchFilters::validate(filters)?;
-    filters.validate_mode(mode)?;
-    let slot = SearchSlot::begin()?;
-    tauri::async_runtime::spawn_blocking(move || {
-        let _slot = slot;
-        walk(&folder, &term, show_hidden.unwrap_or(false), &filters, mode)
-    }).await.map_err(|_| "Folder search was interrupted.")?
 }

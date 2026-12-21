@@ -4,7 +4,7 @@
 
 use crate::{
     editor_save_as_windows::same_bound_volume_path,
-    folder_search::{ContentBudget, MAX_HITS, MAX_VISITED, SearchFilterInput, SearchFilters, SearchHit, SearchMode, SearchResult, text_name, unix_write_time},
+    folder_search::{ContentBudget, MAX_HITS, MAX_VISITED, SearchFilters, SearchHit, SearchMode, SearchResult, text_name, unix_write_time},
     workspace_paths_windows::{OPEN_NO_RECALL, RECALL_ATTRIBUTES, check_component, local_content_scope, local_scope},
 };
 use std::{
@@ -34,10 +34,10 @@ const MAX_RELATIVE_DEPTH: usize = 64;
 const TRAVERSAL_LIMIT: Duration = Duration::from_secs(3);
 static SEARCH_RUNNING: AtomicBool = AtomicBool::new(false);
 
-struct SearchSlot;
+pub(super) struct SearchSlot;
 
 impl SearchSlot {
-    fn claim() -> Result<Self, String> {
+    pub(super) fn claim() -> Result<Self, String> {
         SEARCH_RUNNING.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .map(|_| Self).map_err(|_| "Another folder search is still running".into())
     }
@@ -162,6 +162,7 @@ struct Search<'a> {
     filters: &'a SearchFilters,
     mode: SearchMode,
     content: ContentBudget,
+    cancelled: Option<&'a AtomicBool>,
     started: Instant,
     show_hidden: bool,
     visited: usize,
@@ -173,7 +174,7 @@ struct Search<'a> {
 impl Search<'_> {
     fn walk(&mut self, file: &File, native: &Path, display: &Path, depth: usize, relative_depth: usize) -> Result<(), ()> {
         let scanned = directory_entries(file, Some(self.started), |name, attributes, _| {
-            if expired(self.started) {
+            if expired(self.started) || self.cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
                 self.result.incomplete = true;
                 self.stopped = true;
                 return false;
@@ -277,7 +278,7 @@ impl Search<'_> {
     }
 }
 
-fn search(folder: &Path, query: &str, show_hidden: bool, filters: &SearchFilters, mode: SearchMode) -> Result<SearchResult, String> {
+pub(super) fn search(folder: &Path, query: &str, show_hidden: bool, filters: &SearchFilters, mode: SearchMode, cancelled: Option<&AtomicBool>) -> Result<SearchResult, String> {
     let root = match mode {
         SearchMode::Names => local_scope(folder),
         SearchMode::Contents => local_content_scope(folder),
@@ -295,6 +296,7 @@ fn search(folder: &Path, query: &str, show_hidden: bool, filters: &SearchFilters
         filters,
         mode,
         content: ContentBudget::default(),
+        cancelled,
         started: Instant::now(),
         show_hidden,
         visited: 0,
@@ -307,22 +309,6 @@ fn search(folder: &Path, query: &str, show_hidden: bool, filters: &SearchFilters
     search.result.hits.sort_by_cached_key(|hit| (hit.name.to_lowercase(), hit.path.clone()));
     // The path presented to React must never refer to a reassigned drive.
     root.verify_drive_mapping()?;
+    if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) { search.result.incomplete = true; }
     Ok(search.result)
-}
-
-#[tauri::command]
-pub(crate) async fn search_folder_tree(window: tauri::Window, folder: String, query: String, show_hidden: Option<bool>, filters: Option<SearchFilterInput>, mode: Option<SearchMode>) -> Result<SearchResult, String> {
-    if window.label() != "main" { return Err("Use the main window to search folders".into()); }
-    let mode = mode.unwrap_or_default();
-    let query = mode.query(&query)?;
-    let filters = SearchFilters::validate(filters)?;
-    filters.validate_mode(mode)?;
-    let slot = SearchSlot::claim()?;
-    tauri::async_runtime::spawn_blocking(move || {
-        // A dropped command future cannot release a slot while its worker is
-        // still scanning. The slot is owned by the work, not the caller.
-        let _slot = slot;
-        search(Path::new(&folder), &query, show_hidden.unwrap_or(false), &filters, mode)
-    })
-        .await.map_err(|_| "Folder search was interrupted".to_owned())?
 }
