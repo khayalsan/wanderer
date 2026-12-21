@@ -1,4 +1,4 @@
-//! Standalone GPUI search panel. The workspace can mount this view later.
+//! Checked scoped search and explicitly saved presets in the GPUI workspace.
 use crate::find_input::{FindEvent, FindInput};
 use gpui::{Context, Entity, EventEmitter, Render, Subscription, Window, div, prelude::*, px, rgb};
 use serde_json::{Value, json};
@@ -9,6 +9,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
+use wanderer_gpui::saved_searches::{Presets, SavedSearchStore, SearchDraft};
 use wanderer_gpui::search::{SearchResult, search_subfolders};
 
 const INK: u32 = 0xf0f1f4;
@@ -19,7 +20,7 @@ const HOVER: u32 = 0x1a1d23;
 const SELECTED: u32 = 0x26334a;
 const ACCENT: u32 = 0x9ab8ee;
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 enum Kind {
     #[default]
     Any,
@@ -50,7 +51,7 @@ impl Kind {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 enum Unit {
     Bytes,
     Kb,
@@ -85,7 +86,8 @@ impl Unit {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Draft {
     fields: [String; 5], // query, extensions, modified date, minimum, maximum
     kind: Kind,
@@ -274,6 +276,19 @@ impl Draft {
     }
 }
 
+impl SearchDraft for Draft {
+    fn valid_preset(&self) -> bool {
+        let limits = [512, 560, 10, 24, 24];
+        self.fields
+            .iter()
+            .zip(limits)
+            .all(|(value, limit)| value.len() <= limit && !value.chars().any(char::is_control))
+            && self.prepare().is_ok_and(|(filters, _)| {
+                wanderer_gpui::search::validate_names(&self.fields[0], Some(filters)).is_ok()
+            })
+    }
+}
+
 pub enum SearchViewEvent {
     Close,
     ShowInFolder { parent: String, path: String },
@@ -313,6 +328,14 @@ pub struct SearchView {
     applied: String,
     applied_query: String,
     error: Option<String>,
+    submitted: Option<Draft>,
+    presets_open: bool,
+    preset_store: Option<SavedSearchStore>,
+    presets_loaded: bool,
+    presets_busy: bool,
+    presets: Option<Presets<Draft>>,
+    preset_name: String,
+    preset_message: Option<String>,
 }
 impl EventEmitter<SearchViewEvent> for SearchView {}
 impl Drop for SearchView {
@@ -322,7 +345,12 @@ impl Drop for SearchView {
 }
 
 impl SearchView {
-    pub fn new(scope: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        scope: PathBuf,
+        profile_home: Option<&std::path::Path>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut inputs = Vec::new();
         let mut subscriptions = Vec::new();
         for (index, label) in [
@@ -331,6 +359,7 @@ impl SearchView {
             "Modified since (YYYY-MM-DD)",
             "Minimum file size",
             "Maximum file size",
+            "Saved search name",
         ]
         .into_iter()
         .enumerate()
@@ -339,6 +368,21 @@ impl SearchView {
             let subscription =
                 cx.subscribe_in(&input, window, move |this, entity, event, _, cx| {
                     if this.inputs.get(index) != Some(entity) {
+                        return;
+                    }
+                    if index == 5 {
+                        match event {
+                            FindEvent::Changed(value) => {
+                                this.preset_name = value.clone();
+                                this.preset_message = None;
+                            }
+                            FindEvent::Done => this.save_preset(cx),
+                            FindEvent::Dismiss => {
+                                this.presets_open = false;
+                            }
+                            FindEvent::Active => {}
+                        }
+                        cx.notify();
                         return;
                     }
                     match event {
@@ -366,6 +410,14 @@ impl SearchView {
             applied: String::new(),
             applied_query: String::new(),
             error: None,
+            submitted: None,
+            presets_open: false,
+            preset_store: SavedSearchStore::for_user(profile_home),
+            presets_loaded: false,
+            presets_busy: false,
+            presets: None,
+            preset_name: String::new(),
+            preset_message: None,
         }
     }
 
@@ -380,6 +432,8 @@ impl SearchView {
     }
 
     fn run(&mut self, cx: &mut Context<Self>) {
+        self.preset_message = None;
+        self.presets_open = false;
         self.invalidate();
         let (filters, description) = match self.draft.prepare() {
             Ok(prepared) => prepared,
@@ -389,6 +443,7 @@ impl SearchView {
                 return;
             }
         };
+        let submitted = self.draft.clone();
         let query = self.draft.fields[0].clone();
         let folder = self.scope.to_string_lossy().into_owned();
         let hidden = self.draft.hidden;
@@ -411,6 +466,7 @@ impl SearchView {
                         view.applied_query = view.draft.fields[0].clone();
                         view.applied = description;
                         view.result = Some(result);
+                        view.submitted = Some(submitted);
                         view.error = None;
                     }
                     Err(error) => view.error = Some(error),
@@ -419,6 +475,167 @@ impl SearchView {
             });
         })
         .detach();
+    }
+
+    fn toggle_presets(&mut self, cx: &mut Context<Self>) {
+        self.presets_open = !self.presets_open;
+        cx.notify();
+        if !self.presets_open || self.presets_loaded || self.presets_busy {
+            return;
+        }
+        let Some(store) = self.preset_store.clone() else {
+            self.preset_message = Some("Saved searches are unavailable.".into());
+            return;
+        };
+        self.presets_busy = true;
+        let task = cx
+            .background_executor()
+            .spawn(async move { store.load::<Draft>() });
+        cx.spawn(async move |view, cx| {
+            let outcome = task.await;
+            let _ = view.update(cx, |view, cx| {
+                view.presets_busy = false;
+                match outcome {
+                    Ok(records) => {
+                        view.presets = records;
+                        view.presets_loaded = true;
+                    }
+                    Err(_) => {
+                        view.preset_message = Some("Saved searches could not be read.".into())
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn save_preset(&mut self, cx: &mut Context<Self>) {
+        if self.presets_busy || !self.presets_loaded || self.searching {
+            return;
+        }
+        let Some(draft) = self.submitted.clone() else {
+            return;
+        };
+        let Some(store) = self.preset_store.clone() else {
+            return;
+        };
+        let before = self.presets.clone();
+        let mut after = before.clone().unwrap_or_default();
+        if let Err(message) = after.add(self.scope.clone(), &self.preset_name, draft) {
+            self.preset_message = Some(message);
+            cx.notify();
+            return;
+        }
+        self.presets_busy = true;
+        let task = cx
+            .background_executor()
+            .spawn(async move { (store.save(before.as_ref(), &after), after) });
+        cx.spawn(async move |view, cx| {
+            let (outcome, after) = task.await;
+            let _ = view.update(cx, |view, cx| {
+                view.presets_busy = false;
+                if outcome.is_ok() {
+                    view.presets = Some(after);
+                    view.preset_message = Some("Search saved.".into());
+                } else {
+                    view.preset_message =
+                        Some("Couldn’t save the search. Reopen Search to reload.".into());
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn load_preset(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(draft) = self
+            .presets
+            .as_ref()
+            .and_then(|records| records.in_folder(&self.scope).nth(index))
+            .map(|entry| entry.draft.clone())
+        else {
+            return;
+        };
+        self.invalidate();
+        self.result = None;
+        self.applied.clear();
+        self.applied_query.clear();
+        self.submitted = None;
+        for (i, value) in draft.fields.iter().enumerate() {
+            self.inputs[i].update(cx, |input, cx| input.replace_value(value.clone(), cx));
+        }
+        self.draft = draft;
+        self.presets_open = false;
+        self.preset_message = Some("Loaded. Select Search to run it.".into());
+        cx.notify();
+    }
+
+    fn preset_panel(&self, cx: &Context<Self>) -> gpui::Div {
+        let rows = self
+            .presets
+            .iter()
+            .flat_map(|data| data.in_folder(&self.scope));
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .flex_1()
+            .min_h_0()
+            .when(self.submitted.is_some() && self.presets_loaded, |body| {
+                body.child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .items_center()
+                        .min_h_0()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(self.field(5, "Saved search name")),
+                        )
+                        .child(
+                            Self::button("save-search-preset", "Save last search")
+                                .on_click(cx.listener(|this, _, _, cx| this.save_preset(cx))),
+                        ),
+                )
+            })
+            .when(self.submitted.is_none() && self.presets_loaded, |body| {
+                body.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(MUTED))
+                        .child("Run a search before saving it."),
+                )
+            })
+            .when(self.presets_busy, |body| {
+                body.child("Loading saved searches…")
+            })
+            .child(
+                div()
+                    .id("saved-search-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .children(rows.enumerate().map(|(index, entry)| {
+                        let label = entry.name.clone();
+                        div()
+                            .flex()
+                            .justify_between()
+                            .items_center()
+                            .border_b_1()
+                            .border_color(rgb(LINE))
+                            .child(div().truncate().child(label.clone()))
+                            .child(
+                                Self::button(("load-search", index), "Load")
+                                    .aria_label(format!("Load {label}"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.load_preset(index, cx)
+                                    })),
+                            )
+                    })),
+            )
     }
 
     fn button(
@@ -615,6 +832,17 @@ impl Render for SearchView {
                             .text_color(rgb(ACCENT))
                             .on_click(cx.listener(|this, _, _, cx| this.run(cx))),
                     )
+                    .child(
+                        Self::button(
+                            "show-saved-searches",
+                            if self.presets_open {
+                                "Search results"
+                            } else {
+                                "Saved searches"
+                            },
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_presets(cx))),
+                    )
                     .when(self.searching, |v| {
                         v.child(
                             Self::button("search-cancel", "Cancel").on_click(cx.listener(
@@ -628,27 +856,33 @@ impl Render for SearchView {
                     }),
             )
             .child(div().border_b_1().border_color(rgb(LINE)))
-            .child(
-                div()
-                    .text_color(rgb(if self.error.is_some() { ACCENT } else { MUTED }))
-                    .child(status),
-            )
-            .when(!self.applied.is_empty() && self.result.is_some(), |v| {
-                v.child(
+            .when_some(self.preset_message.clone(), |body, message| {
+                body.child(div().text_xs().text_color(rgb(MUTED)).child(message))
+            })
+            .when(self.presets_open, |body| body.child(self.preset_panel(cx)))
+            .when(!self.presets_open, |body| {
+                body.child(
                     div()
-                        .text_xs()
-                        .text_color(rgb(MUTED))
-                        .child(self.applied.clone()),
+                        .text_color(rgb(if self.error.is_some() { ACCENT } else { MUTED }))
+                        .child(status),
+                )
+                .when(!self.applied.is_empty() && self.result.is_some(), |view| {
+                    view.child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(MUTED))
+                            .child(self.applied.clone()),
+                    )
+                })
+                .child(
+                    div()
+                        .id("search-results")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .children(rows),
                 )
             })
-            .child(
-                div()
-                    .id("search-results")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .children(rows),
-            )
     }
 }
 

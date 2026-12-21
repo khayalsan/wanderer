@@ -91,6 +91,16 @@ impl FindInput {
         }
     }
 
+    pub fn replace_value(&mut self, value: String, cx: &mut Context<Self>) {
+        self.text = value;
+        self.anchor = self.text.len();
+        self.caret = self.anchor;
+        self.marked = None;
+        self.scroll_x = px(0.);
+        self.line = None;
+        cx.notify();
+    }
+
     fn selection(&self) -> Range<usize> {
         self.anchor.min(self.caret)..self.anchor.max(self.caret)
     }

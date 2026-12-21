@@ -54,7 +54,8 @@ impl Browser {
         }
         self.search_dialog = None;
         self.sort_menu = None;
-        let view = cx.new(|cx| SearchView::new(scope.folder.clone(), window, cx));
+        let home = self.home.clone();
+        let view = cx.new(|cx| SearchView::new(scope.folder.clone(), home.as_deref(), window, cx));
         let context = scope.clone();
         let subscription =
             cx.subscribe_in(&view, window, move |browser, entity, event, window, cx| {

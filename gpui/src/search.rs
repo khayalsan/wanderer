@@ -2,9 +2,9 @@
 //!
 //! Run this synchronous function on a worker thread. Set `cancelled` when a
 //! newer request supersedes it. A cancelled scan returns `incomplete = true`.
-use std::sync::atomic::AtomicBool;
-use serde::Serialize;
 use crate::folder_search::{SearchFilterInput, SearchFilters, SearchMode};
+use serde::Serialize;
+use std::sync::atomic::AtomicBool;
 
 #[derive(Debug, Serialize)]
 pub struct SearchHit {
@@ -24,6 +24,25 @@ pub struct SearchResult {
 /// `extension`), `modifiedSince`, `minimumBytes`, and `maximumBytes`.
 /// Byte bounds are decimal strings and are inclusive. Missing metadata is
 /// reported as incomplete by the checked traversal.
+pub fn validate_names(query: &str, filters: Option<serde_json::Value>) -> Result<(), String> {
+    parse_names(query, filters).map(|_| ())
+}
+
+fn parse_names(
+    query: &str,
+    filters: Option<serde_json::Value>,
+) -> Result<(String, SearchFilters), String> {
+    let term = SearchMode::Names.query(query)?;
+    if term.contains('/') || (cfg!(target_os = "windows") && term.contains('\\')) {
+        return Err("Enter a file or folder name, not a path.".into());
+    }
+    let filters: Option<SearchFilterInput> = filters
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|_| "Enter valid search filters.")?;
+    Ok((term, SearchFilters::validate(filters)?))
+}
+
 pub fn search_subfolders(
     folder: &str,
     query: &str,
@@ -31,22 +50,29 @@ pub fn search_subfolders(
     filters: Option<serde_json::Value>,
     cancelled: &AtomicBool,
 ) -> Result<SearchResult, String> {
-    let term = SearchMode::Names.query(query)?;
-    if term.contains('/') || (cfg!(target_os = "windows") && term.contains('\\')) {
-        return Err("Enter a file or folder name, not a path.".into());
-    }
-    let filters: Option<SearchFilterInput> = filters.map(serde_json::from_value)
-        .transpose().map_err(|_| "Enter valid search filters.")?;
-    let filters = SearchFilters::validate(filters)?;
+    let (term, filters) = parse_names(query, filters)?;
     #[cfg(target_os = "linux")]
     let result = crate::search_linux::walk(folder, &term, show_hidden, &filters, cancelled)?;
     #[cfg(target_os = "windows")]
-    let result = crate::search_windows::search(std::path::Path::new(folder), &term, show_hidden, &filters, cancelled)?;
+    let result = crate::search_windows::search(
+        std::path::Path::new(folder),
+        &term,
+        show_hidden,
+        &filters,
+        cancelled,
+    )?;
     Ok(SearchResult {
         incomplete: result.incomplete,
-        hits: result.hits.into_iter().map(|hit| SearchHit {
-            name: hit.name, path: hit.path, parent: hit.parent, directory: hit.directory,
-        }).collect(),
+        hits: result
+            .hits
+            .into_iter()
+            .map(|hit| SearchHit {
+                name: hit.name,
+                path: hit.path,
+                parent: hit.parent,
+                directory: hit.directory,
+            })
+            .collect(),
     })
 }
 
@@ -54,7 +80,11 @@ pub fn search_subfolders(
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::{fs, os::unix::fs::symlink, sync::atomic::{AtomicBool, Ordering}};
+    use std::{
+        fs,
+        os::unix::fs::symlink,
+        sync::atomic::{AtomicBool, Ordering},
+    };
 
     #[test]
     fn searches_checked_subfolders_with_existing_filters() {
@@ -74,8 +104,14 @@ mod tests {
         assert_eq!(result.hits.len(), 1);
         assert_eq!(result.hits[0].name, "report.PDF");
         assert_eq!(result.hits[0].parent, folder.to_str().unwrap());
-        let hidden = search_subfolders(folder.to_str().unwrap(), "report", true,
-            Some(json!({"extensions":["pdf"], "maximumBytes":"4"})), &cancelled).unwrap();
+        let hidden = search_subfolders(
+            folder.to_str().unwrap(),
+            "report",
+            true,
+            Some(json!({"extensions":["pdf"], "maximumBytes":"4"})),
+            &cancelled,
+        )
+        .unwrap();
         assert_eq!(hidden.hits.len(), 2);
         assert!(!hidden.hits.iter().any(|hit| hit.name == "report-link"));
     }
@@ -85,12 +121,28 @@ mod tests {
         let tree = tempfile::tempdir().unwrap();
         fs::write(tree.path().join("target.txt"), b"data").unwrap();
         let cancelled = AtomicBool::new(true);
-        let result = search_subfolders(tree.path().to_str().unwrap(), "target", false, None, &cancelled).unwrap();
+        let result = search_subfolders(
+            tree.path().to_str().unwrap(),
+            "target",
+            false,
+            None,
+            &cancelled,
+        )
+        .unwrap();
         assert!(result.incomplete);
         assert!(result.hits.is_empty());
         cancelled.store(false, Ordering::Relaxed);
         assert!(search_subfolders("/proc", "target", false, None, &cancelled).is_err());
-        assert!(search_subfolders(tree.path().to_str().unwrap(), "../target", false, None, &cancelled).is_err());
+        assert!(
+            search_subfolders(
+                tree.path().to_str().unwrap(),
+                "../target",
+                false,
+                None,
+                &cancelled
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -99,15 +151,28 @@ mod tests {
         fs::create_dir(tree.path().join("target folder")).unwrap();
         fs::write(tree.path().join("target file"), b"x").unwrap();
         let cancelled = AtomicBool::new(false);
-        let folders = search_subfolders(tree.path().to_str().unwrap(), "target", false,
-            Some(json!({"kind":"folders"})), &cancelled).unwrap();
+        let folders = search_subfolders(
+            tree.path().to_str().unwrap(),
+            "target",
+            false,
+            Some(json!({"kind":"folders"})),
+            &cancelled,
+        )
+        .unwrap();
         assert!(!folders.incomplete);
         assert_eq!(folders.hits.len(), 1);
         assert!(folders.hits[0].directory);
         for index in 0..102 {
             fs::write(tree.path().join(format!("match-{index:03}")), b"x").unwrap();
         }
-        let capped = search_subfolders(tree.path().to_str().unwrap(), "match", false, None, &cancelled).unwrap();
+        let capped = search_subfolders(
+            tree.path().to_str().unwrap(),
+            "match",
+            false,
+            None,
+            &cancelled,
+        )
+        .unwrap();
         assert_eq!(capped.hits.len(), 100);
         assert!(capped.incomplete);
     }

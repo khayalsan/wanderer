@@ -32,6 +32,7 @@ mod workspace_paths_windows;
 #[allow(dead_code)]
 #[path = "../../src-tauri/src/folder_search.rs"]
 mod folder_search;
+pub mod saved_searches;
 pub mod search;
 #[cfg(target_os = "linux")]
 mod search_linux;
