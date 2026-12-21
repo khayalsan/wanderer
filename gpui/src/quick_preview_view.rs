@@ -195,7 +195,7 @@ impl Browser {
         let width = (w - 28.).clamp(120., 820.);
         let height = (h - 32.).clamp(120., 600.);
         let duration = 0.20;
-        let position = if cx.reduce_motion() {
+        let position = if self.reduce_motion(cx) {
             1.
         } else {
             (preview.started.elapsed().as_secs_f32() / duration).clamp(0., 1.)

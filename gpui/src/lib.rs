@@ -53,6 +53,7 @@ mod search_windows;
 #[path = "../../src-tauri/src/windows_streams.rs"]
 mod windows_streams;
 
+pub mod appearance;
 #[cfg(target_os = "linux")]
 pub mod appimage_desktop;
 pub mod batch_rename;

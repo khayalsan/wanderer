@@ -35,7 +35,7 @@ impl Browser {
         let slots = self.tab_slots();
         let (dragged, target) =
             self.tab_motion
-                .release(&slots, accept, Instant::now(), cx.reduce_motion());
+                .release(&slots, accept, Instant::now(), self.reduce_motion(cx));
         if let Some((id, index)) = target {
             self.state.primary_mut().reorder_tab(id, index);
         }
@@ -46,8 +46,8 @@ impl Browser {
     pub fn tab_strip(&mut self, window: &mut Window, cx: &Context<Self>) -> Div {
         let slots = self.tab_slots();
         let now = Instant::now();
-        let painted = self.tab_motion.paint(&slots, now, cx.reduce_motion());
-        if self.tab_motion.animating() && !cx.reduce_motion() {
+        let painted = self.tab_motion.paint(&slots, now, self.reduce_motion(cx));
+        if self.tab_motion.animating() && !self.reduce_motion(cx) {
             window.request_animation_frame();
         }
         let active = self.state.primary().active;
@@ -75,10 +75,11 @@ impl Browser {
                             return;
                         }
                         let pointer = f32::from(event.position.x - bounds.origin.x);
-                        if this
-                            .tab_motion
-                            .move_pointer(pointer, Instant::now(), cx.reduce_motion())
-                        {
+                        if this.tab_motion.move_pointer(
+                            pointer,
+                            Instant::now(),
+                            this.reduce_motion(cx),
+                        ) {
                             cx.stop_propagation();
                             cx.notify();
                         }

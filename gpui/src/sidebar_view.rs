@@ -180,11 +180,12 @@ impl Browser {
         accept: bool,
         cx: &mut Context<Self>,
     ) -> bool {
+        let reduce_motion = self.reduce_motion(cx);
         let rows = &mut self.sidebar.motion[section as usize];
         rows.pointer_y = None;
         let (dragged, target) =
             rows.motion
-                .release(&rows.slots, accept, Instant::now(), cx.reduce_motion());
+                .release(&rows.slots, accept, Instant::now(), reduce_motion);
         if let Some((id, index)) = target
             && let Some(path) = rows
                 .ids
@@ -279,12 +280,13 @@ impl Browser {
         window: &mut Window,
         cx: &Context<Self>,
     ) -> Div {
+        let reduce_motion = self.reduce_motion(cx);
         let rows = &mut self.sidebar.motion[section as usize];
-        rows.configure(&items, rollback, cx.reduce_motion());
+        rows.configure(&items, rollback, reduce_motion);
         let painted = rows
             .motion
-            .paint(&rows.slots, Instant::now(), cx.reduce_motion());
-        if rows.motion.animating() && !cx.reduce_motion() {
+            .paint(&rows.slots, Instant::now(), reduce_motion);
+        if rows.motion.animating() && !reduce_motion {
             window.request_animation_frame();
         }
         let dragged = rows.motion.dragged();
@@ -309,6 +311,7 @@ impl Browser {
                     let scroll_drag = browser.clone();
                     window.on_next_frame(move |_, cx| {
                         let _ = scroll_drag.update(cx, |this, cx| {
+                            let reduce_motion = this.reduce_motion(cx);
                             let rows = &mut this.sidebar.motion[section as usize];
                             if rows.motion.dragged().is_some()
                                 && let Some(pointer_y) = rows.pointer_y
@@ -316,7 +319,7 @@ impl Browser {
                                 rows.motion.move_pointer(
                                     f32::from(pointer_y - bounds.origin.y),
                                     Instant::now(),
-                                    cx.reduce_motion(),
+                                    reduce_motion,
                                 );
                                 cx.notify();
                             }
@@ -329,6 +332,7 @@ impl Browser {
                         return;
                     }
                     let _ = update.update(cx, |this, cx| {
+                        let reduce_motion = this.reduce_motion(cx);
                         let rows = &mut this.sidebar.motion[section as usize];
                         if !rows.motion.grabbing() {
                             return;
@@ -339,10 +343,7 @@ impl Browser {
                         }
                         rows.pointer_y = Some(event.position.y);
                         let y = f32::from(event.position.y - bounds.origin.y);
-                        if rows
-                            .motion
-                            .move_pointer(y, Instant::now(), cx.reduce_motion())
-                        {
+                        if rows.motion.move_pointer(y, Instant::now(), reduce_motion) {
                             cx.stop_propagation();
                             cx.notify();
                         }
@@ -361,6 +362,7 @@ impl Browser {
                         return;
                     }
                     let _ = release.update(cx, |this, cx| {
+                        let reduce_motion = this.reduce_motion(cx);
                         if std::mem::take(&mut this.sidebar.suppress_release) {
                             cx.stop_propagation();
                             return;
@@ -375,7 +377,7 @@ impl Browser {
                             motion.move_pointer(
                                 f32::from(event.position.y - bounds.origin.y),
                                 Instant::now(),
-                                cx.reduce_motion(),
+                                reduce_motion,
                             );
                         }
                         if this.finish_sidebar_drag(section, valid, cx) {

@@ -16,6 +16,7 @@ mod quick_preview_view;
 mod search_dialog;
 mod search_view;
 mod session_view;
+mod settings_view;
 mod sidebar_view;
 mod tab_strip;
 
@@ -33,7 +34,7 @@ use std::{
     ops::Range,
     path::PathBuf,
     rc::Rc,
-    sync::{Arc, OnceLock},
+    sync::Arc,
     time::{Duration, Instant},
 };
 use wanderer_gpui::{
@@ -62,18 +63,6 @@ const TITLE_HEIGHT: f32 = 39.;
 const NAV_HEIGHT: f32 = 52.;
 const PANE_INSETS: f32 = 10.;
 
-fn brand_icon() -> gpui::Img {
-    static IMAGE: OnceLock<Arc<gpui::Image>> = OnceLock::new();
-    let image = IMAGE.get_or_init(|| {
-        Arc::new(gpui::Image {
-            format: gpui::ImageFormat::Png,
-            bytes: include_bytes!("../../assets/wanderer-icon.png").to_vec(),
-            id: 0x5761_6e64_6572_6572,
-        })
-    });
-    img(image.clone()).size(px(26.))
-}
-
 actions!(
     workspace,
     [
@@ -100,7 +89,8 @@ actions!(
         DividerCancel,
         FocusDivider,
         ToggleSplit,
-        SwitchPane
+        SwitchPane,
+        OpenSettings
     ]
 );
 
@@ -261,6 +251,7 @@ struct Browser {
     appimage_dialog: Option<appimage_view::AppImageDialog>,
     #[cfg(target_os = "linux")]
     appimage_dialog_id: u64,
+    settings: settings_view::Settings,
     session: session_view::Session,
     tab_motion: wanderer_gpui::reorder::Motion,
     suppress_tab_release: bool,
@@ -272,6 +263,7 @@ impl Browser {
         start: Option<PathBuf>,
         home: Result<PathBuf, String>,
         session: session_view::Session,
+        settings: settings_view::Settings,
         cx: &mut Context<Self>,
     ) -> Self {
         let focus = cx.focus_handle();
@@ -329,6 +321,7 @@ impl Browser {
             appimage_dialog: None,
             #[cfg(target_os = "linux")]
             appimage_dialog_id: 0,
+            settings,
             session,
             tab_motion: Default::default(),
             suppress_tab_release: false,
@@ -450,8 +443,11 @@ impl Browser {
         self.sort_menu = None;
         self.state.activate(PaneId::Primary);
         self.state.primary_mut().open_tab();
-        self.tab_motion
-            .removed_or_inserted(&self.tab_slots(), Instant::now(), cx.reduce_motion());
+        self.tab_motion.removed_or_inserted(
+            &self.tab_slots(),
+            Instant::now(),
+            self.reduce_motion(cx),
+        );
         self.home(cx);
         cx.notify();
     }
@@ -1102,7 +1098,7 @@ impl Browser {
             self.tab_motion.removed_or_inserted(
                 &self.tab_slots(),
                 Instant::now(),
-                cx.reduce_motion(),
+                self.reduce_motion(cx),
             );
             self.scroll.remove(&(PaneId::Primary, id));
             self.find.remove(&(PaneId::Primary, id));
@@ -1718,6 +1714,7 @@ impl Render for Browser {
         let file_activity = self.file_activity_overlay(window, cx);
         let workspace_dialog = self.workspace_dialog_overlay(window, cx);
         let compare_overlay = self.compare_overlay(window, cx);
+        let settings_overlay = self.settings_overlay(window, cx);
         let batch_rename_overlay = self.batch_rename_overlay(window, cx);
         #[cfg(target_os = "linux")]
         let appimage_overlay = self.appimage_overlay(window, cx);
@@ -1945,12 +1942,15 @@ impl Render for Browser {
             .bg(rgb(FRAME))
             .text_sm()
             .text_color(rgb(INK))
-            .key_context(if self.batch_rename.is_none() {
+            .key_context(if self.batch_rename.is_none() && !self.settings.is_open() {
                 "Wanderer"
             } else {
                 "WandererModal"
             })
             .track_focus(&self.focus)
+            .on_action(
+                cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &DismissSort, window, cx| {
                 #[cfg(target_os = "linux")]
                 if this.appimage_dialog.is_some() {
@@ -2083,11 +2083,29 @@ impl Render for Browser {
                     .px_3()
                     .bg(rgb(TOOLBAR))
                     .overflow_hidden()
-                    .child(brand_icon())
-                    .child(tabs)
+                    .child(settings_view::brand_icon(self.settings.logo(), 26.))
                     .child(
-                        button("new-tab", "+")
-                            .on_click(cx.listener(|this, _, _, cx| this.new_tab(cx))),
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .overflow_hidden()
+                            .child(tabs)
+                            .child(
+                                button("new-tab", "+")
+                                    .on_click(cx.listener(|this, _, _, cx| this.new_tab(cx))),
+                            ),
+                    )
+                    .child(
+                        button("settings", "Settings")
+                            .flex_shrink_0()
+                            .role(gpui::Role::Button)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
+                            ),
                     ),
             )
             .child(
@@ -2181,6 +2199,7 @@ impl Render for Browser {
             .children(workspace_dialog)
             .children(compare_overlay)
             .children(batch_rename_overlay)
+            .children(settings_overlay)
             .children({
                 #[cfg(target_os = "linux")]
                 {
@@ -2199,6 +2218,7 @@ fn main() {
     gpui_platform::application().run(move |cx: &mut App| {
         find_input::bind(cx);
         cx.bind_keys([
+            KeyBinding::new("ctrl-,", OpenSettings, Some("Wanderer && !FindInput && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport")),
             KeyBinding::new(
                 "ctrl-f6",
                 FocusDivider,
@@ -2346,10 +2366,11 @@ fn main() {
             } else {
                 session_view::Session::load(home.as_ref().ok().map(PathBuf::as_path))
             };
-            (start, home, session)
+            let settings = settings_view::Settings::load(home.as_ref().ok().map(PathBuf::as_path));
+            (start, home, session, settings)
         });
         cx.spawn(async move |cx| {
-            let (start, home, session) = boot.await;
+            let (start, home, session, settings) = boot.await;
             let _ = cx.update(|cx| {
                 let bounds = Bounds::centered(None, size(px(1200.), px(770.)), cx);
                 cx.open_window(
@@ -2362,7 +2383,7 @@ fn main() {
                         app_id: Some("dev.khayal.wanderer.gpui".into()),
                         ..Default::default()
                     },
-                    |window, cx| cx.new(|cx| Browser::new(window, start, home, session, cx)),
+                    |window, cx| cx.new(|cx| Browser::new(window, start, home, session, settings, cx)),
                 )
                 .detach_and_log_err(cx);
                 cx.activate(true);
