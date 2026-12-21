@@ -6,6 +6,7 @@ mod filesystem;
 mod file_actions;
 mod path_navigation;
 mod zip_browser;
+mod zip_directory;
 #[cfg(all(target_os = "windows", any(feature = "dev-windows-folder-terminal", feature = "dev-windows-terminal", feature = "dev-file-writes")))]
 mod open_terminal_windows;
 #[cfg(all(target_os = "windows", feature = "dev-file-writes"))]

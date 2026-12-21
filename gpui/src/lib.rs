@@ -116,3 +116,6 @@ pub mod split_layout;
 #[cfg(target_os = "linux")]
 pub mod trash_core;
 pub mod workspace;
+#[allow(dead_code)]
+#[path = "../../src-tauri/src/zip_directory.rs"]
+mod zip_directory;

@@ -5,10 +5,72 @@ use std::{fs::File, io::Read, path::Path};
 pub enum Data {
     Text { value: String, truncated: bool },
     Raster { bytes: Vec<u8>, png: bool },
+    Archive(Vec<ArchiveEntry>),
     Unsupported,
 }
 
+pub struct ArchiveEntry {
+    pub name: String,
+    pub directory: bool,
+    pub size: u64,
+}
+
+#[derive(PartialEq, Eq)]
+struct ArchiveStamp {
+    length: u64,
+    modified: std::time::SystemTime,
+    #[cfg(target_os = "linux")]
+    changed: (i64, i64),
+}
+
+fn zip_stamp(file: &File) -> Result<ArchiveStamp, String> {
+    #[cfg(target_os = "linux")]
+    use std::os::unix::fs::MetadataExt;
+    let info = file.metadata().map_err(|_| "The archive is unavailable")?;
+    let modified = info
+        .modified()
+        .map_err(|_| "Archive timestamps cannot be checked")?;
+    Ok(ArchiveStamp {
+        length: info.len(),
+        modified,
+        #[cfg(target_os = "linux")]
+        changed: (info.ctime(), info.ctime_nsec()),
+    })
+}
+
+fn read_archive(path: &Path) -> Result<Data, String> {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("Choose a ZIP archive")?;
+    with_file(path, |mut file| {
+        let before = zip_stamp(&file)?;
+        let parsed = crate::zip_directory::parse_reader(&mut file, name.to_owned(), before.length)?;
+        if before != zip_stamp(&file)? {
+            return Err("The archive changed while previewing it. Open it again.".into());
+        }
+        let entries = parsed
+            .listing
+            .members
+            .into_iter()
+            .map(|member| ArchiveEntry {
+                name: member.name,
+                directory: member.directory,
+                size: member.size,
+            })
+            .collect();
+        Ok(Data::Archive(entries))
+    })
+}
+
 pub fn read(path: &Path) -> Result<Data, String> {
+    if path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+    {
+        return read_archive(path);
+    }
     if let Some(format) = image_preview::format(path) {
         return with_file(path, |file| {
             let mut bytes = Vec::new();
@@ -130,6 +192,36 @@ mod tests {
             read(&tmp.path().join("anything.exe")),
             Ok(Data::Unsupported)
         ));
+    }
+
+    #[test]
+    fn reads_classic_zip_listing_but_not_member_payload() {
+        let tmp = tempfile::tempdir().unwrap();
+        let zip = tmp.path().join("project.ZIP");
+        // A small, ordinary stored fixture generated from Python zipfile.
+        let bytes = [
+            80u8, 75u8, 3u8, 4u8, 20u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 33u8, 0u8, 87u8, 2u8,
+            196u8, 65u8, 9u8, 0u8, 0u8, 0u8, 9u8, 0u8, 0u8, 0u8, 9u8, 0u8, 0u8, 0u8, 110u8, 111u8,
+            116u8, 101u8, 115u8, 46u8, 116u8, 120u8, 116u8, 115u8, 121u8, 110u8, 116u8, 104u8,
+            101u8, 116u8, 105u8, 99u8, 80u8, 75u8, 1u8, 2u8, 20u8, 3u8, 20u8, 0u8, 0u8, 0u8, 0u8,
+            0u8, 0u8, 0u8, 33u8, 0u8, 87u8, 2u8, 196u8, 65u8, 9u8, 0u8, 0u8, 0u8, 9u8, 0u8, 0u8,
+            0u8, 9u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 128u8, 1u8, 0u8, 0u8,
+            0u8, 0u8, 110u8, 111u8, 116u8, 101u8, 115u8, 46u8, 116u8, 120u8, 116u8, 80u8, 75u8,
+            5u8, 6u8, 0u8, 0u8, 0u8, 0u8, 1u8, 0u8, 1u8, 0u8, 55u8, 0u8, 0u8, 0u8, 48u8, 0u8, 0u8,
+            0u8, 0u8, 0u8,
+        ];
+        fs::write(&zip, bytes).unwrap();
+        let Data::Archive(files) = read(&zip).unwrap() else {
+            panic!("ZIP metadata")
+        };
+        assert_eq!(files.len(), 1);
+        assert_eq!(
+            (files[0].name.as_str(), files[0].directory, files[0].size),
+            ("notes.txt", false, 9)
+        );
+        assert!(!tmp.path().join("notes.txt").exists());
+        fs::write(&zip, b"not an archive").unwrap();
+        assert!(read(&zip).is_err());
     }
 
     #[test]

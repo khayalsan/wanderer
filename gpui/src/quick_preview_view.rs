@@ -40,6 +40,7 @@ enum Phase {
         truncated: bool,
     },
     Raster(Arc<Image>),
+    Archive(Arc<Vec<wanderer_gpui::quick_preview::ArchiveEntry>>),
     Unsupported,
     Failed(String),
 }
@@ -159,6 +160,7 @@ impl Browser {
                         },
                         bytes,
                     ))),
+                    Ok(Data::Archive(entries)) => Phase::Archive(Arc::new(entries)),
                     Ok(Data::Unsupported) => Phase::Unsupported,
                     Err(message) => Phase::Failed(message),
                 };
@@ -252,6 +254,80 @@ impl Browser {
                         .font_family("monospace")
                         .child(value.clone()),
                 ),
+            Phase::Archive(entries) => {
+                let count = entries.len();
+                let members = entries.clone();
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .px_4()
+                            .py_2()
+                            .border_b_1()
+                            .border_color(rgb(LINE))
+                            .text_xs()
+                            .text_color(rgb(MUTED))
+                            .child(format!(
+                                "{count} {} · ZIP contents · read-only",
+                                if count == 1 { "entry" } else { "entries" }
+                            )),
+                    )
+                    .when(count == 0, |body| {
+                        body.child(div().p_4().child("This archive is empty."))
+                    })
+                    .when(count > 0, |body| {
+                        body.child(
+                            uniform_list("zip-preview-members", count, move |range, _, _| {
+                                range
+                                    .map(|index| {
+                                        let item = &members[index];
+                                        div()
+                                            .w_full()
+                                            .h(px(34.))
+                                            .px_4()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .border_b_1()
+                                            .border_color(rgb(LINE))
+                                            .child(file_icon(
+                                                if item.directory {
+                                                    Kind::Folder
+                                                } else {
+                                                    Kind::File
+                                                },
+                                                16.,
+                                            ))
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .child(item.name.clone()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .text_xs()
+                                                    .text_color(rgb(MUTED))
+                                                    .child(if item.directory {
+                                                        "Folder".into()
+                                                    } else {
+                                                        file_size(Some(item.size))
+                                                    }),
+                                            )
+                                    })
+                                    .collect::<Vec<_>>()
+                            })
+                            .flex_1()
+                            .min_h_0()
+                            .w_full(),
+                        )
+                    })
+            }
             Phase::Raster(image) => div().flex_1().min_h_0().p_3().bg(rgb(CANVAS)).child(
                 img(image.clone())
                     .size_full()
