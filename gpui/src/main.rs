@@ -22,6 +22,7 @@ use wanderer_gpui::{
     navigation::{self, Kind, Row},
     pane_zoom::{Zoom, anchored_scroll},
     panes::{PaneId, Panes},
+    split_layout::{Axis, DIVIDER, SplitGeometry, SplitLayout},
     workspace::Intent,
 };
 
@@ -38,6 +39,9 @@ const SELECTED: u32 = 0x26334a;
 const ACCENT: u32 = 0x9ab8ee;
 const SIDEBAR_WIDTH: f32 = 182.;
 const DETAILS_WIDTH: f32 = 218.;
+const TITLE_HEIGHT: f32 = 39.;
+const NAV_HEIGHT: f32 = 52.;
+const PANE_INSETS: f32 = 10.;
 
 actions!(
     workspace,
@@ -57,6 +61,12 @@ actions!(
         GridView,
         FindInFolder,
         DismissSort,
+        DividerBack,
+        DividerForward,
+        DividerStart,
+        DividerEnd,
+        DividerCancel,
+        FocusDivider,
         ToggleSplit,
         SwitchPane
     ]
@@ -101,6 +111,49 @@ fn zoom_owner(pane: PaneId) -> usize {
     usize::from(pane != PaneId::Primary)
 }
 
+#[derive(Clone, Copy)]
+struct ResizeGesture {
+    axis: Axis,
+    first: f32,
+    pointer: f32,
+    ratio: f32,
+}
+
+#[derive(Clone, Copy)]
+struct FileFrame {
+    width: f32,
+    height: f32,
+    sidebar: bool,
+    details: bool,
+    split: Option<SplitGeometry>,
+}
+
+impl FileFrame {
+    fn pane_size(self, pane: PaneId) -> (f32, f32) {
+        match self.split {
+            Some(split) => {
+                let extent = if pane == PaneId::Primary {
+                    split.first
+                } else {
+                    split.second
+                };
+                match split.axis {
+                    Axis::Across => (extent, self.height),
+                    Axis::Down => (self.width, extent),
+                }
+            }
+            None => (self.width, self.height),
+        }
+    }
+}
+
+fn axis_position(axis: Axis, point: gpui::Point<gpui::Pixels>) -> f32 {
+    f32::from(match axis {
+        Axis::Across => point.x,
+        Axis::Down => point.y,
+    })
+}
+
 struct Browser {
     home: Option<PathBuf>,
     home_error: Option<String>,
@@ -111,6 +164,9 @@ struct Browser {
     find: HashMap<(PaneId, u64), (Entity<FindInput>, Subscription)>,
     sort_menu: Option<PaneId>,
     sort_cursor: Option<Sort>,
+    split_layout: SplitLayout,
+    divider_focus: FocusHandle,
+    resize: Option<ResizeGesture>,
 }
 
 impl Browser {
@@ -131,6 +187,9 @@ impl Browser {
             find: HashMap::new(),
             sort_menu: None,
             sort_cursor: None,
+            split_layout: SplitLayout::default(),
+            divider_focus: cx.focus_handle(),
+            resize: None,
         };
         if let Some(path) = start {
             if path.is_absolute() {
@@ -199,6 +258,7 @@ impl Browser {
     }
     fn toggle_split(&mut self, cx: &mut Context<Self>) {
         self.sort_menu = None;
+        self.cancel_resize();
         if let Some(pane) = self.state.close_split() {
             self.scroll.retain(|(owner, _), _| *owner != pane);
             self.find.retain(|(owner, _), _| *owner != pane);
@@ -336,16 +396,188 @@ impl Browser {
         }
     }
 
-    fn file_width(&self, window: &Window) -> f32 {
-        let panes = if self.state.other_id().is_some() {
-            2
+    fn file_frame(&self, window: &Window) -> FileFrame {
+        let viewport = window.viewport_size();
+        let viewport_width = f32::from(viewport.width);
+        let sidebar = viewport_width >= 620.;
+        let details = viewport_width >= 760.;
+        let width = (viewport_width
+            - 16.
+            - if sidebar { SIDEBAR_WIDTH + 8. } else { 0. }
+            - if details { DETAILS_WIDTH + 8. } else { 0. })
+        .max(0.);
+        let height = (f32::from(viewport.height) - TITLE_HEIGHT - NAV_HEIGHT - 16.).max(0.);
+        let split = self
+            .state
+            .other_id()
+            .map(|_| self.split_layout.geometry(width, height));
+        FileFrame {
+            width,
+            height,
+            sidebar,
+            details,
+            split,
+        }
+    }
+
+    fn file_width(&self, pane: PaneId, window: &Window) -> f32 {
+        (self.file_frame(window).pane_size(pane).0 - PANE_INSETS).max(0.)
+    }
+
+    fn cancel_resize(&mut self) {
+        if let Some(gesture) = self.resize.take() {
+            self.split_layout.set_ratio(gesture.axis, gesture.ratio);
+        }
+    }
+
+    fn adjust_split(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+        step: impl FnOnce(SplitGeometry) -> f32,
+    ) {
+        if let Some(geometry) = self.file_frame(window).split {
+            self.split_layout.resize(geometry, step(geometry));
+            cx.notify();
+        }
+    }
+
+    fn split_divider(
+        &self,
+        geometry: SplitGeometry,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let across = geometry.axis == Axis::Across;
+        let focused = self.divider_focus.is_focused(window);
+        let busy = self.resize.is_some();
+        let percent = if geometry.extent > 0. {
+            (geometry.first / geometry.extent * 100.).round()
         } else {
-            1
+            50.
         };
-        let width = f32::from(window.viewport_size().width);
-        ((width - SIDEBAR_WIDTH - DETAILS_WIDTH - 16. - 8. * (panes + 1) as f32) / panes as f32
-            - 10.)
-            .max(0.)
+        let browser = cx.entity().downgrade();
+        div()
+            .id("folder-split-divider")
+            .role(gpui::Role::Splitter)
+            .aria_label("Resize folder panes")
+            .aria_keyshortcuts("Control+F6")
+            .aria_value(format!("{percent}%"))
+            .aria_orientation(if across {
+                gpui::Orientation::Vertical
+            } else {
+                gpui::Orientation::Horizontal
+            })
+            .key_context("SplitDivider")
+            .track_focus(&self.divider_focus)
+            .tab_index(0)
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor(if across {
+                gpui::CursorStyle::ResizeLeftRight
+            } else {
+                gpui::CursorStyle::ResizeUpDown
+            })
+            .when(across, |divider| divider.w(px(DIVIDER)).h_full())
+            .when(!across, |divider| divider.h(px(DIVIDER)).w_full())
+            .hover(|divider| divider.bg(rgb(HOVER)))
+            .when(busy, |divider| divider.bg(rgb(SELECTED)))
+            .child(
+                div()
+                    .bg(rgb(if focused || busy { ACCENT } else { LINE }))
+                    .rounded_full()
+                    .when(across, |bar| bar.w(px(2.)).h(px(36.)))
+                    .when(!across, |bar| bar.h(px(2.)).w(px(36.))),
+            )
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                    this.divider_focus.focus(window, cx);
+                    this.sort_menu = None;
+                    this.resize = Some(ResizeGesture {
+                        axis: geometry.axis,
+                        first: geometry.first,
+                        pointer: axis_position(geometry.axis, event.position),
+                        ratio: this.split_layout.ratio(geometry.axis),
+                    });
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+            .when(busy, |divider| {
+                divider.child(
+                    canvas(
+                        |_, _, _| (),
+                        move |_, (), window, _| {
+                            let release = browser.clone();
+                            window.on_mouse_event(
+                                move |event: &gpui::MouseUpEvent, phase, _, cx| {
+                                    if phase == DispatchPhase::Capture
+                                        && event.button == gpui::MouseButton::Left
+                                    {
+                                        let _ = release.update(cx, |this, cx| {
+                                            this.resize.take();
+                                            cx.notify();
+                                        });
+                                    }
+                                },
+                            );
+                            window.on_mouse_event(
+                                move |event: &gpui::MouseMoveEvent, phase, window, cx| {
+                                    if phase != DispatchPhase::Capture {
+                                        return;
+                                    }
+                                    let _ = browser.update(cx, |this, cx| {
+                                        let Some(gesture) = this.resize else {
+                                            return;
+                                        };
+                                        if event.pressed_button != Some(gpui::MouseButton::Left) {
+                                            this.resize = None;
+                                            cx.notify();
+                                            return;
+                                        }
+                                        let Some(next) = this
+                                            .file_frame(window)
+                                            .split
+                                            .filter(|next| next.axis == gesture.axis)
+                                        else {
+                                            this.cancel_resize();
+                                            cx.notify();
+                                            return;
+                                        };
+                                        let requested = gesture.first
+                                            + axis_position(gesture.axis, event.position)
+                                            - gesture.pointer;
+                                        this.split_layout.resize(next, requested);
+                                        cx.notify();
+                                    });
+                                },
+                            );
+                        },
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+            })
+            .on_action(cx.listener(|this, _: &DividerBack, window, cx| {
+                this.adjust_split(window, cx, |g| g.first - 16.)
+            }))
+            .on_action(cx.listener(|this, _: &DividerForward, window, cx| {
+                this.adjust_split(window, cx, |g| g.first + 16.)
+            }))
+            .on_action(cx.listener(|this, _: &DividerStart, window, cx| {
+                this.adjust_split(window, cx, |g| g.min)
+            }))
+            .on_action(cx.listener(|this, _: &DividerEnd, window, cx| {
+                this.adjust_split(window, cx, |g| g.extent - g.min)
+            }))
+            .on_action(cx.listener(|this, _: &DividerCancel, window, cx| {
+                this.cancel_resize();
+                this.focus.focus(window, cx);
+                cx.notify();
+            }))
     }
 
     fn change_view(
@@ -355,7 +587,7 @@ impl Browser {
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut FolderView),
     ) {
-        let width = self.file_width(window);
+        let width = self.file_width(pane, window);
         let Some(model) = self.state.get_mut(pane) else {
             return;
         };
@@ -414,7 +646,7 @@ impl Browser {
         cx: &mut Context<Self>,
     ) {
         let pane = self.state.active_id();
-        let width = self.file_width(window);
+        let width = self.file_width(pane, window);
         let tab = self.state.active_mut().tab_mut();
         if !vertical && tab.view.layout == Layout::List {
             return;
@@ -723,7 +955,7 @@ impl Browser {
             })
     }
 
-    fn files(&mut self, pane: PaneId, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn files(&mut self, pane: PaneId, frame: FileFrame, cx: &mut Context<Self>) -> Stateful<Div> {
         let tab = self.state.get(pane).expect("rendered pane exists").tab();
         let active_tab = tab.id;
         let current = tab.location.clone();
@@ -734,6 +966,8 @@ impl Browser {
         let grid = view.layout == Layout::Grid;
         let owner = zoom_owner(pane);
         let zoom = self.zoom[owner].level;
+        let (pane_width, pane_height) = frame.pane_size(pane);
+        let width = (pane_width - PANE_INSETS).max(0.);
         let geometry = zoom.geometry(view.layout, width);
         let stride = geometry.columns;
         let status = tab
@@ -770,8 +1004,10 @@ impl Browser {
 
         panel(CANVAS)
             .id(id)
-            .flex_1()
-            .flex_basis(px(0.))
+            .flex_shrink_0()
+            .w(px(pane_width))
+            .h(px(pane_height))
+            .overflow_hidden()
             .when(split && selected, |p| p.border_color(rgb(ACCENT)))
             .on_mouse_down(
                 gpui::MouseButton::Left,
@@ -817,7 +1053,10 @@ impl Browser {
                     .items_center()
                     .gap_1()
                     .px_2()
-                    .h(px(37.))
+                    .min_h(px(37.))
+                    .flex_shrink_0()
+                    .flex_wrap()
+                    .py(px(3.))
                     .border_b_1()
                     .border_color(rgb(LINE))
                     .children(
@@ -843,7 +1082,7 @@ impl Browser {
                                 })),
                         )
                     })
-                    .child(div().flex_1())
+                    .child(div().flex_1().min_w_0())
                     .child(
                         button(
                             "kind-filter",
@@ -1060,12 +1299,12 @@ impl Browser {
 
 impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let width = self.file_width(window);
-        let left = self.files(PaneId::Primary, width, cx);
+        let frame = self.file_frame(window);
+        let left = self.files(PaneId::Primary, frame, cx);
         let right = self
             .state
             .other_id()
-            .map(|pane| self.files(pane, width, cx));
+            .map(|pane| self.files(pane, frame, cx));
         let active = self.state.primary().active;
         let tab = self.state.active().tab();
         let current = tab.location.clone();
@@ -1146,6 +1385,17 @@ impl Render for Browser {
                     cx.notify();
                 }
             }))
+            .on_action(cx.listener(|this, _: &FocusDivider, window, cx| {
+                if this.state.other_id().is_some() {
+                    this.sort_menu = None;
+                    if this.divider_focus.is_focused(window) {
+                        this.focus.focus(window, cx);
+                    } else {
+                        this.divider_focus.focus(window, cx);
+                    }
+                    cx.notify();
+                }
+            }))
             .on_action(cx.listener(|this, _: &FindInFolder, window, cx| {
                 this.start_find(this.state.active_id(), window, cx);
             }))
@@ -1193,13 +1443,17 @@ impl Render for Browser {
                 this.select_row(1, false, window, cx)
             }))
             .on_action(cx.listener(|this, _: &ToggleSplit, _, cx| this.toggle_split(cx)))
-            .on_action(cx.listener(|this, _: &SwitchPane, _, cx| this.switch_pane(cx)))
+            .on_action(cx.listener(|this, _: &SwitchPane, window, cx| {
+                this.focus.focus(window, cx);
+                this.switch_pane(cx);
+            }))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .h(px(39.))
+                    .h(px(TITLE_HEIGHT))
+                    .flex_shrink_0()
                     .px_3()
                     .bg(rgb(TOOLBAR))
                     .overflow_hidden()
@@ -1215,7 +1469,8 @@ impl Render for Browser {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .h(px(52.))
+                    .h(px(NAV_HEIGHT))
+                    .flex_shrink_0()
                     .px_3()
                     .bg(rgb(TOOLBAR))
                     .overflow_hidden()
@@ -1230,6 +1485,26 @@ impl Render for Browser {
                     ))
                     .children(crumbs)
                     .child(div().flex_1())
+                    .when(right.is_some() && frame.width >= 475., |nav| {
+                        nav.child(
+                            button(
+                                "split-axis",
+                                if self.split_layout.preferred == Axis::Across {
+                                    "Stack"
+                                } else {
+                                    "Side by side"
+                                },
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.cancel_resize();
+                                this.split_layout.preferred = match this.split_layout.preferred {
+                                    Axis::Across => Axis::Down,
+                                    Axis::Down => Axis::Across,
+                                };
+                                cx.notify();
+                            })),
+                        )
+                    })
                     .child(
                         button("toggle-split", split_label)
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_split(cx))),
@@ -1242,39 +1517,62 @@ impl Render for Browser {
                     .min_h_0()
                     .gap_2()
                     .p_2()
+                    .when(frame.sidebar, |body| {
+                        body.child(
+                            panel(SIDE)
+                                .w(px(SIDEBAR_WIDTH))
+                                .flex_shrink_0()
+                                .p_3()
+                                .gap_2()
+                                .child(div().text_xs().text_color(rgb(MUTED)).child("PLACES"))
+                                .child(
+                                    button("home", "Home")
+                                        .justify_start()
+                                        .on_click(cx.listener(|this, _, _, cx| this.home(cx))),
+                                ),
+                        )
+                    })
                     .child(
-                        panel(SIDE)
-                            .w(px(SIDEBAR_WIDTH))
-                            .flex_shrink_0()
-                            .p_3()
-                            .gap_2()
-                            .child(div().text_xs().text_color(rgb(MUTED)).child("PLACES"))
-                            .child(
-                                button("home", "Home")
-                                    .justify_start()
-                                    .on_click(cx.listener(|this, _, _, cx| this.home(cx))),
-                            ),
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_h_0()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .when(
+                                frame.split.is_some_and(|split| split.axis == Axis::Down),
+                                |panes| panes.flex_col(),
+                            )
+                            .child(left)
+                            .when_some(frame.split, |panes, split| {
+                                panes.child(self.split_divider(split, window, cx))
+                            })
+                            .children(right),
                     )
-                    .child(left)
-                    .children(right)
-                    .child(
-                        panel(DETAILS)
-                            .w(px(DETAILS_WIDTH))
-                            .flex_shrink_0()
-                            .p_3()
-                            .gap_2()
-                            .child(div().text_xs().text_color(rgb(MUTED)).child("DETAILS"))
-                            .child(div().truncate().child(
-                                chosen.map_or("Nothing selected".into(), |row| row.name.clone()),
-                            ))
-                            .when_some(chosen, |view, row| {
-                                view.child(div().text_color(rgb(MUTED)).child(match row.kind {
-                                    Kind::Folder => "Folder".into(),
-                                    Kind::Link => "Link".into(),
-                                    Kind::File => file_size(row.size),
-                                }))
-                            }),
-                    ),
+                    .when(frame.details, |body| {
+                        body.child(
+                            panel(DETAILS)
+                                .w(px(DETAILS_WIDTH))
+                                .flex_shrink_0()
+                                .p_3()
+                                .gap_2()
+                                .child(div().text_xs().text_color(rgb(MUTED)).child("DETAILS"))
+                                .child(
+                                    div().truncate().child(
+                                        chosen.map_or("Nothing selected".into(), |row| {
+                                            row.name.clone()
+                                        }),
+                                    ),
+                                )
+                                .when_some(chosen, |view, row| {
+                                    view.child(div().text_color(rgb(MUTED)).child(match row.kind {
+                                        Kind::Folder => "Folder".into(),
+                                        Kind::Link => "Link".into(),
+                                        Kind::File => file_size(row.size),
+                                    }))
+                                }),
+                        )
+                    }),
             )
     }
 }
@@ -1284,23 +1582,95 @@ fn main() {
     gpui_platform::application().run(move |cx: &mut App| {
         find_input::bind(cx);
         cx.bind_keys([
+            KeyBinding::new("ctrl-f6", FocusDivider, Some("Wanderer")),
+            KeyBinding::new("left", DividerBack, Some("SplitDivider")),
+            KeyBinding::new("up", DividerBack, Some("SplitDivider")),
+            KeyBinding::new("right", DividerForward, Some("SplitDivider")),
+            KeyBinding::new("down", DividerForward, Some("SplitDivider")),
+            KeyBinding::new("home", DividerStart, Some("SplitDivider")),
+            KeyBinding::new("end", DividerEnd, Some("SplitDivider")),
+            KeyBinding::new("escape", DividerCancel, Some("SplitDivider")),
             KeyBinding::new("ctrl-f", FindInFolder, Some("Wanderer")),
-            KeyBinding::new("escape", DismissSort, Some("Wanderer && !FindInput")),
-            KeyBinding::new("ctrl-t", NewTab, Some("Wanderer && !FindInput")),
-            KeyBinding::new("ctrl-w", CloseTab, Some("Wanderer && !FindInput")),
-            KeyBinding::new("alt-left", Back, Some("Wanderer && !FindInput")),
-            KeyBinding::new("alt-right", Forward, Some("Wanderer && !FindInput")),
-            KeyBinding::new("alt-up", Up, Some("Wanderer && !FindInput")),
-            KeyBinding::new("f5", Refresh, Some("Wanderer && !FindInput")),
-            KeyBinding::new("enter", OpenFolder, Some("Wanderer && !FindInput")),
-            KeyBinding::new("up", SelectUp, Some("Wanderer && !FindInput")),
-            KeyBinding::new("down", SelectDown, Some("Wanderer && !FindInput")),
-            KeyBinding::new("ctrl-1", ListView, Some("Wanderer && !FindInput")),
-            KeyBinding::new("ctrl-2", GridView, Some("Wanderer && !FindInput")),
-            KeyBinding::new("left", SelectLeft, Some("Wanderer && !FindInput")),
-            KeyBinding::new("right", SelectRight, Some("Wanderer && !FindInput")),
-            KeyBinding::new("ctrl-shift-f6", ToggleSplit, Some("Wanderer && !FindInput")),
-            KeyBinding::new("f6", SwitchPane, Some("Wanderer && !FindInput")),
+            KeyBinding::new(
+                "escape",
+                DismissSort,
+                Some("Wanderer && !FindInput && !SplitDivider"),
+            ),
+            KeyBinding::new(
+                "ctrl-t",
+                NewTab,
+                Some("Wanderer && !FindInput && !SplitDivider"),
+            ),
+            KeyBinding::new(
+                "ctrl-w",
+                CloseTab,
+                Some("Wanderer && !FindInput && !SplitDivider"),
+            ),
+            KeyBinding::new(
+                "alt-left",
+                Back,
+                Some("Wanderer && !FindInput && !SplitDivider"),
+            ),
+            KeyBinding::new(
+                "alt-right",
+                Forward,
+                Some("Wanderer && !FindInput && !SplitDivider"),
+            ),
+            KeyBinding::new(
+                "alt-up",
+                Up,
+                Some("Wanderer && !FindInput && !SplitDivider"),
+            ),
+            KeyBinding::new(
+                "f5",
+                Refresh,
+                Some("Wanderer && !FindInput && !SplitDivider"),
+            ),
+            KeyBinding::new(
+                "enter",
+                OpenFolder,
+                Some("Wanderer && !FindInput && !SplitDivider"),
+            ),
+            KeyBinding::new(
+                "up",
+                SelectUp,
+                Some("Wanderer && !FindInput && !SplitDivider"),
+            ),
+            KeyBinding::new(
+                "down",
+                SelectDown,
+                Some("Wanderer && !FindInput && !SplitDivider"),
+            ),
+            KeyBinding::new(
+                "ctrl-1",
+                ListView,
+                Some("Wanderer && !FindInput && !SplitDivider"),
+            ),
+            KeyBinding::new(
+                "ctrl-2",
+                GridView,
+                Some("Wanderer && !FindInput && !SplitDivider"),
+            ),
+            KeyBinding::new(
+                "left",
+                SelectLeft,
+                Some("Wanderer && !FindInput && !SplitDivider"),
+            ),
+            KeyBinding::new(
+                "right",
+                SelectRight,
+                Some("Wanderer && !FindInput && !SplitDivider"),
+            ),
+            KeyBinding::new(
+                "ctrl-shift-f6",
+                ToggleSplit,
+                Some("Wanderer && !FindInput && !SplitDivider"),
+            ),
+            KeyBinding::new(
+                "f6",
+                SwitchPane,
+                Some("Wanderer && !FindInput && !SplitDivider"),
+            ),
         ]);
         let bounds = Bounds::centered(None, size(px(1200.), px(770.)), cx);
         cx.open_window(
