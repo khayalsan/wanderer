@@ -11,6 +11,8 @@ pub(super) struct Settings {
 
 struct SettingsDialog {
     close: FocusHandle,
+    page_switch: FocusHandle,
+    show_shortcuts: bool,
     logos: [FocusHandle; LogoColor::ALL.len()],
     motion: FocusHandle,
     saving: bool,
@@ -102,6 +104,8 @@ impl Browser {
         close.focus(window, cx);
         self.settings.dialog = Some(SettingsDialog {
             close,
+            page_switch: cx.focus_handle(),
+            show_shortcuts: false,
             logos: std::array::from_fn(|_| cx.focus_handle()),
             motion: cx.focus_handle(),
             saving: false,
@@ -169,6 +173,58 @@ impl Browser {
         cx.notify();
     }
 
+    fn toggle_settings_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(dialog) = self.settings.dialog.as_mut().filter(|d| !d.saving) {
+            dialog.show_shortcuts = !dialog.show_shortcuts;
+            dialog.page_switch.focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn shortcut_guide() -> Div {
+        div().flex().flex_col().min_h_0().child(
+            div()
+                .id("shortcut-settings-scroll")
+                .min_h_0()
+                .overflow_y_scroll()
+                .p_4()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .text_color(rgb(MUTED))
+                        .text_xs()
+                        .pb_2()
+                        .child("Current shortcuts"),
+                )
+                .children(shortcut_keys::SHOWN.iter().map(|(action, shortcut)| {
+                    div()
+                        .min_h(px(34.))
+                        .gap_2()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .border_b_1()
+                        .border_color(rgb(LINE))
+                        .child(div().py_1().child(*action))
+                        .child(div().flex().items_center().gap_1().children(
+                            shortcut.split('-').map(|key| {
+                                div()
+                                    .rounded_md()
+                                    .bg(rgb(CANVAS))
+                                    .border_1()
+                                    .border_color(rgb(LINE))
+                                    .px_2()
+                                    .py_1()
+                                    .text_xs()
+                                    .child(shortcut_keys::key_label(key))
+                            }),
+                        ))
+                })),
+        )
+    }
+
     pub(super) fn settings_overlay(&self, window: &Window, cx: &Context<Self>) -> Option<Div> {
         let dialog = self.settings.dialog.as_ref()?;
         let width = (f32::from(window.viewport_size().width) - 24.).clamp(196., 570.);
@@ -176,10 +232,11 @@ impl Browser {
         let enabled = self.settings.readable && !dialog.saving;
         let active = self.settings.logo();
         let motion = self.settings.reduce_motion();
-        let focus_chain: Vec<_> = std::iter::once(dialog.close.clone())
-            .chain(dialog.logos.iter().cloned())
-            .chain(std::iter::once(dialog.motion.clone()))
-            .collect();
+        let mut focus_chain = vec![dialog.close.clone(), dialog.page_switch.clone()];
+        if !dialog.show_shortcuts {
+            focus_chain.extend(dialog.logos.iter().cloned());
+            focus_chain.push(dialog.motion.clone());
+        }
         let choices = LogoColor::ALL
             .into_iter()
             .enumerate()
@@ -233,10 +290,15 @@ impl Browser {
                 .child(div().px_4().h(px(48.)).flex_shrink_0().flex().items_center().justify_between()
                     .border_b_1().border_color(rgb(LINE))
                     .child(div().text_lg().child("Settings"))
+                    .child(button("settings-page-switch", if dialog.show_shortcuts { "Appearance" } else { "Keyboard shortcuts" })
+                        .track_focus(&dialog.page_switch).role(gpui::Role::Button)
+                        .focus(|style| style.bg(rgb(HOVER)))
+                        .on_click(cx.listener(|this, _, window, cx| this.toggle_settings_page(window, cx))))
                     .child(button("close-settings", "Close").track_focus(&dialog.close).role(gpui::Role::Button)
                         .focus(|style| style.bg(rgb(HOVER)))
                         .on_click(cx.listener(|this, _, window, cx| this.close_settings(window, cx)))))
-                .child(div().id("appearance-settings-scroll").min_h_0().overflow_y_scroll().p_4()
+                .when(dialog.show_shortcuts, |panel| panel.child(Self::shortcut_guide()))
+                .when(!dialog.show_shortcuts, |panel| panel.child(div().id("appearance-settings-scroll").min_h_0().overflow_y_scroll().p_4()
                     .flex().flex_col().gap_2()
                     .child("App logo")
                     .child(div().text_xs().text_color(rgb(MUTED)).child("Changes the logo in the title bar."))
@@ -250,6 +312,6 @@ impl Browser {
                             .when(enabled, |row| row.on_click(cx.listener(|this, _, _, cx| this.change_settings(None, cx)))))
                         .child(div().text_xs().text_color(rgb(MUTED)).child("Stops tab and sidebar settling and Quick Preview animations.")))
                     .when(dialog.saving, |body| body.child(div().text_color(rgb(MUTED)).child("Saving settings…")))
-                    .when_some(dialog.status, |body, message| body.child(div().text_color(rgb(MUTED)).child(message))))))
+                    .when_some(dialog.status, |body, message| body.child(div().text_color(rgb(MUTED)).child(message)))))))
     }
 }

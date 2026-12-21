@@ -18,6 +18,7 @@ mod search_dialog;
 mod search_view;
 mod session_view;
 mod settings_view;
+mod shortcut_keys;
 mod sidebar_view;
 mod tab_strip;
 
@@ -2243,11 +2244,11 @@ fn main() {
         find_input::bind(cx);
         let tab_keys = "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport";
         cx.bind_keys([
-            KeyBinding::new("ctrl-tab", NextTab, Some(tab_keys)),
-            KeyBinding::new("ctrl-shift-tab", PreviousTab, Some(tab_keys)),
-            KeyBinding::new("ctrl-,", OpenSettings, Some("Wanderer && !FindInput && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport")),
+            KeyBinding::new(shortcut_keys::NEXT_TAB, NextTab, Some(tab_keys)),
+            KeyBinding::new(shortcut_keys::PREVIOUS_TAB, PreviousTab, Some(tab_keys)),
+            KeyBinding::new(shortcut_keys::SETTINGS, OpenSettings, Some("Wanderer && !FindInput && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport")),
             KeyBinding::new(
-                "ctrl-f6",
+                shortcut_keys::DIVIDER,
                 FocusDivider,
                 Some("Wanderer && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport"),
             ),
@@ -2266,12 +2267,12 @@ fn main() {
             KeyBinding::new("escape", DividerCancel, Some("SplitDivider")),
             KeyBinding::new("escape", DividerCancel, Some("DockDivider")),
             KeyBinding::new(
-                "space",
+                shortcut_keys::PREVIEW,
                 ToggleQuickPreview,
                 Some("Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport"),
             ),
             KeyBinding::new(
-                "ctrl-f",
+                shortcut_keys::FIND,
                 FindInFolder,
                 Some("Wanderer && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport"),
             ),
@@ -2281,42 +2282,42 @@ fn main() {
                 Some("Wanderer && !FindInput && !SplitDivider && !DockDivider && !FolderTree"),
             ),
             KeyBinding::new(
-                "ctrl-t",
+                shortcut_keys::NEW_TAB,
                 NewTab,
                 Some(
                     "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
                 ),
             ),
             KeyBinding::new(
-                "ctrl-w",
+                shortcut_keys::CLOSE_TAB,
                 CloseTab,
                 Some(
                     "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
                 ),
             ),
             KeyBinding::new(
-                "alt-left",
+                shortcut_keys::BACK,
                 Back,
                 Some(
                     "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
                 ),
             ),
             KeyBinding::new(
-                "alt-right",
+                shortcut_keys::FORWARD,
                 Forward,
                 Some(
                     "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
                 ),
             ),
             KeyBinding::new(
-                "alt-up",
+                shortcut_keys::UP,
                 Up,
                 Some(
                     "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
                 ),
             ),
             KeyBinding::new(
-                "f5",
+                shortcut_keys::REFRESH,
                 Refresh,
                 Some(
                     "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
@@ -2344,14 +2345,14 @@ fn main() {
                 ),
             ),
             KeyBinding::new(
-                "ctrl-1",
+                shortcut_keys::LIST,
                 ListView,
                 Some(
                     "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
                 ),
             ),
             KeyBinding::new(
-                "ctrl-2",
+                shortcut_keys::GRID,
                 GridView,
                 Some(
                     "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
@@ -2372,14 +2373,14 @@ fn main() {
                 ),
             ),
             KeyBinding::new(
-                "ctrl-shift-f6",
+                shortcut_keys::SPLIT,
                 ToggleSplit,
                 Some(
                     "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
                 ),
             ),
             KeyBinding::new(
-                "f6",
+                shortcut_keys::PANE,
                 SwitchPane,
                 Some(
                     "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
