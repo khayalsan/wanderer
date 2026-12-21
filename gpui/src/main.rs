@@ -4,15 +4,17 @@ mod find_input;
 
 use find_input::{FindEvent, FindInput};
 use gpui::{
-    App, Bounds, Context, DispatchPhase, Div, Entity, FocusHandle, KeyBinding, Render, ScrollEvent,
-    ScrollStrategy, SharedString, Stateful, Subscription, TitlebarOptions, UniformListScrollHandle,
-    Window, WindowBounds, WindowOptions, actions, canvas, div, point, prelude::*, px, rgb, rgba,
-    size, svg, uniform_list,
+    Anchor, AnchoredPositionMode, App, Bounds, Context, DispatchPhase, Div, Entity, FocusHandle,
+    KeyBinding, Render, ScrollEvent, ScrollStrategy, SharedString, Stateful, Subscription,
+    TitlebarOptions, UniformListScrollHandle, Window, WindowBounds, WindowOptions, actions,
+    anchored, canvas, deferred, div, point, prelude::*, px, rgb, rgba, size, svg, uniform_list,
 };
 use std::{
+    cell::Cell,
     collections::HashMap,
     ops::Range,
     path::PathBuf,
+    rc::Rc,
     time::{Duration, Instant},
 };
 use wanderer_gpui::{
@@ -54,6 +56,7 @@ actions!(
         ListView,
         GridView,
         FindInFolder,
+        DismissSort,
         ToggleSplit,
         SwitchPane
     ]
@@ -106,6 +109,8 @@ struct Browser {
     scroll: HashMap<(PaneId, u64), UniformListScrollHandle>,
     zoom: [PaneZoom; 2],
     find: HashMap<(PaneId, u64), (Entity<FindInput>, Subscription)>,
+    sort_menu: Option<PaneId>,
+    sort_cursor: Option<Sort>,
 }
 
 impl Browser {
@@ -124,6 +129,8 @@ impl Browser {
             scroll: HashMap::new(),
             zoom: Default::default(),
             find: HashMap::new(),
+            sort_menu: None,
+            sort_cursor: None,
         };
         if let Some(path) = start {
             if path.is_absolute() {
@@ -143,6 +150,7 @@ impl Browser {
     }
 
     fn go_in(&mut self, pane: PaneId, path: PathBuf, intent: Intent, cx: &mut Context<Self>) {
+        self.sort_menu = None;
         let Some(home) = self.home.clone() else {
             return;
         };
@@ -183,12 +191,14 @@ impl Browser {
         }
     }
     fn new_tab(&mut self, cx: &mut Context<Self>) {
+        self.sort_menu = None;
         self.state.activate(PaneId::Primary);
         self.state.primary_mut().open_tab();
         self.home(cx);
         cx.notify();
     }
     fn toggle_split(&mut self, cx: &mut Context<Self>) {
+        self.sort_menu = None;
         if let Some(pane) = self.state.close_split() {
             self.scroll.retain(|(owner, _), _| *owner != pane);
             self.find.retain(|(owner, _), _| *owner != pane);
@@ -208,6 +218,7 @@ impl Browser {
     }
 
     fn switch_pane(&mut self, cx: &mut Context<Self>) {
+        self.sort_menu = None;
         if let Some(other) = self.state.other_id() {
             let target = if self.state.active_id() == PaneId::Primary {
                 other
@@ -224,6 +235,7 @@ impl Browser {
     }
 
     fn move_in_pane(&mut self, pane: PaneId, intent: Intent, cx: &mut Context<Self>) {
+        self.sort_menu = None;
         if !self.state.activate(pane) {
             return;
         }
@@ -368,6 +380,32 @@ impl Browser {
         cx.notify();
     }
 
+    fn move_sort_cursor(&mut self, delta: isize, cx: &mut Context<Self>) -> bool {
+        let Some(model) = self.sort_menu.and_then(|pane| self.state.get(pane)) else {
+            return false;
+        };
+        let sort = self.sort_cursor.unwrap_or(model.tab().view.sort);
+        let index = Sort::ALL.iter().position(|&key| key == sort).unwrap_or(0);
+        self.sort_cursor =
+            Some(Sort::ALL[(index as isize + delta).rem_euclid(Sort::ALL.len() as isize) as usize]);
+        cx.notify();
+        true
+    }
+
+    fn commit_sort_cursor(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        let Some(pane) = self.sort_menu.take() else {
+            return false;
+        };
+        let cursor = self.sort_cursor.take();
+        if let Some(sort) =
+            cursor.or_else(|| self.state.get(pane).map(|model| model.tab().view.sort))
+        {
+            self.change_view(pane, window, cx, |view| view.sort_by(sort));
+        }
+        cx.notify();
+        true
+    }
+
     fn select_row(
         &mut self,
         delta: isize,
@@ -418,6 +456,7 @@ impl Browser {
     }
 
     fn close(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.sort_menu = None;
         self.state.primary_mut().close_tab(id);
         if !self.state.primary().tabs.iter().any(|tab| tab.id == id) {
             self.scroll.remove(&(PaneId::Primary, id));
@@ -564,6 +603,126 @@ fn file_size(size: Option<u64>) -> String {
 }
 
 impl Browser {
+    fn sort_picker(&self, pane: PaneId, view: FolderView, cx: &Context<Self>) -> Stateful<Div> {
+        let opened = self.sort_menu == Some(pane);
+        let trigger = Rc::new(Cell::new(None::<Bounds<gpui::Pixels>>));
+        let trigger_for_paint = Rc::clone(&trigger);
+        let button_width = px(116.);
+        div()
+            .id("sort-picker")
+            .relative()
+            .w(button_width)
+            .flex_shrink_0()
+            .child(
+                button(
+                    "sort-trigger",
+                    format!(
+                        "Sort {} {}",
+                        view.sort.label(),
+                        if view.descending { "↓" } else { "↑" }
+                    ),
+                )
+                .w_full()
+                .aria_label(format!(
+                    "Sort by {}, {}",
+                    view.sort.label(),
+                    if view.descending {
+                        "descending"
+                    } else {
+                        "ascending"
+                    }
+                ))
+                .aria_expanded(opened)
+                .when(opened, |b| b.bg(rgb(SELECTED)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.sort_cursor = None;
+                    this.sort_menu = if this.sort_menu == Some(pane) {
+                        None
+                    } else {
+                        Some(pane)
+                    };
+                    cx.notify();
+                })),
+            )
+            .when(opened, |picker| {
+                picker
+                    .child(
+                        canvas(
+                            move |bounds, _, _| trigger_for_paint.set(Some(bounds)),
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+                    .child(
+                        deferred(
+                            anchored()
+                                .position_mode(AnchoredPositionMode::Local)
+                                .position(point(button_width, px(34.)))
+                                .anchor(Anchor::TopRight)
+                                .snap_to_window_with_margin(px(8.))
+                                .child(
+                                    div()
+                                        .id("sort-menu")
+                                        .occlude()
+                                        .flex()
+                                        .flex_col()
+                                        .w(px(142.))
+                                        .p_1()
+                                        .rounded_md()
+                                        .border_1()
+                                        .border_color(rgb(LINE))
+                                        .bg(rgb(TOOLBAR))
+                                        .shadow_lg()
+                                        .on_mouse_down_out(cx.listener(
+                                            move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                                if !trigger.get().is_some_and(|bounds| {
+                                                    bounds.contains(&event.position)
+                                                }) {
+                                                    this.sort_menu = None;
+                                                    cx.notify();
+                                                }
+                                            },
+                                        ))
+                                        .children(Sort::ALL.into_iter().map(|sort| {
+                                            let current = sort == view.sort;
+                                            button(("sort-option", sort as usize), sort.label())
+                                                .justify_between()
+                                                .when(self.sort_cursor == Some(sort), |row| {
+                                                    row.bg(rgb(HOVER))
+                                                })
+                                                .border_l_2()
+                                                .border_color(if current {
+                                                    rgb(ACCENT).into()
+                                                } else {
+                                                    rgba(0)
+                                                })
+                                                .when(current, |row| {
+                                                    row.child(if view.descending {
+                                                        "↓"
+                                                    } else {
+                                                        "↑"
+                                                    })
+                                                })
+                                                .on_mouse_move(cx.listener(|this, _, _, cx| {
+                                                    if this.sort_cursor.take().is_some() {
+                                                        cx.notify();
+                                                    }
+                                                }))
+                                                .on_click(cx.listener(move |this, _, w, cx| {
+                                                    this.sort_menu = None;
+                                                    this.change_view(pane, w, cx, |v| {
+                                                        v.sort_by(sort)
+                                                    });
+                                                }))
+                                        })),
+                                ),
+                        )
+                        .priority(1),
+                    )
+            })
+    }
+
     fn files(&mut self, pane: PaneId, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         let tab = self.state.get(pane).expect("rendered pane exists").tab();
         let active_tab = tab.id;
@@ -706,30 +865,8 @@ impl Browser {
                             },
                         )),
                     )
-                    .when(grid, |toolbar| {
-                        toolbar.child(
-                            button(
-                                "grid-sort",
-                                match (view.sort, view.descending) {
-                                    (Sort::Name, false) => "Name ↑",
-                                    (Sort::Name, true) => "Name ↓",
-                                    (Sort::Size, false) => "Size ↑",
-                                    (Sort::Size, true) => "Size ↓",
-                                },
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, window, cx| {
-                                    this.change_view(pane, window, cx, |v| {
-                                        match (v.sort, v.descending) {
-                                            (Sort::Name, false) => v.sort_by(Sort::Name),
-                                            (Sort::Name, true) => v.sort_by(Sort::Size),
-                                            (Sort::Size, true) => v.sort_by(Sort::Size),
-                                            (Sort::Size, false) => v.sort_by(Sort::Name),
-                                        };
-                                    });
-                                },
-                            )),
-                        )
+                    .when(current.is_some(), |toolbar| {
+                        toolbar.child(self.sort_picker(pane, view, cx))
                     }),
             )
             .when_some(find, |panel, input| {
@@ -1004,6 +1141,11 @@ impl Render for Browser {
             .text_color(rgb(INK))
             .key_context("Wanderer")
             .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &DismissSort, _, cx| {
+                if this.sort_menu.take().is_some() {
+                    cx.notify();
+                }
+            }))
             .on_action(cx.listener(|this, _: &FindInFolder, window, cx| {
                 this.start_find(this.state.active_id(), window, cx);
             }))
@@ -1029,15 +1171,21 @@ impl Render for Browser {
             .on_action(
                 cx.listener(|this, _: &Refresh, _, cx| this.move_in_history(Intent::Refresh, cx)),
             )
-            .on_action(cx.listener(|this, _: &OpenFolder, _, cx| this.open_selection(cx)))
-            .on_action(
-                cx.listener(|this, _: &SelectUp, window, cx| this.select_row(-1, true, window, cx)),
-            )
-            .on_action(
-                cx.listener(|this, _: &SelectDown, window, cx| {
-                    this.select_row(1, true, window, cx)
-                }),
-            )
+            .on_action(cx.listener(|this, _: &OpenFolder, window, cx| {
+                if !this.commit_sort_cursor(window, cx) {
+                    this.open_selection(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SelectUp, window, cx| {
+                if !this.move_sort_cursor(-1, cx) {
+                    this.select_row(-1, true, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SelectDown, window, cx| {
+                if !this.move_sort_cursor(1, cx) {
+                    this.select_row(1, true, window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &SelectLeft, window, cx| {
                 this.select_row(-1, false, window, cx)
             }))
@@ -1137,6 +1285,7 @@ fn main() {
         find_input::bind(cx);
         cx.bind_keys([
             KeyBinding::new("ctrl-f", FindInFolder, Some("Wanderer")),
+            KeyBinding::new("escape", DismissSort, Some("Wanderer && !FindInput")),
             KeyBinding::new("ctrl-t", NewTab, Some("Wanderer && !FindInput")),
             KeyBinding::new("ctrl-w", CloseTab, Some("Wanderer && !FindInput")),
             KeyBinding::new("alt-left", Back, Some("Wanderer && !FindInput")),

@@ -236,6 +236,7 @@ mod tests {
                 path: first.path.join(name),
                 kind,
                 size: None,
+                modified: None,
             });
         }
         let file = first.path.join("file");

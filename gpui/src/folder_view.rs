@@ -13,7 +13,22 @@ pub enum Layout {
 pub enum Sort {
     #[default]
     Name,
+    Modified,
     Size,
+    Kind,
+}
+
+impl Sort {
+    pub const ALL: [Self; 4] = [Self::Name, Self::Modified, Self::Size, Self::Kind];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Name => "Name",
+            Self::Modified => "Modified",
+            Self::Size => "Size",
+            Self::Kind => "Kind",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -37,7 +52,7 @@ impl FolderView {
         self.descending = if sort == self.sort {
             !self.descending
         } else {
-            sort == Sort::Size
+            matches!(sort, Sort::Modified | Sort::Size)
         };
         self.sort = sort;
     }
@@ -68,18 +83,31 @@ impl FolderView {
                 .cmp(&(left.kind == Kind::Folder))
                 .then_with(|| match self.sort {
                     Sort::Name => self.direction(natural_cmp(&keys[a], &keys[b])),
-                    Sort::Size => match (left.size, right.size) {
-                        (Some(a), Some(b)) => self.direction(a.cmp(&b)),
-                        (Some(_), None) => Ordering::Less,
-                        (None, Some(_)) => Ordering::Greater,
-                        _ => Ordering::Equal,
-                    },
+                    Sort::Size => self.optional(left.size, right.size),
+                    Sort::Modified => self.optional(left.modified, right.modified),
+                    Sort::Kind => {
+                        let kind_rank = |kind| match kind {
+                            Kind::Folder => 0,
+                            Kind::File => 1,
+                            Kind::Link => 2,
+                        };
+                        self.direction(kind_rank(left.kind).cmp(&kind_rank(right.kind)))
+                    }
                 })
                 .then_with(|| natural_cmp(&keys[a], &keys[b]))
                 .then_with(|| left.path.cmp(&right.path))
                 .then_with(|| a.cmp(&b))
         });
         order
+    }
+
+    fn optional(&self, left: Option<u64>, right: Option<u64>) -> Ordering {
+        match (left, right) {
+            (Some(a), Some(b)) => self.direction(a.cmp(&b)),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => Ordering::Equal,
+        }
     }
 
     fn direction(&self, order: Ordering) -> Ordering {
@@ -130,6 +158,7 @@ mod tests {
             path: name.into(),
             kind,
             size,
+            modified: None,
         };
         let rows = [
             row("File10", Kind::File, Some(1)),
@@ -149,6 +178,36 @@ mod tests {
         assert_eq!(view.project(&rows, ""), [0, 1]);
         assert_eq!(view.project(&rows, " fIlE2 "), [1]);
         assert!(view.project(&rows, "dir").is_empty());
+    }
+
+    #[test]
+    fn metadata_sort_keeps_folders_first_unknowns_last_and_natural_ties() {
+        let item = |name: &str, kind, modified| Row {
+            name: name.into(),
+            path: name.into(),
+            kind,
+            size: None,
+            modified,
+        };
+        let rows = [
+            item("dir10", Kind::Folder, Some(50)),
+            item("dir2", Kind::Folder, Some(50)),
+            item("dir1", Kind::Folder, None),
+            item("doc10", Kind::File, Some(10)),
+            item("doc2", Kind::File, Some(10)),
+            item("a-old", Kind::File, Some(1)),
+            item("jump", Kind::Link, Some(20)),
+            item("aaa", Kind::File, None),
+        ];
+        let mut view = FolderView::default();
+        view.sort_by(Sort::Modified);
+        assert_eq!(view.project(&rows, ""), [1, 0, 2, 6, 4, 3, 5, 7]);
+        view.sort_by(Sort::Modified);
+        assert_eq!(view.project(&rows, ""), [1, 0, 2, 5, 4, 3, 6, 7]);
+        view.sort_by(Sort::Kind);
+        assert_eq!(view.project(&rows, ""), [2, 1, 0, 5, 7, 4, 3, 6]);
+        view.sort_by(Sort::Kind);
+        assert_eq!(view.project(&rows, ""), [2, 1, 0, 6, 5, 7, 4, 3]);
     }
 
     #[test]

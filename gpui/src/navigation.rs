@@ -13,6 +13,7 @@ pub struct Row {
     pub path: PathBuf,
     pub kind: Kind,
     pub size: Option<u64>,
+    pub modified: Option<u64>,
 }
 
 #[derive(Clone, Debug)]
@@ -75,6 +76,7 @@ pub fn read_location(home: &Path, path: &Path) -> Result<Location, String> {
                     _ => Kind::Link,
                 },
                 size: row.size,
+                modified: row.modified,
             })
             .collect(),
     })
