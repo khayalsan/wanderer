@@ -1,5 +1,5 @@
 use super::*;
-use gpui::{Image, ImageFormat, ObjectFit, StyledImage};
+use gpui::{Image, ImageFormat, ObjectFit, ScrollHandle, StyledImage};
 use std::{cell::RefCell, sync::Arc};
 use wanderer_gpui::quick_preview::{self, Data};
 
@@ -52,6 +52,22 @@ pub(super) struct QuickPreview {
     phase: Phase,
     origin: Option<IconBounds>,
     started: Instant,
+    text_scroll: ScrollHandle,
+    archive_scroll: UniformListScrollHandle,
+}
+
+fn key_scroll(key: &str, current: f32, limit: f32, viewport: f32, row: f32) -> Option<f32> {
+    let page = (viewport - row).max(row);
+    let next = match key {
+        "up" => current + row,
+        "down" => current - row,
+        "pageup" => current + page,
+        "pagedown" => current - page,
+        "home" => 0.,
+        "end" => -limit,
+        _ => return None,
+    };
+    Some(next.clamp(-limit, 0.))
 }
 
 impl Browser {
@@ -131,6 +147,8 @@ impl Browser {
             phase: Phase::Loading,
             origin,
             started: Instant::now(),
+            text_scroll: ScrollHandle::new(),
+            archive_scroll: UniformListScrollHandle::new(),
         });
         self.preview_focus.focus(window, cx);
         let task = cx
@@ -176,6 +194,33 @@ impl Browser {
             self.focus.focus(window, cx);
             cx.notify();
         }
+    }
+
+    fn scroll_preview_with_key(&mut self, event: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
+        let Some(preview) = self.quick_preview.as_ref() else {
+            return;
+        };
+        if event.keystroke.modifiers.modified() {
+            return;
+        }
+        let (scroll, row) = match &preview.phase {
+            Phase::Text { .. } => (preview.text_scroll.clone(), 22.),
+            Phase::Archive(_) => (preview.archive_scroll.0.borrow().base_handle.clone(), 34.),
+            _ => return,
+        };
+        let position = scroll.offset();
+        let Some(next) = key_scroll(
+            &event.keystroke.key,
+            f32::from(position.y),
+            f32::from(scroll.max_offset().y),
+            f32::from(scroll.bounds().size.height),
+            row,
+        ) else {
+            return;
+        };
+        scroll.set_offset(point(position.x, px(next)));
+        cx.stop_propagation();
+        cx.notify();
     }
 
     pub(super) fn quick_preview_overlay(
@@ -250,6 +295,7 @@ impl Browser {
                         .flex_1()
                         .min_h_0()
                         .overflow_y_scroll()
+                        .track_scroll(&preview.text_scroll)
                         .p_4()
                         .font_family("monospace")
                         .child(value.clone()),
@@ -324,7 +370,8 @@ impl Browser {
                             })
                             .flex_1()
                             .min_h_0()
-                            .w_full(),
+                            .w_full()
+                            .track_scroll(&preview.archive_scroll),
                         )
                     })
             }
@@ -341,6 +388,9 @@ impl Browser {
                 .occlude()
                 .key_context("QuickPreview")
                 .track_focus(&self.preview_focus)
+                .on_key_down(
+                    cx.listener(|this, event, _, cx| this.scroll_preview_with_key(event, cx)),
+                )
                 .bg(rgba(0x000000b0).opacity(t))
                 .child(
                     panel(DETAILS)
@@ -370,5 +420,21 @@ impl Browser {
                         .child(content),
                 ),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::key_scroll;
+
+    #[test]
+    fn preview_scrolls_a_row_or_page_without_crossing_the_bounds() {
+        assert_eq!(key_scroll("down", 0., 1000., 250., 34.), Some(-34.));
+        assert_eq!(key_scroll("pagedown", -34., 1000., 250., 34.), Some(-250.));
+        assert_eq!(key_scroll("pageup", -34., 1000., 250., 34.), Some(0.));
+        assert_eq!(key_scroll("down", -990., 1000., 250., 34.), Some(-1000.));
+        assert_eq!(key_scroll("end", 0., 1000., 250., 34.), Some(-1000.));
+        assert_eq!(key_scroll("home", -900., 1000., 250., 34.), Some(0.));
+        assert_eq!(key_scroll("escape", -900., 1000., 250., 34.), None);
     }
 }
