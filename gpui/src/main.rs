@@ -8,7 +8,8 @@ use gpui::{
 use std::{collections::HashMap, ops::Range, path::PathBuf};
 use wanderer_gpui::{
     navigation::{self, Kind, Row},
-    workspace::{Intent, Workspace},
+    panes::{PaneId, Panes},
+    workspace::Intent,
 };
 
 const FRAME: u32 = 0x050506;
@@ -26,7 +27,17 @@ const ACCENT: u32 = 0x9ab8ee;
 actions!(
     workspace,
     [
-        NewTab, CloseTab, Back, Forward, Up, Refresh, OpenFolder, SelectUp, SelectDown
+        NewTab,
+        CloseTab,
+        Back,
+        Forward,
+        Up,
+        Refresh,
+        OpenFolder,
+        SelectUp,
+        SelectDown,
+        ToggleSplit,
+        SwitchPane
     ]
 );
 
@@ -34,8 +45,8 @@ struct Browser {
     home: Option<PathBuf>,
     home_error: Option<String>,
     focus: FocusHandle,
-    state: Workspace,
-    scroll: HashMap<u64, UniformListScrollHandle>,
+    state: Panes,
+    scroll: HashMap<(PaneId, u64), UniformListScrollHandle>,
 }
 
 impl Browser {
@@ -50,14 +61,15 @@ impl Browser {
             home,
             home_error,
             focus,
-            state: Workspace::new(),
+            state: Panes::new(),
             scroll: HashMap::new(),
         };
         if let Some(path) = start {
             if path.is_absolute() {
                 browser.go(path, Intent::Open, cx);
             } else {
-                browser.state.tab_mut().error = Some("Use an absolute startup folder path".into());
+                browser.state.active_mut().tab_mut().error =
+                    Some("Use an absolute startup folder path".into());
             }
         } else {
             browser.home(cx);
@@ -66,21 +78,27 @@ impl Browser {
     }
 
     fn go(&mut self, path: PathBuf, intent: Intent, cx: &mut Context<Self>) {
+        self.go_in(self.state.active_id(), path, intent, cx);
+    }
+
+    fn go_in(&mut self, pane: PaneId, path: PathBuf, intent: Intent, cx: &mut Context<Self>) {
         let Some(home) = self.home.clone() else {
             return;
         };
-        let request = self.state.begin(path.clone(), intent);
+        let Some(request) = self.state.begin(pane, path.clone(), intent) else {
+            return;
+        };
         let background = cx
             .background_executor()
             .spawn(async move { navigation::read_location(&home, &path) });
         cx.spawn(async move |this, cx| {
             let response = background.await;
             let _ = this.update(cx, |browser, cx| {
-                let reset = response.is_ok() && request.intent() != Intent::Refresh;
-                let tab = request.tab;
+                let reset = response.is_ok() && request.ticket.intent() != Intent::Refresh;
+                let key = (request.pane, request.ticket.tab);
                 if browser.state.finish(request, response) {
                     if reset {
-                        browser.scroll.remove(&tab);
+                        browser.scroll.remove(&key);
                     }
                     cx.notify();
                 }
@@ -96,12 +114,50 @@ impl Browser {
         }
     }
     fn new_tab(&mut self, cx: &mut Context<Self>) {
-        self.state.open_tab();
+        self.state.activate(PaneId::Primary);
+        self.state.primary_mut().open_tab();
         self.home(cx);
         cx.notify();
     }
+    fn toggle_split(&mut self, cx: &mut Context<Self>) {
+        if let Some(pane) = self.state.close_split() {
+            self.scroll.retain(|(owner, _), _| *owner != pane);
+        } else {
+            let pane = self.state.open_split();
+            if self
+                .state
+                .get(pane)
+                .is_some_and(|workspace| workspace.tab().location.is_none())
+            {
+                if let Some(path) = self.home.clone() {
+                    self.go_in(pane, path, Intent::Open, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn switch_pane(&mut self, cx: &mut Context<Self>) {
+        if let Some(other) = self.state.other_id() {
+            let target = if self.state.active_id() == PaneId::Primary {
+                other
+            } else {
+                PaneId::Primary
+            };
+            self.state.activate(target);
+            cx.notify();
+        }
+    }
+
     fn move_in_history(&mut self, intent: Intent, cx: &mut Context<Self>) {
-        let tab = self.state.tab();
+        self.move_in_pane(self.state.active_id(), intent, cx);
+    }
+
+    fn move_in_pane(&mut self, pane: PaneId, intent: Intent, cx: &mut Context<Self>) {
+        if !self.state.activate(pane) {
+            return;
+        }
+        let tab = self.state.active().tab();
         let path = match intent {
             Intent::Back => tab.back(),
             Intent::Forward => tab.forward(),
@@ -116,11 +172,13 @@ impl Browser {
                 .or_else(|| self.home.clone()),
         };
         if let Some(path) = path {
-            self.go(path, intent, cx);
+            self.go_in(pane, path, intent, cx);
+        } else {
+            cx.notify();
         }
     }
     fn open_selection(&mut self, cx: &mut Context<Self>) {
-        let tab = self.state.tab();
+        let tab = self.state.active().tab();
         let target =
             tab.location
                 .as_ref()
@@ -136,7 +194,8 @@ impl Browser {
     }
 
     fn select_row(&mut self, down: bool, cx: &mut Context<Self>) {
-        let tab = self.state.tab_mut();
+        let pane = self.state.active_id();
+        let tab = self.state.active_mut().tab_mut();
         let Some(folder) = &tab.location else {
             return;
         };
@@ -154,27 +213,33 @@ impl Browser {
             (None, false) => folder.rows.len() - 1,
         };
         tab.chosen = Some(folder.rows[index].path.clone());
-        self.scroll.entry(tab.id).or_default().scroll_to_item(
-            index,
-            if down {
-                ScrollStrategy::Bottom
-            } else {
-                ScrollStrategy::Top
-            },
-        );
+        self.scroll
+            .entry((pane, tab.id))
+            .or_default()
+            .scroll_to_item(
+                index,
+                if down {
+                    ScrollStrategy::Bottom
+                } else {
+                    ScrollStrategy::Top
+                },
+            );
         cx.notify();
     }
 
     fn close(&mut self, id: u64, cx: &mut Context<Self>) {
-        self.state.close_tab(id);
-        if !self.state.tabs.iter().any(|tab| tab.id == id) {
-            self.scroll.remove(&id);
+        self.state.primary_mut().close_tab(id);
+        if !self.state.primary().tabs.iter().any(|tab| tab.id == id) {
+            self.scroll.remove(&(PaneId::Primary, id));
         }
         cx.notify();
     }
 
-    fn row(&self, row: &Row, index: usize, cx: &Context<Self>) -> Stateful<Div> {
-        let selected = self.state.tab().chosen.as_ref() == Some(&row.path);
+    fn row(&self, pane: PaneId, row: &Row, index: usize, cx: &Context<Self>) -> Stateful<Div> {
+        let selected = self
+            .state
+            .get(pane)
+            .is_some_and(|workspace| workspace.tab().chosen.as_ref() == Some(&row.path));
         let path = row.path.clone();
         let is_folder = row.kind == Kind::Folder;
         div()
@@ -215,8 +280,20 @@ impl Browser {
             )
             .on_click(
                 cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                    if !this.state.activate(pane) {
+                        return;
+                    }
                     this.focus.focus(window, cx);
-                    this.state.tab_mut().chosen = Some(path.clone());
+                    let tab = this.state.active_mut().tab_mut();
+                    if !tab
+                        .location
+                        .as_ref()
+                        .is_some_and(|folder| folder.rows.iter().any(|row| row.path == path))
+                    {
+                        cx.notify();
+                        return;
+                    }
+                    tab.chosen = Some(path.clone());
                     if is_folder && event.click_count() > 1 {
                         this.go(path.clone(), Intent::Open, cx);
                     } else {
@@ -262,19 +339,12 @@ fn file_size(size: Option<u64>) -> String {
     }
 }
 
-impl Render for Browser {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let active = self.state.active;
-        let scroll = self.scroll.entry(active).or_default().clone();
-        let tab = self.state.tab();
+impl Browser {
+    fn files(&mut self, pane: PaneId, cx: &mut Context<Self>) -> Stateful<Div> {
+        let tab = self.state.get(pane).expect("rendered pane exists").tab();
+        let active_tab = tab.id;
         let current = tab.location.clone();
         let count = current.as_ref().map_or(0, |folder| folder.rows.len());
-        let chosen = current.as_ref().and_then(|folder| {
-            folder
-                .rows
-                .iter()
-                .find(|row| tab.chosen.as_ref() == Some(&row.path))
-        });
         let status = tab
             .error
             .clone()
@@ -286,8 +356,146 @@ impl Render for Browser {
                     format!("{count} items")
                 }
             });
+        let scroll = self.scroll.entry((pane, active_tab)).or_default().clone();
+        let selected = self.state.active_id() == pane;
+        let split = self.state.other_id().is_some();
+        let file_location = current.clone();
+        let label = current
+            .as_ref()
+            .map_or("Home", |folder| folder.name.as_str())
+            .to_owned();
+        let id = match pane {
+            PaneId::Primary => ("primary-pane", 0),
+            PaneId::Split(lifetime) => ("right-pane", lifetime),
+        };
+
+        panel(CANVAS)
+            .id(id)
+            .flex_1()
+            .flex_basis(px(0.))
+            .when(split && selected, |p| p.border_color(rgb(ACCENT)))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    if this.state.activate(pane) {
+                        this.focus.focus(window, cx);
+                        cx.notify();
+                    }
+                }),
+            )
+            .when(split, |p| {
+                p.child(
+                    div()
+                        .h(px(36.))
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .px_2()
+                        .border_b_1()
+                        .border_color(rgb(LINE))
+                        .bg(rgb(TOOLBAR))
+                        .child(button("pane-back", "←").on_click(cx.listener(
+                            move |this, _, _, cx| this.move_in_pane(pane, Intent::Back, cx),
+                        )))
+                        .child(button("pane-forward", "→").on_click(cx.listener(
+                            move |this, _, _, cx| this.move_in_pane(pane, Intent::Forward, cx),
+                        )))
+                        .child(button("pane-up", "↑").on_click(cx.listener(
+                            move |this, _, _, cx| this.move_in_pane(pane, Intent::Open, cx),
+                        )))
+                        .child(div().flex_1().min_w_0().truncate().px_1().child(label))
+                        .when(pane != PaneId::Primary, |header| {
+                            header.child(
+                                button("close-right-pane", "×")
+                                    .on_click(cx.listener(|this, _, _, cx| this.toggle_split(cx))),
+                            )
+                        }),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px_4()
+                    .h(px(33.))
+                    .border_b_1()
+                    .border_color(rgb(LINE))
+                    .text_color(rgb(MUTED))
+                    .child("Name")
+                    .child("Size"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .p_1()
+                    .when(count != 0, |view| {
+                        view.child(
+                            uniform_list(
+                                ("files", active_tab as usize),
+                                count,
+                                cx.processor(move |this, range: Range<usize>, _, cx| {
+                                    let Some(folder) = &file_location else {
+                                        return Vec::new();
+                                    };
+                                    range
+                                        .filter_map(|index| {
+                                            folder
+                                                .rows
+                                                .get(index)
+                                                .map(|row| this.row(pane, row, index, cx))
+                                        })
+                                        .collect()
+                                }),
+                            )
+                            .size_full()
+                            .track_scroll(&scroll),
+                        )
+                    })
+                    .when(count == 0 && current.is_some(), |view| {
+                        view.child(
+                            div()
+                                .size_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_color(rgb(MUTED))
+                                .child("This folder is empty"),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .border_t_1()
+                    .border_color(rgb(LINE))
+                    .h(px(30.))
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .text_xs()
+                    .text_color(rgb(MUTED))
+                    .child(status),
+            )
+    }
+}
+
+impl Render for Browser {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let left = self.files(PaneId::Primary, cx);
+        let right = self.state.other_id().map(|pane| self.files(pane, cx));
+        let active = self.state.primary().active;
+        let tab = self.state.active().tab();
+        let current = tab.location.clone();
+        let chosen = current.as_ref().and_then(|folder| {
+            folder
+                .rows
+                .iter()
+                .find(|row| tab.chosen.as_ref() == Some(&row.path))
+        });
         let tabs =
             self.state
+                .primary()
                 .tabs
                 .iter()
                 .map(|tab| {
@@ -311,11 +519,12 @@ impl Render for Browser {
                                 .flex_1()
                                 .justify_start()
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.state.activate(id);
+                                    this.state.activate(PaneId::Primary);
+                                    this.state.primary_mut().activate(id);
                                     cx.notify();
                                 })),
                         )
-                        .when(self.state.tabs.len() > 1, |style| {
+                        .when(self.state.primary().tabs.len() > 1, |style| {
                             style.child(button(("close-tab", id as usize), "×").on_click(
                                 cx.listener(move |this, _, _, cx| {
                                     this.close(id, cx);
@@ -337,7 +546,11 @@ impl Render for Browser {
                 ))
             })
             .collect::<Vec<_>>();
-        let file_location = current.clone();
+        let split_label = if right.is_some() {
+            "Close split"
+        } else {
+            "Split"
+        };
 
         div()
             .size_full()
@@ -350,7 +563,7 @@ impl Render for Browser {
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &NewTab, _, cx| this.new_tab(cx)))
             .on_action(cx.listener(|this, _: &CloseTab, _, cx| {
-                this.close(this.state.active, cx);
+                this.close(this.state.primary().active, cx);
             }))
             .on_action(cx.listener(|this, _: &Back, _, cx| this.move_in_history(Intent::Back, cx)))
             .on_action(
@@ -363,6 +576,8 @@ impl Render for Browser {
             .on_action(cx.listener(|this, _: &OpenFolder, _, cx| this.open_selection(cx)))
             .on_action(cx.listener(|this, _: &SelectUp, _, cx| this.select_row(false, cx)))
             .on_action(cx.listener(|this, _: &SelectDown, _, cx| this.select_row(true, cx)))
+            .on_action(cx.listener(|this, _: &ToggleSplit, _, cx| this.toggle_split(cx)))
+            .on_action(cx.listener(|this, _: &SwitchPane, _, cx| this.switch_pane(cx)))
             .child(
                 div()
                     .flex()
@@ -397,7 +612,12 @@ impl Render for Browser {
                     .child(button("up", "↑").on_click(
                         cx.listener(|this, _, _, cx| this.move_in_history(Intent::Open, cx)),
                     ))
-                    .children(crumbs),
+                    .children(crumbs)
+                    .child(div().flex_1())
+                    .child(
+                        button("toggle-split", split_label)
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_split(cx))),
+                    ),
             )
             .child(
                 div()
@@ -419,76 +639,8 @@ impl Render for Browser {
                                     .on_click(cx.listener(|this, _, _, cx| this.home(cx))),
                             ),
                     )
-                    .child(
-                        panel(CANVAS)
-                            .flex_1()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .px_4()
-                                    .h(px(36.))
-                                    .border_b_1()
-                                    .border_color(rgb(LINE))
-                                    .text_color(rgb(MUTED))
-                                    .child("Name")
-                                    .child("Size"),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_h_0()
-                                    .p_1()
-                                    .when(count != 0, |view| {
-                                        view.child(
-                                            uniform_list(
-                                                ("files", active as usize),
-                                                count,
-                                                cx.processor(
-                                                    move |this, range: Range<usize>, _, cx| {
-                                                        let Some(folder) = &file_location else {
-                                                            return Vec::new();
-                                                        };
-                                                        range
-                                                            .filter_map(|index| {
-                                                                folder.rows.get(index).map(|row| {
-                                                                    this.row(row, index, cx)
-                                                                })
-                                                            })
-                                                            .collect()
-                                                    },
-                                                ),
-                                            )
-                                            .size_full()
-                                            .track_scroll(&scroll),
-                                        )
-                                    })
-                                    .when(count == 0 && current.is_some(), |view| {
-                                        view.child(
-                                            div()
-                                                .size_full()
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .text_color(rgb(MUTED))
-                                                .child("This folder is empty"),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .border_t_1()
-                                    .border_color(rgb(LINE))
-                                    .h(px(30.))
-                                    .px_3()
-                                    .flex()
-                                    .items_center()
-                                    .text_xs()
-                                    .text_color(rgb(MUTED))
-                                    .child(status),
-                            ),
-                    )
+                    .child(left)
+                    .children(right)
                     .child(
                         panel(DETAILS)
                             .w(px(218.))
@@ -524,6 +676,8 @@ fn main() {
             KeyBinding::new("enter", OpenFolder, Some("Wanderer")),
             KeyBinding::new("up", SelectUp, Some("Wanderer")),
             KeyBinding::new("down", SelectDown, Some("Wanderer")),
+            KeyBinding::new("ctrl-shift-f6", ToggleSplit, Some("Wanderer")),
+            KeyBinding::new("f6", SwitchPane, Some("Wanderer")),
         ]);
         let bounds = Bounds::centered(None, size(px(1200.), px(770.)), cx);
         cx.open_window(

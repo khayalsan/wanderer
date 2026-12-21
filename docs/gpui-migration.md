@@ -13,7 +13,7 @@ cargo run --locked --manifest-path gpui/Cargo.toml --features ui
 
 The native entry point uses GPUI 0.3.0 and its default platform backends. Linux needs the GPUI build dependencies for Wayland/X11 and a Vulkan-capable desktop session. Windows uses MSVC and the Windows SDK; run from x64 Native Tools CMD or Developer PowerShell. The non-UI tests do not need a GPU or either desktop backend.
 
-The first slice is intentionally read-only: tabs, history, breadcrumb navigation, a virtualized file list, basic Details, and selected shortcuts. It uses Obsidian surface and selection colors from `src/ThemePresets.css` and the same checked path readers used by Wanderer 1.x. It does not ship file mutation, integration actions, an updater, or full visual/motion parity.
+The preview is intentionally read-only: tabs, independently navigable split panes, history, breadcrumbs, virtualized file lists, basic Details, and selected shortcuts. Use Split or Ctrl+Shift+F6 to toggle the second pane, and F6 to switch keyboard focus between panes. It uses Obsidian surface and selection colors from `src/ThemePresets.css` and the same checked path readers used by Wanderer 1.x. It does not ship file mutation, integration actions, an updater, or full visual/motion parity.
 
 ## Migration order
 
@@ -37,5 +37,8 @@ The first slice is intentionally read-only: tabs, history, breadcrumb navigation
 
 - The standalone GPUI crate runs without Tauri or Node. The existing Tauri entry point remains a separate reference. For a read-only smoke test, pass a disposable absolute folder to the native binary: `cargo run --locked --manifest-path gpui/Cargo.toml --features ui -- "/path/to/test folder"`.
 - The model tests cover stale reads, tab closure, independent background tabs, failed navigation history, and checked Linux link handling. Windows cross-target checking of the read-only core is not a native Windows window test.
-- Next: independent split-pane sessions, list/grid and sort/filter behavior, then dock state and motion. Keep the current file layout and per-pane snapshot authoritative; don't wire up a transfer UI until checked transfers are available.
+- Next: pane-local list/grid and sort/filter behavior, then dock resizing, state, and motion. Keep the current file layout and per-pane snapshot authoritative; don't wire up a transfer UI until checked transfers are available.
 - First native smoke: the locked Linux/X11 build rendered a disposable directory using Xvfb and Mesa llvmpipe. Down/Enter opened a child folder, Alt+Left restored the parent, and Ctrl+T/Ctrl+W opened and closed a Home tab. Physical-GPU, Wayland, and Windows GUI smoke tests remain outstanding.
+- Pane reads carry a lifetime ID as well as their local tab and request revision. The test suite closes and reopens the right pane before releasing a stale response and checks both resulting pane locations.
+- At root cutover, first extract checked path and file services into shared crates. The preview deliberately imports some reference modules from `src-tauri/src`; do not remove that tree or move the default entry point until those imports are gone and parity checks pass. Plain `cargo run --locked` should then start GPUI at the repository root.
+- Split smoke passed in the native Linux/X11 build with synthetic folders: open split, switch panes, open a child on the right while left remains unchanged, go back on the right, switch focus, close, and reopen. Split resizing, transfer and dock animation are not implemented in this slice.

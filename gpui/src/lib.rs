@@ -24,4 +24,5 @@ mod workspace_paths_linux;
 mod workspace_paths_windows;
 
 pub mod navigation;
+pub mod panes;
 pub mod workspace;
