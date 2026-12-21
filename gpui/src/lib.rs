@@ -69,6 +69,7 @@ pub mod batch_rename;
 pub mod checked_batch_rename;
 pub mod copy_core;
 pub mod desktop_open;
+pub mod desktop_terminal;
 pub mod dock_placement;
 pub mod dock_widths;
 pub mod file_action_request;
@@ -82,6 +83,9 @@ pub mod folder_view;
 pub mod move_core;
 pub mod named_workspaces;
 pub mod navigation;
+#[cfg(target_os = "linux")]
+#[path = "../../src-tauri/src/open_terminal_linux.rs"]
+mod open_terminal_linux;
 #[cfg(target_os = "linux")]
 #[allow(dead_code)]
 #[path = "../../src-tauri/src/operation_journal.rs"]

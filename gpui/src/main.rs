@@ -4,6 +4,7 @@
 mod appimage_view;
 mod batch_rename_view;
 mod desktop_open_view;
+mod desktop_terminal_view;
 mod dock_view;
 mod file_action_dialog;
 mod file_activity_view;
@@ -253,6 +254,7 @@ struct Browser {
     appimage_dialog: Option<appimage_view::AppImageDialog>,
     #[cfg(target_os = "linux")]
     appimage_dialog_id: u64,
+    desktop_terminal: desktop_terminal_view::DesktopTerminal,
     settings: settings_view::Settings,
     session: session_view::Session,
     tab_motion: wanderer_gpui::reorder::Motion,
@@ -270,6 +272,7 @@ impl Browser {
         home: Result<PathBuf, String>,
         session: session_view::Session,
         settings: settings_view::Settings,
+        desktop_terminal: desktop_terminal_view::DesktopTerminal,
         cx: &mut Context<Self>,
     ) -> Self {
         let focus = cx.focus_handle();
@@ -329,6 +332,7 @@ impl Browser {
             #[cfg(target_os = "linux")]
             appimage_dialog_id: 0,
             settings,
+            desktop_terminal,
             session,
             tab_motion: Default::default(),
             tab_scroll: gpui::ScrollHandle::new(),
@@ -1903,6 +1907,7 @@ impl Render for Browser {
                     view.child(self.folder_usage_control(cx))
                 })
                 .children(chosen.and_then(|row| self.open_with_control(row, cx)))
+                .children(self.desktop_terminal_control(cx))
                 .children({
                     #[cfg(target_os = "linux")]
                     {
@@ -2389,10 +2394,11 @@ fn main() {
                 session_view::Session::load(home.as_ref().ok().map(PathBuf::as_path))
             };
             let settings = settings_view::Settings::load(home.as_ref().ok().map(PathBuf::as_path));
-            (start, home, session, settings)
+            let desktop_terminal = desktop_terminal_view::DesktopTerminal::load();
+            (start, home, session, settings, desktop_terminal)
         });
         cx.spawn(async move |cx| {
-            let (start, home, session, settings) = boot.await;
+            let (start, home, session, settings, desktop_terminal) = boot.await;
             let _ = cx.update(|cx| {
                 let bounds = Bounds::centered(None, size(px(1200.), px(770.)), cx);
                 cx.open_window(
@@ -2405,7 +2411,7 @@ fn main() {
                         app_id: Some("dev.khayal.wanderer.gpui".into()),
                         ..Default::default()
                     },
-                    |window, cx| cx.new(|cx| Browser::new(window, start, home, session, settings, cx)),
+                    |window, cx| cx.new(|cx| Browser::new(window, start, home, session, settings, desktop_terminal, cx)),
                 )
                 .detach_and_log_err(cx);
                 cx.activate(true);
