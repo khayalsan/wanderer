@@ -34,32 +34,63 @@ fn display(s: &str) -> String {
     out
 }
 
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn location_label(home: &Path, path: &Path) -> String {
+    match path.strip_prefix(home) {
+        Ok(relative) if relative.as_os_str().is_empty() => "~".into(),
+        Ok(relative) => display(&format!(
+            "~{}{}",
+            std::path::MAIN_SEPARATOR,
+            relative.display()
+        )),
+        Err(_) => display(&path.to_string_lossy()),
+    }
+}
+
 impl Receipt {
     pub fn from_action(request: &Request, result: &Result<PathBuf, String>) -> Self {
         let target = request.folder.join(&request.name);
         let destination = result.as_deref().unwrap_or(target.as_path());
-        let label = |path: &Path| match path.strip_prefix(&request.home) {
-            Ok(relative) if relative.as_os_str().is_empty() => "~".into(),
-            Ok(relative) => display(&format!(
-                "~{}{}",
-                std::path::MAIN_SEPARATOR,
-                relative.display()
-            )),
-            Err(_) => display(&path.to_string_lossy()),
-        };
         Self {
-            unix_seconds: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs(),
+            unix_seconds: now(),
             action: match request.action {
                 Action::Copy => "Copy",
                 Action::Move => "Move",
             }
             .into(),
-            source: label(&request.source),
-            destination: label(destination),
+            source: location_label(&request.home, &request.source),
+            destination: location_label(&request.home, destination),
             error: result.as_ref().err().map(|error| display(error)),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn from_batch_rename(
+        home: &Path,
+        folder: &Path,
+        outcome: &crate::checked_batch_rename::Outcome,
+    ) -> Self {
+        use crate::checked_batch_rename::ResultKind;
+        let renamed = outcome
+            .rows
+            .iter()
+            .filter(|row| row.kind == ResultKind::Renamed)
+            .count();
+        let total = outcome.rows.len();
+        let notice = outcome.warning.as_deref().or((renamed != total)
+            .then_some("Some names were not changed. Check the folder for the current names."));
+        Self {
+            unix_seconds: now(),
+            action: "Rename".into(),
+            source: location_label(home, folder),
+            destination: format!("{renamed} of {total} names changed"),
+            error: notice.map(display),
         }
     }
 
@@ -67,7 +98,7 @@ impl Receipt {
         fn label(text: &str) -> bool {
             !text.is_empty() && text.len() <= MAX_LABEL && !text.chars().any(char::is_control)
         }
-        matches!(self.action.as_str(), "Copy" | "Move")
+        matches!(self.action.as_str(), "Copy" | "Move" | "Rename")
             && label(&self.source)
             && label(&self.destination)
             && self.error.as_deref().is_none_or(label)
@@ -128,6 +159,11 @@ impl ActivityStore {
         )
     }
 
+    /// Clears only the reviewed display list. Separate recovery receipts are not touched.
+    pub fn clear_reviewed(&self, expected: &History) -> io::Result<()> {
+        self.save(Some(expected), &History::default())
+    }
+
     /// Call on a worker. Concurrent appenders reread and retry; corrupt or
     /// future versions are never replaced, even after a successful file action.
     pub fn append(&self, record: Receipt) -> io::Result<()> {
@@ -164,6 +200,26 @@ mod tests {
             error: None,
         }
     }
+    #[test]
+    fn clearing_requires_the_exact_reviewed_history_and_keeps_other_records() {
+        let fixture = tempfile::tempdir().unwrap();
+        let store = ActivityStore(fixture.path().join("activity.json"));
+        let separate = fixture.path().join("batch-recovery.jsonl");
+        std::fs::write(&separate, b"recovery fixture").unwrap();
+        store.append(receipt(1)).unwrap();
+        let old = store.load().unwrap().unwrap();
+        store.append(receipt(2)).unwrap();
+        assert_eq!(
+            store.clear_reviewed(&old).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        let updated = store.load().unwrap().unwrap();
+        assert_eq!(updated.newest_first().count(), 2);
+        store.clear_reviewed(&updated).unwrap();
+        assert_eq!(store.load().unwrap().unwrap().newest_first().count(), 0);
+        assert_eq!(std::fs::read(separate).unwrap(), b"recovery fixture");
+    }
+
     #[test]
     fn caps_receipts_and_refuses_future_data() {
         let fixture = tempfile::tempdir().unwrap();

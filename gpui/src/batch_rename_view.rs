@@ -281,6 +281,7 @@ impl Browser {
 
     #[cfg(target_os = "linux")]
     fn apply_checked_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let activity_home = self.home.clone();
         let Some(view) = self
             .batch_rename
             .as_mut()
@@ -295,12 +296,36 @@ impl Browser {
         };
         let folder = view.checked.path.clone();
         let life = view.checked.lifetime.clone();
-        let job = cx
-            .background_executor()
-            .spawn(async move { review.apply() });
+        let saved_folder = folder.clone();
+        let job = cx.background_executor().spawn(async move {
+            let result = review.apply();
+            let recorded = if let Ok(outcome) = &result {
+                activity_home
+                    .as_deref()
+                    .and_then(|home| {
+                        wanderer_gpui::file_activity::ActivityStore::for_user(Some(home)).map(
+                            |store| {
+                                store
+                                    .append(
+                                        wanderer_gpui::file_activity::Receipt::from_batch_rename(
+                                            home,
+                                            &saved_folder,
+                                            outcome,
+                                        ),
+                                    )
+                                    .is_ok()
+                            },
+                        )
+                    })
+                    .unwrap_or(false)
+            } else {
+                true
+            };
+            (result, recorded)
+        });
         self.batch_rename_focus.focus(window, cx);
         cx.spawn_in(window, async move |browser, cx| {
-            let outcome = job.await;
+            let (outcome, recorded) = job.await;
             let _ = browser.update_in(cx, |this, window, cx| {
                 let Some(view) = this.batch_rename.as_mut().filter(|v| {
                     Rc::ptr_eq(&v.checked.lifetime, &life)
@@ -316,6 +341,12 @@ impl Browser {
                         ReviewPhase::Draft
                     }
                 };
+                if !recorded {
+                    view.checked.message = Some(
+                        "The batch finished, but its summary could not be added to File Activity."
+                            .into(),
+                    );
+                }
                 view.close_focus.focus(window, cx);
                 if refresh {
                     for pane in [Some(PaneId::Primary), this.state.other_id()]
