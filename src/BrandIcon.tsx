@@ -4,15 +4,10 @@ import { Image as TauriImage } from "@tauri-apps/api/image";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import artwork from "../assets/wanderer-icon.svg?raw";
 
-export const logoColors = [
-  { id: "blue", label: "Original blue", colors: ["#d9e5f6", "#91addb", "#7192c8"] },
-  { id: "emerald", label: "Emerald", colors: ["#d2efe1", "#4c9c7e", "#2b725b"] },
-  { id: "amber", label: "Amber", colors: ["#f5e3bc", "#b78a45", "#8b6028"] },
-  { id: "violet", label: "Violet", colors: ["#e5daf5", "#8a6cbb", "#694a9a"] },
-  { id: "rose", label: "Rose", colors: ["#f0d4dd", "#b56985", "#914863"] },
-  { id: "slate", label: "Slate", colors: ["#dce3ec", "#72839a", "#506176"] },
-] as const;
-export type LogoColor = (typeof logoColors)[number]["id"];
+import palettes from "../assets/logo-colors.json";
+
+export type LogoColor = keyof typeof palettes;
+export const logoColors = (Object.keys(palettes) as LogoColor[]).map(id => ({ id, ...palettes[id] }));
 const key = "wanderer.logoColor";
 
 export function readLogoColor(): LogoColor {
@@ -25,7 +20,7 @@ export function saveLogoColor(color: LogoColor) {
 }
 
 function iconSource(color: LogoColor) {
-  const [tab, top, bottom] = logoColors.find(item => item.id === color)!.colors;
+  const [tab, top, bottom] = palettes[color].colors;
   const svg = artwork.replace("#d9e5f6", tab).replace("#91addb", top).replace("#7192c8", bottom);
   return `data:image/svg+xml,${encodeURIComponent(svg)}`;
 }

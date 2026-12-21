@@ -5,12 +5,14 @@ Before 1.0, GitHub releases are marked as prereleases.
 ## [Unreleased]
 
 ## [1.5.0]
-- Folder tabs start wider and compress as the row fills. Dragged tabs, Places, and pins follow the pointer while neighboring items slide aside, then settle into their new spot when released.
+- Windows refuses copies and ZIP extraction when it cannot preserve Windows file protections, rather than silently dropping them.
+- Updated the bundled JSON dependency to address published security advisories.
+- Folder tabs start wider and compress as the row fills. Dragged tabs, Places, and pins follow the pointer while neighboring items slide aside, then settle into their new spot when released. Neighboring items also slide into place when you close a tab or remove a sidebar item.
 - Use Ctrl+scroll to change file size in list, grid, or the other folder pane without zooming the rest of the app.
 - Right-click folders in Places and Pins for Wanderer’s folder actions.
 
 - Windows has a themed title bar that shares a row with folder tabs. The navigation toolbar sits directly below it.
-- Choose a separate folder-and-W logo color without changing your theme.
+- Choose from 12 folder-and-W logo colors without changing your theme. On Windows, the existing Wanderer desktop shortcut can match your choice.
 - Choose Emerald, Amber, Violet, or Rose accents on Obsidian’s near-black surfaces. Settings has a tighter theme grid and a compact Windows terminal shell picker.
 
 - Windows terminals can find tools on Windows PATH by default. Settings lets you choose PowerShell or Command Prompt for new sessions.

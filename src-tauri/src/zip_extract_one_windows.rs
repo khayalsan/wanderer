@@ -9,6 +9,7 @@ pub fn extract_as(home: &Path, archive_path: &Path, member_name: &str, output_na
         return Err("Choose one safe output file name".into());
     }
     let (mut archive, _held_ancestors, parsed) = zip_browser::opened_locked(home, archive_path)?;
+    zip_browser::require_extractable_archive(&archive)?;
     zip_browser::require_revision(&mut archive, shown_revision)?;
     // Preflight every local header, descriptor, range, encoding, and method
     // before a staging file is created. The held archive handle is not reopened.
@@ -26,6 +27,47 @@ pub fn extract_as(home: &Path, archive_path: &Path, member_name: &str, output_na
             write_checked(&mut archive, stage, record, starts[index])?;
             // The writer may have had an existing mapped view before our
             // share-denying open. Reject a changed source before publication.
-            zip_browser::require_revision(&mut archive, shown_revision)
+            zip_browser::require_revision(&mut archive, shown_revision)?;
+            zip_browser::require_extractable_archive(&archive)
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{windows_streams::supports_named_streams, zip_extract_all_windows::extract_all,
+        zip_writer::{Input, write_zip}};
+    use std::{fs::{self, File}, time::{SystemTime, UNIX_EPOCH}};
+
+    struct Fixture(PathBuf);
+    impl Drop for Fixture {
+        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    }
+
+    #[test]
+    fn protects_download_metadata_without_blocking_ordinary_zips() {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let path = std::env::temp_dir().join(format!("wanderer-zip-test-{}-{stamp}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        let fixture = Fixture(fs::canonicalize(path).unwrap());
+        let archive = fixture.0.join("sample.zip");
+        let mut file = File::create_new(&archive).unwrap();
+        write_zip(&mut file, vec![Input { name: "sample.txt".into(), bytes: b"fixture".to_vec() }]).unwrap();
+        drop(file);
+        let rev = zip_browser::browse(&fixture.0, &archive).unwrap().revision.unwrap();
+        let one = extract_as(&fixture.0, &archive, "sample.txt", "single.txt", &rev, None).unwrap();
+        let all = extract_all(&fixture.0, &archive, None, "result", &rev).unwrap();
+        assert_eq!(fs::read(one).unwrap().as_slice(), b"fixture");
+        assert_eq!(fs::read(all.join("sample.txt")).unwrap().as_slice(), b"fixture");
+        if !supports_named_streams(&File::open(&archive).unwrap()).unwrap() { return; }
+        let mut stream = archive.as_os_str().to_os_string();
+        stream.push(":Zone.Identifier");
+        fs::write(PathBuf::from(stream), b"[ZoneTransfer]\r\nZoneId=3\r\n").unwrap();
+        let rev = zip_browser::browse(&fixture.0, &archive).unwrap().revision.unwrap();
+        let one = extract_as(&fixture.0, &archive, "sample.txt", "blocked.txt", &rev, None).unwrap_err();
+        let all = extract_all(&fixture.0, &archive, None, "blocked-tree", &rev).unwrap_err();
+        assert!(one.contains("Windows file protections"));
+        assert!(all.contains("Windows file protections"));
+        assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 3);
+    }
 }

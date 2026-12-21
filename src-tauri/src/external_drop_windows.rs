@@ -15,14 +15,16 @@ use std::{
 use serde::Serialize;
 use tauri::{Emitter, Manager, State};
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, ERROR_HANDLE_EOF, ERROR_NO_MORE_FILES, HANDLE},
+    Foundation::{CloseHandle, ERROR_NO_MORE_FILES, HANDLE},
     Storage::FileSystem::{
         DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_ENCRYPTED, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_WRITE, FILE_ID_INFO, FILE_ID_BOTH_DIR_INFO, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
-        FILE_READ_DATA, FILE_SHARE_READ, FILE_STREAM_INFO, FILE_TRAVERSE, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, FileIdInfo, FileStreamInfo,
-        GetFileInformationByHandleEx, GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, VOLUME_NAME_GUID,
+        FILE_READ_DATA, FILE_SHARE_READ, FILE_TRAVERSE, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, FileIdInfo,
+        GetFileInformationByHandleEx, GetFinalPathNameByHandleW, VOLUME_NAME_GUID,
     },
 };
+pub(crate) use crate::windows_streams::check_default_stream;
+use crate::windows_streams::supports_named_streams;
 use crate::{
     clipboard_transfer_progress::Progress,
     file_clipboard_windows::{self, NativeClipboard, Operation},
@@ -278,7 +280,6 @@ const FILE_WRITE_THROUGH: u32 = 2;
 const FILE_NON_DIRECTORY_FILE: u32 = 0x40;
 const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x20;
 const FILE_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-const FILE_NAMED_STREAMS: u32 = 0x0004_0000;
 
 #[repr(C)]
 struct UnicodeString { length: u16, max_length: u16, buffer: *mut u16 }
@@ -508,35 +509,6 @@ fn plan(name: String, source: File, depth: usize, named_streams: bool, budget: &
         Payload::File { source, bytes: metadata.len() }
     };
     Ok(Planned { name, payload })
-}
-
-fn supports_named_streams(folder: &File) -> Result<bool, String> {
-    let mut flags = 0;
-    let ok = unsafe { GetVolumeInformationByHandleW(folder.as_raw_handle(), null_mut(), 0, null_mut(), null_mut(), &mut flags, null_mut(), 0) };
-    if ok == 0 { return Err("Could not check the source volume's copy attributes".into()); }
-    Ok(flags & FILE_NAMED_STREAMS != 0)
-}
-
-pub(crate) fn check_default_stream(source: &File, name: &str, directory: bool) -> Result<(), String> {
-    // Don't strip alternate streams such as a download's Zone.Identifier.
-    // A directory is permitted to have no streams at all.
-    let mut aligned = [0u64; 512];
-    let size = size_of::<[u64; 512]>();
-    let ok = unsafe { GetFileInformationByHandleEx(source.as_raw_handle(), FileStreamInfo, aligned.as_mut_ptr().cast(), size as u32) };
-    if ok == 0 {
-        if io::Error::last_os_error().raw_os_error() == Some(ERROR_HANDLE_EOF as i32) { return Ok(()); }
-        return Err(format!("Use Explorer to copy items whose data streams can't be checked: {name}"));
-    }
-    let bytes = unsafe { std::slice::from_raw_parts(aligned.as_ptr().cast::<u8>(), size) };
-    let next = field_u32(bytes, offset_of!(FILE_STREAM_INFO, NextEntryOffset))? as usize;
-    let length = field_u32(bytes, offset_of!(FILE_STREAM_INFO, StreamNameLength))? as usize;
-    let at = offset_of!(FILE_STREAM_INFO, StreamName);
-    let default_stream: Vec<u8> = "::$DATA".encode_utf16().flat_map(u16::to_le_bytes).collect();
-    if next != 0 || (length != default_stream.len() || bytes.get(at..at + length) != Some(default_stream.as_slice()))
-        && !(directory && length == 0) {
-        return Err(format!("Use Explorer to copy items with extra data streams: {name}"));
-    }
-    Ok(())
 }
 
 fn native_path(file: &File) -> Result<PathBuf, String> {

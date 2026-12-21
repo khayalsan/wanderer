@@ -89,7 +89,7 @@ export function WindowChrome({ enabled, toolbar, tabs, logo }: { enabled: boolea
 
   return <>
     {custom && <div key="titlebar" className="wanderer-titlebar">
-      <span className="window-brand" title="Wanderer" data-tauri-drag-region><BrandIcon color={logo} size={21}/></span>
+      <span className="window-brand" title="Wanderer" data-tauri-drag-region><BrandIcon color={logo} size={26}/></span>
       {tabs}
       <div className="window-drag-space" data-tauri-drag-region aria-hidden="true"/>
       <div className="window-caption-controls" role="group" aria-label="Window controls">{controls}</div>

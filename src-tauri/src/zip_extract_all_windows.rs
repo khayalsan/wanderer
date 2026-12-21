@@ -325,6 +325,7 @@ pub(crate) fn extract_all(
     check_component(output_folder_name)?;
     let destination = destination_folder.or_else(|| archive_path.parent()).ok_or("Choose an extraction destination")?;
     let (mut archive, _held_archive, parsed) = zip_browser::opened_locked(home, archive_path)?;
+    zip_browser::require_extractable_archive(&archive)?;
     zip_browser::require_revision(&mut archive, shown_revision)?;
     let (directories, mut files) = plan_paths(&parsed.records)?;
     let starts = validate_headers(&mut archive, &parsed)?;
@@ -335,6 +336,7 @@ pub(crate) fn extract_all(
     let chain = hold_destination(home, destination)?;
     zip_browser::require_revision(&mut archive, shown_revision)?;
     let parent = chain.last().ok_or("Extraction destination is unavailable")?;
+    zip_browser::require_extractable_archive(&archive)?;
     let output = destination.join(output_folder_name);
     let root = create_child(parent, output_folder_name, true)?;
     write_tree(root, directories, files)
