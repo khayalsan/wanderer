@@ -2,6 +2,7 @@
 
 #[cfg(target_os = "linux")]
 mod appimage_view;
+mod batch_rename_view;
 mod desktop_open_view;
 mod dock_view;
 mod file_action_dialog;
@@ -239,6 +240,8 @@ struct Browser {
     compare_dialog: Option<folder_compare_view::CompareDialog>,
     compare_focus: FocusHandle,
     compare_id: u64,
+    batch_rename: Option<batch_rename_view::BatchRenameView>,
+    batch_rename_focus: FocusHandle,
     sort_menu: Option<PaneId>,
     sort_cursor: Option<Sort>,
     split_layout: SplitLayout,
@@ -303,6 +306,8 @@ impl Browser {
             compare_dialog: None,
             compare_focus: cx.focus_handle(),
             compare_id: 0,
+            batch_rename: None,
+            batch_rename_focus: cx.focus_handle(),
             sort_menu: None,
             sort_cursor: None,
             split_layout,
@@ -1713,6 +1718,7 @@ impl Render for Browser {
         let file_activity = self.file_activity_overlay(window, cx);
         let workspace_dialog = self.workspace_dialog_overlay(window, cx);
         let compare_overlay = self.compare_overlay(window, cx);
+        let batch_rename_overlay = self.batch_rename_overlay(window, cx);
         #[cfg(target_os = "linux")]
         let appimage_overlay = self.appimage_overlay(window, cx);
         let search_overlay = self.search_overlay(window, cx);
@@ -1939,7 +1945,11 @@ impl Render for Browser {
             .bg(rgb(FRAME))
             .text_sm()
             .text_color(rgb(INK))
-            .key_context("Wanderer")
+            .key_context(if self.batch_rename.is_none() {
+                "Wanderer"
+            } else {
+                "WandererModal"
+            })
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &DismissSort, window, cx| {
                 #[cfg(target_os = "linux")]
@@ -2101,6 +2111,11 @@ impl Render for Browser {
                     ))
                     .children(crumbs)
                     .child(div().flex_1())
+                    .when(self.can_batch_rename(), |nav| {
+                        nav.child(button("batch-rename-preview", "Rename preview").on_click(
+                            cx.listener(|this, _, window, cx| this.open_batch_rename(window, cx)),
+                        ))
+                    })
                     .when(self.can_compare(), |nav| {
                         nav.child(button("compare-folders", "Compare").on_click(
                             cx.listener(|this, _, window, cx| this.open_compare(window, cx)),
@@ -2165,6 +2180,7 @@ impl Render for Browser {
             .children(file_activity)
             .children(workspace_dialog)
             .children(compare_overlay)
+            .children(batch_rename_overlay)
             .children({
                 #[cfg(target_os = "linux")]
                 {
