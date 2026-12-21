@@ -9,11 +9,11 @@ mod drive_places;
 #[path = "../../src-tauri/src/editor_save_as.rs"]
 mod editor_save_as;
 #[allow(dead_code)]
-#[path = "../../src-tauri/src/filesystem.rs"]
-mod filesystem;
-#[allow(dead_code)]
 #[path = "../../src-tauri/src/file_actions.rs"]
 mod file_actions;
+#[allow(dead_code)]
+#[path = "../../src-tauri/src/filesystem.rs"]
+mod filesystem;
 #[allow(dead_code)]
 #[path = "../../src-tauri/src/path_navigation.rs"]
 mod path_navigation;
@@ -29,11 +29,11 @@ mod workspace_paths_windows;
 #[allow(dead_code)]
 #[path = "../../src-tauri/src/folder_search.rs"]
 mod folder_search;
+pub mod search;
 #[cfg(target_os = "linux")]
 mod search_linux;
 #[cfg(target_os = "windows")]
 mod search_windows;
-pub mod search;
 
 #[cfg(target_os = "windows")]
 #[allow(dead_code)]
@@ -43,6 +43,9 @@ mod windows_streams;
 pub mod copy_core;
 pub mod dock_placement;
 pub mod dock_widths;
+pub mod file_action_request;
+#[cfg(feature = "ui")]
+pub mod file_action_view;
 pub mod folder_view;
 pub mod move_core;
 pub mod navigation;
