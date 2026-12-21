@@ -162,6 +162,7 @@ mod tests {
             .unwrap();
         let location = crate::navigation::Location {
             name: "Unavailable".into(),
+            display_path: missing.to_string_lossy().into_owned(),
             path: missing.clone(),
             parent: None,
             crumbs: vec![],

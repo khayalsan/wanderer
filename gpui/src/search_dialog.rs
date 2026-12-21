@@ -232,6 +232,7 @@ mod tests {
     fn location(path: &str) -> wanderer_gpui::navigation::Location {
         wanderer_gpui::navigation::Location {
             name: path.into(),
+            display_path: path.into(),
             path: path.into(),
             parent: None,
             crumbs: vec![],

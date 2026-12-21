@@ -14,6 +14,7 @@ shortcuts! {
     BACK: "alt-left" => "Back",
     FORWARD: "alt-right" => "Forward",
     UP: "alt-up" => "Parent folder",
+    EDIT_PATH: "ctrl-l" => "Edit path",
     REFRESH: "f5" => "Refresh folder",
     FIND: "ctrl-f" => "Find in folder",
     LIST: "ctrl-1" => "List view",

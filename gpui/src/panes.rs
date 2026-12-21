@@ -2,10 +2,10 @@
 //! request revisions are deliberately local to each workspace.
 use crate::{
     navigation::Location,
-    workspace::{Intent, Request, Workspace},
+    workspace::{Intent, Request, TabId, Workspace},
 };
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
 
@@ -37,6 +37,27 @@ pub struct PaneRead {
     lifetime: u64,
     pub pane: PaneId,
     pub ticket: Request,
+}
+
+/// The active, committed location at the moment Edit path opened. No
+/// background result may navigate a replaced workspace, tab, or pane.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EditPathOrigin {
+    lifetime: u64,
+    pane: PaneId,
+    tab: TabId,
+    revision: u64,
+    base: PathBuf,
+}
+
+impl EditPathOrigin {
+    pub fn base(&self) -> &Path {
+        &self.base
+    }
+
+    pub fn key(&self) -> (PaneId, TabId) {
+        (self.pane, self.tab)
+    }
 }
 
 pub struct Panes {
@@ -130,6 +151,32 @@ impl Panes {
         }
         Some(id)
     }
+    pub fn edit_path_origin(&self) -> Option<EditPathOrigin> {
+        let tab = self.active().tab();
+        let location = tab.location.as_ref().filter(|_| !tab.pending)?;
+        Some(EditPathOrigin {
+            lifetime: self.lifetime,
+            pane: self.active,
+            tab: tab.id,
+            revision: tab.navigation_revision(),
+            base: location.path.clone(),
+        })
+    }
+
+    pub fn is_edit_path_current(&self, origin: &EditPathOrigin) -> bool {
+        self.edit_path_origin().as_ref() == Some(origin)
+    }
+
+    pub fn commit_edit_path(&mut self, origin: &EditPathOrigin, location: Location) -> bool {
+        if !self.is_edit_path_current(origin) {
+            return false;
+        }
+        let read = self
+            .begin(origin.pane, location.path.clone(), Intent::Open)
+            .expect("active pane exists");
+        self.finish(read, Ok(location))
+    }
+
     pub fn begin(&mut self, pane: PaneId, path: PathBuf, intent: Intent) -> Option<PaneRead> {
         Some(PaneRead {
             lifetime: self.lifetime,
@@ -158,6 +205,7 @@ mod tests {
     fn location(path: &str) -> Location {
         Location {
             name: path.into(),
+            display_path: path.into(),
             path: path.into(),
             parent: None,
             crumbs: vec![],
@@ -171,6 +219,73 @@ mod tests {
             .location
             .as_ref()
             .map(|folder| folder.path.as_path())
+    }
+
+    #[test]
+    fn edit_path_commits_only_the_current_active_tab_and_preserves_normal_history() {
+        let mut panes = Panes::new();
+        let initial = panes
+            .begin(PaneId::Primary, "left".into(), Intent::Open)
+            .unwrap();
+        assert!(panes.finish(initial, Ok(location("left"))));
+        let other = panes.open_split();
+        panes.activate(other);
+        let origin = panes.edit_path_origin().unwrap();
+        assert_eq!(origin.key(), (other, panes.active().active));
+        assert_eq!(origin.base(), Path::new("left"));
+        assert!(panes.commit_edit_path(&origin, location("right")));
+        assert_eq!(path(&panes, other), Some(Path::new("right")));
+        assert_eq!(path(&panes, PaneId::Primary), Some(Path::new("left")));
+        assert_eq!(panes.active().tab().back(), Some("left".into()));
+        assert!(!panes.commit_edit_path(&origin, location("duplicate")));
+    }
+
+    #[test]
+    fn edit_path_origin_rejects_pending_failed_moved_and_replaced_navigation() {
+        let mut panes = Panes::new();
+        let initial = panes
+            .begin(PaneId::Primary, "old".into(), Intent::Open)
+            .unwrap();
+        assert!(panes.finish(initial, Ok(location("old"))));
+        let old = panes.edit_path_origin().unwrap();
+        let pending = panes
+            .begin(PaneId::Primary, "missing".into(), Intent::Open)
+            .unwrap();
+        assert!(!panes.commit_edit_path(&old, location("late")));
+        assert!(panes.finish(pending, Err("fixture".into())));
+        assert_eq!(path(&panes, PaneId::Primary), Some(Path::new("old")));
+        assert!(!panes.commit_edit_path(&old, location("late")));
+
+        let fresh = panes.edit_path_origin().unwrap();
+        panes.primary_mut().open_tab();
+        assert!(!panes.commit_edit_path(&fresh, location("wrong tab")));
+
+        let other = panes.open_split();
+        panes.activate(other);
+        let initial = panes.begin(other, "right".into(), Intent::Open).unwrap();
+        assert!(panes.finish(initial, Ok(location("right"))));
+        let old_right = panes.edit_path_origin().unwrap();
+        panes.close_split();
+        let replacement = panes.open_split();
+        panes.activate(replacement);
+        let initial = panes
+            .begin(replacement, "right".into(), Intent::Open)
+            .unwrap();
+        assert!(panes.finish(initial, Ok(location("right"))));
+        assert!(!panes.commit_edit_path(&old_right, location("wrong split")));
+
+        let old_right = panes.edit_path_origin().unwrap();
+        let mut restored = Panes::new();
+        restored.open_split();
+        restored.close_split();
+        let replacement = restored.open_split();
+        restored.activate(replacement);
+        let initial = restored
+            .begin(replacement, "right".into(), Intent::Open)
+            .unwrap();
+        assert!(restored.finish(initial, Ok(location("right"))));
+        assert_eq!(old_right.key(), restored.edit_path_origin().unwrap().key());
+        assert!(!restored.commit_edit_path(&old_right, location("wrong workspace")));
     }
 
     #[test]

@@ -13,6 +13,7 @@ mod folder_compare_view;
 mod folder_tree_view;
 mod folder_usage_view;
 mod named_workspace_view;
+mod path_edit_view;
 mod quick_preview_view;
 mod search_dialog;
 mod search_view;
@@ -87,6 +88,7 @@ actions!(
         ToggleSplit,
         SwitchPane,
         OpenSettings,
+        EditPath,
         NextTab,
         PreviousTab
     ]
@@ -215,6 +217,7 @@ struct Browser {
     zoom: [PaneZoom; 2],
     find: HashMap<(PaneId, u64), (Entity<FindInput>, Subscription)>,
     search_dialog: Option<search_dialog::SearchDialog>,
+    path_edit: Option<path_edit_view::PathEditor>,
     quick_preview: Option<quick_preview_view::QuickPreview>,
     preview_anchor: quick_preview_view::PreviewAnchor,
     preview_focus: FocusHandle,
@@ -295,6 +298,7 @@ impl Browser {
             zoom: Default::default(),
             find: HashMap::new(),
             search_dialog: None,
+            path_edit: None,
             quick_preview: None,
             preview_anchor: Default::default(),
             preview_focus: cx.focus_handle(),
@@ -1796,6 +1800,7 @@ impl Render for Browser {
         #[cfg(target_os = "linux")]
         let appimage_overlay = self.appimage_overlay(window, cx);
         let search_overlay = self.search_overlay(window, cx);
+        let path_edit_overlay = self.path_edit_overlay(window, cx);
         let file_action_overlay = self.file_action_overlay(window, cx);
         let frame = self.file_frame(window);
         if self
@@ -2021,7 +2026,11 @@ impl Render for Browser {
             .text_sm()
             .text_color(rgb(palette.ink))
             .key_context(
-                if !terminal_focused && self.batch_rename.is_none() && !self.settings.is_open() {
+                if !terminal_focused
+                    && self.batch_rename.is_none()
+                    && !self.settings.is_open()
+                    && self.path_edit.is_none()
+                {
                     "Wanderer"
                 } else {
                     "WandererModal"
@@ -2030,6 +2039,9 @@ impl Render for Browser {
             .track_focus(&self.focus)
             .on_action(
                 cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &EditPath, window, cx| this.open_path_edit(window, cx)),
             )
             .on_action(cx.listener(|this, _: &DismissSort, window, cx| {
                 #[cfg(target_os = "linux")]
@@ -2232,6 +2244,17 @@ impl Render for Browser {
                     .child(button(cx, "up", "↑").on_click(
                         cx.listener(|this, _, _, cx| this.move_in_history(Intent::Open, cx)),
                     ))
+                    .when(current.is_some() && !tab.pending, |nav| {
+                        nav.child(
+                            button(cx, "edit-path", "Path")
+                                .flex_shrink_0()
+                                .role(gpui::Role::Button)
+                                .aria_label("Edit path (Ctrl+L)")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_path_edit(window, cx)
+                                })),
+                        )
+                    })
                     .children(crumbs)
                     .child(div().flex_1())
                     .when(self.can_batch_rename(), |nav| {
@@ -2320,6 +2343,7 @@ impl Render for Browser {
                 }
             })
             .children(search_overlay)
+            .children(path_edit_overlay)
             .children(file_action_overlay)
             .children(quick_preview)
             .children(file_activity)
@@ -2348,6 +2372,7 @@ fn main() {
         cx.bind_keys([
             KeyBinding::new(shortcut_keys::NEXT_TAB, NextTab, Some(tab_keys)),
             KeyBinding::new(shortcut_keys::PREVIOUS_TAB, PreviousTab, Some(tab_keys)),
+            KeyBinding::new(shortcut_keys::EDIT_PATH, EditPath, Some(tab_keys)),
             KeyBinding::new(shortcut_keys::SETTINGS, OpenSettings, Some("Wanderer && !FindInput && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport")),
             KeyBinding::new(
                 shortcut_keys::DIVIDER,

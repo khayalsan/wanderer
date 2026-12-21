@@ -91,6 +91,16 @@ impl FindInput {
         }
     }
 
+    pub fn new_selected_labeled(text: String, label: &'static str, cx: &mut Context<Self>) -> Self {
+        let mut input = Self::new_labeled(text, label, cx);
+        input.anchor = 0;
+        input
+    }
+
+    pub fn submission(&self) -> Option<&str> {
+        self.marked.is_none().then_some(self.text.as_str())
+    }
+
     pub fn set_label(&mut self, label: &'static str, cx: &mut Context<Self>) {
         self.label = label;
         cx.notify();

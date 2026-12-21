@@ -100,6 +100,10 @@ impl Tab {
             .unwrap_or_else(|| "Home".into())
     }
 
+    pub(crate) fn navigation_revision(&self) -> u64 {
+        self.revision
+    }
+
     pub fn reopen_path(&self) -> Option<&std::path::Path> {
         self.resume.as_deref()
     }
@@ -249,6 +253,7 @@ mod tests {
     fn location(path: &str) -> Location {
         Location {
             name: path.into(),
+            display_path: path.into(),
             path: path.into(),
             parent: None,
             crumbs: vec![],

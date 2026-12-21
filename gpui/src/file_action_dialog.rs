@@ -29,6 +29,7 @@ impl Browser {
         let slim_folder =
             |location: &wanderer_gpui::navigation::Location| wanderer_gpui::navigation::Location {
                 name: location.name.clone(),
+                display_path: location.display_path.clone(),
                 path: location.path.clone(),
                 parent: None,
                 crumbs: vec![],

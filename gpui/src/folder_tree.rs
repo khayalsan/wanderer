@@ -295,6 +295,7 @@ mod tests {
     fn location(path: &str, rows: &[(&str, Kind)]) -> Location {
         Location {
             name: path.into(),
+            display_path: path.into(),
             path: PathBuf::from(path),
             parent: None,
             crumbs: vec![],

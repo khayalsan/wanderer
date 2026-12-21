@@ -175,6 +175,7 @@ mod tests {
                 request,
                 Ok(Location {
                     name: "folder".into(),
+                    display_path: path.to_string_lossy().into_owned(),
                     path: path.clone(),
                     parent: None,
                     crumbs: vec![],
