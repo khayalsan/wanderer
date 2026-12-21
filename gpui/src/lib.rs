@@ -53,6 +53,8 @@ mod search_windows;
 #[path = "../../src-tauri/src/windows_streams.rs"]
 mod windows_streams;
 
+#[cfg(target_os = "linux")]
+pub mod appimage_desktop;
 pub mod copy_core;
 pub mod desktop_open;
 pub mod dock_placement;
