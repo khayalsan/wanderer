@@ -252,6 +252,8 @@ struct Browser {
     desktop_terminal: desktop_terminal_view::DesktopTerminal,
     #[cfg(target_os = "linux")]
     terminal: Option<terminal_view::TerminalPane>,
+    #[cfg(target_os = "linux")]
+    terminal_height_preference: Option<f32>,
     settings: settings_view::Settings,
     _appearance_subscription: Subscription,
     session: session_view::Session,
@@ -331,6 +333,8 @@ impl Browser {
             appimage_dialog_id: 0,
             #[cfg(target_os = "linux")]
             terminal: None,
+            #[cfg(target_os = "linux")]
+            terminal_height_preference: None,
             settings,
             _appearance_subscription: cx.observe_window_appearance(window, |_, _, cx| cx.notify()),
             desktop_terminal,
@@ -1777,10 +1781,9 @@ impl Render for Browser {
         #[cfg(target_os = "linux")]
         let terminal_panel = self.embedded_terminal_panel(window, cx);
         #[cfg(target_os = "linux")]
-        let terminal_focused = self
-            .terminal
-            .as_ref()
-            .is_some_and(|terminal| terminal.focused(window));
+        let terminal_focused = self.terminal.as_ref().is_some_and(|terminal| {
+            terminal.focused(window) || terminal.grip_focus.is_focused(window)
+        });
         #[cfg(not(target_os = "linux"))]
         let terminal_focused = false;
         self.sync_folder_usage();
@@ -2084,6 +2087,10 @@ impl Render for Browser {
                                 .then_some(&this.dock_focus[index])
                         }),
                 );
+                #[cfg(target_os = "linux")]
+                if let Some(terminal) = this.terminal.as_ref() {
+                    available.push(&terminal.grip_focus);
+                }
                 let next = available
                     .iter()
                     .position(|focus| focus.is_focused(window))

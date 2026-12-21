@@ -13,6 +13,21 @@ use wanderer_gpui::terminal_linux_pty::TerminalState;
 
 const OWNER: &str = "gpui-window";
 const LINE_HEIGHT: f32 = 17.;
+const GRIP_HEIGHT: f32 = 8.;
+
+#[derive(Clone, Copy)]
+struct HeightDrag {
+    pointer: f32,
+    height: f32,
+    previous: Option<f32>,
+}
+
+fn terminal_height(viewport: f32, preference: Option<f32>) -> f32 {
+    let min = (viewport * 0.46).min(148.);
+    let max = (viewport * 0.58).min(560.);
+    let default = (viewport * 0.32).min(228.);
+    preference.unwrap_or(default).clamp(min, max)
+}
 
 #[derive(Default)]
 struct Output {
@@ -25,6 +40,8 @@ struct Output {
 
 pub(super) struct TerminalPane {
     focus: FocusHandle,
+    pub(super) grip_focus: FocusHandle,
+    drag: Option<HeightDrag>,
     cwd: SharedString,
     input: SyncSender<Vec<u8>>,
     closing: Arc<AtomicBool>,
@@ -171,7 +188,10 @@ fn key_bytes(key: &gpui::Keystroke) -> Option<Vec<u8>> {
 impl Browser {
     pub(super) fn embedded_terminal_height(&self, window: &Window) -> f32 {
         if self.terminal.is_some() {
-            (f32::from(window.viewport_size().height) * 0.32).clamp(138., 228.)
+            terminal_height(
+                f32::from(window.viewport_size().height),
+                self.terminal_height_preference,
+            )
         } else {
             0.
         }
@@ -179,8 +199,8 @@ impl Browser {
 
     fn terminal_dimensions(&self, window: &Window) -> u32 {
         let cols = ((f32::from(window.viewport_size().width) - 40.) / 8.).clamp(20., 300.) as u32;
-        let rows =
-            ((self.embedded_terminal_height(window) - 56.) / LINE_HEIGHT).clamp(5., 100.) as u32;
+        let rows = ((self.embedded_terminal_height(window) - 56. - GRIP_HEIGHT) / LINE_HEIGHT)
+            .clamp(5., 100.) as u32;
         (rows << 16) | cols
     }
 
@@ -230,6 +250,8 @@ impl Browser {
         let output = Arc::new(Mutex::new(Output::default()));
         self.terminal = Some(TerminalPane {
             focus: focus.clone(),
+            grip_focus: cx.focus_handle(),
+            drag: None,
             cwd: cwd
                 .to_string_lossy()
                 .chars()
@@ -297,6 +319,155 @@ impl Browser {
         cx.notify();
     }
 
+    fn terminal_grip(
+        &self,
+        window: &Window,
+        cx: &Context<Self>,
+        terminal: &TerminalPane,
+    ) -> Stateful<Div> {
+        let palette = crate::workspace_palette::get(cx);
+        let height = self.embedded_terminal_height(window);
+        let dragging = terminal.drag.is_some();
+        let active = dragging || terminal.grip_focus.is_focused(window);
+        let browser = cx.entity().downgrade();
+        div()
+            .id("terminal-height-grip")
+            .role(gpui::Role::Splitter)
+            .aria_label("Resize terminal")
+            .aria_keyshortcuts("Control+F6")
+            .aria_orientation(gpui::Orientation::Horizontal)
+            .aria_value(format!("{} pixels", height.round()))
+            .track_focus(&terminal.grip_focus)
+            .h(px(GRIP_HEIGHT))
+            .flex_shrink_0()
+            .flex()
+            .justify_center()
+            .items_center()
+            .cursor(gpui::CursorStyle::ResizeUpDown)
+            .hover(|grip| grip.bg(rgb(palette.file_hover)))
+            .child(div().w(px(32.)).h(px(2.)).rounded_full().bg(rgb(if active {
+                palette.accent
+            } else {
+                palette.line
+            })))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                    if let Some(pane) = this.terminal.as_mut() {
+                        pane.grip_focus.focus(window, cx);
+                        pane.drag = Some(HeightDrag {
+                            pointer: f32::from(event.position.y),
+                            height,
+                            previous: this.terminal_height_preference,
+                        });
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_key_down(
+                cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "f6"
+                        && !event.keystroke.modifiers.alt
+                        && !event.keystroke.modifiers.shift
+                        && !event.keystroke.modifiers.platform
+                    {
+                        this.focus.focus(window, cx);
+                        cx.stop_propagation();
+                        cx.notify();
+                        return;
+                    }
+                    if event.keystroke.modifiers.control
+                        || event.keystroke.modifiers.alt
+                        || event.keystroke.modifiers.platform
+                    {
+                        return;
+                    }
+                    let Some(pane) = this.terminal.as_mut() else {
+                        return;
+                    };
+                    match event.keystroke.key.as_str() {
+                        "up" | "down" | "home" | "end" => {
+                            let target = match event.keystroke.key.as_str() {
+                                "up" => height + LINE_HEIGHT,
+                                "down" => height - LINE_HEIGHT,
+                                "home" => 0.,
+                                _ => f32::MAX,
+                            };
+                            this.terminal_height_preference = Some(terminal_height(
+                                f32::from(window.viewport_size().height),
+                                Some(target),
+                            ));
+                        }
+                        "escape" => {
+                            if let Some(drag) = pane.drag.take() {
+                                this.terminal_height_preference = drag.previous;
+                            } else {
+                                this.focus.focus(window, cx);
+                            }
+                        }
+                        "enter" => pane.focus.focus(window, cx),
+                        _ => return,
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+            .when(dragging, |grip| {
+                grip.child(
+                    canvas(
+                        |_, _, _| (),
+                        move |_, (), window, _| {
+                            let release = browser.clone();
+                            window.on_mouse_event(
+                                move |event: &gpui::MouseUpEvent, phase, _, cx| {
+                                    if phase == DispatchPhase::Capture
+                                        && event.button == gpui::MouseButton::Left
+                                    {
+                                        let _ = release.update(cx, |this, cx| {
+                                            if let Some(pane) = this.terminal.as_mut() {
+                                                pane.drag = None;
+                                                cx.notify();
+                                            }
+                                        });
+                                    }
+                                },
+                            );
+                            window.on_mouse_event(
+                                move |event: &gpui::MouseMoveEvent, phase, window, cx| {
+                                    if phase != DispatchPhase::Capture {
+                                        return;
+                                    }
+                                    let _ = browser.update(cx, |this, cx| {
+                                        let Some(pane) = this.terminal.as_mut() else {
+                                            return;
+                                        };
+                                        let Some(drag) = pane.drag else {
+                                            return;
+                                        };
+                                        if event.pressed_button != Some(gpui::MouseButton::Left) {
+                                            pane.drag = None;
+                                            cx.notify();
+                                            return;
+                                        }
+                                        let wanted = drag.height + drag.pointer
+                                            - f32::from(event.position.y);
+                                        this.terminal_height_preference = Some(terminal_height(
+                                            f32::from(window.viewport_size().height),
+                                            Some(wanted),
+                                        ));
+                                        cx.notify();
+                                    });
+                                },
+                            );
+                        },
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+            })
+    }
+
     pub(super) fn embedded_terminal_panel(
         &self,
         window: &Window,
@@ -332,11 +503,14 @@ impl Browser {
             div()
                 .h(px(self.embedded_terminal_height(window)))
                 .flex_shrink_0()
+                .flex()
+                .flex_col()
                 .px_2()
                 .pb_2()
+                .child(self.terminal_grip(window, cx, terminal))
                 .child(
                     panel(cx, palette.canvas)
-                        .size_full()
+                        .flex_1()
                         .overflow_hidden()
                         .border_color(rgb(if focused {
                             palette.accent
@@ -415,6 +589,18 @@ impl Browser {
                                     move |this, event: &gpui::KeyDownEvent, window, cx| {
                                         cx.stop_propagation();
                                         if event.keystroke.key == "f6"
+                                            && event.keystroke.modifiers.control
+                                            && !event.keystroke.modifiers.alt
+                                            && !event.keystroke.modifiers.shift
+                                            && !event.keystroke.modifiers.platform
+                                        {
+                                            if let Some(terminal) = this.terminal.as_ref() {
+                                                terminal.grip_focus.focus(window, cx);
+                                                cx.notify();
+                                            }
+                                            return;
+                                        }
+                                        if event.keystroke.key == "f6"
                                             && !event.keystroke.modifiers.modified()
                                         {
                                             this.focus.focus(window, cx);
@@ -491,6 +677,16 @@ mod tests {
         assert_eq!(key_bytes(&typed), Some("ü".as_bytes().to_vec()));
         typed.key_char = Some("bad\nline".into());
         assert!(key_bytes(&typed).is_none());
+    }
+
+    #[test]
+    fn preferred_terminal_height_is_bounded_without_losing_the_preference() {
+        let preference = Some(415.);
+        assert_eq!(terminal_height(800., preference), 415.);
+        assert!((terminal_height(400., preference) - 232.).abs() < 0.01);
+        assert_eq!(terminal_height(800., preference), 415.);
+        assert_eq!(terminal_height(770., None), 228.);
+        assert_eq!(terminal_height(1000., Some(-100.)), 148.);
     }
 
     #[test]
