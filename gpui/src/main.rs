@@ -375,6 +375,26 @@ impl Browser {
         reveal: Option<(PathBuf, usize)>,
         cx: &mut Context<Self>,
     ) {
+        let target = path.clone();
+        self.go_in_with_reader(
+            pane,
+            path,
+            intent,
+            reveal,
+            move |home| navigation::read_location(&home, &target),
+            cx,
+        );
+    }
+
+    fn go_in_with_reader(
+        &mut self,
+        pane: PaneId,
+        path: PathBuf,
+        intent: Intent,
+        reveal: Option<(PathBuf, usize)>,
+        read: impl FnOnce(PathBuf) -> Result<navigation::Location, String> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
         self.sort_menu = None;
         let Some(home) = self.home.clone() else {
             return;
@@ -383,13 +403,12 @@ impl Browser {
             return;
         };
         let parent = path.clone();
-        let background = cx
-            .background_executor()
-            .spawn(async move { navigation::read_location(&home, &path) });
+        let background = cx.background_executor().spawn(async move { read(home) });
         cx.spawn(async move |this, cx| {
             let response = background.await;
             let _ = this.update(cx, |browser, cx| {
                 let key = (request.pane, request.ticket.tab);
+                let succeeded = response.is_ok();
                 let reset = response.as_ref().is_ok_and(|folder| {
                     browser
                         .state
@@ -403,7 +422,7 @@ impl Browser {
                         browser.scroll.remove(&key);
                         browser.find.remove(&key);
                     }
-                    if let Some((hit, stride)) = reveal {
+                    if succeeded && let Some((hit, stride)) = reveal {
                         let mut selected = None;
                         if let Some(tab) = browser
                             .state
@@ -2123,6 +2142,14 @@ impl Render for Browser {
                                     .flex_shrink_0()
                                     .on_click(cx.listener(|this, _, _, cx| this.new_tab(cx))),
                             ),
+                    )
+                    .child(
+                        button("system-search", "Search this PC")
+                            .flex_shrink_0()
+                            .role(gpui::Role::Button)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_indexed_search_dialog(window, cx)
+                            })),
                     )
                     .child(
                         button("settings", "Settings")

@@ -25,7 +25,7 @@ fn bounded_reader<R: Read + Send + 'static>(read: R, cap: u64) -> io::Result<thr
     })
 }
 
-fn indexed_paths(term: &str) -> Result<Vec<u8>, String> {
+fn indexed_paths(term: &str, cancelled: Option<&AtomicBool>) -> Result<Vec<u8>, String> {
     let program = ["/usr/bin/plocate", "/bin/plocate"].into_iter()
         .find(|path| Path::new(path).is_file()).ok_or("Install plocate and enable its file index to search indexed files.")?;
     // plocate switches to glob matching for '*'. Escape every metacharacter
@@ -51,6 +51,7 @@ fn indexed_paths(term: &str) -> Result<Vec<u8>, String> {
             .map_err(|_| "Could not read the file index.")?;
         let deadline = Instant::now() + Duration::from_secs(8);
         let status = loop {
+            if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) { return Err("Indexed search was cancelled."); }
             if let Some(status) = child.try_wait().map_err(|_| "Indexed search was interrupted.")? { break status; }
             if Instant::now() >= deadline { return Err("Indexed search timed out. Try a longer file name."); }
             thread::sleep(Duration::from_millis(20));
@@ -70,7 +71,7 @@ fn indexed_paths(term: &str) -> Result<Vec<u8>, String> {
 }
 
 /// This is a short-lived read receipt, not a stable tag or permission grant.
-#[derive(Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Identity { path: String, revision: String, is_directory: bool }
 
@@ -119,6 +120,14 @@ pub(crate) fn check_thumbnail_handle(file: &File, path: &Path, identity: &Identi
 }
 
 pub(crate) fn search(query: &str, input: Option<SearchFilterInput>) -> Result<IndexedSearchResult<Hit>, String> {
+    search_cancellable(query, input, None)
+}
+
+pub(super) fn search_cancellable(query: &str, input: Option<SearchFilterInput>, cancelled: Option<&AtomicBool>) -> Result<IndexedSearchResult<Hit>, String> {
+    if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        return Err("Indexed search was cancelled.".into());
+    }
+
     let term = query.trim();
     if !(2..=128).contains(&term.encode_utf16().count()) || term.chars().any(char::is_control) || term.contains('/') {
         return Err("Enter 2–128 characters from a file or folder name.".into());
@@ -127,7 +136,11 @@ pub(crate) fn search(query: &str, input: Option<SearchFilterInput>) -> Result<In
     ACTIVE.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
         .map_err(|_| "An indexed search is still running.")?;
     let _slot = SearchSlot;
-    let bytes = indexed_paths(term)?;
+    let bytes = indexed_paths(term, cancelled)?;
+    collect_hits(&bytes, &term.to_lowercase(), &filters, cancelled)
+}
+
+fn collect_hits(bytes: &[u8], term: &str, filters: &SearchFilters, cancelled: Option<&AtomicBool>) -> Result<IndexedSearchResult<Hit>, String> {
     if !bytes.is_empty() && !bytes.ends_with(&[0]) { return Err("The file index returned unreadable results.".into()); }
     let root = open_home(Path::new("/"))?;
     let mut seen = HashSet::new();
@@ -136,12 +149,12 @@ pub(crate) fn search(query: &str, input: Option<SearchFilterInput>) -> Result<In
     let start = Instant::now();
     let mut hits = Vec::new();
     for entry in bytes.split(|&byte| byte == 0).filter(|entry| !entry.is_empty()).take(INDEXED_CANDIDATE_LIMIT) {
-        if start.elapsed() >= INDEXED_INSPECTION_LIMIT { incomplete = true; break; }
+        if start.elapsed() >= INDEXED_INSPECTION_LIMIT || cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) { incomplete = true; break; }
         let Ok(path) = std::str::from_utf8(entry) else { continue; };
         let Ok((file, identity)) = check_path(&root, path) else { continue; };
         let os_path = Path::new(path);
         let (Some(parent), Some(name)) = (os_path.parent().and_then(Path::to_str), os_path.file_name().and_then(|part| part.to_str())) else { continue; };
-        if !filters.matches_kind(name, identity.is_directory) { continue; }
+        if !name.to_lowercase().contains(term) || !filters.matches_kind(name, identity.is_directory) { continue; }
         if filters.needs_metadata() {
             let Ok(metadata) = file.metadata() else { incomplete = true; continue; };
             match filters.matches_metadata((!identity.is_directory).then_some(metadata.len()), Some(metadata.mtime())) {
@@ -171,4 +184,43 @@ pub(crate) fn reveal(identity: &Identity) -> Result<(filesystem::Folder, Option<
         return Err(UNAVAILABLE.into());
     }
     Ok((folder, Some(identity.path.clone())))
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, os::unix::fs::symlink};
+
+    #[test]
+    fn bounded_index_candidates_reject_links_and_recheck_reveal_identity() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        let record = root.join("notes.txt");
+        let excluded = root.join("notes-image.png");
+        let alias = root.join("notes-alias.txt");
+        let never_indexed = root.join("notes-never-indexed.txt");
+        fs::write(&record, b"index fixture").unwrap();
+        fs::write(&excluded, b"other format").unwrap();
+        fs::write(&never_indexed, b"never a provider candidate").unwrap();
+        symlink(&record, &alias).unwrap();
+        let bytes = [&record, &excluded, &alias].iter().fold(Vec::new(), |mut bytes, p| {
+            bytes.extend_from_slice(p.to_str().unwrap().as_bytes());
+            bytes.push(0);
+            bytes
+        });
+        let filters = SearchFilters::validate(Some(serde_json::from_value(
+            serde_json::json!({"extensions":["txt"],"maximumBytes":"32"})
+        ).unwrap())).unwrap();
+        let result = collect_hits(&bytes, "notes", &filters, None).unwrap();
+        assert_eq!(result.hits.len(), 1);
+        assert_eq!(result.hits[0].name, "notes.txt");
+        let hit = &result.hits[0];
+        let (_, revealed) = reveal(&hit.identity).unwrap();
+        assert_eq!(revealed.as_deref(), record.to_str());
+        fs::rename(&record, root.join("old.txt")).unwrap();
+        fs::write(&record, b"index fixture").unwrap();
+        assert!(reveal(&hit.identity).is_err());
+        assert!(collect_hits(&bytes[..bytes.len()-1], "notes", &filters, None).is_err());
+    }
 }

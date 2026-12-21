@@ -49,12 +49,26 @@ mod folder_search_linux;
 #[allow(dead_code)]
 #[path = "../../src-tauri/src/folder_search_windows.rs"]
 mod folder_search_windows;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+pub mod indexed_search;
 pub mod saved_searches;
 pub mod search;
 #[cfg(target_os = "linux")]
 mod search_linux;
 #[cfg(target_os = "windows")]
 mod search_windows;
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+#[path = "../../src-tauri/src/system_search_linux.rs"]
+mod system_search_linux;
+#[cfg(target_os = "windows")]
+#[allow(dead_code)]
+#[path = "../../src-tauri/src/system_search_windows.rs"]
+mod system_search_windows;
+#[cfg(target_os = "windows")]
+#[allow(dead_code)]
+#[path = "../../src-tauri/src/tag_identity_windows.rs"]
+mod tag_identity_windows;
 
 #[cfg(target_os = "windows")]
 #[allow(dead_code)]

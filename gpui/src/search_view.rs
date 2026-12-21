@@ -9,6 +9,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
+use wanderer_gpui::indexed_search;
 use wanderer_gpui::saved_searches::{Presets, SavedSearchStore, SearchDraft};
 use wanderer_gpui::search::{SearchMode, SearchResult, search_with_mode};
 
@@ -308,6 +309,28 @@ impl SearchDraft for Draft {
 pub enum SearchViewEvent {
     Close,
     ShowInFolder { parent: String, path: String },
+    RevealIndexed(indexed_search::Hit),
+}
+
+enum ViewResult {
+    Scoped(SearchResult),
+    Indexed(indexed_search::Results),
+}
+
+impl ViewResult {
+    fn count(&self) -> usize {
+        match self {
+            Self::Scoped(r) => r.hits.len(),
+            Self::Indexed(r) => r.hits.len(),
+        }
+    }
+
+    fn incomplete(&self) -> bool {
+        match self {
+            Self::Scoped(r) => r.incomplete,
+            Self::Indexed(r) => r.incomplete,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -335,12 +358,13 @@ impl RunGate {
 
 pub struct SearchView {
     scope: PathBuf,
+    indexed: bool,
     inputs: Vec<Entity<FindInput>>,
     _subscriptions: Vec<Subscription>,
     draft: Draft,
     gate: RunGate,
     searching: bool,
-    result: Option<SearchResult>,
+    result: Option<ViewResult>,
     applied: String,
     applied_query: String,
     error: Option<String>,
@@ -364,6 +388,7 @@ impl Drop for SearchView {
 impl SearchView {
     pub fn new(
         scope: PathBuf,
+        indexed: bool,
         profile_home: Option<&std::path::Path>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -418,6 +443,7 @@ impl SearchView {
         }
         Self {
             scope,
+            indexed,
             inputs,
             _subscriptions: subscriptions,
             draft: Draft::default(),
@@ -487,11 +513,17 @@ impl SearchView {
         let folder = self.scope.to_string_lossy().into_owned();
         let hidden = self.draft.hidden;
         let mode = self.draft.mode;
+        let indexed = self.indexed;
         let (revision, token) = self.gate.start();
         self.searching = true;
         cx.notify();
         let work = cx.background_executor().spawn(async move {
-            search_with_mode(&folder, mode, &query, hidden, Some(filters), &token)
+            if indexed {
+                indexed_search::search(&query, Some(filters), &token).map(ViewResult::Indexed)
+            } else {
+                search_with_mode(&folder, mode, &query, hidden, Some(filters), &token)
+                    .map(ViewResult::Scoped)
+            }
         });
         cx.spawn(async move |this, cx| {
             let found = work.await;
@@ -506,7 +538,7 @@ impl SearchView {
                         view.applied_query = view.draft.fields[0].clone();
                         view.applied = description;
                         view.result = Some(result);
-                        view.submitted = Some(submitted);
+                        view.submitted = (!view.indexed).then_some(submitted);
                         view.error = None;
                     }
                     Err(error) => view.error = Some(error),
@@ -803,6 +835,32 @@ impl SearchView {
             .child(label.into())
     }
 
+    fn result_row(
+        index: usize,
+        name: String,
+        parent: String,
+        _: &Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        div()
+            .id(("search-hit", index))
+            .w_full()
+            .p_2()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .role(gpui::Role::Button)
+            .cursor_pointer()
+            .hover(|style| style.bg(rgb(HOVER)))
+            .child(div().truncate().text_color(rgb(INK)).child(name))
+            .child(
+                div()
+                    .truncate()
+                    .text_xs()
+                    .text_color(rgb(MUTED))
+                    .child(parent),
+            )
+    }
+
     fn field(&self, index: usize, label: &'static str) -> gpui::Div {
         div()
             .flex()
@@ -825,73 +883,74 @@ impl Render for SearchView {
         } else if let Some(result) = &self.result {
             format!(
                 "{} {} for “{}”{}",
-                result.hits.len(),
-                if result.hits.len() == 1 {
+                result.count(),
+                if result.count() == 1 {
                     "match"
                 } else {
                     "matches"
                 },
                 self.applied_query,
-                if result.incomplete {
+                if result.incomplete() {
                     " · Search incomplete"
                 } else {
                     ""
                 }
             )
         } else {
-            if contents {
+            if self.indexed {
+                "Enter part of an indexed file or folder name.".into()
+            } else if contents {
                 "Searches supported local text files. Linked folders and nested mounts are skipped."
                     .into()
             } else {
                 "Enter a name to search this folder and its subfolders.".into()
             }
         };
-        let rows = self
-            .result
-            .as_ref()
-            .map(|result| {
-                result
-                    .hits
-                    .iter()
-                    .enumerate()
-                    .map(|(index, hit)| {
-                        let name = hit.name.clone();
-                        let hidden = name.starts_with('.');
-                        let parent = hit.parent.clone();
-                        let path = hit.path.clone();
-                        div()
-                            .id(("search-hit", index))
-                            .w_full()
-                            .p_2()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .cursor_pointer()
-                            .hover(|style| style.bg(rgb(HOVER)))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if hidden {
-                                    this.error =
-                                        Some("Hidden items are not shown in the file pane.".into());
-                                    cx.notify();
-                                    return;
-                                }
-                                cx.emit(SearchViewEvent::ShowInFolder {
-                                    parent: parent.clone(),
-                                    path: path.clone(),
-                                });
-                                this.error = None;
-                            }))
-                            .child(div().text_color(rgb(INK)).child(name))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(MUTED))
-                                    .child(hit.parent.clone()),
-                            )
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
+        let rows: Vec<_> = match &self.result {
+            Some(ViewResult::Scoped(result)) => result
+                .hits
+                .iter()
+                .enumerate()
+                .map(|(index, hit)| {
+                    let name = hit.name.clone();
+                    let parent = hit.parent.clone();
+                    let path = hit.path.clone();
+                    let hidden = name.starts_with('.');
+                    Self::result_row(index, name, hit.parent.clone(), cx).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            if hidden {
+                                this.error =
+                                    Some("This result is hidden in the current file view.".into());
+                                cx.notify();
+                                return;
+                            }
+                            cx.emit(SearchViewEvent::ShowInFolder {
+                                parent: parent.clone(),
+                                path: path.clone(),
+                            });
+                        },
+                    ))
+                })
+                .collect(),
+            Some(ViewResult::Indexed(result)) => result
+                .hits
+                .iter()
+                .enumerate()
+                .map(|(index, hit)| {
+                    let target = hit.clone();
+                    Self::result_row(
+                        index,
+                        hit.name.clone(),
+                        hit.parent().display().to_string(),
+                        cx,
+                    )
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(SearchViewEvent::RevealIndexed(target.clone()))
+                    }))
+                })
+                .collect(),
+            None => Vec::new(),
+        };
         div()
             .size_full()
             .bg(rgb(SIDE))
@@ -904,7 +963,7 @@ impl Render for SearchView {
                 div()
                     .flex()
                     .items_center()
-                    .child(div().text_lg().child("Search subfolders"))
+                    .child(div().text_lg().child(if self.indexed { "Search this PC" } else { "Search subfolders" }))
                     .child(div().flex_1())
                     .child(
                         Self::button("close-search", "Close")
@@ -915,7 +974,9 @@ impl Render for SearchView {
                 div()
                     .text_xs()
                     .text_color(rgb(MUTED))
-                    .child(self.scope.to_string_lossy().into_owned()),
+                                        .child(if self.indexed {
+                        "Uses the operating system’s filename index. Does not scan unindexed folders.".to_owned()
+                    } else { self.scope.to_string_lossy().into_owned() }),
             )
             .child(self.field(0, if contents { "Text" } else { "Name" }))
             .child(
@@ -923,7 +984,7 @@ impl Render for SearchView {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(
+                    .when(!self.indexed, |row| row.child(
                         div()
                             .id("search-mode")
                             .flex()
@@ -952,7 +1013,7 @@ impl Render for SearchView {
                                         }))
                                 }),
                             ),
-                    )
+                    ))
                     .when(!contents, |row| {
                         row.child(
                             Self::button(
@@ -966,7 +1027,7 @@ impl Render for SearchView {
                             })),
                         )
                     })
-                    .child(
+                    .when(!self.indexed, |row| row.child(
                         Self::button(
                             "search-hidden",
                             if self.draft.hidden {
@@ -980,7 +1041,7 @@ impl Render for SearchView {
                             this.invalidate();
                             cx.notify();
                         })),
-                    ),
+                    )),
             )
             .child(self.field(2, "Modified since"))
             .when(!folder_only, |view| {
@@ -1021,7 +1082,7 @@ impl Render for SearchView {
                             .text_color(rgb(ACCENT))
                             .on_click(cx.listener(|this, _, _, cx| this.run(cx))),
                     )
-                    .child(
+                    .when(!self.indexed, |row| row.child(
                         Self::button(
                             "show-saved-searches",
                             if self.presets_open {
@@ -1031,7 +1092,7 @@ impl Render for SearchView {
                             },
                         )
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_presets(cx))),
-                    )
+                    ))
                     .when(self.searching, |v| {
                         v.child(
                             Self::button("search-cancel", "Cancel").on_click(cx.listener(

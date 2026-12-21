@@ -1,6 +1,6 @@
 //! Read-only filename search of the local Windows Search index.
 use crate::{folder_search::{INDEXED_CANDIDATE_LIMIT, INDEXED_HIT_LIMIT, INDEXED_INSPECTION_LIMIT,
-    IndexedSearchResult, SearchFilterInput, SearchFilters, unix_write_time}, image_preview_windows::encode_base64, tag_identity_windows::{self, TagIdentity}};
+    IndexedSearchResult, SearchFilterInput, SearchFilters, unix_write_time}, image_preview::encode_base64, tag_identity_windows::{self, TagIdentity}};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet, ffi::OsString, io::{Read, Write},
@@ -74,7 +74,7 @@ fn powershell() -> Result<PathBuf, String> {
 #[derive(Deserialize)]
 struct IndexedPaths { paths: Vec<String>, incomplete: bool }
 
-fn indexed_paths(query: &str) -> Result<IndexedPaths, String> {
+fn indexed_paths(query: &str, cancelled: Option<&AtomicBool>) -> Result<IndexedPaths, String> {
     // Substitute only the fixed candidate budget (plus one to detect truncation).
     let script = QUERY_SCRIPT.replace("{candidates}", &(INDEXED_CANDIDATE_LIMIT + 1).to_string());
     let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
@@ -94,6 +94,7 @@ fn indexed_paths(query: &str) -> Result<IndexedPaths, String> {
         }).map_err(|_| "Could not read Windows Search results.")?;
         let deadline = Instant::now() + Duration::from_secs(8);
         loop {
+            if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) { return Err("Indexed search was cancelled.".into()); }
             if let Some(status) = child.try_wait().map_err(|_| "Windows Search was interrupted.")? {
                 if !status.success() { return Err("The Windows Search index is unavailable or could not run this query.".into()); }
                 return reader.join().map_err(|_| "Windows Search returned no response.")?
@@ -119,6 +120,14 @@ pub(crate) struct Hit {
 }
 
 pub(crate) fn search(query: &str, input: Option<SearchFilterInput>) -> Result<IndexedSearchResult<Hit>, String> {
+    search_cancellable(query, input, None)
+}
+
+pub(super) fn search_cancellable(query: &str, input: Option<SearchFilterInput>, cancelled: Option<&AtomicBool>) -> Result<IndexedSearchResult<Hit>, String> {
+    if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        return Err("Indexed search was cancelled.".into());
+    }
+
     let query = query.trim();
     if !(2..=128).contains(&query.encode_utf16().count()) || query.chars().any(char::is_control) {
         return Err("Enter 2–128 characters from a file or folder name.".into());
@@ -127,14 +136,15 @@ pub(crate) fn search(query: &str, input: Option<SearchFilterInput>) -> Result<In
     ACTIVE.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
         .map_err(|_| "A Windows Search query is still running.")?;
     let _slot = SearchSlot;
-    let candidates = indexed_paths(query)?;
+    let candidates = indexed_paths(query, cancelled)?;
+    let folded_query = query.to_lowercase();
     let mut incomplete = false;
     let candidates_truncated = candidates.incomplete || candidates.paths.len() > INDEXED_CANDIDATE_LIMIT;
     let mut seen = HashSet::new();
     let mut hits = Vec::new();
     let start = Instant::now();
     for path in candidates.paths.into_iter().take(INDEXED_CANDIDATE_LIMIT) {
-        if start.elapsed() >= INDEXED_INSPECTION_LIMIT { incomplete = true; break; }
+        if start.elapsed() >= INDEXED_INSPECTION_LIMIT || cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) { incomplete = true; break; }
         let bytes = path.as_bytes();
         if bytes.len() < 4 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' || bytes[2] != b'\\' {
             continue;
@@ -150,7 +160,7 @@ pub(crate) fn search(query: &str, input: Option<SearchFilterInput>) -> Result<In
         };
         let canonical = Path::new(&identity.path);
         let (Some(parent), Some(name)) = (canonical.parent().and_then(Path::to_str), canonical.file_name().and_then(|part| part.to_str())) else { continue; };
-        if !filters.matches_kind(name, identity.is_directory) { continue; }
+        if !name.to_lowercase().contains(&folded_query) || !filters.matches_kind(name, identity.is_directory) { continue; }
         if let Some(metadata) = metadata {
             match filters.matches_metadata((!identity.is_directory).then_some(metadata.file_size()),
                 unix_write_time(metadata.last_write_time())) {

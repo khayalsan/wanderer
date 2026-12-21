@@ -27,12 +27,39 @@ impl SearchScope {
 
 pub(super) struct SearchDialog {
     scope: SearchScope,
+    indexed: bool,
     view: Entity<SearchView>,
     _subscription: Subscription,
 }
 
 impl Browser {
     pub(super) fn open_search_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_search(false, window, cx);
+    }
+
+    pub(super) fn open_indexed_search_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_search(true, window, cx);
+    }
+
+    fn open_search(&mut self, indexed: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.batch_rename.is_some()
+            || self.settings.is_open()
+            || self.quick_preview.is_some()
+            || self.file_action_dialog.is_some()
+            || self.file_activity.is_some()
+            || self.workspace_dialog.is_some()
+            || self.compare_dialog.is_some()
+        {
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if self.appimage_dialog.is_some() {
+            return;
+        }
         let pane = self.state.active_id();
         let tab = self.state.active().tab();
         let Some(folder) = tab.location.as_ref().filter(|_| !tab.pending) else {
@@ -46,7 +73,7 @@ impl Browser {
         if let Some(dialog) = self
             .search_dialog
             .as_ref()
-            .filter(|dialog| dialog.scope == scope)
+            .filter(|dialog| dialog.scope == scope && dialog.indexed == indexed)
         {
             let view = dialog.view.clone();
             view.update(cx, |view, cx| view.focus_query(window, cx));
@@ -55,7 +82,8 @@ impl Browser {
         self.search_dialog = None;
         self.sort_menu = None;
         let home = self.home.clone();
-        let view = cx.new(|cx| SearchView::new(scope.folder.clone(), home.as_deref(), window, cx));
+        let view = cx
+            .new(|cx| SearchView::new(scope.folder.clone(), indexed, home.as_deref(), window, cx));
         let context = scope.clone();
         let subscription =
             cx.subscribe_in(&view, window, move |browser, entity, event, window, cx| {
@@ -68,6 +96,10 @@ impl Browser {
                 }
                 match event {
                     SearchViewEvent::Close => browser.close_search_dialog(window, cx),
+                    SearchViewEvent::RevealIndexed(hit) if indexed => {
+                        browser.reveal_indexed_result(&context, hit.clone(), window, cx);
+                    }
+                    SearchViewEvent::RevealIndexed(_) => {}
                     SearchViewEvent::ShowInFolder { parent, path } => {
                         browser.reveal_search_result(&context, parent, path, window, cx);
                     }
@@ -75,6 +107,7 @@ impl Browser {
             });
         self.search_dialog = Some(SearchDialog {
             scope,
+            indexed,
             view: view.clone(),
             _subscription: subscription,
         });
@@ -87,6 +120,36 @@ impl Browser {
             self.focus.focus(window, cx);
             cx.notify();
         }
+    }
+
+    fn reveal_indexed_result(
+        &mut self,
+        scope: &SearchScope,
+        hit: wanderer_gpui::indexed_search::Hit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !scope.current(&self.state) {
+            self.close_search_dialog(window, cx);
+            return;
+        }
+        let pane = scope.pane;
+        let width = self.file_width(pane, window);
+        let stride = self.zoom[zoom_owner(pane)]
+            .level
+            .geometry(self.state.active().tab().view.layout, width)
+            .columns;
+        let parent = hit.parent().to_path_buf();
+        let selection = hit.path().to_path_buf();
+        self.close_search_dialog(window, cx);
+        self.go_in_with_reader(
+            pane,
+            parent,
+            Intent::Open,
+            Some((selection, stride)),
+            move |home| wanderer_gpui::indexed_search::reveal(&home, &hit),
+            cx,
+        );
     }
 
     fn reveal_search_result(

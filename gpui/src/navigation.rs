@@ -33,24 +33,30 @@ pub fn home_path() -> Result<PathBuf, String> {
 /// that 1.x uses remain authoritative.
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub fn read_location(home: &Path, path: &Path) -> Result<Location, String> {
+    read_location_with(home, path, |target| {
+        #[cfg(target_os = "linux")]
+        {
+            crate::workspace_paths_linux::list_folder(home, target)
+        }
+        #[cfg(target_os = "windows")]
+        {
+            crate::workspace_paths_windows::list_folder(target)
+        }
+    })
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+pub(super) fn read_location_with(
+    home: &Path,
+    path: &Path,
+    list: impl FnOnce(&Path) -> Result<crate::filesystem::Folder, String>,
+) -> Result<Location, String> {
+    let input = path.to_str().ok_or("Invalid folder path")?;
     #[cfg(target_os = "linux")]
-    let (target, listing) = {
-        let target = crate::workspace_paths_linux::resolve(
-            home,
-            home,
-            path.to_str().ok_or("Invalid folder path")?,
-        )?;
-        let listing = crate::workspace_paths_linux::list_folder(home, &target.identity)?;
-        (target, listing)
-    };
+    let target = crate::workspace_paths_linux::resolve(home, home, input)?;
     #[cfg(target_os = "windows")]
-    let (target, listing) = {
-        use crate::workspace_paths_windows as paths;
-        let target =
-            paths::resolve_folder_path(home, home, path.to_str().ok_or("Invalid folder path")?)?;
-        let listing = paths::list_folder(&target.identity)?;
-        (target, listing)
-    };
+    let target = crate::workspace_paths_windows::resolve_folder_path(home, home, input)?;
+    let listing = list(&target.identity)?;
     if Path::new(&listing.path) != target.identity {
         return Err("The folder changed while opening it".into());
     }
