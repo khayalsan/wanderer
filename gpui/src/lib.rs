@@ -23,6 +23,7 @@ mod workspace_paths_linux;
 #[path = "../../src-tauri/src/workspace_paths_windows.rs"]
 mod workspace_paths_windows;
 
+pub mod folder_view;
 pub mod navigation;
 pub mod panes;
 pub mod workspace;

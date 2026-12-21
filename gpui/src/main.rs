@@ -3,10 +3,11 @@
 use gpui::{
     App, Bounds, Context, Div, FocusHandle, KeyBinding, Render, ScrollStrategy, SharedString,
     Stateful, TitlebarOptions, UniformListScrollHandle, Window, WindowBounds, WindowOptions,
-    actions, div, prelude::*, px, rgb, size, uniform_list,
+    actions, div, prelude::*, px, rgb, rgba, size, svg, uniform_list,
 };
 use std::{collections::HashMap, ops::Range, path::PathBuf};
 use wanderer_gpui::{
+    folder_view::{Filter, FolderView, Layout, Sort},
     navigation::{self, Kind, Row},
     panes::{PaneId, Panes},
     workspace::Intent,
@@ -23,6 +24,9 @@ const MUTED: u32 = 0xb5b8c4;
 const HOVER: u32 = 0x1a1d23;
 const SELECTED: u32 = 0x26334a;
 const ACCENT: u32 = 0x9ab8ee;
+const SIDEBAR_WIDTH: f32 = 182.;
+const DETAILS_WIDTH: f32 = 218.;
+const TILE_WIDTH: f32 = 112.;
 
 actions!(
     workspace,
@@ -36,6 +40,10 @@ actions!(
         OpenFolder,
         SelectUp,
         SelectDown,
+        SelectLeft,
+        SelectRight,
+        ListView,
+        GridView,
         ToggleSplit,
         SwitchPane
     ]
@@ -179,46 +187,104 @@ impl Browser {
     }
     fn open_selection(&mut self, cx: &mut Context<Self>) {
         let tab = self.state.active().tab();
-        let target =
-            tab.location
-                .as_ref()
-                .and_then(|folder| {
-                    folder.rows.iter().find(|row| {
-                        row.kind == Kind::Folder && tab.chosen.as_ref() == Some(&row.path)
-                    })
-                })
-                .map(|row| row.path.clone());
+        let target = tab.chosen.as_ref().and_then(|chosen| {
+            tab.visible_rows()
+                .find(|row| &row.path == chosen && row.kind == Kind::Folder)
+                .map(|row| row.path.clone())
+        });
         if let Some(path) = target {
             self.go(path, Intent::Open, cx);
         }
     }
 
-    fn select_row(&mut self, down: bool, cx: &mut Context<Self>) {
+    fn grid_columns(&self, window: &Window) -> usize {
+        let panes = if self.state.other_id().is_some() {
+            2
+        } else {
+            1
+        };
+        let width = f32::from(window.viewport_size().width);
+        let file_width = (width - SIDEBAR_WIDTH - DETAILS_WIDTH - 16. - 8. * (panes + 1) as f32)
+            / panes as f32
+            - 10.;
+        ((file_width / TILE_WIDTH) as usize).max(1)
+    }
+
+    fn change_view(
+        &mut self,
+        pane: PaneId,
+        window: &Window,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut FolderView),
+    ) {
+        let columns = self.grid_columns(window);
+        let Some(model) = self.state.get_mut(pane) else {
+            return;
+        };
+        let tab = model.tab_mut();
+        let previous = tab.view;
+        change(&mut tab.view);
+        if (previous.sort, previous.descending, previous.filter)
+            != (tab.view.sort, tab.view.descending, tab.view.filter)
+        {
+            tab.refresh_view();
+        }
+        let stride = if tab.view.layout == Layout::Grid {
+            columns
+        } else {
+            1
+        };
+        let selected = tab
+            .chosen
+            .as_ref()
+            .and_then(|chosen| tab.visible_rows().position(|row| &row.path == chosen));
+        let handle = self.scroll.entry((pane, tab.id)).or_default();
+        handle.scroll_to_item(selected.unwrap_or(0) / stride, ScrollStrategy::Top);
+        cx.notify();
+    }
+
+    fn select_row(
+        &mut self,
+        delta: isize,
+        vertical: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let pane = self.state.active_id();
+        let columns = self.grid_columns(window);
         let tab = self.state.active_mut().tab_mut();
+        if !vertical && tab.view.layout == Layout::List {
+            return;
+        }
+        let stride = if tab.view.layout == Layout::Grid {
+            columns
+        } else {
+            1
+        };
+        let order = tab.visible_order();
         let Some(folder) = &tab.location else {
             return;
         };
-        if folder.rows.is_empty() {
+        if order.is_empty() {
             return;
         }
-        let current = folder
-            .rows
-            .iter()
-            .position(|row| tab.chosen.as_ref() == Some(&row.path));
-        let index = match (current, down) {
-            (Some(at), true) => (at + 1).min(folder.rows.len() - 1),
-            (Some(at), false) => at.saturating_sub(1),
-            (None, true) => 0,
-            (None, false) => folder.rows.len() - 1,
+        let current = tab
+            .chosen
+            .as_ref()
+            .and_then(|chosen| order.iter().position(|&i| &folder.rows[i].path == chosen));
+        let offset = delta * if vertical { stride as isize } else { 1 };
+        let index = match current {
+            Some(at) => at.saturating_add_signed(offset).min(order.len() - 1),
+            None if delta > 0 => 0,
+            None => order.len() - 1,
         };
-        tab.chosen = Some(folder.rows[index].path.clone());
+        tab.chosen = Some(folder.rows[order[index]].path.clone());
         self.scroll
             .entry((pane, tab.id))
             .or_default()
             .scroll_to_item(
-                index,
-                if down {
+                index / stride,
+                if delta > 0 {
                     ScrollStrategy::Bottom
                 } else {
                     ScrollStrategy::Top
@@ -235,49 +301,66 @@ impl Browser {
         cx.notify();
     }
 
-    fn row(&self, pane: PaneId, row: &Row, index: usize, cx: &Context<Self>) -> Stateful<Div> {
+    fn row(
+        &self,
+        pane: PaneId,
+        row: &Row,
+        index: usize,
+        grid: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let selected = self
             .state
             .get(pane)
             .is_some_and(|workspace| workspace.tab().chosen.as_ref() == Some(&row.path));
         let path = row.path.clone();
         let is_folder = row.kind == Kind::Folder;
+        let icon = |width| file_icon(row.kind, width);
         div()
             .id(("file-row", index))
-            .w_full()
-            .h(px(36.))
-            .px_3()
             .flex()
             .items_center()
             .gap_2()
             .cursor_pointer()
             .rounded_md()
+            .border_l_2()
+            .border_color(rgba(0))
             .hover(|style| style.bg(rgb(HOVER)))
             .when(selected, |style| {
-                style
-                    .bg(rgb(SELECTED))
-                    .border_l_2()
-                    .border_color(rgb(ACCENT))
+                style.bg(rgb(SELECTED)).border_color(rgb(ACCENT))
             })
-            .child(
-                div()
-                    .w(px(22.))
-                    .text_color(rgb(if is_folder { ACCENT } else { MUTED }))
-                    .child(match row.kind {
-                        Kind::Folder => "▸",
-                        Kind::Link => "↗",
-                        Kind::File => "▫",
-                    }),
-            )
-            .child(div().flex_1().min_w_0().truncate().child(row.name.clone()))
-            .child(
-                div()
-                    .w(px(100.))
+            .when(grid, |tile| {
+                tile.w(px(TILE_WIDTH - 6.))
+                    .h(px(91.))
+                    .mx(px(3.))
                     .flex_shrink_0()
-                    .text_right()
-                    .text_color(rgb(MUTED))
-                    .child(file_size(row.size)),
-            )
+                    .flex_col()
+                    .justify_center()
+                    .px_2()
+                    .child(icon(30.))
+                    .child(
+                        div()
+                            .w_full()
+                            .text_center()
+                            .truncate()
+                            .child(row.name.clone()),
+                    )
+            })
+            .when(!grid, |list| {
+                list.w_full()
+                    .h(px(36.))
+                    .px_3()
+                    .child(div().w(px(22.)).flex_shrink_0().child(icon(16.)))
+                    .child(div().flex_1().min_w_0().truncate().child(row.name.clone()))
+                    .child(
+                        div()
+                            .w(px(100.))
+                            .flex_shrink_0()
+                            .text_right()
+                            .text_color(rgb(MUTED))
+                            .child(file_size(row.size)),
+                    )
+            })
             .on_click(
                 cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                     if !this.state.activate(pane) {
@@ -285,11 +368,7 @@ impl Browser {
                     }
                     this.focus.focus(window, cx);
                     let tab = this.state.active_mut().tab_mut();
-                    if !tab
-                        .location
-                        .as_ref()
-                        .is_some_and(|folder| folder.rows.iter().any(|row| row.path == path))
-                    {
+                    if !tab.visible_rows().any(|row| row.path == path) {
                         cx.notify();
                         return;
                     }
@@ -302,6 +381,19 @@ impl Browser {
                 }),
             )
     }
+}
+
+fn file_icon(kind: Kind, width: f32) -> gpui::Svg {
+    let (data, color): (&[u8], _) = match kind {
+        Kind::Folder => (b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M3 5h6l2 2h10v12H3z' fill='none' stroke='black' stroke-width='1.6' stroke-linejoin='round'/></svg>", ACCENT),
+        Kind::File => (b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6' fill='none' stroke='black' stroke-width='1.5' stroke-linejoin='round' stroke-linecap='round'/></svg>", MUTED),
+        Kind::Link => (b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M12 5h7v7 M19 5l-8 8 M9 7H5v12h12v-4' fill='none' stroke='black' stroke-width='1.6' stroke-linejoin='round' stroke-linecap='round'/></svg>", MUTED),
+    };
+    svg()
+        .data(data)
+        .size(px(width))
+        .flex_shrink_0()
+        .text_color(rgb(color))
 }
 
 fn button(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
@@ -340,11 +432,16 @@ fn file_size(size: Option<u64>) -> String {
 }
 
 impl Browser {
-    fn files(&mut self, pane: PaneId, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn files(&mut self, pane: PaneId, columns: usize, cx: &mut Context<Self>) -> Stateful<Div> {
         let tab = self.state.get(pane).expect("rendered pane exists").tab();
         let active_tab = tab.id;
         let current = tab.location.clone();
-        let count = current.as_ref().map_or(0, |folder| folder.rows.len());
+        let order = tab.visible_order();
+        let count = order.len();
+        let total = current.as_ref().map_or(0, |folder| folder.rows.len());
+        let view = tab.view;
+        let grid = view.layout == Layout::Grid;
+        let stride = if grid { columns } else { 1 };
         let status = tab
             .error
             .clone()
@@ -352,6 +449,8 @@ impl Browser {
             .unwrap_or_else(|| {
                 if current.is_none() && tab.pending {
                     "Opening folder…".into()
+                } else if count != total {
+                    format!("{count} of {total} items")
                 } else {
                     format!("{count} items")
                 }
@@ -416,35 +515,136 @@ impl Browser {
                 div()
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .px_4()
-                    .h(px(33.))
+                    .gap_1()
+                    .px_2()
+                    .h(px(37.))
                     .border_b_1()
                     .border_color(rgb(LINE))
-                    .text_color(rgb(MUTED))
-                    .child("Name")
-                    .child("Size"),
+                    .children(
+                        [(Layout::List, "List"), (Layout::Grid, "Grid")]
+                            .into_iter()
+                            .map(|(layout, label)| {
+                                button(label, label)
+                                    .when(view.layout == layout, |b| b.bg(rgb(SELECTED)))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.change_view(pane, window, cx, |view| {
+                                            view.layout = layout
+                                        });
+                                    }))
+                            }),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        button(
+                            "kind-filter",
+                            match view.filter {
+                                Filter::All => "All types",
+                                Filter::Files => "Files",
+                                Filter::Folders => "Folders",
+                            },
+                        )
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.change_view(pane, window, cx, |view| {
+                                    view.filter = match view.filter {
+                                        Filter::All => Filter::Files,
+                                        Filter::Files => Filter::Folders,
+                                        Filter::Folders => Filter::All,
+                                    };
+                                });
+                            },
+                        )),
+                    )
+                    .when(grid, |toolbar| {
+                        toolbar.child(
+                            button(
+                                "grid-sort",
+                                match (view.sort, view.descending) {
+                                    (Sort::Name, false) => "Name ↑",
+                                    (Sort::Name, true) => "Name ↓",
+                                    (Sort::Size, false) => "Size ↑",
+                                    (Sort::Size, true) => "Size ↓",
+                                },
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.change_view(pane, window, cx, |v| {
+                                        match (v.sort, v.descending) {
+                                            (Sort::Name, false) => v.sort_by(Sort::Name),
+                                            (Sort::Name, true) => v.sort_by(Sort::Size),
+                                            (Sort::Size, true) => v.sort_by(Sort::Size),
+                                            (Sort::Size, false) => v.sort_by(Sort::Name),
+                                        };
+                                    });
+                                },
+                            )),
+                        )
+                    }),
             )
+            .when(!grid, |pane_el| {
+                pane_el.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .px_2()
+                        .h(px(33.))
+                        .border_b_1()
+                        .border_color(rgb(LINE))
+                        .text_color(rgb(MUTED))
+                        .children(
+                            [(Sort::Name, "Name"), (Sort::Size, "Size")]
+                                .into_iter()
+                                .map(|(sort, name)| {
+                                    let direction = if view.sort != sort {
+                                        ""
+                                    } else if view.descending {
+                                        " ↓"
+                                    } else {
+                                        " ↑"
+                                    };
+                                    button(name, format!("{name}{direction}")).on_click(
+                                        cx.listener(move |this, _, window, cx| {
+                                            this.change_view(pane, window, cx, |view| {
+                                                view.sort_by(sort)
+                                            });
+                                        }),
+                                    )
+                                }),
+                        ),
+                )
+            })
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
                     .p_1()
-                    .when(count != 0, |view| {
-                        view.child(
+                    .when(count != 0, |view_el| {
+                        view_el.child(
                             uniform_list(
                                 ("files", active_tab as usize),
-                                count,
+                                count.div_ceil(stride),
                                 cx.processor(move |this, range: Range<usize>, _, cx| {
                                     let Some(folder) = &file_location else {
                                         return Vec::new();
                                     };
                                     range
-                                        .filter_map(|index| {
-                                            folder
-                                                .rows
-                                                .get(index)
-                                                .map(|row| this.row(pane, row, index, cx))
+                                        .map(|index| {
+                                            let start = index * stride;
+                                            let end = (start + stride).min(count);
+                                            div()
+                                                .w_full()
+                                                .flex()
+                                                .when(grid, |line| line.h(px(97.)).items_center())
+                                                .children((start..end).map(|i| {
+                                                    this.row(
+                                                        pane,
+                                                        &folder.rows[order[i]],
+                                                        i,
+                                                        grid,
+                                                        cx,
+                                                    )
+                                                }))
                                         })
                                         .collect()
                                 }),
@@ -453,15 +653,19 @@ impl Browser {
                             .track_scroll(&scroll),
                         )
                     })
-                    .when(count == 0 && current.is_some(), |view| {
-                        view.child(
+                    .when(count == 0 && current.is_some(), |view_el| {
+                        view_el.child(
                             div()
                                 .size_full()
                                 .flex()
                                 .items_center()
                                 .justify_center()
                                 .text_color(rgb(MUTED))
-                                .child("This folder is empty"),
+                                .child(if total == 0 {
+                                    "This folder is empty"
+                                } else {
+                                    "No matching items"
+                                }),
                         )
                     }),
             )
@@ -481,18 +685,20 @@ impl Browser {
 }
 
 impl Render for Browser {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let left = self.files(PaneId::Primary, cx);
-        let right = self.state.other_id().map(|pane| self.files(pane, cx));
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let columns = self.grid_columns(window);
+        let left = self.files(PaneId::Primary, columns, cx);
+        let right = self
+            .state
+            .other_id()
+            .map(|pane| self.files(pane, columns, cx));
         let active = self.state.primary().active;
         let tab = self.state.active().tab();
         let current = tab.location.clone();
-        let chosen = current.as_ref().and_then(|folder| {
-            folder
-                .rows
-                .iter()
-                .find(|row| tab.chosen.as_ref() == Some(&row.path))
-        });
+        let chosen = tab
+            .chosen
+            .as_ref()
+            .and_then(|chosen| tab.visible_rows().find(|row| &row.path == chosen));
         let tabs =
             self.state
                 .primary()
@@ -562,6 +768,16 @@ impl Render for Browser {
             .key_context("Wanderer")
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &NewTab, _, cx| this.new_tab(cx)))
+            .on_action(cx.listener(|this, _: &ListView, window, cx| {
+                this.change_view(this.state.active_id(), window, cx, |view| {
+                    view.layout = Layout::List
+                });
+            }))
+            .on_action(cx.listener(|this, _: &GridView, window, cx| {
+                this.change_view(this.state.active_id(), window, cx, |view| {
+                    view.layout = Layout::Grid
+                });
+            }))
             .on_action(cx.listener(|this, _: &CloseTab, _, cx| {
                 this.close(this.state.primary().active, cx);
             }))
@@ -574,8 +790,20 @@ impl Render for Browser {
                 cx.listener(|this, _: &Refresh, _, cx| this.move_in_history(Intent::Refresh, cx)),
             )
             .on_action(cx.listener(|this, _: &OpenFolder, _, cx| this.open_selection(cx)))
-            .on_action(cx.listener(|this, _: &SelectUp, _, cx| this.select_row(false, cx)))
-            .on_action(cx.listener(|this, _: &SelectDown, _, cx| this.select_row(true, cx)))
+            .on_action(
+                cx.listener(|this, _: &SelectUp, window, cx| this.select_row(-1, true, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &SelectDown, window, cx| {
+                    this.select_row(1, true, window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &SelectLeft, window, cx| {
+                this.select_row(-1, false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SelectRight, window, cx| {
+                this.select_row(1, false, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &ToggleSplit, _, cx| this.toggle_split(cx)))
             .on_action(cx.listener(|this, _: &SwitchPane, _, cx| this.switch_pane(cx)))
             .child(
@@ -628,7 +856,7 @@ impl Render for Browser {
                     .p_2()
                     .child(
                         panel(SIDE)
-                            .w(px(182.))
+                            .w(px(SIDEBAR_WIDTH))
                             .flex_shrink_0()
                             .p_3()
                             .gap_2()
@@ -643,7 +871,7 @@ impl Render for Browser {
                     .children(right)
                     .child(
                         panel(DETAILS)
-                            .w(px(218.))
+                            .w(px(DETAILS_WIDTH))
                             .flex_shrink_0()
                             .p_3()
                             .gap_2()
@@ -676,6 +904,10 @@ fn main() {
             KeyBinding::new("enter", OpenFolder, Some("Wanderer")),
             KeyBinding::new("up", SelectUp, Some("Wanderer")),
             KeyBinding::new("down", SelectDown, Some("Wanderer")),
+            KeyBinding::new("ctrl-1", ListView, Some("Wanderer")),
+            KeyBinding::new("ctrl-2", GridView, Some("Wanderer")),
+            KeyBinding::new("left", SelectLeft, Some("Wanderer")),
+            KeyBinding::new("right", SelectRight, Some("Wanderer")),
             KeyBinding::new("ctrl-shift-f6", ToggleSplit, Some("Wanderer")),
             KeyBinding::new("f6", SwitchPane, Some("Wanderer")),
         ]);

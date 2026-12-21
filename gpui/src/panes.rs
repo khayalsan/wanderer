@@ -85,7 +85,9 @@ impl Panes {
         let mut model = Workspace::new();
         // Only the immutable listing is shared. Selection, history and
         // request counters start independently.
-        model.tab_mut().location = self.primary.tab().location.clone();
+        model
+            .tab_mut()
+            .set_location(self.primary.tab().location.clone());
         let id = PaneId::Split(self.next_generation);
         self.next_generation = self
             .next_generation

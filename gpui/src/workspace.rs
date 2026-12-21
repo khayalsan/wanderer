@@ -1,4 +1,7 @@
-use crate::navigation::Location;
+use crate::{
+    folder_view::FolderView,
+    navigation::{Location, Row},
+};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -30,6 +33,8 @@ pub struct Tab {
     pub id: TabId,
     pub location: Option<Arc<Location>>,
     pub chosen: Option<PathBuf>,
+    pub view: FolderView,
+    visible: Arc<[usize]>,
     pub error: Option<String>,
     pub pending: bool,
     back: Vec<PathBuf>,
@@ -43,12 +48,32 @@ impl Tab {
             id,
             location: None,
             chosen: None,
+            view: FolderView::default(),
+            visible: Arc::from([]),
             error: None,
             pending: false,
             back: Vec::new(),
             forward: Vec::new(),
             revision: 0,
         }
+    }
+    pub fn visible_order(&self) -> Arc<[usize]> {
+        self.visible.clone()
+    }
+    pub fn visible_rows(&self) -> impl Iterator<Item = &Row> {
+        self.location
+            .iter()
+            .flat_map(|folder| self.visible.iter().map(|&i| &folder.rows[i]))
+    }
+    pub fn refresh_view(&mut self) {
+        self.visible = self.location.as_ref().map_or_else(
+            || Arc::from([]),
+            |folder| self.view.project(&folder.rows).into(),
+        );
+    }
+    pub fn set_location(&mut self, location: Option<Arc<Location>>) {
+        self.location = location;
+        self.refresh_view();
     }
     pub fn back(&self) -> Option<PathBuf> {
         self.back.last().cloned()
@@ -164,7 +189,7 @@ impl Workspace {
         {
             tab.chosen = None;
         }
-        tab.location = Some(Arc::new(location));
+        tab.set_location(Some(Arc::new(location)));
         true
     }
 }
@@ -181,6 +206,55 @@ mod tests {
             rows: vec![],
         }
     }
+    #[test]
+    fn filter_and_layout_do_not_replace_selection_or_leak_between_tabs() {
+        use crate::{
+            folder_view::{Filter, Layout},
+            navigation::Kind,
+        };
+        let mut w = Workspace::new();
+        let mut first = location("home");
+        for (name, kind) in [("dir", Kind::Folder), ("file", Kind::File)] {
+            first.rows.push(Row {
+                name: name.into(),
+                path: first.path.join(name),
+                kind,
+                size: None,
+            });
+        }
+        let file = first.path.join("file");
+        let ticket = w.begin(first.path.clone(), Intent::Open);
+        assert!(w.finish(ticket, Ok(first.clone())));
+        let tab = w.tab_mut();
+        tab.chosen = Some(file.clone());
+        tab.view.layout = Layout::Grid;
+        tab.view.filter = Filter::Folders;
+        tab.refresh_view();
+        assert_eq!(
+            tab.visible_rows()
+                .map(|row| row.name.as_str())
+                .collect::<Vec<_>>(),
+            ["dir"]
+        );
+        assert_eq!(tab.chosen.as_ref(), Some(&file));
+        let first_id = tab.id;
+        w.open_tab();
+        assert_eq!(w.tab().view.layout, Layout::List);
+        assert_eq!(w.tab().view.filter, Filter::All);
+        w.activate(first_id);
+        let ticket = w.begin(first.path.clone(), Intent::Refresh);
+        assert!(w.finish(ticket, Ok(first)));
+        let tab = w.tab_mut();
+        assert_eq!(tab.view.layout, Layout::Grid);
+        assert_eq!(tab.visible_rows().count(), 1);
+        tab.view.filter = Filter::All;
+        tab.refresh_view();
+        assert!(
+            tab.visible_rows()
+                .any(|row| Some(&row.path) == tab.chosen.as_ref())
+        );
+    }
+
     #[test]
     fn stale_reads_do_not_commit() {
         let mut w = Workspace::new();
