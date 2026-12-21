@@ -13,6 +13,8 @@ mod open_terminal_windows;
 mod folder_move_windows;
 #[cfg(all(target_os = "windows", feature = "dev-windows-terminal"))]
 mod terminal_windows;
+#[cfg(all(target_os = "windows", feature = "dev-windows-terminal"))]
+mod terminal_windows_pty;
 #[cfg(all(feature = "dev-zip-writes", any(target_os = "linux", target_os = "windows")))]
 mod zip_extract_checked;
 #[cfg(all(feature = "dev-zip-writes", any(target_os = "linux", target_os = "windows")))]

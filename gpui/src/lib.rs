@@ -111,6 +111,10 @@ pub mod navigation;
 #[cfg(target_os = "linux")]
 #[path = "../../src-tauri/src/open_terminal_linux.rs"]
 mod open_terminal_linux;
+#[cfg(target_os = "windows")]
+#[allow(dead_code, unexpected_cfgs)]
+#[path = "../../src-tauri/src/open_terminal_windows.rs"]
+mod open_terminal_windows;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 #[allow(dead_code)]
 #[path = "../../src-tauri/src/operation_journal.rs"]
@@ -130,6 +134,9 @@ pub mod split_layout;
 #[cfg(target_os = "linux")]
 #[path = "../../src-tauri/src/terminal_linux_pty.rs"]
 pub mod terminal_linux_pty;
+#[cfg(target_os = "windows")]
+#[path = "../../src-tauri/src/terminal_windows_pty.rs"]
+pub mod terminal_windows_pty;
 pub mod theme_palette;
 #[cfg(target_os = "linux")]
 pub mod trash_core;
