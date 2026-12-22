@@ -122,6 +122,7 @@ pub mod folder_typeahead;
 pub mod folder_usage;
 pub mod folder_types;
 pub mod folder_view;
+pub mod list_columns;
 #[cfg(target_os = "linux")]
 mod gio_document_linux;
 pub mod move_core;

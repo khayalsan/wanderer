@@ -281,6 +281,7 @@ impl PreparedSource {
 #[cfg(test)]
 mod tests {
     mod native_vault;
+    mod rotated_scene;
     use super::*;
     use crate::{
         photo_crop::{Field, ImageBounds, TransformAction},

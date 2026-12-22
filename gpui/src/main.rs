@@ -66,6 +66,7 @@ use wanderer_gpui::{
     dock_placement::{DockResizer, Geometry as DockGeometry, Layout as DockLayout, Panel, Rect},
     dock_widths::{Dock, DockFrame, DockWidths},
     folder_view::{Filter, FolderView, Layout, Sort},
+    list_columns::{ModifiedColumn, modified_label},
     navigation::{self, Kind, Row},
     pane_zoom::{Zoom, anchored_scroll},
     panes::{PaneId, Panes, VisualSelectionOrigin},
@@ -77,6 +78,9 @@ use wanderer_gpui::{
 const TITLE_HEIGHT: f32 = 39.;
 const NAV_HEIGHT: f32 = 52.;
 const PANE_INSETS: f32 = 10.;
+const LIST_ICON_WIDTH: f32 = 22.;
+const LIST_SIZE_WIDTH: f32 = 100.;
+const LIST_ROUNDING_SPACE: f32 = 2.;
 
 actions!(
     workspace,
@@ -1116,6 +1120,7 @@ impl Browser {
         index: usize,
         grid: bool,
         zoom: Zoom,
+        modified_column: Option<ModifiedColumn>,
         selection: (Option<&VisualSelectionOrigin>, bool, Option<bool>),
         cx: &Context<Self>,
     ) -> Stateful<Div> {
@@ -1211,14 +1216,26 @@ impl Browser {
                     .px_3()
                     .child(
                         div()
-                            .w(px(22.))
+                            .w(px(LIST_ICON_WIDTH))
                             .flex_shrink_0()
                             .child(icon(zoom.pixels(16.))),
                     )
                     .child(div().flex_1().min_w_0().truncate().child(row.name.clone()))
+                    .when_some(modified_column, |list, column| {
+                        list.child(
+                            div()
+                                .w(px(column.width()))
+                                .flex_shrink_0()
+                                .text_right()
+                                .text_size(px(zoom.pixels(12.)))
+                                .truncate()
+                                .text_color(rgb(palette.muted))
+                                .child(modified_label(row.modified)),
+                        )
+                    })
                     .child(
                         div()
-                            .w(px(100.))
+                            .w(px(LIST_SIZE_WIDTH))
                             .flex_shrink_0()
                             .text_right()
                             .text_color(rgb(palette.muted))
@@ -1285,6 +1302,29 @@ fn button(
     button_body(id, label)
         .cursor_pointer()
         .hover(|style| style.bg(rgb(hover)))
+}
+
+fn list_sort_heading(
+    pane: PaneId,
+    view: FolderView,
+    sort: Sort,
+    name: &'static str,
+    cx: &Context<Browser>,
+) -> Stateful<Div> {
+    let direction = if view.sort != sort {
+        ""
+    } else if view.descending {
+        " ↓"
+    } else {
+        " ↑"
+    };
+    button(cx, name, format!("{name}{direction}"))
+        .when(pane == PaneId::Primary && view.sort == sort, |heading| {
+            heading.text_color(rgb(workspace_palette::get(cx).ink))
+        })
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.change_view(pane, window, cx, |view| view.sort_by(sort));
+        }))
 }
 
 fn panel(cx: &App, color: u32) -> Div {
@@ -1498,6 +1538,17 @@ impl Browser {
         let (pane_width, pane_height) = frame.pane_size(pane);
         let width = (pane_width - PANE_INSETS).max(0.);
         let geometry = zoom.geometry(view.layout, width);
+        let rem = f32::from(window.rem_size());
+        let modified_column = (!grid).then(|| {
+            // Content width already excludes the list wrapper. Reserve the
+            // row's horizontal padding, left border, and both existing gaps.
+            ModifiedColumn::fit(
+                width,
+                LIST_ICON_WIDTH + LIST_SIZE_WIDTH + 2.5 * rem + LIST_ROUNDING_SPACE,
+                0.5 * rem,
+                zoom,
+            )
+        }).flatten();
         let stride = geometry.columns;
         let status = tab
             .error
@@ -1697,36 +1748,71 @@ impl Browser {
                 )
             })
             .when(!grid, |pane_el| {
+                let primary = pane == PaneId::Primary;
                 pane_el.child(
                     div()
+                        .relative()
                         .flex()
                         .items_center()
                         .justify_between()
                         .px_2()
                         .h(px(33.))
                         .border_b_1()
-                        .border_color(rgb(palette.line))
+                        // Keep the original 1 px reservation; only the rule paint moves.
+                        .border_color(if primary { rgba(0) } else { rgb(palette.line).into() })
+                        .when(primary, |header| {
+                            header.child(
+                                canvas(
+                                    |_, _, _| (),
+                                    move |bounds, (), window, _| {
+                                        if bounds.size.width > px(0.) {
+                                            window.paint_quad(gpui::fill(
+                                                bounds,
+                                                rgba((palette.line << 8) | 0xd1),
+                                            ));
+                                        }
+                                    },
+                                )
+                                .absolute()
+                                .left(px(8.))
+                                .right(px(8.))
+                                .bottom(px(-1.))
+                                .h(px(1.)),
+                            )
+                        })
                         .text_color(rgb(palette.muted))
-                        .children(
-                            [(Sort::Name, "Name"), (Sort::Size, "Size")]
-                                .into_iter()
-                                .map(|(sort, name)| {
-                                    let direction = if view.sort != sort {
-                                        ""
-                                    } else if view.descending {
-                                        " ↓"
-                                    } else {
-                                        " ↑"
-                                    };
-                                    button(cx, name, format!("{name}{direction}")).on_click(
-                                        cx.listener(move |this, _, window, cx| {
-                                            this.change_view(pane, window, cx, |view| {
-                                                view.sort_by(sort)
-                                            });
-                                        }),
+                        .child(list_sort_heading(pane, view, Sort::Name, "Name", cx))
+                        .when_some(modified_column, |heading, date| {
+                            heading.child(
+                                div()
+                                    .flex()
+                                    .flex_shrink_0()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        list_sort_heading(
+                                            pane, view, Sort::Modified, "Date modified", cx,
+                                        )
+                                        .w(px(date.width()))
+                                        .flex_shrink_0()
+                                        .justify_end()
+                                        .role(gpui::Role::Button)
+                                        .aria_label("Sort by Date modified"),
                                     )
-                                }),
-                        ),
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .justify_end()
+                                            .w(px(LIST_SIZE_WIDTH))
+                                            .child(list_sort_heading(
+                                                pane, view, Sort::Size, "Size", cx,
+                                            )),
+                                    ),
+                            )
+                        })
+                        .when(modified_column.is_none(), |heading| {
+                            heading.child(list_sort_heading(pane, view, Sort::Size, "Size", cx))
+                        }),
                 )
             })
             .child(
@@ -1775,6 +1861,7 @@ impl Browser {
                                                                 i,
                                                                 grid,
                                                                 zoom,
+                                                                modified_column,
                                                                 (
                                                                     selection_origin.as_ref(),
                                                                     display_only,
