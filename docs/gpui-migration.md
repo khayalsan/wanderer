@@ -307,3 +307,5 @@ The preview focuses on browsing: tabs, independently navigable split panes, hist
 - On Linux/X11 the one-member ZIP review and extraction use separate controls. Cancel remains the default, and both keyboard and mouse confirmation work. The native check exercised cancelled or mismatched clicks, an occupied destination, and replacement of the reviewed archive before extraction. Extraction still never replaces an existing file.
 
 - The client title rail uses a subtle theme accent wash with a solid fallback when contrast is too low. Linux/X11 wide and narrow checks preserved the controls, tabs, navigation, Details, and split panes. This is not a Windows or Wayland paint check.
+
+- A dormant native Tag labels format preserves canonical names, stable IDs, and order without accepting assignments, paths, or unknown fields. This codec does not read or write profiles, import 1.5 data, or add any user-facing controls.
