@@ -5,6 +5,7 @@ use crate::{
     appearance::Preferences,
     editor_save_as::open_beneath,
     legacy_appearance::{self, DecodeError, MAX_EXPORT_BYTES, ReviewPlan},
+    legacy_pins,
     operation_linux_io::mount_id,
     workspace_paths_linux,
 };
@@ -22,6 +23,7 @@ pub enum ReviewFileError {
     Unavailable,
     Changed,
     Transfer(DecodeError),
+    Pins(legacy_pins::ReviewError),
 }
 
 impl fmt::Display for ReviewFileError {
@@ -31,6 +33,7 @@ impl fmt::Display for ReviewFileError {
             Self::Unavailable => f.write_str("The selected transfer file could not be checked."),
             Self::Changed => f.write_str("The selected transfer file changed. Choose it again."),
             Self::Transfer(error) => fmt::Display::fmt(error, f),
+            Self::Pins(error) => fmt::Display::fmt(error, f),
         }
     }
 }
@@ -42,9 +45,42 @@ impl std::error::Error for ReviewFileError {}
 /// file that still has its reviewed identity. The result has no source path,
 /// raw JSON, file handle, or authority to reopen it or write a preference.
 pub fn review_file(selected: &Path, current: &Preferences) -> Result<ReviewPlan, ReviewFileError> {
-    let mut source = SelectedFile::open(selected)?;
-    let bytes = source.read_snapshot()?;
-    source.finish_review(&bytes, current)
+    review_selected(
+        selected,
+        MAX_EXPORT_BYTES,
+        ReviewFileError::Transfer(DecodeError::TooLarge),
+        |bytes| {
+            legacy_appearance::decode(bytes)
+                .map(|decoded| decoded.review(current))
+                .map_err(ReviewFileError::Transfer)
+        },
+    )
+}
+
+/// Review a selected Linux Pins transfer with the same exact local file checks
+/// as Appearance. The plan retains only validated inert references.
+pub fn review_pins_file(selected: &Path) -> Result<legacy_pins::Review, ReviewFileError> {
+    review_selected(
+        selected,
+        legacy_pins::MAX_EXPORT_BYTES,
+        ReviewFileError::Pins(legacy_pins::ReviewError::TooLarge),
+        |bytes| {
+            legacy_pins::review(bytes, legacy_pins::Platform::Linux).map_err(ReviewFileError::Pins)
+        },
+    )
+}
+
+fn review_selected<T>(
+    selected: &Path,
+    bound: usize,
+    oversize: ReviewFileError,
+    decode: impl FnOnce(&[u8]) -> Result<T, ReviewFileError>,
+) -> Result<T, ReviewFileError> {
+    let mut source = SelectedFile::open_bounded(selected, bound, oversize)?;
+    let snapshot = source.read_snapshot()?;
+    let review = decode(&snapshot);
+    source.verify()?;
+    review
 }
 
 fn validate_path(path: &Path) -> Result<(), ReviewFileError> {
@@ -173,7 +209,20 @@ struct SelectedFile<'a> {
 }
 
 impl<'a> SelectedFile<'a> {
+    #[cfg(test)]
     fn open(selected: &'a Path) -> Result<Self, ReviewFileError> {
+        Self::open_bounded(
+            selected,
+            MAX_EXPORT_BYTES,
+            ReviewFileError::Transfer(DecodeError::TooLarge),
+        )
+    }
+
+    fn open_bounded(
+        selected: &'a Path,
+        bound: usize,
+        oversize: ReviewFileError,
+    ) -> Result<Self, ReviewFileError> {
         validate_path(selected)?;
         let parent =
             CheckedParent::open(selected.parent().ok_or(ReviewFileError::ChooseLocalJson)?)?;
@@ -183,8 +232,8 @@ impl<'a> SelectedFile<'a> {
                 .ok_or(ReviewFileError::ChooseLocalJson)?,
         );
         let version = parent.attached_version(leaf)?;
-        if version.length > MAX_EXPORT_BYTES as u64 {
-            return Err(ReviewFileError::Transfer(DecodeError::TooLarge));
+        if version.length > bound as u64 {
+            return Err(oversize);
         }
         // Reuse the exact no-link ordinary reader, then compare its read
         // handle with what is actually attached to the original held parent.
@@ -226,6 +275,7 @@ impl<'a> SelectedFile<'a> {
         Ok(buffer)
     }
 
+    #[cfg(test)]
     fn finish_review(
         &self,
         bytes: &[u8],
@@ -257,6 +307,62 @@ mod tests {
             .join("Settings [Trip].JSON");
         fs::write(&file, EXPORT).unwrap();
         (dir, file)
+    }
+
+    #[test]
+    fn shares_checked_selection_but_keeps_pins_type_and_size_separate() {
+        let (_dir, file) = valid_file();
+        let root = file.parent().unwrap();
+        let pin = root.join(r"Inert\Leaf Ω");
+        let body = serde_json::to_vec(&serde_json::json!({
+            "format": "wanderer-pins-transfer", "version": 1, "source": "1.5.0",
+            "platform": "linux", "scope": "native", "pins": [&pin, &pin],
+        }))
+        .unwrap();
+        let mut padded = body.clone();
+        padded.resize(legacy_pins::MAX_EXPORT_BYTES, b' ');
+        fs::write(&file, &padded).unwrap();
+        let reviewed = review_pins_file(&file).unwrap();
+        assert_eq!(reviewed.references(), &[pin.to_str().unwrap()]);
+        assert_eq!(reviewed.duplicates(), 1);
+        assert_eq!(
+            review_file(&file, &Preferences::default()),
+            Err(ReviewFileError::Transfer(DecodeError::TooLarge)),
+        );
+        assert!(!pin.exists());
+        assert_eq!(fs::read(&file).unwrap(), padded);
+
+        let alias = root.join("alias.json");
+        symlink(&file, &alias).unwrap();
+        assert!(review_pins_file(&alias).is_err());
+
+        padded.push(b' ');
+        fs::write(&file, &padded).unwrap();
+        assert_eq!(
+            review_pins_file(&file),
+            Err(ReviewFileError::Pins(legacy_pins::ReviewError::TooLarge)),
+        );
+        fs::write(&file, EXPORT).unwrap();
+        assert_eq!(
+            review_pins_file(&file),
+            Err(ReviewFileError::Pins(
+                legacy_pins::ReviewError::InvalidDocument
+            )),
+        );
+
+        fs::write(&file, body).unwrap();
+        let review = review_selected(
+            &file,
+            legacy_pins::MAX_EXPORT_BYTES,
+            ReviewFileError::Pins(legacy_pins::ReviewError::TooLarge),
+            |snapshot| {
+                fs::rename(&file, file.with_extension("old")).unwrap();
+                fs::write(&file, snapshot).unwrap();
+                legacy_pins::review(snapshot, legacy_pins::Platform::Linux)
+                    .map_err(ReviewFileError::Pins)
+            },
+        );
+        assert_eq!(review, Err(ReviewFileError::Changed));
     }
 
     #[test]

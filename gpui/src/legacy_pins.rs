@@ -11,9 +11,9 @@
 //!
 //! The released 1.5 app has no Pins exporter. This is a separate envelope
 //! for an explicitly supplied list, not a reader for WebView storage or
-//! an importer for GPUI's sidebar. Review does not touch the filesystem,
+//! GPUI sidebar data itself. Review does not touch the filesystem,
 //! determine availability, establish folder identity, or authorize opening
-//! any reference. No profile, write, or UI route is provided.
+//! any reference. This pure parser provides no file or profile access.
 //!
 //! There are at most sixteen source references, each at most 4,096 UTF-16
 //! units. Linux raw paths are also limited to 4,096 UTF-8 bytes. Pins with

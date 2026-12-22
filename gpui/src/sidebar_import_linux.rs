@@ -2,7 +2,7 @@
 //!
 //! This applies only a caller-supplied, parsed Pins envelope to the fixed
 //! native sidebar leaf if absent. It does not read any legacy source or
-//! resolve any folder reference. There is no UI, startup, merge or overwrite
+//! resolve any folder reference. There is no startup, merge or overwrite
 //! route. Existing settings (including an explicitly empty file) are kept.
 
 pub use crate::initial_profile_linux::Publication;
@@ -59,6 +59,7 @@ impl From<CreationError> for ImportError {
 pub struct ReviewedInitialPins {
     binding: Binding,
     review: Review,
+    candidate: SidebarPrefs,
     bytes: Vec<u8>,
 }
 
@@ -87,6 +88,7 @@ fn prepare_under(
     Ok(ReviewedInitialPins {
         binding,
         review,
+        candidate,
         bytes,
     })
 }
@@ -94,6 +96,11 @@ fn prepare_under(
 impl ReviewedInitialPins {
     pub fn review(&self) -> &Review {
         &self.review
+    }
+
+    /// The exact candidate already serialized in this receipt.
+    pub fn candidate(&self) -> &SidebarPrefs {
+        &self.candidate
     }
 
     /// Attempt one creation; do not reopen the envelope or probe any named folder.

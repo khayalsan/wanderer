@@ -1,7 +1,7 @@
 use super::*;
 #[cfg(target_os = "linux")]
 #[path = "settings_import_view.rs"]
-mod appearance_import;
+mod profile_import;
 #[path = "settings_custom_view.rs"]
 mod custom_theme;
 use std::sync::OnceLock;
@@ -44,7 +44,9 @@ struct SettingsDialog {
     #[cfg(target_os = "linux")]
     import_opener: FocusHandle,
     #[cfg(target_os = "linux")]
-    appearance_import: Option<appearance_import::AppearanceImport>,
+    pins_import_opener: FocusHandle,
+    #[cfg(target_os = "linux")]
+    profile_import: Option<profile_import::TransferImport>,
     motion: FocusHandle,
     saving: bool,
     status: Option<&'static str>,
@@ -303,7 +305,9 @@ impl Browser {
             #[cfg(target_os = "linux")]
             import_opener: cx.focus_handle(),
             #[cfg(target_os = "linux")]
-            appearance_import: None,
+            pins_import_opener: cx.focus_handle(),
+            #[cfg(target_os = "linux")]
+            profile_import: None,
             motion: cx.focus_handle(),
             saving: false,
             status: (!self.settings.readable).then_some(
@@ -318,7 +322,7 @@ impl Browser {
             return;
         }
         #[cfg(target_os = "linux")]
-        if self.dismiss_appearance_import(window, cx) {
+        if self.dismiss_profile_import(window, cx) {
             return;
         }
         if self.settings.shortcuts.saving || self.settings.dialog.as_ref().is_some_and(|d| d.saving)
@@ -694,8 +698,8 @@ impl Browser {
             return self.custom_theme_overlay(window, cx);
         }
         #[cfg(target_os = "linux")]
-        if dialog.appearance_import.is_some() {
-            return self.appearance_import_overlay(
+        if dialog.profile_import.is_some() {
+            return self.profile_import_overlay(
                 window,
                 self.settings.palette(system_dark(window)),
                 cx,
@@ -727,7 +731,7 @@ impl Browser {
                 focus_chain.push(dialog.automatic_folder_sizes.clone());
                 focus_chain.push(dialog.motion.clone());
                 #[cfg(target_os = "linux")]
-                focus_chain.push(dialog.import_opener.clone());
+                focus_chain.extend([dialog.import_opener.clone(), dialog.pins_import_opener.clone()]);
             }
             SettingsPage::Themes => focus_chain.extend(dialog.themes.iter().cloned()),
             SettingsPage::Shortcuts => {
@@ -791,7 +795,16 @@ impl Browser {
                         .role(gpui::Role::Button)
                         .focus(|style| style.bg(rgb(frame.control_hover)))
                         .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_appearance_import(window, cx)
+                            this.open_profile_import(profile_import::Kind::Appearance, window, cx)
+                        })),
+                )
+                .child(
+                    settings_button("open-pins-transfer", "Import Pins…", frame)
+                        .track_focus(&dialog.pins_import_opener)
+                        .role(gpui::Role::Button)
+                        .focus(|style| style.bg(rgb(frame.control_hover)))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_profile_import(profile_import::Kind::Pins, window, cx)
                         })),
                 )
                 .child(
@@ -835,7 +848,7 @@ impl Browser {
                                 else if target == &dialog.motion { Some(8) }
                                 else { None };
                             #[cfg(target_os = "linux")]
-                            let item = item.or_else(|| (target == &dialog.import_opener).then_some(10));
+                            let item = item.or_else(|| (target == &dialog.import_opener || target == &dialog.pins_import_opener).then_some(10));
                             if let Some(item) = item {
                                 dialog.appearance_scroll.scroll_to_item(item);
                                 cx.notify();
@@ -872,9 +885,16 @@ impl Browser {
                     }
                     #[cfg(target_os = "linux")]
                     "enter" | "space" if !event.keystroke.modifiers.modified()
-                        && this.settings.dialog.as_ref().is_some_and(|d| d.page == SettingsPage::Appearance && d.import_opener.is_focused(window)) =>
+                        && this.settings.dialog.as_ref().is_some_and(|d| d.page == SettingsPage::Appearance && (d.import_opener.is_focused(window) || d.pins_import_opener.is_focused(window))) =>
                     {
-                        this.open_appearance_import(window, cx);
+                        if !event.is_held {
+                            let kind = if this.settings.dialog.as_ref().is_some_and(|dialog| dialog.pins_import_opener.is_focused(window)) {
+                                profile_import::Kind::Pins
+                            } else {
+                                profile_import::Kind::Appearance
+                            };
+                            this.open_profile_import(kind, window, cx);
+                        }
                     }
                     _ => return,
                 }

@@ -33,6 +33,32 @@ pub struct Sidebar {
 }
 
 impl Sidebar {
+    #[cfg(target_os = "linux")]
+    pub(super) fn initial_import_store(&self) -> Option<SidebarStore> {
+        (!self.saving && self.preview.is_none() && self.prefs == SidebarPrefs::default())
+            .then(|| self.store.clone())
+            .flatten()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn begin_initial_import(&mut self) -> bool {
+        if self.initial_import_store().is_none() {
+            return false;
+        }
+        self.saving = true;
+        true
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn finish_initial_import(&mut self, confirmed: Option<SidebarPrefs>) {
+        debug_assert!(self.saving);
+        self.saving = false;
+        if let Some(prefs) = confirmed {
+            self.prefs = prefs;
+            self.error = None;
+        }
+    }
+
     pub(super) fn grabbing(&self) -> bool {
         self.motion.iter().any(|rows| rows.motion.grabbing())
     }

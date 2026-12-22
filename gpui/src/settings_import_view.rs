@@ -4,7 +4,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use wanderer_gpui::{
     appearance_import_linux::{Publication, ReviewedInitialImport},
     legacy_appearance::{FieldChange, ReviewPlan, Unsupported},
-    legacy_appearance_linux::review_file,
+    legacy_appearance_linux::{review_file, review_pins_file},
+    legacy_pins,
+    sidebar_import_linux::ReviewedInitialPins,
 };
 
 const STALE: &str = "Appearance changed while reviewing. Open a new review.";
@@ -33,11 +35,37 @@ impl Drop for ReadSlot {
     }
 }
 
-struct Ready {
+struct AppearanceReady {
     plan: ReviewPlan,
     baseline: Baseline,
     permission: Option<ReviewedInitialImport>,
     blocked: Option<String>,
+}
+
+struct PinsReady {
+    review: legacy_pins::Review,
+    permission: Option<ReviewedInitialPins>,
+    blocked: Option<String>,
+}
+
+enum Ready {
+    Appearance(AppearanceReady),
+    Pins(PinsReady),
+}
+
+impl Ready {
+    fn can_apply(&self) -> bool {
+        match self {
+            Self::Appearance(view) => view.permission.is_some(),
+            Self::Pins(view) => view.permission.is_some(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum Kind {
+    Appearance,
+    Pins,
 }
 
 enum Phase {
@@ -49,37 +77,47 @@ enum Phase {
 }
 
 enum Outcome {
-    Created,
+    Created(Kind),
     Restart,
-    NeedsVerification,
+    NeedsVerification(Kind),
     Refused(String),
 }
 
 impl Outcome {
     fn message(&self) -> &str {
         match self {
-            Self::Created => "Appearance imported. Other settings were left unchanged.",
+            Self::Created(Kind::Appearance) => {
+                "Appearance imported. Other settings were left unchanged."
+            }
+            Self::Created(Kind::Pins) => {
+                "Pins imported. Other sidebar settings and open folders were left unchanged."
+            }
             Self::Restart => "Appearance was created. Restart Wanderer to load it.",
-            Self::NeedsVerification => {
+            Self::NeedsVerification(Kind::Appearance) => {
                 "The appearance file was published, but its location or durability could not be verified. Check your settings before trying again."
+            }
+            Self::NeedsVerification(Kind::Pins) => {
+                "The sidebar file was published, but its location or durability could not be verified. Pins were not applied to this window. Check the sidebar settings before trying again."
             }
             Self::Refused(message) => message,
         }
     }
 }
 
-pub(super) struct AppearanceImport {
+pub(super) struct TransferImport {
     id: Rc<()>,
+    kind: Kind,
     input: Entity<FindInput>,
     _events: Subscription,
     cancel: FocusHandle,
     primary: FocusHandle,
     edit: FocusHandle,
+    scroll: gpui::ScrollHandle,
     phase: Phase,
     draft_error: Option<String>,
 }
 
-impl AppearanceImport {
+impl TransferImport {
     fn busy(&self) -> bool {
         matches!(self.phase, Phase::Applying)
     }
@@ -93,27 +131,41 @@ impl Settings {
         }
     }
 
-    pub(super) fn import(&self) -> Option<&AppearanceImport> {
-        self.dialog.as_ref()?.appearance_import.as_ref()
+    pub(super) fn import(&self) -> Option<&TransferImport> {
+        self.dialog.as_ref()?.profile_import.as_ref()
     }
 
-    fn import_mut(&mut self) -> Option<&mut AppearanceImport> {
-        self.dialog.as_mut()?.appearance_import.as_mut()
+    fn import_mut(&mut self) -> Option<&mut TransferImport> {
+        self.dialog.as_mut()?.profile_import.as_mut()
     }
 }
 
 impl Browser {
-    pub(super) fn open_appearance_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_profile_import(
+        &mut self,
+        kind: Kind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(dialog) = self.settings.dialog.as_mut().filter(|d| {
-            d.page == SettingsPage::Appearance && !d.saving && d.appearance_import.is_none()
+            d.page == SettingsPage::Appearance && !d.saving && d.profile_import.is_none()
         }) else {
             return;
         };
         if self.settings.shortcuts.saving {
             return;
         }
-        let input =
-            cx.new(|cx| FindInput::new_labeled(String::new(), "Absolute path to a .json file", cx));
+        let input = cx.new(|cx| match kind {
+            Kind::Appearance => {
+                FindInput::new_labeled(String::new(), "Absolute path to a .json file", cx)
+            }
+            Kind::Pins => FindInput::new_bounded_labeled(
+                String::new(),
+                "Absolute path to a .json file",
+                4095,
+                cx,
+            ),
+        });
         let id = Rc::new(());
         let events = cx.subscribe_in(&input, window, {
             let id = id.clone();
@@ -130,22 +182,24 @@ impl Browser {
                         form.draft_error = None;
                         cx.notify();
                     }
-                    FindEvent::Done => this.review_appearance_import(window, cx),
+                    FindEvent::Done => this.review_profile_import(window, cx),
                     FindEvent::Dismiss => {
-                        this.dismiss_appearance_import(window, cx);
+                        this.dismiss_profile_import(window, cx);
                     }
                     _ => {}
                 }
             }
         });
         let focus = input.read(cx).focus.clone();
-        dialog.appearance_import = Some(AppearanceImport {
+        dialog.profile_import = Some(TransferImport {
             id,
+            kind,
             input,
             _events: events,
             cancel: cx.focus_handle(),
             primary: cx.focus_handle(),
             edit: cx.focus_handle(),
+            scroll: gpui::ScrollHandle::new(),
             phase: Phase::Draft,
             draft_error: None,
         });
@@ -153,7 +207,7 @@ impl Browser {
         cx.notify();
     }
 
-    pub(super) fn dismiss_appearance_import(
+    pub(super) fn dismiss_profile_import(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -161,12 +215,17 @@ impl Browser {
         let Some(dialog) = self.settings.dialog.as_mut() else {
             return false;
         };
-        let Some(form) = dialog.appearance_import.as_ref() else {
+        let Some(form) = dialog.profile_import.as_ref() else {
             return false;
         };
         if !form.busy() {
-            dialog.appearance_import = None;
-            dialog.import_opener.focus(window, cx);
+            let kind = form.kind;
+            dialog.profile_import = None;
+            match kind {
+                Kind::Appearance => &dialog.import_opener,
+                Kind::Pins => &dialog.pins_import_opener,
+            }
+            .focus(window, cx);
             cx.notify();
         }
         true
@@ -188,9 +247,10 @@ impl Browser {
         cx.notify();
     }
 
-    fn review_appearance_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn review_profile_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let baseline = self.settings.appearance_baseline();
         let store = self.settings.store.clone();
+        let sidebar = self.sidebar.initial_import_store();
         let slot = self.settings.import_read.clone();
         let Some(form) = self
             .settings
@@ -200,6 +260,10 @@ impl Browser {
             return;
         };
         let Some(input) = form.input.read(cx).submission() else {
+            if form.input.read(cx).limit_exceeded() {
+                form.draft_error = Some("The transfer file path is too long.".into());
+                cx.notify();
+            }
             return;
         };
         let path = PathBuf::from(input);
@@ -226,11 +290,26 @@ impl Browser {
 
         let permit = ReadSlot(slot);
         let id = form.id.clone();
+        let kind = form.kind;
         form.phase = Phase::Reading;
         form.draft_error = None;
         form.cancel.focus(window, cx);
         let worker = cx.background_executor().spawn(async move {
             let _permit = permit;
+            if kind == Kind::Pins {
+                let review = review_pins_file(&path)?;
+                let (permission, blocked) = if review.references().is_empty() {
+                    (None, Some("There are no Pins to add.".into()))
+                } else if let Some(sidebar) = sidebar {
+                    match sidebar.prepare_initial_pins(review.clone()) {
+                        Ok(permission) => (Some(permission), None),
+                        Err(error) => (None, Some(error.to_string())),
+                    }
+                } else {
+                    (None, Some("Initial sidebar settings are not available. Existing settings cannot be replaced.".into()))
+                };
+                return Ok(Ready::Pins(PinsReady { review, permission, blocked }));
+            }
             let current = baseline.current();
             let plan = review_file(&path, &current)?;
             let (permission, blocked) = if !baseline.readable {
@@ -247,12 +326,12 @@ impl Browser {
             } else {
                 (None, Some("The native appearance settings location is unavailable.".into()))
             };
-            Ok(Ready {
+            Ok(Ready::Appearance(AppearanceReady {
                 plan,
                 baseline,
                 permission,
                 blocked,
-            })
+            }))
         });
         cx.spawn_in(window, async move |browser, cx| {
             let result = worker.await;
@@ -264,7 +343,12 @@ impl Browser {
                     return;
                 };
                 match result {
-                    Ok(ready) if ready.baseline == current => {
+                    Ok(ready)
+                        if match &ready {
+                            Ready::Appearance(view) => view.baseline == current,
+                            Ready::Pins(_) => true,
+                        } =>
+                    {
                         form.phase = Phase::Ready(Box::new(ready));
                         // A repeated Enter cannot submit the newly shown Apply.
                         form.cancel.focus(window, cx);
@@ -287,12 +371,23 @@ impl Browser {
         cx.notify();
     }
 
-    fn apply_appearance_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn apply_profile_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .settings
+            .import()
+            .is_some_and(|view| view.kind == Kind::Pins)
+        {
+            self.apply_pins_import(window, cx);
+            return;
+        }
         let current = self.settings.appearance_baseline();
         let Some(form) = self.settings.import_mut() else {
             return;
         };
         let Phase::Ready(ready) = &mut form.phase else {
+            return;
+        };
+        let Ready::Appearance(ready) = ready.as_mut() else {
             return;
         };
         if !current.can_create() || ready.baseline != current {
@@ -330,10 +425,12 @@ impl Browser {
                         // settings save, without a second disk read/write or
                         // changing independent folder-size/motion preferences.
                         this.settings.accept_persisted(next);
-                        Outcome::Created
+                        Outcome::Created(Kind::Appearance)
                     }
                     Ok(Publication::Created) => Outcome::Restart,
-                    Ok(Publication::CreatedNeedsVerification) => Outcome::NeedsVerification,
+                    Ok(Publication::CreatedNeedsVerification) => {
+                        Outcome::NeedsVerification(Kind::Appearance)
+                    }
                     Err(error) => Outcome::Refused(error.to_string()),
                 };
                 if let Some(form) = this.settings.import_mut() {
@@ -347,20 +444,83 @@ impl Browser {
         cx.notify();
     }
 
-    pub(super) fn appearance_import_overlay(
+    fn apply_pins_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self.settings.import_mut() else {
+            return;
+        };
+        let Phase::Ready(ready) = &mut form.phase else {
+            return;
+        };
+        let Ready::Pins(ready) = ready.as_mut() else {
+            return;
+        };
+        let Some(permission) = ready.permission.take() else {
+            return;
+        };
+        // Shares the live sidebar's writer gate; the backend independently
+        // locks and checks the exact unchanged absent destination.
+        if !self.sidebar.begin_initial_import() {
+            form.phase = Phase::Finished(Outcome::Refused(
+                "Sidebar settings changed while reviewing. Open a new review.".into(),
+            ));
+            form.cancel.focus(window, cx);
+            cx.notify();
+            return;
+        }
+        let id = form.id.clone();
+        form.phase = Phase::Applying;
+        form.primary.focus(window, cx);
+        let worker = cx.background_executor().spawn(async move {
+            let candidate = permission.candidate().clone();
+            (permission.apply(), candidate)
+        });
+        cx.spawn_in(window, async move |browser, cx| {
+            let (result, candidate) = worker.await;
+            let _ = browser.update_in(cx, |this, window, cx| {
+                // Reuse only the sealed bytes' matching candidate, only
+                // after verified publication, with no new read or navigation.
+                this.sidebar.finish_initial_import(
+                    matches!(result, Ok(Publication::Created)).then_some(candidate),
+                );
+                let Some(form) = this
+                    .settings
+                    .import_mut()
+                    .filter(|form| Rc::ptr_eq(&form.id, &id) && form.busy())
+                else {
+                    cx.notify();
+                    return;
+                };
+                form.phase = Phase::Finished(match result {
+                    Ok(Publication::Created) => Outcome::Created(Kind::Pins),
+                    Ok(Publication::CreatedNeedsVerification) => {
+                        Outcome::NeedsVerification(Kind::Pins)
+                    }
+                    Err(error) => Outcome::Refused(error.to_string()),
+                });
+                form.cancel.focus(window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(super) fn profile_import_overlay(
         &self,
         window: &Window,
         frame: Palette,
         cx: &Context<Self>,
     ) -> Option<Div> {
         let form = self.settings.import()?;
+        let pins = form.kind == Kind::Pins;
         let draft = matches!(form.phase, Phase::Draft);
         let writing = form.busy();
         let ready = match &form.phase {
             Phase::Ready(ready) => Some(ready),
             _ => None,
         };
-        let can_apply = ready.is_some_and(|view| view.permission.is_some());
+        let can_apply = ready.is_some_and(|view| view.can_apply());
+        let pins_review = pins && ready.is_some();
         let cancel = form.cancel.clone();
         let primary = form.primary.clone();
         let edit = form.edit.clone();
@@ -376,8 +536,10 @@ impl Browser {
         }
         let width = (f32::from(window.viewport_size().width) - 24.).clamp(196., 570.);
         let height = (f32::from(window.viewport_size().height) - 24.).clamp(200., 530.);
+        let scroll = form.scroll.clone();
         let mut content = div()
-            .id("appearance-transfer-scroll")
+            .id("profile-transfer-scroll")
+            .when(pins, |body| body.track_scroll(&form.scroll))
             .min_h_0()
             .overflow_y_scroll()
             .px_4()
@@ -385,8 +547,16 @@ impl Browser {
             .flex()
             .flex_col()
             .gap_3()
-            .child(text_hint(frame, "Only creates initial Appearance settings. Existing settings are never replaced."))
-            .child(text_hint(frame, "Requires a compatible 1.5 transfer JSON. Released Wanderer 1.5 does not include an exporter yet."));
+            .child(text_hint(frame, if pins {
+                "Only creates initial sidebar Pins. Existing sidebar settings are never replaced."
+            } else {
+                "Only creates initial Appearance settings. Existing settings are never replaced."
+            }))
+            .child(text_hint(frame, if pins {
+                "Requires an explicitly prepared 1.5 Pins transfer JSON. Released Wanderer 1.5 does not include a Pins exporter."
+            } else {
+                "Requires a compatible 1.5 transfer JSON. Released Wanderer 1.5 does not include an exporter yet."
+            }));
         match &form.phase {
             Phase::Draft => {
                 content = content
@@ -396,61 +566,63 @@ impl Browser {
             Phase::Reading => {
                 content = content.child(
                     div()
-                        .id("appearance-transfer-checking")
+                        .id("profile-transfer-checking")
                         .role(gpui::Role::Status)
                         .child("Checking transfer file…"),
                 );
             }
             Phase::Ready(ready) => {
-                let old = ready.baseline.current();
-                let plan = &ready.plan;
-                content = content
-                    .child(text_hint(
-                        frame,
-                        format!(
-                            "Declared source: Wanderer {} · {}",
-                            plan.declared_source.release,
-                            plan.declared_source.platform.label()
-                        ),
-                    ))
-                    .child(field_row(
-                        frame,
-                        "Theme",
-                        old.theme,
-                        plan.theme,
-                        ThemeChoice::label,
-                    ))
-                    .child(field_row(
-                        frame,
-                        "Layout",
-                        old.layout,
-                        plan.layout,
-                        |value| {
-                            if value.is_islands() {
-                                "Islands"
-                            } else {
-                                "Joined"
-                            }
-                        },
-                    ))
-                    .child(field_row(
-                        frame,
-                        "App logo",
-                        old.logo,
-                        plan.logo,
-                        LogoColor::label,
-                    ));
-                if plan.skipped_appearance_fields != 0 {
-                    let count = plan.skipped_appearance_fields;
-                    content = content.child(text_hint(
-                        frame,
-                        format!(
-                            "{count} unsupported extra {} skipped.",
-                            if count == 1 { "field" } else { "fields" }
-                        ),
-                    ));
-                }
-                content = content
+                match ready.as_ref() {
+                    Ready::Appearance(ready) => {
+                        let old = ready.baseline.current();
+                        let plan = &ready.plan;
+                        content = content
+                            .child(text_hint(
+                                frame,
+                                format!(
+                                    "Declared source: Wanderer {} · {}",
+                                    plan.declared_source.release,
+                                    plan.declared_source.platform.label()
+                                ),
+                            ))
+                            .child(field_row(
+                                frame,
+                                "Theme",
+                                old.theme,
+                                plan.theme,
+                                ThemeChoice::label,
+                            ))
+                            .child(field_row(
+                                frame,
+                                "Layout",
+                                old.layout,
+                                plan.layout,
+                                |value| {
+                                    if value.is_islands() {
+                                        "Islands"
+                                    } else {
+                                        "Joined"
+                                    }
+                                },
+                            ))
+                            .child(field_row(
+                                frame,
+                                "App logo",
+                                old.logo,
+                                plan.logo,
+                                LogoColor::label,
+                            ));
+                        if plan.skipped_appearance_fields != 0 {
+                            let count = plan.skipped_appearance_fields;
+                            content = content.child(text_hint(
+                                frame,
+                                format!(
+                                    "{count} unsupported extra {} skipped.",
+                                    if count == 1 { "field" } else { "fields" }
+                                ),
+                            ));
+                        }
+                        content = content
                     .child(text_hint(
                         frame,
                         "Reduced motion, automatic folder sizes and other settings stay unchanged.",
@@ -458,14 +630,78 @@ impl Browser {
                     .when_some(ready.blocked.clone(), |body, reason| {
                         body.child(status(frame, reason))
                     });
+                    }
+                    Ready::Pins(ready) => {
+                        let count = ready.review.references().len();
+                        let duplicates = ready.review.duplicates();
+                        content =
+                            content
+                                .child(text_hint(
+                                    frame,
+                                    "Declared source: Wanderer 1.5.0 · Linux · Native Pins",
+                                ))
+                                .child(div().child(format!(
+                                    "{count} {}",
+                                    if count == 1 { "Pin" } else { "Pins" }
+                                )))
+                                .when(duplicates != 0, |body| {
+                                    body.child(text_hint(frame, format!(
+                        "{duplicates} exact {} skipped; kept the first occurrence.",
+                        if duplicates == 1 { "duplicate" } else { "duplicates" }
+                    )))
+                                })
+                                .child(text_hint(
+                                    frame,
+                                    "Folders are not checked or opened during import.",
+                                ))
+                                .when_some(ready.blocked.clone(), |body, reason| {
+                                    body.child(status(frame, reason))
+                                })
+                                .children(ready.review.references().iter().enumerate().map(
+                                    |(row, reference)| {
+                                        div()
+                                            .id(("pin-reference", row))
+                                            .min_w_0()
+                                            .rounded_md()
+                                            .border_1()
+                                            .border_color(rgb(frame.line))
+                                            .bg(rgb(frame.canvas))
+                                            .px_2()
+                                            .py_1()
+                                            .flex()
+                                            .items_start()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .flex_shrink_0()
+                                                    .text_color(rgb(frame.muted))
+                                                    .child(format!("{}.", row + 1)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .min_w_0()
+                                                    .flex_1()
+                                                    .whitespace_normal()
+                                                    .child(reference.clone()),
+                                            )
+                                    },
+                                ));
+                    }
+                }
             }
             Phase::Applying => {
                 content = content.child(
                     div()
-                        .id("appearance-transfer-progress")
+                        .id("profile-transfer-progress")
                         .track_focus(&form.primary)
                         .role(gpui::Role::Status)
-                        .child("Creating appearance settings…"),
+                        .child(if pins {
+                            "Creating sidebar Pins…"
+                        } else {
+                            "Creating appearance settings…"
+                        }),
                 );
             }
             Phase::Finished(outcome) => {
@@ -488,7 +724,7 @@ impl Browser {
             .when(!writing, |buttons| {
                 buttons.child(
                     settings_button(
-                        "cancel-appearance-transfer",
+                        "cancel-profile-transfer",
                         if matches!(form.phase, Phase::Finished(_)) {
                             "Back to Settings"
                         } else {
@@ -500,13 +736,13 @@ impl Browser {
                     .role(gpui::Role::Button)
                     .focus(|style| style.bg(rgb(frame.control_hover)))
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.dismiss_appearance_import(window, cx);
+                        this.dismiss_profile_import(window, cx);
                     })),
                 )
             })
             .when(ready.is_some(), |buttons| {
                 buttons.child(
-                    settings_button("edit-appearance-transfer-path", "Edit path", frame)
+                    settings_button("edit-profile-transfer-path", "Edit path", frame)
                         .track_focus(&form.edit)
                         .role(gpui::Role::Button)
                         .focus(|style| style.bg(rgb(frame.control_hover)))
@@ -518,9 +754,11 @@ impl Browser {
             .when(draft || can_apply, |buttons| {
                 buttons.child(
                     settings_button(
-                        "confirm-appearance-transfer",
+                        "confirm-profile-transfer",
                         if draft {
                             "Review file"
+                        } else if pins {
+                            "Apply Pins"
                         } else {
                             "Apply appearance"
                         },
@@ -532,9 +770,9 @@ impl Browser {
                     .focus(|style| style.bg(rgb(frame.control_hover)))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if draft {
-                            this.review_appearance_import(window, cx);
+                            this.review_profile_import(window, cx);
                         } else {
-                            this.apply_appearance_import(window, cx);
+                            this.apply_profile_import(window, cx);
                         }
                     })),
                 )
@@ -569,13 +807,30 @@ impl Browser {
                                 };
                                 chain[(active + step) % chain.len()].focus(window, cx);
                             }
+                            "up" | "down" | "pageup" | "pagedown" | "home" | "end"
+                                if pins_review && !stroke.modifiers.modified() =>
+                            {
+                                let current = scroll.offset().y;
+                                let end = -scroll.max_offset().y;
+                                let page = (height - 150.).max(48.);
+                                let next = match stroke.key.as_str() {
+                                    "up" => current + px(34.),
+                                    "down" => current - px(34.),
+                                    "pageup" => current + px(page),
+                                    "pagedown" => current - px(page),
+                                    "home" => px(0.),
+                                    _ => end,
+                                };
+                                scroll.set_offset(point(px(0.), next.clamp(end, px(0.))));
+                                cx.notify();
+                            }
                             "escape" => {
-                                this.dismiss_appearance_import(window, cx);
+                                this.dismiss_profile_import(window, cx);
                             }
                             "enter" | "space"
                                 if !stroke.modifiers.modified() && cancel.is_focused(window) =>
                             {
-                                this.dismiss_appearance_import(window, cx);
+                                this.dismiss_profile_import(window, cx);
                             }
                             "enter" | "space"
                                 if !stroke.modifiers.modified() && edit.is_focused(window) =>
@@ -586,9 +841,9 @@ impl Browser {
                                 if !stroke.modifiers.modified() && primary.is_focused(window) =>
                             {
                                 if draft {
-                                    this.review_appearance_import(window, cx);
+                                    this.review_profile_import(window, cx);
                                 } else if can_apply {
-                                    this.apply_appearance_import(window, cx);
+                                    this.apply_profile_import(window, cx);
                                 }
                             }
                             _ => return,
@@ -612,10 +867,11 @@ impl Browser {
                                 .text_lg()
                                 .border_b_1()
                                 .border_color(rgb(frame.line))
-                                .child(if ready.is_some() {
-                                    "Review appearance changes"
-                                } else {
-                                    "Import appearance"
+                                .child(match (pins, ready.is_some()) {
+                                    (true, true) => "Review Pins transfer",
+                                    (true, false) => "Import Pins",
+                                    (false, true) => "Review appearance changes",
+                                    (false, false) => "Import appearance",
                                 }),
                         )
                         .child(content)
@@ -634,7 +890,7 @@ fn text_hint(frame: Palette, label: impl Into<SharedString>) -> Div {
 
 fn status(frame: Palette, label: String) -> Stateful<Div> {
     div()
-        .id("appearance-transfer-status")
+        .id("profile-transfer-status")
         .role(gpui::Role::Status)
         .rounded_md()
         .border_1()

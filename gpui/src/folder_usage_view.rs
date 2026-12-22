@@ -11,8 +11,9 @@ use wanderer_gpui::{
 #[cfg(target_os = "linux")]
 use wanderer_gpui::{
     folder_usage::{ChildMeasurement, GroupFailure, GroupMeasurement},
-    pane_sizes::Rejected,
-    panes::PaneTypesOrigin,
+    measured_order::{Observation, Outcome},
+    pane_sizes::{Plan, Rejected},
+    panes::{PaneTypesOrigin, PreparedPaneMeasuredOrder},
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -118,7 +119,91 @@ impl Slot {
 struct PaneDone {
     origin: PaneTypesOrigin,
     notice: Option<&'static str>,
-    report: Option<GroupMeasurement>,
+    report: Option<Rc<CompletedPaneSizes>>,
+    order_applied: bool,
+}
+
+#[cfg(target_os = "linux")]
+struct CompletedPaneSizes {
+    // The worker's exact dispatched plan, not a fresh projection reconstructed at menu opening.
+    plan: Plan,
+    report: GroupMeasurement,
+}
+
+#[cfg(target_os = "linux")]
+#[allow(dead_code)] // Dormant until the exact native input and viewport adapter is verified.
+struct ReportedSort {
+    report: Rc<CompletedPaneSizes>,
+    prepared: PreparedPaneMeasuredOrder,
+}
+
+#[cfg(target_os = "linux")]
+#[allow(dead_code)] // No UI caller; this supplies only the model half of an explicit command.
+impl PaneDone {
+    fn propose_order(&self, state: &Panes) -> Option<ReportedSort> {
+        if self.order_applied
+            || self.notice.is_some()
+            || !state.is_folder_types_current(&self.origin)
+        {
+            return None;
+        }
+        let report = self.report.as_ref()?;
+        if report.report.children.len() != report.plan.child_hints().len() {
+            return None;
+        }
+        let observations = report
+            .report
+            .children
+            .iter()
+            .map(|(child, value)| Observation {
+                child,
+                outcome: match *value {
+                    ChildMeasurement::Measured { bytes, partial } if partial.complete() => {
+                        Outcome::Complete(bytes)
+                    }
+                    ChildMeasurement::Measured { .. } => Outcome::Partial,
+                    ChildMeasurement::Unavailable(_) => Outcome::Unavailable,
+                    ChildMeasurement::NotAttempted(_) => Outcome::NotAttempted,
+                },
+            })
+            .collect::<Vec<_>>();
+        if !observations
+            .iter()
+            .any(|row| matches!(row.outcome, Outcome::Complete(_)))
+        {
+            return None;
+        }
+        let prepared = state
+            .prepare_pane_measured_order(&self.origin, &report.plan, &observations)
+            .ok()?;
+        Some(ReportedSort {
+            report: Rc::clone(report),
+            prepared,
+        })
+    }
+
+    // Only called after a separately proven, synchronous release. Never call from a measurement
+    // worker, a render, or a deferred callback. The proposal supplies no pointer or key authority.
+    fn commit_order_after_input_gate(
+        &mut self,
+        state: &mut Panes,
+        order: ReportedSort,
+    ) -> Option<bool> {
+        if self.order_applied
+            || self.notice.is_some()
+            || !self
+                .report
+                .as_ref()
+                .is_some_and(|report| Rc::ptr_eq(report, &order.report))
+            || !state.is_folder_types_current(&self.origin)
+        {
+            return None;
+        }
+        let commit = state.commit_pane_measured_order(order.prepared).ok()?;
+        self.origin = commit.origin;
+        self.order_applied = true;
+        Some(commit.changed)
+    }
 }
 
 #[derive(Default)]
@@ -432,6 +517,7 @@ impl Browser {
             origin,
             notice: Some(notice),
             report: None,
+            order_applied: false,
         });
     }
 
@@ -464,11 +550,12 @@ impl Browser {
         };
         self.folder_usage.pane_done = None;
         let worker = token.clone();
-        let job = cx
-            .background_executor()
-            .spawn(async move { folder_usage::measure_pane(&plan, &worker) });
+        let job = cx.background_executor().spawn(async move {
+            let result = folder_usage::measure_pane(&plan, &worker);
+            (plan, result)
+        });
         cx.spawn(async move |browser, cx| {
-            let result = job.await;
+            let (plan, result) = job.await;
             let _ = browser.update(cx, |this, cx| {
                 let Some(Owner::Pane(origin)) = this.folder_usage.slot.finish(&token) else {
                     return;
@@ -484,7 +571,8 @@ impl Browser {
                                 this.folder_usage.pane_done = Some(PaneDone {
                                     origin,
                                     notice: None,
-                                    report: Some(report),
+                                    report: Some(Rc::new(CompletedPaneSizes { plan, report })),
+                                    order_applied: false,
                                 });
                             }
                             Err(error) => this.pane_sizes_notice(origin, pane_sizes_failure(error)),
@@ -573,9 +661,11 @@ impl Browser {
             .pane_done
             .as_ref()
             .filter(|done| self.state.is_folder_types_current(&done.origin))?;
-        done.notice
-            .map(str::to_owned)
-            .or_else(|| done.report.as_ref().map(pane_sizes_summary))
+        done.notice.map(str::to_owned).or_else(|| {
+            done.report
+                .as_ref()
+                .map(|completed| pane_sizes_summary(&completed.report))
+        })
     }
 
     pub(super) fn pane_folder_size(
@@ -600,6 +690,7 @@ impl Browser {
         let (_, value) = done
             .report
             .as_ref()?
+            .report
             .children
             .iter()
             .find(|(name, _)| name == child)?;
@@ -764,5 +855,165 @@ mod tests {
         assert!(selected.should_start(true, true, false));
         selected.observe(None);
         assert!(!selected.should_start(true, true, false));
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod reported_order_tests {
+    use super::*;
+    use wanderer_gpui::{folder_usage::PartialReasons, navigation::Location};
+
+    fn open(state: &mut Panes, pane: PaneId, display_path: &str) {
+        let path = PathBuf::from(display_path);
+        let listing = Location {
+            name: path.file_name().unwrap().to_string_lossy().into_owned(),
+            display_path: display_path.into(),
+            parent: path.parent().map(PathBuf::from),
+            path: path.clone(),
+            crumbs: vec![],
+            rows: ["Alpha", "Beta", "Gamma"]
+                .into_iter()
+                .map(|name| Row {
+                    path: path.join(name),
+                    name: name.into(),
+                    kind: Kind::Folder,
+                    size: None,
+                    modified: None,
+                })
+                .collect(),
+            hidden_rows: vec![],
+        };
+        let request = state.begin(pane, path, Intent::Open).unwrap();
+        assert!(state.finish(request, Ok(listing)));
+    }
+
+    fn state_and_report() -> (Panes, PaneId, PaneDone) {
+        let mut state = Panes::new();
+        open(&mut state, PaneId::Primary, "/fixtures/source");
+        let peer = state.open_split();
+        open(&mut state, peer, "/fixtures/peer");
+        let tab = state.primary_mut().tab_mut();
+        tab.view.sort_by(Sort::Size);
+        tab.refresh_view();
+        let origin = state.folder_types_origin().unwrap();
+        let plan = state.plan_pane_sizes(&origin).unwrap();
+        let report = GroupMeasurement {
+            children: plan
+                .child_hints()
+                .map(|name| {
+                    let (bytes, partial) = match name.to_str() {
+                        Some("Alpha") => (
+                            0,
+                            PartialReasons {
+                                special: 1,
+                                ..PartialReasons::default()
+                            },
+                        ),
+                        Some("Beta") => (6_001, PartialReasons::default()),
+                        Some("Gamma") => (17, PartialReasons::default()),
+                        _ => unreachable!(),
+                    };
+                    (
+                        name.to_owned(),
+                        ChildMeasurement::Measured { bytes, partial },
+                    )
+                })
+                .collect(),
+        };
+        (
+            state,
+            peer,
+            PaneDone {
+                origin,
+                notice: None,
+                report: Some(Rc::new(CompletedPaneSizes { plan, report })),
+                order_applied: false,
+            },
+        )
+    }
+
+    #[test]
+    fn order_keeps_original_labels_peer_and_exact_postcommit_scope_once() {
+        let (mut state, peer, mut done) = state_and_report();
+        let peer_before = state.get(peer).unwrap().tab().display_order();
+        let original = done.report.clone().unwrap();
+        let once = done.propose_order(&state).unwrap();
+        let replay = done.propose_order(&state).unwrap();
+        assert_eq!(
+            done.commit_order_after_input_gate(&mut state, once),
+            Some(true)
+        );
+        assert!(state.is_folder_types_current(&done.origin));
+        assert!(Rc::ptr_eq(&original, done.report.as_ref().unwrap()));
+        assert!(Arc::ptr_eq(
+            &peer_before,
+            &state.get(peer).unwrap().tab().display_order()
+        ));
+        let tab = state.active().tab();
+        let order = tab.display_order();
+        let location = tab.location.as_ref().unwrap();
+        assert_eq!(
+            &order
+                .iter()
+                .map(|&i| location.rows[i].name.as_str())
+                .collect::<Vec<_>>(),
+            &["Beta", "Gamma", "Alpha"]
+        );
+        assert!(done.propose_order(&state).is_none());
+        assert_eq!(done.commit_order_after_input_gate(&mut state, replay), None);
+    }
+
+    #[test]
+    fn replacement_report_and_pane_reactivation_cannot_apply_same_payload() {
+        let (mut state, peer, mut done) = state_and_report();
+        let initial = state.active().tab().display_order();
+        let old = done.propose_order(&state).unwrap();
+        let report = done.report.as_ref().unwrap();
+        done.report = Some(Rc::new(CompletedPaneSizes {
+            plan: report.plan.clone(),
+            report: report.report.clone(),
+        }));
+        assert_eq!(done.commit_order_after_input_gate(&mut state, old), None);
+        let stale = done.propose_order(&state).unwrap();
+        assert!(state.activate(peer));
+        assert!(state.activate(PaneId::Primary));
+        assert!(done.propose_order(&state).is_none());
+        assert_eq!(done.commit_order_after_input_gate(&mut state, stale), None);
+        assert!(Arc::ptr_eq(&initial, &state.active().tab().display_order()));
+    }
+
+    #[test]
+    fn partial_only_wrong_plan_or_report_and_normal_sort_stay_unavailable() {
+        let (mut state, _, mut done) = state_and_report();
+        let report = Rc::get_mut(done.report.as_mut().unwrap()).unwrap();
+        report.report.children[1].1 = report.report.children[0].1;
+        report.report.children[2].1 = report.report.children[0].1;
+        assert!(done.propose_order(&state).is_none());
+
+        let missing = Rc::get_mut(done.report.as_mut().unwrap())
+            .unwrap()
+            .report
+            .children
+            .pop()
+            .unwrap();
+        assert!(done.propose_order(&state).is_none());
+        let report = Rc::get_mut(done.report.as_mut().unwrap()).unwrap();
+        report.report.children.push(missing);
+        report.report.children[1].1 = ChildMeasurement::Measured {
+            bytes: 1,
+            partial: PartialReasons::default(),
+        };
+        report.report.children.swap(0, 1);
+        assert!(done.propose_order(&state).is_none());
+        Rc::get_mut(done.report.as_mut().unwrap())
+            .unwrap()
+            .report
+            .children
+            .swap(0, 1);
+        assert!(done.propose_order(&state).is_some());
+        let tab = state.primary_mut().tab_mut();
+        tab.view.sort_by(Sort::Name);
+        tab.refresh_view();
+        assert!(done.propose_order(&state).is_none());
     }
 }
