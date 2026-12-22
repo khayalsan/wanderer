@@ -325,3 +325,5 @@ The preview focuses on browsing: tabs, independently navigable split panes, hist
 - The dormant Linux label setup prototype can list only reserved names in a checked existing private profile. It does not open profile entries, activate a store, or connect Settings. Bounded native tests cover malformed names, unchanged scope, and unrelated files left unread.
 
 - List and Grid mouse hints show the currently active shortcut when one is bound. Saved changes pending restart and disabled shortcuts are not advertised. Linux/X11 checked default and remapped bindings, name-only hints for a disabled shortcut, and unchanged pixels outside the hints.
+
+- A dormant Linux prototype can enroll only the fixed empty Tag-label lock in an existing checked private native profile. The anonymous staging file is locked before its single no-replace link. It does not create the profile or activate Settings; uncertainty after linking is distinct from a clean refusal.

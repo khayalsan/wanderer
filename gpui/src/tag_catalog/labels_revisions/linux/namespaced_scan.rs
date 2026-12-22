@@ -4,6 +4,8 @@
 use super::*;
 use crate::tag_catalog::labels_revisions::namespace::{NamespacedNames, Roster as NamedRoster};
 
+pub(crate) mod enrollment;
+
 const MAX_ENTRIES: usize = 2_048;
 const MAX_NAME_BYTES: usize = 512 * 1024;
 
@@ -39,9 +41,18 @@ fn scan_under(
     before_recheck: impl FnOnce(),
 ) -> Result<ObservedNames, ScanError> {
     let bound = open_profile(anchor, profile)?;
-    if !bound
-        .fingerprint()
-        .is_ok_and(|stamp| stamp == bound.original)
+    scan_bound_at(&bound, anchor, profile, &bound.original, before_recheck)
+}
+
+fn scan_bound_at(
+    bound: &Store,
+    anchor: &Path,
+    profile: &Path,
+    at: &Stamp,
+    before_recheck: impl FnOnce(),
+) -> Result<ObservedNames, ScanError> {
+    if at.identity != bound.original.identity
+        || !bound.fingerprint().is_ok_and(|stamp| stamp == *at)
     {
         return Err(ScanError::Changed);
     }
@@ -49,11 +60,9 @@ fn scan_under(
     before_recheck();
     // Changes outrank any apparently valid/invalid parse from the stale
     // enumeration. Do not retain this stamp across future calls or writes.
-    if !bound
-        .fingerprint()
-        .is_ok_and(|stamp| stamp == bound.original)
+    if !bound.fingerprint().is_ok_and(|stamp| stamp == *at)
         || !open_profile(anchor, profile)
-            .is_ok_and(|rebound| rebound.chain == bound.chain && rebound.original == bound.original)
+            .is_ok_and(|rebound| rebound.chain == bound.chain && rebound.original == *at)
     {
         return Err(ScanError::Changed);
     }
