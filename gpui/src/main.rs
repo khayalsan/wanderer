@@ -1499,6 +1499,65 @@ impl Browser {
         self.file_toolbar_tool(pane, Tool::Hidden, button, cx)
     }
 
+    fn reset_file_zoom(
+        &mut self,
+        origin: &VisualSelectionOrigin,
+        zoom: Zoom,
+        width: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pane = origin.pane();
+        let owner = zoom_owner(pane);
+        if self.file_keyboard_blocked()
+            || self.marquee.is_some()
+            || self.tab_motion.grabbing()
+            || self.sidebar.grabbing()
+            || cx.has_active_drag()
+            || self.zoom[owner].level != zoom
+            || zoom == Zoom::default()
+            || self.file_width(pane, window) != width
+            || !self.state.is_visual_selection_current(origin)
+        {
+            return;
+        }
+        let Some(tab) = self.state.get(pane).map(|current| current.tab()) else {
+            return;
+        };
+        let count = tab.display_order().len();
+        if count > 0 {
+            let Some(scroll) = self.scroll.get(&(pane, tab.id)) else {
+                return;
+            };
+            let handle = scroll.0.borrow();
+            if handle.deferred_scroll_to_item.is_some() {
+                return;
+            }
+            let base = &handle.base_handle;
+            let height = f32::from(base.bounds().size.height);
+            let offset = f32::from(base.offset().y);
+            if !height.is_finite() || height <= 0. || !offset.is_finite() {
+                return;
+            }
+            let layout = tab.view.layout;
+            let next = anchored_scroll(
+                zoom.geometry(layout, width),
+                Zoom::default().geometry(layout, width),
+                count,
+                -offset,
+                height,
+                0.,
+                0.,
+            );
+            base.set_offset(point(px(0.), px(-next)));
+        }
+        self.zoom[owner] = PaneZoom::default();
+        if self.state.active_id() == pane {
+            self.focus.focus(window, cx);
+        }
+        cx.notify();
+    }
+
     fn files(
         &mut self,
         pane: PaneId,
@@ -1535,6 +1594,7 @@ impl Browser {
             window.request_animation_frame();
         }
         let zoom = self.zoom[owner].level;
+        let zoom_origin = (zoom != Zoom::default()).then(|| selection_origin.clone()).flatten();
         let (pane_width, pane_height) = frame.pane_size(pane);
         let width = (pane_width - PANE_INSETS).max(0.);
         let geometry = zoom.geometry(view.layout, width);
@@ -1970,7 +2030,30 @@ impl Browser {
                         bar.child(div().truncate().child(message))
                     })
                     .when(zoom != Zoom::default(), |bar| {
-                        bar.child(format!("{}%", zoom.percent()))
+                        let label = format!("{}%", zoom.percent());
+                        if let Some(origin) = zoom_origin {
+                            let reset = button(cx, "reset-file-zoom", label)
+                                .h(px(22.))
+                                .px_1()
+                                .flex_shrink_0()
+                                .role(gpui::Role::Button)
+                                .aria_label(format!("Reset file zoom, currently {} percent", zoom.percent()))
+                                // Like wheel zoom, this changes the pointer's pane
+                                // without selecting it or moving another pane's focus.
+                                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(move |this, event, window, cx| {
+                                    if let gpui::ClickEvent::Mouse(event) = event
+                                        && (event.down.button != gpui::MouseButton::Left
+                                            || event.up.button != gpui::MouseButton::Left)
+                                    {
+                                        return;
+                                    }
+                                    this.reset_file_zoom(&origin, zoom, width, window, cx);
+                                }));
+                            bar.child(self.file_toolbar_tool(pane, Tool::ResetZoom, reset, cx))
+                        } else {
+                            bar.child(label)
+                        }
                     }),
             )
     }

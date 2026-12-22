@@ -13,10 +13,11 @@ pub(super) enum Tool {
     NewFolder,
     Sort,
     Hidden,
+    ResetZoom,
 }
 
 impl Tool {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::List,
         Self::Grid,
         Self::Find,
@@ -26,6 +27,7 @@ impl Tool {
         Self::NewFolder,
         Self::Sort,
         Self::Hidden,
+        Self::ResetZoom,
     ];
 }
 
@@ -62,6 +64,7 @@ fn toolbar_order(
     hidden: bool,
     sizes: bool,
     new_folder: bool,
+    reset_zoom: bool,
 ) -> Vec<Tool> {
     let mut order = Vec::with_capacity(Tool::ALL.len());
     if split && hidden {
@@ -81,6 +84,9 @@ fn toolbar_order(
     order.push(Tool::Sort);
     if !split && hidden {
         order.push(Tool::Hidden);
+    }
+    if reset_zoom {
+        order.push(Tool::ResetZoom);
     }
     order
 }
@@ -123,6 +129,7 @@ impl Browser {
             cfg!(target_os = "linux"),
             sizes,
             cfg!(target_os = "linux"),
+            self.zoom[zoom_owner(origin.key().0)].level != Zoom::default(),
         )
     }
 
@@ -282,7 +289,7 @@ mod tests {
     #[test]
     fn toolbar_traversal_follows_visible_order_and_exits_at_edges() {
         use Tool::*;
-        let split = toolbar_order(true, true, true, true, true);
+        let split = toolbar_order(true, true, true, true, true, false);
         assert_eq!(
             split,
             [
@@ -295,12 +302,15 @@ mod tests {
         assert_eq!(next(&split, Some(Sort), false), None);
         assert_eq!(next(&split, Some(List), false), Some(Grid));
         assert_eq!(
-            toolbar_order(false, false, true, false, true),
+            toolbar_order(false, false, true, false, true, false),
             [List, Grid, Search, Types, NewFolder, Sort, Hidden]
         );
-        let windows = toolbar_order(false, true, false, false, false);
+        let windows = toolbar_order(false, true, false, false, false, false);
         assert_eq!(windows, [List, Grid, Search, Types, Sort]);
         assert_eq!(next(&windows, Some(Grid), false), Some(Search));
         assert_eq!(next(&windows, Some(Hidden), true), None);
+        let zoomed = toolbar_order(false, false, true, false, false, true);
+        assert_eq!(next(&zoomed, Some(Hidden), false), Some(ResetZoom));
+        assert_eq!(next(&zoomed, Some(ResetZoom), false), None);
     }
 }

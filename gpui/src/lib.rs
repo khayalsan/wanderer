@@ -95,6 +95,7 @@ pub mod appearance_import_linux;
 pub mod legacy_appearance;
 #[cfg(target_os = "linux")]
 pub mod legacy_appearance_linux;
+pub mod legacy_pins;
 #[cfg(target_os = "linux")]
 pub mod appimage_desktop;
 pub mod batch_rename;
