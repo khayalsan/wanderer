@@ -1,5 +1,5 @@
-//! On-demand logical byte totals from checked local directory handles.
-//! Never follows links, crosses mounts, reads file contents, or starts a scan automatically.
+//! Bounded logical byte totals from checked local directory handles.
+//! Never follows links, crosses mounts, reads file contents, or schedules its own scan.
 
 use std::{
     path::Path,
@@ -10,6 +10,13 @@ use std::{
 const DEPTH: usize = 64;
 const ENTRIES: u32 = 100_000;
 const DEADLINE: Duration = Duration::from_secs(4);
+const VOLUME_ROOT: &str = "Automatic sizes are unavailable for drive or mount roots.";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    Explicit,
+    BelowVolumeRoot,
+}
 
 #[derive(Clone, Copy, Default, Debug, Eq, PartialEq)]
 pub struct Total {
@@ -66,6 +73,15 @@ fn skip_internal(name: &str) -> bool {
 }
 
 pub fn measure(path: &Path, cancelled: &AtomicBool) -> Result<Total, String> {
+    measure_scoped(path, cancelled, Scope::Explicit)
+}
+
+/// Same bounded traversal, but automatically selected volumes aren't crawled.
+pub fn measure_selected(path: &Path, cancelled: &AtomicBool) -> Result<Total, String> {
+    measure_scoped(path, cancelled, Scope::BelowVolumeRoot)
+}
+
+fn measure_scoped(path: &Path, cancelled: &AtomicBool, scope: Scope) -> Result<Total, String> {
     let mut budget = Budget {
         start: Instant::now(),
         visited: 0,
@@ -74,7 +90,10 @@ pub fn measure(path: &Path, cancelled: &AtomicBool) -> Result<Total, String> {
     if budget.cancelled() {
         return Err("Folder size calculation stopped".into());
     }
-    let result = platform::total(path, &mut budget);
+    if scope == Scope::BelowVolumeRoot && path.parent().is_none() {
+        return Err(VOLUME_ROOT.into());
+    }
+    let result = platform::total(path, &mut budget, scope);
     if budget.cancelled() {
         return Err("Folder size calculation stopped".into());
     }
@@ -139,11 +158,22 @@ mod platform {
         Ok(amount)
     }
 
-    pub(super) fn total(path: &Path, budget: &mut Budget<'_>) -> Result<Total, String> {
+    pub(super) fn total(
+        path: &Path,
+        budget: &mut Budget<'_>,
+        scope: Scope,
+    ) -> Result<Total, String> {
         let source = path.to_str().ok_or("Folder path is unavailable")?;
         let (_, held) = checked_root(source)?;
         let identity = key(&held).map_err(|_| "Folder identity is unavailable")?;
         let mount = mount_id(&held)?;
+        if scope == Scope::BelowVolumeRoot {
+            let parent = path.parent().and_then(Path::to_str).ok_or(VOLUME_ROOT)?;
+            let (_, held_parent) = checked_root(parent)?;
+            if mount_id(&held_parent)? != mount {
+                return Err(VOLUME_ROOT.into());
+            }
+        }
         let amount = walk(path, &held, 0, budget)?;
         let (_, now) = checked_root(source)?;
         if key(&now).ok() != Some(identity)
@@ -221,8 +251,15 @@ mod platform {
         Ok(amount)
     }
 
-    pub(super) fn total(input: &Path, budget: &mut Budget<'_>) -> Result<Total, String> {
+    pub(super) fn total(
+        input: &Path,
+        budget: &mut Budget<'_>,
+        request: Scope,
+    ) -> Result<Total, String> {
         let scope = local_scope(input)?;
+        if request == Scope::BelowVolumeRoot && scope.identity() == scope.drive_root() {
+            return Err(VOLUME_ROOT.into());
+        }
         let native = scope.io_path();
         let mut scratch = vec![0; 32768];
         let file = open_checked(&native, true, true, &mut scratch)
@@ -239,7 +276,7 @@ mod platform {
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
 mod platform {
     use super::*;
-    pub(super) fn total(_: &Path, _: &mut Budget<'_>) -> Result<Total, String> {
+    pub(super) fn total(_: &Path, _: &mut Budget<'_>, _: Scope) -> Result<Total, String> {
         Err("Folder sizes are unavailable on this platform".into())
     }
 }
@@ -248,6 +285,23 @@ mod platform {
 mod tests {
     use super::*;
     use std::{fs, os::unix::fs::symlink};
+
+    #[test]
+    fn automatic_scope_counts_a_selected_subfolder_but_does_not_walk_volume_root() {
+        let root = tempfile::tempdir().unwrap();
+        let selected = root.path().join("ordinary");
+        fs::create_dir(&selected).unwrap();
+        fs::write(selected.join("test.txt"), b"12345").unwrap();
+        fs::write(root.path().join("not selected.txt"), b"67890").unwrap();
+        let cancel = AtomicBool::new(false);
+        assert_eq!(measure_selected(&selected, &cancel).unwrap().bytes, 5);
+        assert_eq!(
+            measure_selected(Path::new("/"), &cancel).unwrap_err(),
+            VOLUME_ROOT
+        );
+        // Existing fixture and manual mode still count the requested root.
+        assert_eq!(measure(root.path(), &cancel).unwrap().bytes, 10);
+    }
 
     #[test]
     fn counts_logical_bytes_recursively_and_marks_refusals_incomplete() {

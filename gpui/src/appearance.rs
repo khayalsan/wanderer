@@ -110,10 +110,16 @@ pub struct Preferences {
     version: u8,
     pub logo: LogoColor,
     pub reduce_motion: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub automatic_folder_sizes: bool,
     #[serde(default, with = "theme_id")]
     pub theme: ThemeChoice,
     #[serde(default, skip_serializing_if = "PanelLayout::is_islands")]
     pub layout: PanelLayout,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 mod theme_id {
@@ -138,6 +144,7 @@ impl Default for Preferences {
             version: 1,
             logo: LogoColor::Blue,
             reduce_motion: false,
+            automatic_folder_sizes: false,
             theme: ThemeChoice::default(),
             layout: PanelLayout::default(),
         }
@@ -196,6 +203,33 @@ mod tests {
             changed
         );
         assert!(serde_json::to_value(old).unwrap().get("layout").is_none());
+    }
+
+    #[test]
+    fn automatic_folder_sizes_is_opt_in_and_independent_of_other_preferences() {
+        let old: Preferences = serde_json::from_str(
+            r#"{"version":1,"logo":"olive","reduce_motion":true,"theme":"dark","layout":"joined"}"#,
+        )
+        .unwrap();
+        assert!(!old.automatic_folder_sizes);
+        assert!(
+            serde_json::to_value(&old)
+                .unwrap()
+                .get("automatic_folder_sizes")
+                .is_none()
+        );
+        let root = tempfile::tempdir().unwrap();
+        let store = Store(root.path().join("appearance.json"));
+        store.save(None, &old).unwrap();
+        let next = Preferences {
+            automatic_folder_sizes: true,
+            ..old.clone()
+        };
+        store.save(Some(&old), &next).unwrap();
+        let loaded = store.load().unwrap().unwrap();
+        assert_eq!(loaded, next);
+        assert_eq!(loaded.layout, PanelLayout::Joined);
+        assert!(loaded.reduce_motion);
     }
 
     #[test]

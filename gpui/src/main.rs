@@ -1827,7 +1827,6 @@ impl Render for Browser {
         });
         #[cfg(not(target_os = "linux"))]
         let terminal_focused = false;
-        self.sync_folder_usage();
         let quick_preview = self.quick_preview_overlay(window, cx);
         let file_activity = self.file_activity_overlay(window, cx);
         let workspace_dialog = self.workspace_dialog_overlay(window, cx);
@@ -1845,6 +1844,12 @@ impl Render for Browser {
         let new_folder_open = false;
         let file_action_overlay = self.file_action_overlay(window, cx);
         let frame = self.file_frame(window);
+        let details_visible = frame.panel(Panel::Dock(Dock::Details)).is_some()
+            || self
+                .dock_drag
+                .as_ref()
+                .is_some_and(|drag| drag.lifted && drag.dock == Dock::Details);
+        self.sync_folder_usage(details_visible, cx);
         if self
             .dock_resize
             .as_ref()

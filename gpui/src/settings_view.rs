@@ -30,6 +30,8 @@ struct SettingsDialog {
     shortcuts: shortcut_edit_view::ShortcutPage,
     logos: [FocusHandle; LogoColor::ALL.len()],
     layout: FocusHandle,
+    automatic_folder_sizes: FocusHandle,
+    appearance_scroll: gpui::ScrollHandle,
     motion: FocusHandle,
     saving: bool,
     status: Option<&'static str>,
@@ -46,6 +48,7 @@ enum Change {
     Logo(LogoColor),
     Motion,
     Layout,
+    AutomaticFolderSizes,
     Theme(ThemeChoice),
 }
 
@@ -105,6 +108,12 @@ impl Settings {
         self.persisted
             .as_ref()
             .map_or_else(PanelLayout::default, |prefs| prefs.layout)
+    }
+
+    pub(super) fn automatic_folder_sizes(&self) -> bool {
+        self.persisted
+            .as_ref()
+            .is_some_and(|prefs| prefs.automatic_folder_sizes)
     }
 
     fn reduce_motion(&self) -> bool {
@@ -226,6 +235,8 @@ impl Browser {
             shortcuts: shortcut_edit_view::ShortcutPage::new(cx),
             logos: std::array::from_fn(|_| cx.focus_handle()),
             layout: cx.focus_handle(),
+            automatic_folder_sizes: cx.focus_handle(),
+            appearance_scroll: gpui::ScrollHandle::new(),
             motion: cx.focus_handle(),
             saving: false,
             status: (!self.settings.readable).then_some(
@@ -263,6 +274,9 @@ impl Browser {
         match change {
             Change::Logo(color) if next.logo != color => next.logo = color,
             Change::Motion => next.reduce_motion = !next.reduce_motion,
+            Change::AutomaticFolderSizes => {
+                next.automatic_folder_sizes = !next.automatic_folder_sizes
+            }
             Change::Layout => {
                 next.layout = if next.layout.is_islands() {
                     PanelLayout::Joined
@@ -490,6 +504,7 @@ impl Browser {
         let enabled = self.settings.readable && !dialog.saving;
         let active = self.settings.logo();
         let motion = self.settings.reduce_motion();
+        let auto_sizes = self.settings.automatic_folder_sizes();
         let islands = self.settings.panel_layout().is_islands();
         let dark = system_dark(window);
         let frame = self.settings.palette(dark);
@@ -504,6 +519,7 @@ impl Browser {
             SettingsPage::Appearance => {
                 focus_chain.extend(dialog.logos.iter().cloned());
                 focus_chain.push(dialog.layout.clone());
+                focus_chain.push(dialog.automatic_folder_sizes.clone());
                 focus_chain.push(dialog.motion.clone());
             }
             SettingsPage::Themes => focus_chain.extend(dialog.themes.iter().cloned()),
@@ -573,6 +589,18 @@ impl Browser {
                                 cx.notify();
                             }
                         }
+                        if let Some(dialog) = this.settings.dialog.as_ref().filter(|d| d.page == SettingsPage::Appearance) {
+                            let target = &focus_chain[next];
+                            let item = if dialog.logos.contains(target) { Some(2) }
+                                else if target == &dialog.layout { Some(4) }
+                                else if target == &dialog.automatic_folder_sizes { Some(6) }
+                                else if target == &dialog.motion { Some(8) }
+                                else { None };
+                            if let Some(item) = item {
+                                dialog.appearance_scroll.scroll_to_item(item);
+                                cx.notify();
+                            }
+                        }
                         if let Some(page) = this.settings.shortcut_page() {
                             page.scroll_to(&focus_chain[next]);
                             cx.notify();
@@ -600,7 +628,7 @@ impl Browser {
                         .on_click(cx.listener(|this, _, window, cx| this.close_settings(window, cx)))))
                 .when(dialog.page == SettingsPage::Shortcuts, |panel| panel.child(self.shortcut_guide(&dialog.shortcuts, frame, cx)))
                 .when(dialog.page == SettingsPage::Themes, |panel| panel.child(self.theme_picker(dialog, width, columns, dark, enabled, cx)))
-                .when(dialog.page == SettingsPage::Appearance, |panel| panel.child(div().id("appearance-settings-scroll").min_h_0().overflow_y_scroll().p_4()
+                .when(dialog.page == SettingsPage::Appearance, |panel| panel.child(div().id("appearance-settings-scroll").track_scroll(&dialog.appearance_scroll).min_h_0().overflow_y_scroll().p_4()
                     .flex().flex_col().gap_2()
                     .child("App logo")
                     .child(div().text_xs().text_color(rgb(frame.muted)).child("Changes the logo in the title bar."))
@@ -613,6 +641,14 @@ impl Browser {
                             .focus(|style| style.bg(rgb(frame.control_hover)))
                             .when(enabled, |row| row.on_click(cx.listener(|this, _, _, cx| this.change_settings(Change::Layout, cx)))))
                         .child(div().text_xs().text_color(rgb(frame.muted)).child(if islands { "Separated panels with rounded edges" } else { "Edge-to-edge panels with straight edges" })))
+                    .child(div().mt_2().border_t_1().border_color(rgb(frame.line)).pt_2().child("Folders"))
+                    .child(div().flex().gap_2().items_center()
+                        .child(settings_button("automatic-folder-sizes", if auto_sizes { "✓ Automatic folder sizes" } else { "○ Automatic folder sizes" }, frame)
+                            .track_focus(&dialog.automatic_folder_sizes).role(gpui::Role::Button).aria_selected(auto_sizes)
+                            .focus(|style| style.bg(rgb(frame.control_hover)))
+                            .when(auto_sizes, |row| row.bg(rgb(frame.accent_soft)))
+                            .when(enabled, |row| row.on_click(cx.listener(|this, _, _, cx| this.change_settings(Change::AutomaticFolderSizes, cx)))))
+                        .child(div().text_xs().text_color(rgb(frame.muted)).child("Measures only the selected folder in Details.")))
                     .child(div().mt_2().border_t_1().border_color(rgb(frame.line)).pt_2().child("Motion"))
                     .child(div().flex().gap_2().items_center()
                         .child(settings_button("reduce-motion", if motion { "✓ Reduce motion" } else { "○ Reduce motion" }, frame)
