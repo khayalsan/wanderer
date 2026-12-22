@@ -114,8 +114,7 @@ pub fn create_folder_no_replace(home: &Path, directory: &Path, name: &str) -> Re
             crate::workspace_paths_linux::verify_write_directory(&parent, expected)?;
         }
         let name = CString::new(name.as_bytes()).map_err(|_| "Invalid folder name")?;
-        let result = unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o777) };
-        if result != 0 { return Err(create_folder_error(std::io::Error::last_os_error())); }
+        mkdir_at(&parent, &name)?;
     }
     #[cfg(target_os = "windows")]
     {
@@ -127,6 +126,24 @@ pub fn create_folder_no_replace(home: &Path, directory: &Path, name: &str) -> Re
     { let _ = target; return Err("New Folder is unavailable on this platform".into()); }
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     Ok(target)
+}
+
+/// Caller must supply a single checked relative name and the held directory
+/// that authorizes creation. mkdirat never opens or replaces an existing entry.
+#[cfg(target_os = "linux")]
+pub(crate) fn create_directory_at(parent: &fs::File, name: &std::ffi::CStr) -> Result<(), String> {
+    let leaf = name.to_bytes();
+    if leaf.is_empty() || matches!(leaf, b"." | b"..") || leaf.contains(&b'/') {
+        return Err("Choose a single folder name".into());
+    }
+    mkdir_at(parent, name)
+}
+
+#[cfg(target_os = "linux")]
+fn mkdir_at(parent: &fs::File, name: &std::ffi::CStr) -> Result<(), String> {
+    use std::os::fd::AsRawFd;
+    let result = unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o777) };
+    if result == 0 { Ok(()) } else { Err(create_folder_error(std::io::Error::last_os_error())) }
 }
 
 fn create_folder_error(error: std::io::Error) -> String {

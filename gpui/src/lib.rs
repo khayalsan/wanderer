@@ -108,6 +108,8 @@ pub mod folder_view;
 pub mod move_core;
 pub mod named_workspaces;
 pub mod navigation;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+pub mod new_folder;
 #[cfg(target_os = "linux")]
 #[path = "../../src-tauri/src/open_terminal_linux.rs"]
 mod open_terminal_linux;

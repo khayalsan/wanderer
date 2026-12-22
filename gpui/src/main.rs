@@ -13,6 +13,8 @@ mod folder_compare_view;
 mod folder_tree_view;
 mod folder_usage_view;
 mod named_workspace_view;
+#[cfg(target_os = "linux")]
+mod new_folder_view;
 mod path_edit_view;
 mod quick_preview_view;
 mod search_dialog;
@@ -219,6 +221,8 @@ struct Browser {
     find: HashMap<(PaneId, u64), (Entity<FindInput>, Subscription)>,
     search_dialog: Option<search_dialog::SearchDialog>,
     path_edit: Option<path_edit_view::PathEditor>,
+    #[cfg(target_os = "linux")]
+    new_folder: Option<new_folder_view::NewFolderDialog>,
     quick_preview: Option<quick_preview_view::QuickPreview>,
     preview_anchor: quick_preview_view::PreviewAnchor,
     preview_focus: FocusHandle,
@@ -300,6 +304,8 @@ impl Browser {
             find: HashMap::new(),
             search_dialog: None,
             path_edit: None,
+            #[cfg(target_os = "linux")]
+            new_folder: None,
             quick_preview: None,
             preview_anchor: Default::default(),
             preview_focus: cx.focus_handle(),
@@ -1802,6 +1808,10 @@ impl Render for Browser {
         let appimage_overlay = self.appimage_overlay(window, cx);
         let search_overlay = self.search_overlay(window, cx);
         let path_edit_overlay = self.path_edit_overlay(window, cx);
+        #[cfg(target_os = "linux")]
+        let new_folder_open = self.new_folder.is_some();
+        #[cfg(not(target_os = "linux"))]
+        let new_folder_open = false;
         let file_action_overlay = self.file_action_overlay(window, cx);
         let frame = self.file_frame(window);
         if self
@@ -2031,6 +2041,7 @@ impl Render for Browser {
                     && self.batch_rename.is_none()
                     && !self.settings.is_open()
                     && self.path_edit.is_none()
+                    && !new_folder_open
                 {
                     "Wanderer"
                 } else {
@@ -2038,12 +2049,16 @@ impl Render for Browser {
                 },
             )
             .track_focus(&self.focus)
-            .on_action(
-                cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx)),
-            )
-            .on_action(
-                cx.listener(|this, _: &EditPath, window, cx| this.open_path_edit(window, cx)),
-            )
+            .on_action(cx.listener(move |this, _: &OpenSettings, window, cx| {
+                if !new_folder_open {
+                    this.open_settings(window, cx);
+                }
+            }))
+            .on_action(cx.listener(move |this, _: &EditPath, window, cx| {
+                if !new_folder_open {
+                    this.open_path_edit(window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &DismissSort, window, cx| {
                 #[cfg(target_os = "linux")]
                 if this.appimage_dialog.is_some() {
@@ -2258,6 +2273,23 @@ impl Render for Browser {
                     })
                     .children(crumbs)
                     .child(div().flex_1())
+                    .children({
+                        #[cfg(target_os = "linux")]
+                        {
+                            (current.is_some() && !tab.pending).then(|| {
+                                button(cx, "new-folder", "New Folder")
+                                    .flex_shrink_0()
+                                    .role(gpui::Role::Button)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_new_folder(window, cx)
+                                    }))
+                            })
+                        }
+                        #[cfg(not(target_os = "linux"))]
+                        {
+                            None::<Stateful<Div>>
+                        }
+                    })
                     .when(self.can_batch_rename(), |nav| {
                         nav.child(
                             button(cx, "batch-rename-preview", "Rename preview").on_click(
@@ -2345,6 +2377,16 @@ impl Render for Browser {
             })
             .children(search_overlay)
             .children(path_edit_overlay)
+            .children({
+                #[cfg(target_os = "linux")]
+                {
+                    self.new_folder_overlay(window, cx)
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    None::<Div>
+                }
+            })
             .children(file_action_overlay)
             .children(quick_preview)
             .children(file_activity)
