@@ -341,3 +341,5 @@ The preview focuses on browsing: tabs, independently navigable split panes, hist
 - A default-off Linux/X11 developer test uses the GPUI committed-text callback in the private text-draft Review fixture. Real XKB input exercised repeated and shifted typing, focus cancellation of marked text, and one dead-key composition with one-step Undo and Redo. Exact Review left the synthetic folder unchanged. This does not enable the normal editor, clipboard, saving, or XIM support.
 
 - The dormant Linux Tags setup now checks room for the one fixed lock within the existing profile scan budget before it can publish. A profile that has run out of room is left unchanged, and a race after the final check remains unverified rather than triggering cleanup or a retry. Tags is not enabled in Settings.
+
+- The Linux New folder button uses the existing 1.5-style folder outline when the pane has room. The label, keyboard route and folder confirmation stay the same, and narrow panes keep the previous button. Native Linux/X11 tested the icon, keyboard and pointer access, split folder scope and cancellation without creating a folder.

@@ -86,6 +86,12 @@ impl SearchPresentation {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn show_new_folder_outline(content_width: f32) -> bool {
+    // Leave extra room for both this outline and Search's wide glyph.
+    content_width.is_finite() && content_width >= 816.
+}
+
 fn toolbar_order(
     find: bool,
     split: bool,
@@ -217,7 +223,15 @@ impl Browser {
             FolderAction::NewFolder => (
                 Tool::NewFolder,
                 "New folder",
-                button(cx, "new-folder", "New folder"),
+                button(cx, "new-folder", "New folder").when(
+                    show_new_folder_outline(content_width),
+                    |button| {
+                        button
+                            .flex_row_reverse()
+                            .gap_1p5()
+                            .child(title_toolbar::Glyph::Folder.icon(palette.folder))
+                    },
+                ),
             ),
         };
         let control = control
@@ -362,6 +376,18 @@ mod tests {
         ] {
             assert_eq!(SearchPresentation::for_width(width), expected, "{width}");
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn new_folder_outline_only_spends_width_in_a_roomy_pane() {
+        assert!(!show_new_folder_outline(400.));
+        assert!(!show_new_folder_outline(768.));
+        assert!(!show_new_folder_outline(816_f32.next_down()));
+        assert!(show_new_folder_outline(816.));
+        assert!(show_new_folder_outline(960.));
+        assert!(!show_new_folder_outline(f32::INFINITY));
+        assert!(!show_new_folder_outline(f32::NAN));
     }
 
     #[test]
