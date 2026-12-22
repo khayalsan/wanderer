@@ -319,3 +319,5 @@ The preview focuses on browsing: tabs, independently navigable split panes, hist
 - A dormant Linux prototype can append one immutable label revision to a pre-existing checked private store. It never enrolls a store, replaces a revision, or retries after uncertainty. Synthetic tests cover stale receipts, real lock contention, occupied slots and uncertain post-publication checks. Settings and migration are not connected.
 
 - A pure native Tags review model proposes Create and Delete label changes by stable ID. It rejects invalid or duplicate submissions without making a partial candidate; it does not create, save or associate labels or add a Settings control.
+
+- An ignored Linux/X11 Browser fixture connects real draft and filename typing to immutable Review without any Save action. It verifies Back invalidation and that native close preserves the draft or current Review until explicit discard, without touching the original or the peer pane. This is not a production editor or a new write route.

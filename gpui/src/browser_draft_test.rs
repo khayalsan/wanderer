@@ -17,6 +17,14 @@ use wanderer_gpui::{
 };
 
 mod copy;
+mod typed_review;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scenario {
+    Draft,
+    FixedCopy,
+    TypedReview,
+}
 
 const SOURCE: &str = "Synthetic draft.txt";
 const PEER_FILE: &str = "Peer note.txt";
@@ -95,7 +103,7 @@ struct Installed {
 
 pub(super) struct Fixture {
     source: PathBuf,
-    copy: bool,
+    scenario: Scenario,
     epoch: u64,
     pending: Option<Request>,
     installed: Option<Installed>,
@@ -128,6 +136,7 @@ struct DraftView {
     epoch: u64,
     held_snapshot: Arc<PreparedTextDraft>,
     copy: Option<copy::Mode>,
+    typed: Option<typed_review::Form>,
     surface: DraftSurface,
     controls: FocusHandle,
     gate: ExitGate,
@@ -154,11 +163,18 @@ impl DraftView {
         if self.closed {
             return;
         }
-        if self.copy.as_mut().is_some_and(copy::Mode::cancel_review) && intent == CloseIntent::Modal
-        {
-            println!("COPY_BACK epoch={} escape=true", self.epoch);
-            cx.notify();
-            return;
+        if intent == CloseIntent::Modal {
+            if self.typed.as_ref().is_some_and(typed_review::Form::has_review)
+                && self.pending.is_none()
+            {
+                self.typed_back(window, cx);
+                return;
+            }
+            if self.copy.as_mut().is_some_and(copy::Mode::cancel_review) {
+                println!("COPY_BACK epoch={} escape=true", self.epoch);
+                cx.notify();
+                return;
+            }
         }
         self.close_requests += 1;
         match self.gate.request(intent, &self.facts()) {
@@ -189,7 +205,9 @@ impl DraftView {
     fn keep(&mut self, token: &ExitConfirm, window: &mut Window, cx: &mut Context<Self>) {
         if !self.closed && self.gate.keep_editing(token) {
             self.pending = None;
-            if self.copy.is_some() {
+            if let Some(typed) = self.typed.as_ref().filter(|typed| typed.has_review()) {
+                typed.focus_back(window, cx);
+            } else if self.copy.is_some() {
                 self.controls.focus(window, cx);
             } else {
                 self.surface.focus_handle().focus(window, cx);
@@ -229,6 +247,8 @@ impl Render for DraftView {
             "Discard unsaved draft?"
         } else if self.copy.is_some() {
             "Synthetic draft copy"
+        } else if self.typed.is_some() {
+            "Typed draft review (no writes)"
         } else {
             "Synthetic draft (memory only)"
         };
@@ -240,7 +260,7 @@ impl Render for DraftView {
             .flex()
             .flex_col()
             .w(px(560.))
-            .h(px(275.))
+            .h(px(if self.typed.is_some() { 440. } else { 275. }))
             .gap_3()
             .p_4()
             .rounded_lg()
@@ -263,6 +283,8 @@ impl Render for DraftView {
                         ),
                     ),
             );
+        } else if !self.closed && self.typed.is_some() {
+            body = body.child(self.render_typed(cx));
         } else if !self.closed && self.copy.is_some() {
             body = body.child(self.render_copy(cx));
         } else if !self.closed {
@@ -401,14 +423,16 @@ impl Browser {
         let Ok(draft) = TextDraft::from_bytes(held.text().as_bytes()) else {
             return;
         };
-        let is_copy = self
-            .native_draft
-            .as_ref()
-            .is_some_and(|fixture| fixture.copy);
+        let Some(scenario) = self.native_draft.as_ref().map(|fixture| fixture.scenario) else {
+            return;
+        };
+        let is_copy = scenario == Scenario::FixedCopy;
         let view = cx.new(|cx| DraftView {
             epoch,
             held_snapshot: Arc::new(held),
             copy: is_copy.then(copy::Mode::default),
+            typed: (scenario == Scenario::TypedReview)
+                .then(|| typed_review::Form::new(window, cx)),
             surface: DraftSurface::new(draft, cx.focus_handle()),
             controls: cx.focus_handle(),
             gate: Default::default(),
@@ -504,6 +528,10 @@ impl Browser {
         };
         if let Some(active) = fixture.installed.as_ref() {
             let view = active.view.read(cx);
+            if let Some(typed) = &view.typed {
+                typed.report(view, active.request.still_current(self), window, cx);
+                return;
+            }
             if let Some(copy) = &view.copy {
                 copy.report(view);
                 println!(
@@ -584,7 +612,9 @@ impl Browser {
         match event.keystroke.key.as_str() {
             "f8" => self.draft_fixture_begin(window, cx),
             "f7" => self.draft_fixture_report(window, cx),
-            "f11" if fixture.copy && fixture.active() => self.draft_copy_release(window, cx),
+            "f11" if fixture.scenario == Scenario::FixedCopy && fixture.active() => {
+                self.draft_copy_release(window, cx)
+            }
             "escape" if fixture.active() => self.draft_fixture_ask(CloseIntent::Modal, window, cx),
             "escape" if fixture.pending.is_some() => {
                 if let Some(request) = self
@@ -626,25 +656,36 @@ impl Render for Sentinel {
 #[test]
 #[ignore = "requires the disposable Browser draft X11 harness and external native input"]
 fn actual_browser_checked_draft_x11() {
-    actual_browser_draft(false);
+    actual_browser_draft(Scenario::Draft);
 }
 
 #[test]
 #[ignore = "requires the disposable Browser draft-copy X11 harness and external native input"]
 fn actual_browser_reviewed_sibling_copy_x11() {
-    actual_browser_draft(true);
+    actual_browser_draft(Scenario::FixedCopy);
 }
 
-fn actual_browser_draft(is_copy: bool) {
-    let prefix = if is_copy {
-        "wanderer-browser-copy-native."
-    } else {
-        "wanderer-browser-draft-native."
-    };
-    let title = if is_copy {
-        "Wanderer Reviewed Copy Browser"
-    } else {
-        "Wanderer Checked Draft Browser"
+#[test]
+#[ignore = "requires the disposable Browser typed-review X11 harness and external native input"]
+fn actual_browser_typed_review_x11() {
+    actual_browser_draft(Scenario::TypedReview);
+}
+
+fn actual_browser_draft(scenario: Scenario) {
+    let is_copy = scenario == Scenario::FixedCopy;
+    let (prefix, title) = match scenario {
+        Scenario::Draft => (
+            "wanderer-browser-draft-native.",
+            "Wanderer Checked Draft Browser",
+        ),
+        Scenario::FixedCopy => (
+            "wanderer-browser-copy-native.",
+            "Wanderer Reviewed Copy Browser",
+        ),
+        Scenario::TypedReview => (
+            "wanderer-browser-typed-native.",
+            "Wanderer Typed Review Browser",
+        ),
     };
     let root = PathBuf::from(
         std::env::var_os("WANDERER_BROWSER_DRAFT_FIXTURE").expect("private fixture root"),
@@ -723,7 +764,7 @@ fn actual_browser_draft(is_copy: bool) {
                 );
                 browser.native_draft = Some(Fixture {
                     source,
-                    copy: is_copy,
+                    scenario,
                     epoch: 0,
                     pending: None,
                     installed: None,
