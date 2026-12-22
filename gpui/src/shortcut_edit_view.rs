@@ -68,6 +68,11 @@ impl ShortcutSettings {
         }
     }
 
+    /// Reflect this process's bindings, not preferences saved for restart.
+    pub(super) fn active_chord_label(&self, action: ShortcutAction) -> Option<String> {
+        self.loaded.active().effective(action).map(label)
+    }
+
     fn warning(&self) -> Option<&str> {
         self.status.as_deref().or(if self.loaded.fallback {
             Some("Wanderer could not activate the saved shortcuts on this keyboard. Defaults are active for now.")
@@ -550,6 +555,37 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hint_labels_use_only_the_activated_shortcuts() {
+        let mut custom = Preferences::default();
+        custom.set(ShortcutAction::List, "ctrl-shift-8").unwrap();
+        custom.disable(ShortcutAction::Grid).unwrap();
+        let loaded = |active, persisted| LoadedShortcuts {
+            store: None,
+            persisted: Some(persisted),
+            active,
+            readable: true,
+            fallback: false,
+        };
+
+        let pending = ShortcutSettings::new(loaded(Preferences::default(), custom.clone()));
+        assert_eq!(
+            pending.active_chord_label(ShortcutAction::List).as_deref(),
+            Some("Ctrl+1")
+        );
+        assert_eq!(
+            pending.active_chord_label(ShortcutAction::Grid).as_deref(),
+            Some("Ctrl+2")
+        );
+
+        let active = ShortcutSettings::new(loaded(custom, Preferences::default()));
+        assert_eq!(
+            active.active_chord_label(ShortcutAction::List).as_deref(),
+            Some("Ctrl+Shift+8")
+        );
+        assert!(active.active_chord_label(ShortcutAction::Grid).is_none());
+    }
+
     #[test]
     fn recorder_preserves_modifier_state_in_an_unambiguous_order() {
         let key = gpui::Keystroke::parse("ctrl-shift-k").unwrap();

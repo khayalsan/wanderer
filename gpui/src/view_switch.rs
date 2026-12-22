@@ -2,7 +2,7 @@
 //! existing workspace/view change handler, not by the animation.
 use super::*;
 use gpui::{Role, Toggled};
-use wanderer_gpui::theme_palette::Palette;
+use wanderer_gpui::{shortcut_keys::ShortcutAction, theme_palette::Palette};
 
 mod hover_tip;
 
@@ -172,7 +172,13 @@ impl Browser {
                             this.change_view(pane, window, cx, |view| view.layout = layout);
                         }));
                     let segment = segment.when_some(hover_owner.clone(), |segment, folder| {
-                        hover_tip::decorate(segment, cx.entity().downgrade(), folder, title, palette)
+                        let action = match layout {
+                            Layout::List => ShortcutAction::List,
+                            Layout::Grid => ShortcutAction::Grid,
+                        };
+                        let chord = self.settings.shortcuts.active_chord_label(action);
+                        let caption = hover_tip::caption(title, chord.as_deref());
+                        hover_tip::decorate(segment, cx.entity().downgrade(), folder, caption, palette)
                     });
                     self.file_toolbar_tool(pane, tool, segment, cx)
                 }),

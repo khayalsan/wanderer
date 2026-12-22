@@ -323,3 +323,5 @@ The preview focuses on browsing: tabs, independently navigable split panes, hist
 - An ignored Linux/X11 Browser fixture connects real draft and filename typing to immutable Review without any Save action. It verifies Back invalidation and that native close preserves the draft or current Review until explicit discard, without touching the original or the peer pane. This is not a production editor or a new write route.
 
 - The dormant Linux label setup prototype can list only reserved names in a checked existing private profile. It does not open profile entries, activate a store, or connect Settings. Bounded native tests cover malformed names, unchanged scope, and unrelated files left unread.
+
+- List and Grid mouse hints show the currently active shortcut when one is bound. Saved changes pending restart and disabled shortcuts are not advertised. Linux/X11 checked default and remapped bindings, name-only hints for a disabled shortcut, and unchanged pixels outside the hints.

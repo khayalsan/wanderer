@@ -15,6 +15,7 @@ struct Source {
     viewport: Size<Pixels>,
     scale: f32,
     palette: Palette,
+    caption: SharedString,
 }
 
 impl Source {
@@ -95,7 +96,14 @@ impl Mount {
     }
 }
 
-struct Tip(&'static str, Palette);
+pub(super) fn caption(title: &'static str, chord: Option<&str>) -> SharedString {
+    match chord {
+        Some(chord) => format!("{title} ({chord})").into(),
+        None => title.into(),
+    }
+}
+
+struct Tip(SharedString, Palette);
 
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -108,7 +116,7 @@ impl Render for Tip {
             .bg(rgb(self.1.control))
             .text_color(rgb(self.1.ink))
             .text_xs()
-            .child(self.0)
+            .child(self.0.clone())
     }
 }
 
@@ -116,7 +124,7 @@ pub(super) fn decorate(
     segment: Stateful<Div>,
     browser: gpui::WeakEntity<Browser>,
     folder: ActiveFolderOrigin,
-    label: &'static str,
+    caption: SharedString,
     palette: Palette,
 ) -> Stateful<Div> {
     // The sibling Canvas only records existing clipped geometry. It adds no
@@ -142,6 +150,7 @@ pub(super) fn decorate(
                         viewport: window.viewport_size(),
                         scale: window.scale_factor(),
                         palette,
+                        caption,
                     };
                     let owner = window.use_state(cx, Mount::new).read(cx).owner.clone();
                     current.replace(Some(Rc::downgrade(&owner)));
@@ -229,7 +238,7 @@ pub(super) fn decorate(
                         }
                         state.stage = Stage::Shown {
                             position: window.mouse_position(),
-                            view: cx.new(|_| Tip(label, source.palette)).into(),
+                            view: cx.new(|_| Tip(source.caption.clone(), source.palette)).into(),
                         };
                         window.refresh();
                     });
@@ -245,6 +254,15 @@ pub(super) fn decorate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn caption_has_no_suffix_for_an_unbound_shortcut() {
+        assert_eq!(caption("Grid view", None).as_ref(), "Grid view");
+        assert_eq!(
+            caption("List view", Some("Ctrl+Shift+8")).as_ref(),
+            "List view (Ctrl+Shift+8)"
+        );
+    }
 
     #[test]
     fn revoked_or_other_segment_receipts_cannot_complete_a_new_hover() {
