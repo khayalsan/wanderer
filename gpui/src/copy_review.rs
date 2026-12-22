@@ -1,5 +1,5 @@
-//! Read-only Linux preparation for a deliberately nominated group of files.
-//! No copy, staging, clipboard, journal, or implicit selection authority.
+//! Checked, deliberately nominated Linux file review and anonymous staging.
+//! No visible copy, publication, clipboard, journal, or selection authority.
 use crate::{
     editor_save_as::open_beneath, operation_linux_io::mount_id, workspace_paths_linux as paths,
 };
@@ -12,6 +12,9 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
+
+mod staging;
+pub use staging::{CopyCancellation, StagedCopy};
 
 const MAX_FILES: usize = 8;
 const MAX_FILE_BYTES: u64 = 1024 * 1024 * 1024;
@@ -138,6 +141,22 @@ struct Source {
     stamp: Stamp,
 }
 
+impl Source {
+    fn revalidate(&self, from: &Folder, path: &Path) -> Result<(), String> {
+        let label = self.leaf.to_str().map_err(|_| SOURCE_CHANGED)?;
+        let check = || -> Result<(), String> {
+            require_path(&self.fd, path)?;
+            if Stamp::read(&self.fd)? != self.stamp
+                || source_slot(from, label, path)?.1 != self.stamp
+            {
+                return Err(SOURCE_CHANGED.into());
+            }
+            check_metadata(&self.fd)
+        };
+        check().map_err(|_| format!("“{label}”: {SOURCE_CHANGED}"))
+    }
+}
+
 /// Display-only facts about one nominated file. This is not a copy capability.
 #[derive(Debug, PartialEq, Eq)]
 pub struct CopyReviewRow {
@@ -148,7 +167,7 @@ pub struct CopyReviewRow {
 
 /// A short-lived in-memory binding of nominated files and the exact destination.
 /// Owned descriptors are private; this value cannot be cloned or deserialized.
-/// No current API can apply it, and dropping it performs no filesystem writes.
+/// No current API can publish it; dropping the review never stages or writes.
 pub struct ReviewedCopy {
     from: Folder,
     to: Folder,
@@ -327,16 +346,7 @@ impl ReviewedCopy {
         self.to.rebind()?;
         for (source, row) in self.sources.iter().zip(&self.rows) {
             let label = source.leaf.to_str().map_err(|_| SOURCE_CHANGED)?;
-            let verify_source = || -> Result<(), String> {
-                require_path(&source.fd, &row.source)?;
-                if Stamp::read(&source.fd)? != source.stamp
-                    || source_slot(&self.from, label, &row.source)?.1 != source.stamp
-                {
-                    return Err(SOURCE_CHANGED.into());
-                }
-                check_metadata(&source.fd)
-            };
-            verify_source().map_err(|_| format!("“{label}”: {SOURCE_CHANGED}"))?;
+            source.revalidate(&self.from, &row.source)?;
             self.to
                 .require_vacant(&source.leaf)
                 .map_err(|reason| format!("“{label}”: {reason}"))?;

@@ -1315,6 +1315,39 @@ impl Browser {
     }
 }
 
+fn selection_details(summary: wanderer_gpui::workspace::SelectionSummary) -> [Option<String>; 2] {
+    let kinds = [
+        (summary.files, "file"),
+        (summary.folders, "folder"),
+        (summary.links, "link"),
+    ]
+    .into_iter()
+    .filter(|(n, _)| *n > 0)
+    .map(|(n, name)| format!("{n} {name}{}", if n == 1 { "" } else { "s" }))
+    .collect::<Vec<_>>();
+    let sizes = match (
+        summary.files,
+        summary.files_with_size,
+        summary.size_overflow,
+    ) {
+        (0, _, _) => None,
+        (_, _, true) => Some("Total file size unavailable".into()),
+        (_, 0, _) => Some("File sizes unavailable".into()),
+        (n, measured, _) if n == measured && summary.folders == 0 && summary.links == 0 => Some(
+            format!("{} total", file_size(Some(summary.known_file_bytes))),
+        ),
+        (n, measured, _) if n == measured => Some(format!(
+            "File sizes only: {}",
+            file_size(Some(summary.known_file_bytes))
+        )),
+        _ => Some(format!(
+            "Known file size: {}",
+            file_size(Some(summary.known_file_bytes))
+        )),
+    };
+    [(!kinds.is_empty()).then(|| kinds.join(" · ")), sizes]
+}
+
 fn file_size(size: Option<u64>) -> String {
     match size {
         None => "—".into(),
@@ -1960,6 +1993,13 @@ impl Render for Browser {
                         chosen.map_or("Nothing selected".into(), |row| row.name.clone())
                     },
                 ))
+                .children(
+                    tab.visual_selection_summary()
+                        .into_iter()
+                        .flat_map(selection_details)
+                        .flatten()
+                        .map(|line| div().text_color(rgb(palette.muted)).child(line)),
+                )
                 .when_some(chosen, |view, row| {
                     view.child(div().text_color(rgb(palette.muted)).child(match row.kind {
                         Kind::Folder => "Folder".into(),

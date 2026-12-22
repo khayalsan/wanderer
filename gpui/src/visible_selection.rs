@@ -1,6 +1,6 @@
 //! Presentation-only membership in an already checked, ordered folder view.
 //! A row path is not an operation review or filesystem identity receipt.
-use crate::navigation::Row;
+use crate::navigation::{Kind, Row};
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
@@ -13,11 +13,43 @@ pub enum SelectionEdit {
     Range { add: bool },
 }
 
+/// Summary of already-listed public selected rows. Never a file action plan.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SelectionSummary {
+    pub files: usize,
+    pub folders: usize,
+    pub links: usize,
+    pub files_with_size: usize,
+    pub known_file_bytes: u64,
+    pub size_overflow: bool,
+}
+
+impl SelectionSummary {
+    fn include(&mut self, row: &Row) {
+        match row.kind {
+            Kind::Folder => self.folders += 1,
+            Kind::Link => self.links += 1,
+            Kind::File => {
+                self.files += 1;
+                if let Some(bytes) = row.size {
+                    self.files_with_size += 1;
+                    if let Some(total) = self.known_file_bytes.checked_add(bytes) {
+                        self.known_file_bytes = total;
+                    } else {
+                        self.size_overflow = true;
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct VisibleSelection {
     members: HashSet<PathBuf>,
     focus: Option<PathBuf>,
     anchor: Option<PathBuf>,
+    summary: SelectionSummary,
 }
 
 impl VisibleSelection {
@@ -27,6 +59,7 @@ impl VisibleSelection {
                 members: HashSet::from([path.clone()]),
                 focus: Some(path.clone()),
                 anchor: Some(path),
+                summary: SelectionSummary::default(),
             };
         }
         Self::default()
@@ -42,6 +75,20 @@ impl VisibleSelection {
 
     pub(crate) fn contains(&self, path: &Path) -> bool {
         self.members.contains(path)
+    }
+
+    pub(crate) fn summary(&self) -> SelectionSummary {
+        self.summary
+    }
+
+    fn recompute_summary(&mut self, rows: &[Row], order: &[usize]) {
+        let mut summary = SelectionSummary::default();
+        for row in order.iter().map(|&i| &rows[i]) {
+            if self.members.contains(&row.path) {
+                summary.include(row);
+            }
+        }
+        self.summary = summary;
     }
 
     /// The target has already been located in this exact projection.
@@ -86,6 +133,7 @@ impl VisibleSelection {
             }
         }
         self.focus = Some(path.clone());
+        self.recompute_summary(rows, order);
     }
 
     /// Membership survives reordering but not removal from the current
@@ -95,7 +143,9 @@ impl VisibleSelection {
         let mut first = None;
         let mut focus_visible = false;
         let mut anchor_visible = false;
-        for path in order.iter().map(|&i| &rows[i].path) {
+        let mut summary = SelectionSummary::default();
+        for row in order.iter().map(|&i| &rows[i]) {
+            let path = &row.path;
             focus_visible |= self.focus.as_ref() == Some(path);
             anchor_visible |= self.anchor.as_ref() == Some(path);
             if let Some(member) = previous.take(path) {
@@ -103,13 +153,77 @@ impl VisibleSelection {
                     first = Some(member.clone());
                 }
                 self.members.insert(member);
+                summary.include(row);
             }
         }
+        self.summary = summary;
         if !focus_visible {
             self.focus = first;
         }
         if !anchor_visible {
             self.anchor = self.focus.clone();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(name: &str, kind: Kind, size: Option<u64>) -> Row {
+        Row {
+            name: name.into(),
+            path: PathBuf::from(name),
+            kind,
+            size,
+            modified: None,
+        }
+    }
+
+    #[test]
+    fn derives_only_public_selected_metadata_and_prunes_the_summary() {
+        let rows = [
+            row("file", Kind::File, Some(40)),
+            row("unknown", Kind::File, None),
+            row("folder", Kind::Folder, Some(500)),
+            row("link", Kind::Link, Some(500)),
+            row("not selected", Kind::File, Some(500)),
+        ];
+        let order = [0, 1, 2, 3, 4];
+        let mut selection = VisibleSelection::default();
+        selection.edit(&rows, &order, 0, SelectionEdit::Replace);
+        selection.edit(&rows, &order, 3, SelectionEdit::Range { add: false });
+        assert_eq!(
+            selection.summary(),
+            SelectionSummary {
+                files: 2,
+                folders: 1,
+                links: 1,
+                files_with_size: 1,
+                known_file_bytes: 40,
+                size_overflow: false,
+            }
+        );
+        selection.reconcile(&rows, &[1, 2, 4]);
+        assert_eq!(
+            selection.summary(),
+            SelectionSummary {
+                files: 1,
+                folders: 1,
+                ..SelectionSummary::default()
+            }
+        );
+    }
+
+    #[test]
+    fn detects_unrepresentable_size_without_wrapping() {
+        let rows = [
+            row("a", Kind::File, Some(u64::MAX)),
+            row("b", Kind::File, Some(8)),
+        ];
+        let mut selection = VisibleSelection::default();
+        selection.edit(&rows, &[0, 1], 0, SelectionEdit::Replace);
+        selection.edit(&rows, &[0, 1], 1, SelectionEdit::Range { add: false });
+        assert!(selection.summary().size_overflow);
     }
 }

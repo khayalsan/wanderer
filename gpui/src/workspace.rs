@@ -8,7 +8,7 @@ use std::{
     sync::Arc,
 };
 
-pub use crate::visible_selection::SelectionEdit;
+pub use crate::visible_selection::{SelectionEdit, SelectionSummary};
 
 pub type TabId = u64;
 
@@ -167,6 +167,13 @@ impl Tab {
         self.visual_selection
             .as_ref()
             .map_or_else(|| self.legacy_visible_focus(), VisibleSelection::focus)
+    }
+
+    pub fn visual_selection_summary(&self) -> Option<SelectionSummary> {
+        self.visual_selection
+            .as_ref()
+            .filter(|s| s.count() > 0)
+            .map(VisibleSelection::summary)
     }
 
     pub fn visual_selection_count(&self) -> usize {
