@@ -1,4 +1,4 @@
-use super::{Browser, button};
+use super::{Browser, button, title_toolbar::Glyph};
 use gpui::{
     Bounds, Context, DispatchPhase, Div, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     Pixels, ScrollHandle, SharedString, Window, canvas, div, prelude::*, px, rgb,
@@ -116,6 +116,30 @@ pub(super) enum Section {
 
 impl Section {
     const ALL: [Self; 2] = [Self::Places, Self::Pins];
+    fn row_icon(self, width: f32, home: Option<&Path>, path: &Path) -> Option<Glyph> {
+        // Keep the readable label first when the fixed reorder/remove bank
+        // would leave too little room. This only changes the decoration.
+        let minimum = match self {
+            Self::Places => 154.,
+            Self::Pins => 174.,
+        };
+        if !width.is_finite() || width < minimum {
+            return None;
+        }
+        Some(match self {
+            Self::Pins => Glyph::Pin,
+            Self::Places if home == Some(path) => Glyph::Home,
+            Self::Places if path.parent() == home && home.is_some() => {
+                match path.file_name().and_then(|leaf| leaf.to_str()) {
+                    Some("Documents") => Glyph::Documents,
+                    Some("Downloads") => Glyph::Downloads,
+                    _ => Glyph::Folder,
+                }
+            }
+            Self::Places => Glyph::Folder,
+        })
+    }
+
     fn label(self) -> &'static str {
         match self {
             Self::Places => "place",
@@ -292,8 +316,10 @@ impl Browser {
             .as_ref()
             .map(|folder| folder.path.clone())
             .filter(|path| !prefs.pins().contains(path) && prefs.pins().len() < sidebar::MAX_PINS);
-        let places = self.sidebar_section(Section::Places, places, &[], editable, window, cx);
-        let pins = self.sidebar_section(Section::Pins, pins, &rollback, editable, window, cx);
+        let places =
+            self.sidebar_section(Section::Places, places, &[], editable, width, window, cx);
+        let pins =
+            self.sidebar_section(Section::Pins, pins, &rollback, editable, width, window, cx);
         self.workspace_panel(cx, palette.sidebar)
             .w(px(width))
             .overflow_hidden()
@@ -350,6 +376,7 @@ impl Browser {
         items: Vec<(PathBuf, String)>,
         rollback: &[PathBuf],
         editable: bool,
+        width: f32,
         window: &mut Window,
         cx: &Context<Self>,
     ) -> Div {
@@ -470,11 +497,13 @@ impl Browser {
             .enumerate()
             .map(|(index, ((path, label), slot))| {
                 let lifted = dragged == Some(slot.id);
+                let icon = section.row_icon(width, self.home.as_deref(), &path);
                 let element = self
                     .sidebar_row(
                         section,
                         path,
                         &label,
+                        icon,
                         index,
                         count,
                         editable,
@@ -519,6 +548,7 @@ impl Browser {
         section: Section,
         path: PathBuf,
         label: &str,
+        icon: Option<Glyph>,
         index: usize,
         count: usize,
         editable: bool,
@@ -527,6 +557,7 @@ impl Browser {
         cx: &Context<Self>,
     ) -> gpui::Stateful<Div> {
         let kind = section.label();
+        let color = crate::workspace_palette::get(cx).muted;
         let id: SharedString = format!("{kind}:{}", path.display()).into();
         let open = path.clone();
         let remove = path.clone();
@@ -566,7 +597,15 @@ impl Browser {
                     .min_w_0()
                     .justify_start()
                     .aria_label(format!("Open {label}"))
-                    .child(div().w_full().truncate().child(label.to_owned()))
+                    .when_some(icon, |button, glyph| {
+                        button
+                            .gap_1p5()
+                            .child(glyph.icon(color))
+                            .child(div().flex_1().min_w_0().truncate().child(label.to_owned()))
+                    })
+                    .when(icon.is_none(), |button| {
+                        button.child(div().w_full().truncate().child(label.to_owned()))
+                    })
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -611,5 +650,50 @@ impl Browser {
                         })),
                 )
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn places_use_known_home_paths_and_pins_keep_separate_glyphs() {
+        let home = Path::new("/synthetic/home");
+        let documents = home.join("Documents");
+        let downloads = home.join("Downloads");
+        let other = Path::new("/synthetic/other/Documents");
+        let icon = |section: Section, path: &Path| section.row_icon(182., Some(home), path);
+        assert!(matches!(icon(Section::Places, home), Some(Glyph::Home)));
+        assert!(matches!(
+            icon(Section::Places, &documents),
+            Some(Glyph::Documents)
+        ));
+        assert!(matches!(
+            icon(Section::Places, &downloads),
+            Some(Glyph::Downloads)
+        ));
+        assert!(matches!(icon(Section::Places, other), Some(Glyph::Folder)));
+        assert!(matches!(icon(Section::Pins, &documents), Some(Glyph::Pin)));
+    }
+
+    #[test]
+    fn decoration_yields_to_existing_label_and_action_space() {
+        let home = Path::new("/synthetic/home");
+        assert!(Section::Places.row_icon(153.9, Some(home), home).is_none());
+        assert!(Section::Pins.row_icon(173.9, Some(home), home).is_none());
+        assert!(
+            Section::Places
+                .row_icon(f32::NAN, Some(home), home)
+                .is_none()
+        );
+        assert!(matches!(
+            Section::Places.row_icon(154., Some(home), home),
+            Some(Glyph::Home)
+        ));
+        assert!(matches!(
+            Section::Pins.row_icon(174., Some(home), home),
+            Some(Glyph::Pin)
+        ));
     }
 }
