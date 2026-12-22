@@ -413,6 +413,22 @@ mod tests {
     }
 
     #[test]
+    fn terminal_default_is_native_and_yields_to_an_existing_override() {
+        let prefs: Preferences =
+            serde_json::from_str(r#"{"version":1,"overrides":{"newTab":"ctrl-`"}}"#).unwrap();
+        assert_eq!(prefs.effective(NewTab), Some("ctrl-`"));
+        assert_eq!(prefs.effective(Terminal), None);
+        assert_eq!(
+            Preferences::default().effective(Terminal),
+            if cfg!(target_os = "linux") {
+                Some("ctrl-`")
+            } else {
+                None
+            }
+        );
+    }
+
+    #[test]
     fn defaults_are_complete_and_shared_with_guide() {
         let prefs = Preferences::default();
         assert_eq!(prefs.effective(EditPath), Some("ctrl-l"));

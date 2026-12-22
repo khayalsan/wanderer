@@ -420,6 +420,23 @@ impl Browser {
         )
     }
 
+    pub(super) fn focus_or_open_embedded_terminal(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.file_keyboard_blocked() || !window.is_window_active() {
+            return;
+        }
+        if let Some(terminal) = self.terminal.as_ref() {
+            if !terminal.resizing() {
+                terminal.focus.focus(window, cx);
+            }
+        } else {
+            self.toggle_embedded_terminal(window, cx);
+        }
+    }
+
     fn toggle_embedded_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.terminal.take().is_some() {
             self.focus.focus(window, cx);

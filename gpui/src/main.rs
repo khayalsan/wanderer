@@ -110,6 +110,7 @@ actions!(
         FindInFolder,
         OpenIndexedSearch,
         OpenNewFolder,
+        FocusTerminal,
         ToggleQuickPreview,
         DismissSort,
         DividerBack,
@@ -2597,6 +2598,10 @@ impl Render for Browser {
                     _this.open_new_folder(_window, _cx);
                 }
             }))
+            .on_action(cx.listener(|_this, _: &FocusTerminal, _window, _cx| {
+                #[cfg(target_os = "linux")]
+                _this.focus_or_open_embedded_terminal(_window, _cx);
+            }))
             .on_action(cx.listener(|this, _: &NewTab, _, cx| this.new_tab(cx)))
             .on_action(cx.listener(|this, _: &NextTab, _, cx| this.cycle_tabs(false, cx)))
             .on_action(cx.listener(|this, _: &PreviousTab, _, cx| this.cycle_tabs(true, cx)))
@@ -2840,6 +2845,11 @@ fn build_startup_keys(
         user!(PreviousTab, PreviousTab, Some(tab_keys)),
         user!(EditPath, EditPath, Some(tab_keys)),
         fixed!("shift-f10", FileContext, Some(tab_keys)),
+        if cfg!(target_os = "linux") {
+            user!(Terminal, FocusTerminal, Some(tab_keys))
+        } else {
+            None
+        },
         user!(Settings, OpenSettings, Some("Wanderer && !FindInput && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport")),
         fixed!(
             shortcut_keys::DIVIDER,

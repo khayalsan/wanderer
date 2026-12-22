@@ -38,13 +38,13 @@ macro_rules! shortcuts {
             /// Defaults added after the first native shortcut catalog may
             /// not steal an already-customized chord from a saved profile.
             pub const fn may_yield_default(self) -> bool {
-                matches!(self, Self::SystemSearch | Self::NewFolder | Self::Sidebar | Self::Details)
+                matches!(self, Self::SystemSearch | Self::NewFolder | Self::Sidebar | Self::Details | Self::Terminal)
             }
 
             /// Keep reserved profile IDs across platforms without claiming
             /// native capability for an ordinary unavailable action.
             pub const fn available(self) -> bool {
-                !matches!(self, Self::NewFolder) || cfg!(target_os = "linux")
+                !matches!(self, Self::NewFolder | Self::Terminal) || cfg!(target_os = "linux")
             }
 
             /// F6 and Ctrl+F6 also route focus out of the embedded Terminal.
@@ -77,6 +77,7 @@ shortcuts! {
     SPLIT: ToggleSplit("split"), "ctrl-shift-f6" => "Toggle split view",
     PANE: SwitchPane("pane"), "f6" => "Switch pane",
     DIVIDER: FocusDivider("divider"), "ctrl-f6" => "Focus workspace dividers",
+    TERMINAL: Terminal("terminal"), "ctrl-`" => "Open or focus Terminal",
     SETTINGS: Settings("settings"), "ctrl-," => "Settings",
 }
 

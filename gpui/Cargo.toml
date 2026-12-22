@@ -9,6 +9,7 @@ publish = false
 default = []
 ui = ["dep:gpui", "dep:gpui_platform", "dep:image", "dep:unicode-segmentation"]
 dev-crop-scene = ["ui"]
+dev-x11-copy-offer = ["dep:x11rb"]
 
 [[bin]]
 name = "wanderer-gpui"
@@ -31,6 +32,10 @@ required-features = ["ui"]
 name = "photo_crop_fixture"
 required-features = ["ui"]
 
+[[example]]
+name = "x11_copy_offer_fixture"
+required-features = ["dev-x11-copy-offer"]
+
 [dependencies]
 png = { version = "=0.18.1", default-features = false }
 gpui = { version = "=0.3.0", optional = true }
@@ -48,6 +53,7 @@ crc32fast = "=1.5.6"
 flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
 libc = "0.2"
 libloading = "=0.8.9"
+x11rb = { version = "=0.13.2", optional = true }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 trash = "5.4"
