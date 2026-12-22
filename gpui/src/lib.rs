@@ -146,6 +146,8 @@ pub mod pane_zoom;
 pub mod panes;
 pub mod path_suggestions;
 mod profile;
+#[cfg(target_os = "linux")]
+pub mod checked_text_draft;
 pub mod quick_preview;
 pub mod reorder;
 pub mod session;

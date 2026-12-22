@@ -329,7 +329,7 @@ impl Browser {
                         // settings. Reload the controller like an ordinary
                         // settings save, without a second disk read/write or
                         // changing independent folder-size/motion preferences.
-                        this.settings.persisted = Some(next);
+                        this.settings.accept_persisted(next);
                         Outcome::Created
                     }
                     Ok(Publication::Created) => Outcome::Restart,

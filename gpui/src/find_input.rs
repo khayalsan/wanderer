@@ -66,6 +66,8 @@ pub struct FindInput {
     anchor: usize,
     caret: usize,
     marked: Option<Range<usize>>,
+    strict_limit: Option<usize>,
+    limit_exceeded: bool,
     line: Option<(ShapedLine, Bounds<Pixels>)>,
     scroll_x: Pixels,
     dragging: bool,
@@ -85,6 +87,8 @@ impl FindInput {
             caret: text.len(),
             text,
             marked: None,
+            strict_limit: None,
+            limit_exceeded: false,
             line: None,
             scroll_x: px(0.),
             dragging: false,
@@ -97,8 +101,25 @@ impl FindInput {
         input
     }
 
+    /// A rejected edit cannot submit a still-visible valid prefix. Other
+    /// FindInput users retain their original 4096-byte truncation behavior.
+    pub fn new_bounded_labeled(
+        text: String,
+        label: &'static str,
+        limit: usize,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut input = Self::new_labeled(text, label, cx);
+        input.strict_limit = Some(limit);
+        input
+    }
+
     pub fn submission(&self) -> Option<&str> {
-        self.marked.is_none().then_some(self.text.as_str())
+        (self.marked.is_none() && !self.limit_exceeded).then_some(self.text.as_str())
+    }
+
+    pub fn limit_exceeded(&self) -> bool {
+        self.limit_exceeded
     }
 
     pub fn set_label(&mut self, label: &'static str, cx: &mut Context<Self>) {
@@ -111,6 +132,9 @@ impl FindInput {
         self.anchor = self.text.len();
         self.caret = self.anchor;
         self.marked = None;
+        self.limit_exceeded = self
+            .strict_limit
+            .is_some_and(|limit| self.text.len() > limit);
         self.scroll_x = px(0.);
         self.line = None;
         cx.notify();
@@ -170,12 +194,19 @@ impl FindInput {
         cx.notify();
     }
 
-    fn change(&mut self, range: Option<Range<usize>>, text: &str) -> Range<usize> {
+    fn change(&mut self, range: Option<Range<usize>>, text: &str) -> Option<Range<usize>> {
         let range = range
             .map(|range| from_utf16(&self.text, range))
             .or_else(|| self.marked.clone())
             .unwrap_or_else(|| self.selection());
-        let room = 4096usize.saturating_sub(self.text.len() - range.len());
+        let kept = self.text.len() - range.len();
+        self.limit_exceeded = self
+            .strict_limit
+            .is_some_and(|limit| kept.saturating_add(text.len()) > limit);
+        if self.limit_exceeded {
+            return None;
+        }
+        let room = self.strict_limit.unwrap_or(4096).saturating_sub(kept);
         let mut single_line = String::new();
         for ch in text
             .chars()
@@ -190,7 +221,7 @@ impl FindInput {
         let inserted = range.start..range.start + single_line.len();
         self.caret = inserted.end;
         self.anchor = self.caret;
-        inserted
+        Some(inserted)
     }
 }
 
@@ -271,7 +302,10 @@ impl EntityInputHandler for FindInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let inserted = self.change(range, text);
+        let Some(inserted) = self.change(range, text) else {
+            self.publish(window, cx);
+            return;
+        };
         if let Some(selection) = selection {
             let selection = from_utf16(&self.text[inserted.clone()], selection);
             self.anchor = inserted.start + selection.start;

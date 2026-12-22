@@ -2,15 +2,18 @@ use super::*;
 #[cfg(target_os = "linux")]
 #[path = "settings_import_view.rs"]
 mod appearance_import;
+#[path = "settings_custom_view.rs"]
+mod custom_theme;
 use std::sync::OnceLock;
 use wanderer_gpui::{
     appearance::{LogoColor, PanelLayout, Preferences, Store},
-    theme_palette::{Palette, ThemeChoice},
+    theme_palette::{CustomColors, Palette, ThemeChoice},
 };
 
 pub(super) struct Settings {
     store: Option<Store>,
     persisted: Option<Preferences>,
+    custom_palette: Option<Palette>,
     readable: bool,
     dialog: Option<SettingsDialog>,
     #[cfg(target_os = "linux")]
@@ -32,6 +35,7 @@ struct SettingsDialog {
     page: SettingsPage,
     themes: Vec<FocusHandle>,
     theme_scroll: gpui::ScrollHandle,
+    custom_editor: Option<custom_theme::Editor>,
     shortcuts: shortcut_edit_view::ShortcutPage,
     logos: [FocusHandle; LogoColor::ALL.len()],
     layout: FocusHandle,
@@ -59,6 +63,7 @@ enum Change {
     Layout,
     AutomaticFolderSizes,
     Theme(ThemeChoice),
+    Custom(CustomColors),
 }
 
 impl Settings {
@@ -84,9 +89,14 @@ impl Settings {
             readable,
         }: LoadedSettings,
     ) -> Self {
+        let custom_palette = persisted
+            .as_ref()
+            .filter(|prefs| prefs.theme == ThemeChoice::Custom)
+            .and_then(|prefs| prefs.resolved_palette(false));
         Self {
             store,
             persisted,
+            custom_palette,
             readable,
             dialog: None,
             #[cfg(target_os = "linux")]
@@ -108,11 +118,25 @@ impl Settings {
     }
 
     pub(super) fn palette(&self, system_dark: bool) -> Palette {
-        self.theme().preset(system_dark).unwrap_or_else(|| {
+        let palette = self.persisted.as_ref().and_then(|prefs| {
+            if prefs.theme == ThemeChoice::Custom {
+                self.custom_palette
+            } else {
+                prefs.resolved_palette(system_dark)
+            }
+        });
+        palette.unwrap_or_else(|| {
             ThemeChoice::Obsidian
                 .preset(false)
                 .expect("built-in palette")
         })
+    }
+
+    fn accept_persisted(&mut self, prefs: Preferences) {
+        self.custom_palette = (prefs.theme == ThemeChoice::Custom)
+            .then(|| prefs.resolved_palette(false))
+            .flatten();
+        self.persisted = Some(prefs);
     }
 
     pub(super) fn panel_layout(&self) -> PanelLayout {
@@ -165,10 +189,8 @@ pub(super) fn system_dark(window: &Window) -> bool {
     )
 }
 
-fn selectable_themes() -> impl Iterator<Item = ThemeChoice> {
-    ThemeChoice::ALL
-        .into_iter()
-        .filter(|choice| choice.is_available())
+fn gallery_themes() -> impl Iterator<Item = ThemeChoice> {
+    ThemeChoice::ALL.into_iter()
 }
 
 const THEME_GAP: f32 = 6.;
@@ -270,8 +292,9 @@ impl Browser {
             page_switch: cx.focus_handle(),
             theme_switch: cx.focus_handle(),
             page: SettingsPage::Appearance,
-            themes: selectable_themes().map(|_| cx.focus_handle()).collect(),
+            themes: gallery_themes().map(|_| cx.focus_handle()).collect(),
             theme_scroll: gpui::ScrollHandle::new(),
+            custom_editor: None,
             shortcuts: shortcut_edit_view::ShortcutPage::new(cx),
             logos: std::array::from_fn(|_| cx.focus_handle()),
             layout: cx.focus_handle(),
@@ -291,6 +314,9 @@ impl Browser {
     }
 
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dismiss_custom_theme(window, cx) {
+            return;
+        }
         #[cfg(target_os = "linux")]
         if self.dismiss_appearance_import(window, cx) {
             return;
@@ -310,11 +336,11 @@ impl Browser {
         if self.settings.import().is_some() {
             return;
         }
-        let Some(dialog) = self
-            .settings
-            .dialog
-            .as_mut()
-            .filter(|d| !d.saving && self.settings.readable)
+        let custom = matches!(change, Change::Custom(_));
+        let Some(dialog) =
+            self.settings.dialog.as_mut().filter(|d| {
+                !d.saving && self.settings.readable && d.custom_editor.is_some() == custom
+            })
         else {
             return;
         };
@@ -322,6 +348,13 @@ impl Browser {
             return;
         };
         let prior = self.settings.persisted.clone();
+        if let Some(editor) = &dialog.custom_editor
+            && editor.baseline != prior
+        {
+            dialog.status = Some("Appearance changed. Reopen Custom to review it again.");
+            cx.notify();
+            return;
+        }
         let mut next = prior.clone().unwrap_or_default();
         match change {
             Change::Logo(color) if next.logo != color => next.logo = color,
@@ -339,6 +372,11 @@ impl Browser {
             Change::Theme(theme) if theme.is_available() && next.theme != theme => {
                 next.theme = theme
             }
+            Change::Custom(colors)
+                if next.theme != ThemeChoice::Custom || next.custom_colors() != Some(colors) =>
+            {
+                next = next.with_custom_theme(colors);
+            }
             _ => return,
         }
         dialog.saving = true;
@@ -353,11 +391,23 @@ impl Browser {
                     return;
                 };
                 dialog.saving = false;
-                if result.is_ok() {
-                    this.settings.persisted = Some(next);
-                } else {
-                    dialog.status =
-                        Some("Could not save the change. Your previous setting is still active.");
+                match result {
+                    Ok(()) => {
+                        if let Some(editor) = dialog.custom_editor.as_mut() {
+                            editor.baseline = Some(next.clone());
+                            dialog.status = Some("Custom theme saved.");
+                        }
+                        this.settings.accept_persisted(next);
+                    }
+                    Err(error) => {
+                        dialog.status = Some(match error.kind() {
+                            std::io::ErrorKind::AlreadyExists if custom =>
+                                "Appearance changed in another window. Restart Wanderer before saving.",
+                            std::io::ErrorKind::WouldBlock if custom =>
+                                "Appearance is being saved in another window. Try again when it finishes.",
+                            _ => "Could not save the change. Your previous setting is still active.",
+                        });
+                    }
                 }
                 cx.notify();
             });
@@ -472,6 +522,14 @@ impl Browser {
             })
     }
 
+    fn choose_theme(&mut self, choice: ThemeChoice, window: &mut Window, cx: &mut Context<Self>) {
+        if choice == ThemeChoice::Custom {
+            self.open_custom_theme(window, cx);
+        } else {
+            self.change_settings(Change::Theme(choice), cx);
+        }
+    }
+
     fn theme_picker(
         &self,
         dialog: &SettingsDialog,
@@ -483,7 +541,13 @@ impl Browser {
     ) -> Div {
         let chosen = self.settings.theme();
         let frame = self.settings.palette(dark);
-        let choices: Vec<_> = selectable_themes().enumerate().collect();
+        let choices: Vec<_> = gallery_themes().enumerate().collect();
+        let remembered = self
+            .settings
+            .persisted
+            .as_ref()
+            .and_then(Preferences::custom_colors)
+            .map(|colors| colors.derive().palette);
 
         div()
             .flex()
@@ -519,7 +583,29 @@ impl Browser {
                         div().flex().gap(px(THEME_GAP)).flex_shrink_0().children(
                             row.iter().copied().map(|(index, choice)| {
                                 let selected = choice == chosen;
-                                let colors = choice.preset(dark).expect("available theme");
+                                let swatch = choice
+                                    .preset(dark)
+                                    .or_else(|| {
+                                        (choice == ThemeChoice::Custom)
+                                            .then_some(remembered)
+                                            .flatten()
+                                    })
+                                    .map_or_else(
+                                        || {
+                                            div()
+                                                .h(px(27.))
+                                                .w_full()
+                                                .bg(rgb(frame.control))
+                                                .rounded_md()
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .child("+")
+                                        },
+                                        |colors| {
+                                            Self::theme_swatch(choice, colors, frame, selected)
+                                        },
+                                    );
                                 div()
                                     .id(("theme-choice", index))
                                     .w(px(choice_width))
@@ -554,7 +640,7 @@ impl Browser {
                                             style.bg(rgb(frame.control_hover))
                                         }
                                     })
-                                    .child(Self::theme_swatch(choice, colors, frame, selected))
+                                    .child(swatch)
                                     .child(
                                         div()
                                             .text_xs()
@@ -574,8 +660,8 @@ impl Browser {
                                                         .text_color(rgb(frame.ink))
                                                 })
                                             })
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.change_settings(Change::Theme(choice), cx);
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.choose_theme(choice, window, cx);
                                             }))
                                     })
                             }),
@@ -604,9 +690,16 @@ impl Browser {
 
     pub(super) fn settings_overlay(&self, window: &Window, cx: &Context<Self>) -> Option<Div> {
         let dialog = self.settings.dialog.as_ref()?;
+        if dialog.custom_editor.is_some() {
+            return self.custom_theme_overlay(window, cx);
+        }
         #[cfg(target_os = "linux")]
         if dialog.appearance_import.is_some() {
-            return self.appearance_import_overlay(window, self.settings.palette(system_dark(window)), cx);
+            return self.appearance_import_overlay(
+                window,
+                self.settings.palette(system_dark(window)),
+                cx,
+            );
         }
         let gallery = dialog.page == SettingsPage::Themes;
         let width = (f32::from(window.viewport_size().width) - 24.)
@@ -681,13 +774,32 @@ impl Browser {
             });
         #[cfg(target_os = "linux")]
         let transfer = [
-            div().mt_2().border_t_1().border_color(rgb(frame.line)).pt_2().child("Transfer"),
-            div().flex().gap_2().items_center().flex_wrap()
-                .child(settings_button("open-appearance-transfer", "Import appearance…", frame)
-                    .track_focus(&dialog.import_opener).role(gpui::Role::Button)
-                    .focus(|style| style.bg(rgb(frame.control_hover)))
-                    .on_click(cx.listener(|this, _, window, cx| this.open_appearance_import(window, cx))))
-                .child(div().text_xs().text_color(rgb(frame.muted)).child("Review a compatible 1.5 transfer file.")),
+            div()
+                .mt_2()
+                .border_t_1()
+                .border_color(rgb(frame.line))
+                .pt_2()
+                .child("Transfer"),
+            div()
+                .flex()
+                .gap_2()
+                .items_center()
+                .flex_wrap()
+                .child(
+                    settings_button("open-appearance-transfer", "Import appearance…", frame)
+                        .track_focus(&dialog.import_opener)
+                        .role(gpui::Role::Button)
+                        .focus(|style| style.bg(rgb(frame.control_hover)))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_appearance_import(window, cx)
+                        })),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(frame.muted))
+                        .child("Review a compatible 1.5 transfer file."),
+                ),
         ];
         #[cfg(not(target_os = "linux"))]
         let transfer = std::iter::empty::<Div>();
@@ -746,6 +858,16 @@ impl Browser {
                             dialog.theme_scroll.scroll_to_item(next / columns);
                             dialog.themes[next].focus(window, cx);
                             cx.notify();
+                        }
+                    }
+                    "enter" | "space" if !event.is_held && !event.keystroke.modifiers.modified()
+                        && this.settings.dialog.as_ref().is_some_and(|d| d.page == SettingsPage::Themes) =>
+                    {
+                        let Some(index) = this.settings.dialog.as_ref().and_then(|d| {
+                            d.themes.iter().position(|handle| handle.is_focused(window))
+                        }) else { return; };
+                        if let Some(choice) = gallery_themes().nth(index) {
+                            this.choose_theme(choice, window, cx);
                         }
                     }
                     #[cfg(target_os = "linux")]
