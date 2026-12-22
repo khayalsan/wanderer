@@ -274,10 +274,34 @@ impl Tab {
         {
             return false;
         }
-        self.visual_selection = Some(VisibleSelection::from_marquee(
+        self.visual_selection = Some(VisibleSelection::from_projected_rows(
             slots.iter().filter_map(public),
+            None,
         ));
         self.chosen = None;
+        true
+    }
+
+    /// Called only after the active pane's exact public projection is checked.
+    /// Refuse empty/over-budget views without changing any existing selection.
+    pub(crate) fn select_all_visible(&mut self) -> bool {
+        let Some(folder) = self.location.as_ref().filter(|_| !self.pending) else {
+            return false;
+        };
+        let public = |&index: &usize| folder.rows.get(index);
+        if self.visible.is_empty()
+            || self.visible.len() > crate::marquee::MAX_SLOTS
+            || self.visible.iter().any(|index| public(index).is_none())
+        {
+            return false;
+        }
+        self.visual_selection = Some(VisibleSelection::from_projected_rows(
+            self.visible.iter().filter_map(public),
+            self.visual_focus(),
+        ));
+        if self.chosen.take().is_some() {
+            self.advance_ordinary_selection();
+        }
         true
     }
 

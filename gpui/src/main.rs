@@ -2153,6 +2153,7 @@ impl Render for Browser {
             )
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Browser::file_toolbar_key))
+            .on_key_down(cx.listener(Browser::select_all_file_rows_key))
             .on_action(cx.listener(move |this, _: &OpenSettings, window, cx| {
                 if !new_folder_open {
                     this.open_settings(window, cx);

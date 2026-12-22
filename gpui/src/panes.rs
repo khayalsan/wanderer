@@ -262,6 +262,14 @@ impl Panes {
             })
     }
 
+    /// Select the active pane's exact public, sorted/filtered snapshot.
+    /// This only replaces visual membership and is not an operation target.
+    pub fn select_all_visible(&mut self, origin: &VisualSelectionOrigin) -> bool {
+        self.active == origin.pane
+            && self.is_visual_selection_current(origin)
+            && self.active_mut().tab_mut().select_all_visible()
+    }
+
     /// An explicit ordinary choice may restore a legacy singleton, but
     /// only for an exact row in the same displayed view.
     pub fn choose_visible_single(&mut self, origin: &VisualSelectionOrigin, path: &Path) -> bool {
@@ -616,6 +624,144 @@ mod tests {
         assert!(panes.replace_from_marquee(&view, &order, &[ordinary_slot]));
         assert_eq!(panes.active().tab().visual_selection_count(), 1);
         assert!(panes.active().tab().actionable_single().is_none());
+    }
+
+    #[test]
+    fn select_all_uses_the_exact_active_filtered_tab_and_preserves_its_focus() {
+        let mut panes = Panes::new();
+        let primary = PaneId::Primary;
+        open_listed_fixture(&mut panes, primary);
+        let peer = panes.open_split();
+        let peer_view = panes.visual_selection_origin(peer).unwrap();
+        let notes = Path::new("/fixture/notes.txt");
+        let csv = Path::new("/fixture/notes.csv");
+        let summary = Path::new("/fixture/summary.txt");
+        assert!(panes.choose_visible_single(&peer_view, summary));
+        assert!(!panes.select_all_visible(&peer_view));
+
+        let before = panes.visual_selection_origin(primary).unwrap();
+        assert!(panes.choose_visible_single(&before, notes));
+        let ordinary_generation = panes.active().tab().ordinary_selection_revision();
+        let tab = panes.active_mut().tab_mut();
+        tab.view.layout = crate::folder_view::Layout::Grid;
+        assert!(tab.set_query("notes".into()));
+        assert!(!panes.select_all_visible(&before));
+        let matching = panes.visual_selection_origin(primary).unwrap();
+        assert!(panes.select_all_visible(&matching));
+
+        let tab = panes.active().tab();
+        assert_eq!(tab.visual_selection_count(), 2);
+        assert!(tab.visual_selected(notes) && tab.visual_selected(csv));
+        assert!(!tab.visual_selected(summary));
+        assert_eq!(tab.visual_focus(), Some(notes));
+        assert!(tab.ordinary_selection_revision() > ordinary_generation);
+        assert!(tab.chosen.is_none() && tab.actionable_single().is_none());
+        assert_eq!(
+            panes
+                .get(peer)
+                .unwrap()
+                .tab()
+                .actionable_single()
+                .unwrap()
+                .path,
+            summary
+        );
+
+        assert!(panes.active_mut().tab_mut().set_query("notes.csv".into()));
+        let single = panes.visual_selection_origin(primary).unwrap();
+        assert!(panes.choose_visible_single(&single, csv));
+        assert!(panes.select_all_visible(&single));
+        let tab = panes.active().tab();
+        assert_eq!(tab.visual_selection_count(), 1);
+        assert_eq!(tab.visual_focus(), Some(csv));
+        assert!(tab.actionable_single().is_none());
+
+        assert!(panes.active_mut().tab_mut().set_query("no match".into()));
+        assert!(!panes.select_all_visible(&panes.visual_selection_origin(primary).unwrap()));
+        assert_eq!(panes.active().tab().visual_selection_count(), 0);
+        assert!(panes.active().tab().actionable_single().is_none());
+    }
+
+    #[test]
+    fn select_all_is_atomic_at_the_shared_visual_selection_cap() {
+        use crate::navigation::{Kind, Row};
+        let mut panes = Panes::new();
+        let pane = PaneId::Primary;
+        let mut folder = location("/fixture");
+        for index in 0..crate::marquee::MAX_SLOTS + 1 {
+            let name = if index == crate::marquee::MAX_SLOTS {
+                "spare.txt".to_string()
+            } else {
+                format!("item-{index:05}.txt")
+            };
+            let path = folder.path.join(&name);
+            folder.rows.push(Row {
+                name,
+                path,
+                kind: Kind::File,
+                size: Some(1),
+                modified: None,
+            });
+        }
+        let first = folder.path.join("item-00000.txt");
+        let read = panes
+            .begin(pane, folder.path.clone(), Intent::Open)
+            .unwrap();
+        assert!(panes.finish(read, Ok(folder)));
+        let too_many = panes.visual_selection_origin(pane).unwrap();
+        assert!(panes.choose_visible_single(&too_many, &first));
+        assert!(!panes.select_all_visible(&too_many));
+        assert_eq!(
+            panes.active().tab().actionable_single().unwrap().path,
+            first
+        );
+
+        assert!(panes.active_mut().tab_mut().set_query("item-".into()));
+        let capped = panes.visual_selection_origin(pane).unwrap();
+        assert!(panes.select_all_visible(&capped));
+        let tab = panes.active().tab();
+        assert_eq!(tab.visual_selection_count(), crate::marquee::MAX_SLOTS);
+        assert_eq!(
+            tab.visual_selection_summary().unwrap().known_file_bytes,
+            crate::marquee::MAX_SLOTS as u64
+        );
+        assert!(tab.actionable_single().is_none());
+
+        assert!(panes.active_mut().tab_mut().set_query("".into()));
+        let too_many = panes.visual_selection_origin(pane).unwrap();
+        assert!(!panes.select_all_visible(&too_many));
+        let tab = panes.active().tab();
+        assert_eq!(tab.visual_selection_count(), crate::marquee::MAX_SLOTS);
+        assert!(!tab.visual_selected(Path::new("/fixture/spare.txt")));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn select_all_does_not_adopt_hidden_rows_when_opted_into_display() {
+        use crate::navigation::{Kind, Row};
+        let mut panes = Panes::new();
+        let pane = PaneId::Primary;
+        let mut folder = listed_fixture();
+        let hidden = folder.path.join(".notes");
+        folder.hidden_rows.push(Row {
+            name: ".notes".into(),
+            path: hidden.clone(),
+            kind: Kind::File,
+            size: None,
+            modified: None,
+        });
+        let read = panes
+            .begin(pane, folder.path.clone(), Intent::Open)
+            .unwrap();
+        assert!(panes.finish(read, Ok(folder)));
+        let tab = panes.active_mut().tab_mut();
+        assert!(tab.toggle_hidden());
+        assert!(tab.set_query("notes".into()));
+        assert_eq!(tab.display_order().len(), 3);
+        let view = panes.visual_selection_origin(pane).unwrap();
+        assert!(panes.select_all_visible(&view));
+        assert_eq!(panes.active().tab().visual_selection_count(), 2);
+        assert!(!panes.active().tab().visual_selected(&hidden));
     }
 
     #[test]

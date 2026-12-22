@@ -76,7 +76,7 @@ fn next(order: &[Tool], current: Option<Tool>, backward: bool) -> Option<Tool> {
 }
 
 impl Browser {
-    fn toolbar_entry_blocked(&self) -> bool {
+    pub(super) fn file_keyboard_blocked(&self) -> bool {
         self.workspace_modal_open()
             || self.row_menu.is_some()
             || self.sort_menu.is_some()
@@ -134,7 +134,7 @@ impl Browser {
                 self.state.is_edit_path_current(origin)
                     && self.toolbar_tools(origin).contains(&current)
             });
-        if !valid || self.toolbar_entry_blocked() {
+        if !valid || self.file_keyboard_blocked() {
             self.file_toolbar_focus.origin = None;
             // Do not pull focus back through a pending modal transition.
             if !self.workspace_modal_open() {
@@ -163,7 +163,7 @@ impl Browser {
             return;
         }
         if stroke.key != "tab"
-            || self.toolbar_entry_blocked()
+            || self.file_keyboard_blocked()
             || (current.is_none() && !self.focus.is_focused(window))
         {
             return;

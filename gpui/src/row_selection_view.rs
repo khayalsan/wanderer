@@ -8,6 +8,16 @@ pub(super) struct PlainRowClick {
     path: PathBuf,
 }
 
+pub(super) fn select_all_chord(stroke: &gpui::Keystroke) -> bool {
+    let mods = stroke.modifiers;
+    stroke.key == "a"
+        && mods.control
+        && !mods.shift
+        && !mods.alt
+        && !mods.platform
+        && !mods.function
+}
+
 fn plain_modifiers(mods: gpui::Modifiers) -> bool {
     !mods.control && !mods.shift && !mods.alt && !mods.platform && !mods.function
 }
@@ -44,6 +54,34 @@ fn next_display_row(
 }
 
 impl Browser {
+    pub(super) fn select_all_file_rows_key(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Ctrl+A also means text selection and Bash's start of line. Match
+        // the file focus itself, never any child or adjacent modal control.
+        if !select_all_chord(&event.keystroke)
+            || !self.focus.is_focused(window)
+            || self.file_keyboard_blocked()
+            || self.marquee.is_some()
+            || cx.has_active_drag()
+        {
+            return;
+        }
+        let Some(origin) = self.state.visual_selection_origin(self.state.active_id()) else {
+            return;
+        };
+        cx.stop_propagation();
+        if !event.is_held {
+            self.last_plain_row_click = None;
+            if self.state.select_all_visible(&origin) {
+                cx.notify();
+            }
+        }
+    }
+
     pub(super) fn click_visible_row(
         &mut self,
         origin: &VisualSelectionOrigin,
@@ -202,7 +240,20 @@ impl Browser {
 
 #[cfg(test)]
 mod display_navigation_tests {
-    use super::next_display_row;
+    use super::{next_display_row, select_all_chord};
+
+    #[test]
+    fn only_exact_control_a_is_the_file_pane_chord() {
+        let control_a = gpui::Keystroke::parse("ctrl-a").unwrap();
+        assert!(select_all_chord(&control_a));
+        for other in ["a", "ctrl-shift-a", "alt-a", "ctrl-alt-a", "ctrl-b"] {
+            assert!(!select_all_chord(&gpui::Keystroke::parse(other).unwrap()));
+        }
+        let mut platform_a = control_a;
+        platform_a.modifiers.control = false;
+        platform_a.modifiers.platform = true;
+        assert!(!select_all_chord(&platform_a));
+    }
 
     #[test]
     fn next_row_uses_visible_geometry_but_ignores_display_only_cells() {

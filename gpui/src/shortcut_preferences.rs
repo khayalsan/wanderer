@@ -377,6 +377,7 @@ mod tests {
             assert_eq!(prefs.set(NewTab, invalid), Err(Error::InvalidKey));
         }
         for reserved in [
+            "ctrl-a",
             "ctrl-c",
             "ctrl-shift-v",
             "ctrl-enter",

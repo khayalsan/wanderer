@@ -3,6 +3,9 @@ use crate::{filesystem, image_preview};
 use std::{fs::File, io::Read, path::Path};
 
 mod browse;
+#[cfg(target_os = "linux")]
+#[allow(dead_code, reason = "Reserved for an explicit checked photo crop session")]
+mod photo_source;
 pub use browse::{neighbor_eligible, read_neighbor};
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub mod details_photo;

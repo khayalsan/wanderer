@@ -466,6 +466,14 @@ impl Browser {
                 .overflow_y_scroll()
                 .flex()
                 .flex_col()
+                .child(
+                    div()
+                        .px_2()
+                        .py_2()
+                        .text_xs()
+                        .text_color(rgb(frame.muted))
+                        .child("Select all visible items in the file pane: Ctrl+A (fixed)"),
+                )
                 .children(ShortcutAction::ALL.iter().copied().enumerate().map(
                     |(index, action)| {
                         let editable = action.is_editable();
