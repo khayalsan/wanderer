@@ -22,14 +22,16 @@ def require(test, message):
 
 class SourceWatch:
     """Watch synthetic candidates for IN_OPEN/ACCESS, not harmless metadata."""
-    def __init__(self, directories):
+    def __init__(self, directories, *, lifecycle=False):
+        # Only the stock refill proof needs close events as ordering barriers.
+        self.mask = 0x31 if lifecycle else 0x21
         libc = ctypes.CDLL(None, use_errno=True)
         self.fd = libc.inotify_init1(os.O_CLOEXEC | os.O_NONBLOCK)
         if self.fd < 0:
             raise OSError(ctypes.get_errno(), "inotify_init1")
         try:
             for directory in directories:
-                if libc.inotify_add_watch(self.fd, os.fsencode(directory), 0x21) < 0:
+                if libc.inotify_add_watch(self.fd, os.fsencode(directory), self.mask) < 0:
                     raise OSError(ctypes.get_errno(), "inotify_add_watch")
         except BaseException:
             os.close(self.fd)
@@ -47,8 +49,8 @@ class SourceWatch:
                 _, mask, _, length = struct.unpack_from("iIII", data, at)
                 require(mask & 0x4000 == 0, "inotify overflowed")
                 name = data[at + 16:at + 16 + length].split(b"\0", 1)[0]
-                if mask & 0x21 and name.endswith((b".png", b".jpg")):
-                    names.append((name, mask & 0x21) if with_masks else name)
+                if mask & (self.mask if with_masks else 0x21) and name.endswith((b".png", b".jpg")):
+                    names.append((name, mask & self.mask) if with_masks else name)
                 at += 16 + length
 
     def close(self):

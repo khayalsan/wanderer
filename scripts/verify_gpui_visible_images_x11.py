@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Drive the ordinary, opt-in Grid action in a synthetic private X11 window."""
+from collections import defaultdict
 import io
 import os
 from pathlib import Path
+import re
 import secrets
 import socket
 import subprocess as sp
@@ -76,9 +78,15 @@ class Browser:
     def footer_label(self, label):
         return self.recognized(label, lambda w, h: (0, max(0, h - 85), w, h))
 
-    def click_preview(self, show=True):
+    def pane_footer(self, label, pane):
+        point = self.footer_label(label)
+        if point and (point[0] < self.shot().width // 2) == (pane == "left"):
+            return point
+
+    def click_preview(self, show=True, pane=None):
         label = "Preview visible images" if show else "Hide image previews"
-        x, y = wait(lambda: self.footer_label(label), f"normal {label} control absent")
+        x, y = wait(lambda: self.pane_footer(label, pane) if pane else self.footer_label(label),
+                    f"normal {label} control absent in {pane or 'single'} pane")
         self.x("mousemove", "--window", self.window, x, y, "click", 1)
 
     def scroll(self, direction, times):
@@ -97,7 +105,34 @@ def pixels_for(shot, hue):
                 coords.append((x, y))
             if hue == "blue" and r <= 30 and g <= 35 and b >= 211:
                 coords.append((x, y))
+            if hue == "magenta" and r >= 217 and g <= 28 and b >= 217:
+                coords.append((x, y))
     return coords
+
+
+def drained_cycles(watch, expected):
+    """Observe open -> one or more access events -> close, once per source.
+
+    Close events distinguish separated openings. Linux may combine consecutive
+    identical access notifications, so this does not count read syscalls.
+    """
+    sequences = defaultdict(list)
+
+    def collect():
+        for leaf, mask in watch.checked_events(with_masks=True):
+            require(leaf in expected, ("out-of-batch access", leaf, mask))
+            sequences[leaf].append(mask)
+        return {leaf for leaf, values in sequences.items() if 0x10 in values} == expected
+
+    wait(collect, f"did not drain the settled source set: {expected}")
+    time.sleep(0.20)
+    collect()
+    for leaf in expected:
+        values = sequences[leaf]
+        require(len(values) >= 3 and values[0] == 0x20 and values[-1] == 0x10
+                and all(event == 0x01 for event in values[1:-1]),
+                ("expected one observed open/access/close cycle", leaf, values))
+    return sequences
 
 
 def run_main(browser, watch, right):
@@ -108,18 +143,37 @@ def run_main(browser, watch, right):
     require(watch.checked_events() == [], "normal default/measurement opened file data")
     require(not pixels_for(browser.shot(), "red"), "normal default rendered thumbnail")
 
+    baseline = browser.shot()
+    ink = io.BytesIO()
+    baseline.resize((baseline.width * 2, baseline.height * 2)).save(ink, format="PNG")
+    visible_names = sp.run(["tesseract", "stdin", "stdout", "--psm", "11"], input=ink.getvalue(),
+                           check=True, timeout=8, capture_output=True).stdout.decode()
+    require(re.search(r"left[o0][o0]8", re.sub(r"\s+", "", visible_names), re.IGNORECASE),
+            "ninth candidate not visible, so this would not prove the attempt cap")
     browser.click_preview()
-    shot = wait(lambda: (image if pixels_for((image := browser.shot()), "red") else None),
-                "ordinary button did not paint a checked image")
+    expected = {f"Left{n:03}.jpg".encode() for n in range(8)}
+    drained_cycles(watch, expected)
+    shot = wait(lambda: (image if pixels_for((image := browser.shot()), "magenta") else None),
+                "eighth image did not render after earlier success and failure")
     wait(lambda: browser.footer_label(active), "active one-shot indicator absent")
     red = pixels_for(shot, "red")
     blue = pixels_for(shot, "blue")
     require(red and blue and max(y for _, y in red) < min(y for _, y in blue),
             "independent normal-window EXIF color/orientation proof failed")
-    time.sleep(0.24)
-    kinds = set(watch.checked_events(with_masks=True))
-    require(kinds == {(f"Left{n:03}.jpg".encode(), flag) for n in (0, 1) for flag in (0x01, 0x20)},
-            ("expected exact bounded two candidates, never the third", kinds))
+    # The malformed second tile was opened/closed (above), but must keep its
+    # original icon. At default zoom it is immediately one 112 px tile right
+    # of the independently located first image.
+    failed_x = (min(x for x, _ in red) + max(x for x, _ in red)) // 2 + 112
+    y0, y1 = min(y for _, y in red), max(y for _, y in blue)
+    failed_well = (failed_x - 17, y0 - 3, failed_x + 17, y1 + 4)
+    require(shot.crop(failed_well).tobytes() == baseline.crop(failed_well).tobytes(),
+            "failed image changed the ordinary glyph pixels")
+    # Force ordinary new hover paints over the same view without scrolling.
+    for offset in (-18, 14, 50):
+        browser.x("mousemove", "--window", browser.window, failed_x + offset, y0 + 12)
+        time.sleep(0.09)
+        browser.shot()
+    require(watch.checked_events(with_masks=True) == [], "benign repaints reopened settled sources")
 
     browser.click_preview(False)
     wait(lambda: browser.footer_label(idle), "Hide action did not reset")
@@ -149,7 +203,7 @@ def run_main(browser, watch, right):
     time.sleep(0.22)
     require(not pixels_for(browser.shot(), "red"), "wrong old leading tile painted")
     kinds |= set(watch.checked_events())
-    require(0 < len(kinds) <= 2 and kinds <= {b"Left040.jpg", b"Left045.jpg", b"Left050.jpg"},
+    require(0 < len(kinds) <= 8 and kinds <= {b"Left040.jpg", b"Left045.jpg", b"Left050.jpg"},
             ("late unexpected candidate count or source", kinds))
     browser.scroll(4, 20)
     wait(lambda: browser.footer_label(idle), "wheel failed to reset batch")
@@ -180,6 +234,24 @@ def run_main(browser, watch, right):
     require(not pixels_for(browser.shot(), "red") and watch.checked_events() == [],
             "resize retained prior output or started another request")
 
+    # Opening an ordinary Terminal changes pane geometry without a window
+    # resize. The footer moves; neither open nor close can resume the batch.
+    before_terminal = wait(lambda: browser.footer_label(idle), "old footer missing")
+    browser.click_preview()
+    drained_cycles(watch, expected)
+    wait(lambda: pixels_for(browser.shot(), "red"), "before Terminal no image")
+    browser.key("ctrl+grave")
+    upper_footer = wait(lambda: browser.recognized(idle, lambda w,h: (0,h//2,w,h-85)),
+                        "Terminal did not move the live file pane footer")
+    require(upper_footer[1] < before_terminal[1] - 80, ("wrong Terminal geometry", upper_footer, before_terminal))
+    require(not pixels_for(browser.shot(), "red") and watch.checked_events() == [],
+            "Terminal geometry retained old pictures or started a refill")
+    # Button, not Control+grave (the shortcut focuses an existing terminal).
+    browser.x("mousemove", "--window", browser.window, 960, 21, "click", 1)
+    wait(lambda: browser.footer_label(idle), "closing Terminal did not restore original footer")
+    require(not pixels_for(browser.shot(), "red") and watch.checked_events() == [],
+            "same-geometry Terminal roundtrip restarted images")
+
     browser.key("ctrl+shift+F6")
     time.sleep(0.32)
     browser.key("F6")
@@ -187,35 +259,42 @@ def run_main(browser, watch, right):
     browser.key("ctrl+a")
     browser.x("type", str(right))
     browser.key("Return")
-    time.sleep(0.42)
-    # Both panes exist at this fixture width; use the real active-pane
-    # layout shortcut, not a hard-coded pointer position during reflow.
-    require(browser.shot().size == (1010, 690), "unexpected pane-control layout dimensions")
+    def peer_list_painted():
+        shot = browser.shot()
+        require(shot.size == (1010, 690), "unexpected pane-control layout dimensions")
+        ink = io.BytesIO()
+        shot.crop((499, 246, 765, 430)).resize((532, 368)).save(ink, format="PNG")
+        transcript = sp.run(["tesseract", "stdin", "stdout", "--psm", "11"],
+                            input=ink.getvalue(), check=True, timeout=8,
+                            capture_output=True).stdout.decode()
+        return re.search(r"peer[o0][o0]1", re.sub(r"\s+", "", transcript), re.IGNORECASE)
+    # The visible row proves the asynchronous path operation completed. A
+    # fixed sleep can send a shortcut to the still-open path editor instead.
+    wait(peer_list_painted, "peer listing did not settle in the right pane")
+    browser.x("mousemove", "--window", browser.window, 742, 624, "click", 1)
     browser.key("ctrl+2")
-    wait(lambda: browser.footer_label(idle), "right Grid had no one-shot action")
+    wait(lambda: browser.pane_footer(idle, "right"), "right Grid had no one-shot action")
     require(watch.checked_events() == [], "peer opened content without opt-in")
-    browser.key("F6")
-    wait(lambda: browser.footer_label(idle), "return to left Grid failed")
-    browser.click_preview()
+    browser.x("mousemove", "--window", browser.window, 457, 624, "click", 1)
+    wait(lambda: browser.pane_footer(idle, "left"), "return to left Grid failed")
+    browser.click_preview(pane="left")
     visible = wait(lambda: pixels_for(browser.shot(), "red"), "split left image not painted")
     width = browser.shot().width
     require(max(x for x, _ in visible) < width // 2, "left opt-in painted the peer")
     time.sleep(0.2)
     touched = set(watch.checked_events())
-    require(b"Left000.jpg" in touched and touched <= {b"Left000.jpg", b"Left001.jpg"},
+    require(b"Left000.jpg" in touched and touched <= {f"Left{n:03}.jpg".encode() for n in range(8)},
             ("split opt-in opened peer or non-nominated data", touched))
     browser.key("F6")
-    wait(lambda: browser.footer_label(idle), "pane switch did not reset the opt-in")
+    wait(lambda: browser.pane_footer(idle, "right"), "pane switch did not reset the opt-in")
     require(not pixels_for(browser.shot(), "red") and watch.checked_events() == [],
             "pane switch retained or started data work")
-    browser.click_preview()
+    browser.click_preview(pane="right")
     visible = wait(lambda: pixels_for(browser.shot(), "red"), "explicit peer opt-in did not load")
     require(min(x for x, _ in visible) >= width // 2, "right opt-in painted the left pane")
-    time.sleep(0.2)
-    require(set(watch.checked_events(with_masks=True)) == {(b"Peer001.jpg", 0x01), (b"Peer001.jpg", 0x20)},
-            "right opt-in read another source")
+    drained_cycles(watch, {b"Peer001.jpg"})
     browser.key("F6")
-    wait(lambda: browser.footer_label(idle), "right away/back did not reset")
+    wait(lambda: browser.pane_footer(idle, "left"), "right away/back did not reset")
     require(not pixels_for(browser.shot(), "red") and watch.checked_events() == [],
             "right away/back reactivated images")
     browser.click_preview()
@@ -267,8 +346,13 @@ def main():
     for directory in [left, right, *(root / name for name in ("config", "cache", "data", "run"))]:
         directory.mkdir(parents=True, mode=0o700)
     for n in range(90):
-        if n in (0, 1, 2, 40, 45, 50):
-            colors = ((248, 5, 8), (3, 10, 248)) if n == 0 else ((9, 245, 24), (247, 242, 1))
+        if n == 1:
+            (left / "Left001.jpg").write_bytes(b"Not a JPEG. The admitted decode must fail.")
+        elif n < 9 or n in (40, 45, 50):
+            colors = {
+                0: ((248, 5, 8), (3, 10, 248)),
+                7: ((249, 3, 249), (2, 237, 245)),
+            }.get(n, ((9, 245, 24), (247, 242, 1)))
             photo(left / f"Left{n:03}.jpg", *colors)
         else:
             (left / f"Left{n:03}.txt").write_text("synthetic")
@@ -294,7 +378,7 @@ def main():
         env.pop(key, None)
     sp.run([xauth, "-f", str(auth), "add", env["DISPLAY"], ".", secrets.token_hex(16)],
            env=env, timeout=5, check=True)
-    watch = SourceWatch([left, right])
+    watch = SourceWatch([left, right], lifecycle=True)
     server = app = None
     try:
         with (root / "xvfb.log").open("w") as log:
@@ -315,7 +399,7 @@ def main():
             run_main(browser, watch, right)
             browser.shot().save(root / "final.png")
         require(not (root / "config" / "wanderer-gpui").exists(), "action wrote a profile")
-        print(f"PASS normal GPUI exact two visible thumbnails and viewport reset ({root})")
+        print(f"PASS normal GPUI eight original attempts, failed-source refill, ordered observed access cycles and viewport reset ({root})")
     except BaseException:
         print(f"Evidence: {root}", file=sys.stderr)
         if app is not None and app.poll() is None:

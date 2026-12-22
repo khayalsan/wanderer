@@ -30,6 +30,16 @@ pub struct Job {
     canceled: Arc<AtomicBool>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Settlement {
+    /// The matching worker stopped while its reservation was still current.
+    Current,
+    /// The matching worker stopped after its epoch was canceled, freeing capacity only.
+    Revoked,
+    /// No matching live reservation was removed (duplicate or foreign completion).
+    Unknown,
+}
+
 impl Job {
     pub fn slot(&self) -> usize {
         self.slot
@@ -67,6 +77,15 @@ impl Jobs {
         }
     }
 
+    pub fn has_pending(&self) -> bool {
+        self.active.as_ref().is_some_and(|epoch| {
+            epoch
+                .wanted
+                .iter()
+                .any(|slot| !epoch.attempted.contains(slot))
+        })
+    }
+
     pub fn admit(&mut self) -> Option<Job> {
         if self.running.len() >= MAX_RUNNING {
             return None;
@@ -87,19 +106,28 @@ impl Jobs {
     /// A true result only identifies the current reservation; the caller
     /// must still verify the active viewport and checked source result.
     pub fn settle(&mut self, job: &Job) -> bool {
+        self.settle_outcome(job) == Settlement::Current
+    }
+
+    pub fn settle_outcome(&mut self, job: &Job) -> Settlement {
         if !self
             .running
             .get(&job.slot)
             .is_some_and(|reservation| Arc::ptr_eq(reservation, &job.canceled))
         {
-            return false;
+            return Settlement::Unknown;
         }
         self.running.remove(&job.slot);
-        !job.canceled.load(Ordering::Relaxed)
+        if !job.canceled.load(Ordering::Relaxed)
             && self
                 .active
                 .as_ref()
                 .is_some_and(|epoch| epoch.wanted.contains(&job.slot))
+        {
+            Settlement::Current
+        } else {
+            Settlement::Revoked
+        }
     }
 }
 

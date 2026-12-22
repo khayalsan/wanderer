@@ -8,11 +8,13 @@ use wanderer_gpui::{
     pane_zoom::Geometry,
     panes::{ActiveFolderOrigin, PaneTypesOrigin},
     quick_preview::thumbnail,
-    thumbnail_jobs::{Job, Jobs},
+    thumbnail_jobs::{Job, Jobs, Settlement},
     thumbnail_plan::{Viewport, planned_slots},
 };
 
-const MAX: usize = 2;
+// Attempted and retained sources per click, NOT simultaneous worker count.
+// Jobs reserves at most two workers (including still-running revoked work).
+const MAX_VISIBLE_ATTEMPTS: usize = 8;
 
 #[derive(Default)]
 pub(super) struct GridThumbnails {
@@ -32,8 +34,82 @@ struct Ticket {
     identity: Rc<Cell<bool>>, // true only until first revocation
     basis: Basis,
     stamp: Stamp,
+    shell: Shell,
     window: Size<Pixels>,
     scale: f32,
+    refill: Rc<PaintRefill>,
+}
+
+/// Compare the live workspace model too: a docking or terminal action can
+/// change pane geometry before UniformList updates its last measured stamp.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Shell {
+    files: Option<Rect>,
+    pane_size: (f32, f32),
+    split: Option<(Axis, f32, f32)>,
+    terminal_top: f32,
+    terminal_height: f32,
+    find: bool,
+}
+
+impl Shell {
+    fn current(browser: &Browser, window: &Window, key: (PaneId, u64)) -> Self {
+        let frame = browser.file_frame(window);
+        Self {
+            files: frame.panel(Panel::Files),
+            pane_size: frame.pane_size(key.0),
+            split: frame
+                .split
+                .map(|split| (split.axis, split.first, split.second)),
+            terminal_top: browser.embedded_terminal_top_height(window),
+            terminal_height: browser.embedded_terminal_height(window),
+            find: browser.find.contains_key(&key),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum RefillPhase {
+    #[default]
+    Idle,
+    Pending(u64),
+    Painted(u64),
+}
+
+#[derive(Default)]
+struct PaintRefill {
+    serial: Cell<u64>,
+    phase: Cell<RefillPhase>,
+}
+
+impl PaintRefill {
+    // Only a real worker retirement requests admission. Repaint alone never
+    // fattens the requested batch or recycles a worker.
+    fn request(&self) {
+        let serial = self
+            .serial
+            .get()
+            .checked_add(1)
+            .expect("thumbnail paint epoch exhausted");
+        self.serial.set(serial);
+        self.phase.set(RefillPhase::Pending(serial));
+    }
+
+    fn witness(&self) -> Option<u64> {
+        let RefillPhase::Pending(serial) = self.phase.get() else {
+            return None;
+        };
+        self.phase.set(RefillPhase::Painted(serial));
+        Some(serial)
+    }
+
+    fn claim(&self, serial: u64) -> bool {
+        if self.phase.get() != RefillPhase::Painted(serial) {
+            return false;
+        }
+        self.phase.set(RefillPhase::Idle);
+        true
+    }
 }
 
 #[derive(Clone)]
@@ -94,6 +170,7 @@ impl Ticket {
             && self.window == window.viewport_size()
             && self.scale == window.scale_factor()
             && self.basis.current(browser, window)
+            && self.shell == Shell::current(browser, window, self.basis.folder.key())
             && Stamp::measure(&self.basis.scroll) == Some(self.stamp)
     }
 }
@@ -305,7 +382,7 @@ impl Body {
             }
             Some((slot, well.rect))
         })
-        .take(MAX)
+        .take(MAX_VISIBLE_ATTEMPTS)
         .collect();
         Some(Proof {
             clip,
@@ -358,11 +435,18 @@ impl Body {
                 });
             }
         }
-        if first || !compatible {
+        // Only this actual body-paint callback can issue a refill witness;
+        // neither a measurement nor a worker callback can mint one.
+        let refill = if compatible && !first {
+            self.ticket.refill.witness()
+        } else {
+            None
+        };
+        if first || !compatible || refill.is_some() {
             let ticket = self.ticket.clone();
             window.defer(cx, move |window, cx| {
                 let _ = browser.update(cx, |this, cx| {
-                    this.accept_grid_thumbnail_paint(&ticket, proof, window, cx)
+                    this.accept_grid_thumbnail_paint(&ticket, proof, refill, window, cx)
                 });
             });
         }
@@ -381,9 +465,23 @@ fn to_frame(thumb: thumbnail::Thumbnail) -> Option<Arc<RenderImage>> {
     )])))
 }
 
-fn admit_batch(jobs: &mut Jobs, slots: impl IntoIterator<Item = usize>) -> Vec<Job> {
-    jobs.install(slots);
-    (0..MAX).map_while(|_| jobs.admit()).collect()
+fn admit_reviewed(jobs: &mut Jobs) -> Vec<Job> {
+    std::iter::from_fn(|| jobs.admit()).collect()
+}
+
+/// Do not recycle a reservation from a duplicate/foreign completion. A
+/// revoked worker really winding down can release *capacity*, never pixels or
+/// authority: only the current explicitly reviewed batch can use that space.
+fn finish_reviewed(jobs: &mut Jobs, job: &Job, refill: Option<&PaintRefill>) -> (Settlement, bool) {
+    let outcome = jobs.settle_outcome(job);
+    if outcome != Settlement::Unknown
+        && jobs.has_pending()
+        && let Some(refill) = refill
+    {
+        refill.request();
+        return (outcome, true);
+    }
+    (outcome, false)
 }
 
 impl Browser {
@@ -422,10 +520,13 @@ impl Browser {
                 let hide = this.grid_thumbnails.as_ref().is_some_and(|state| state.active.is_some());
                 if hide {
                     this.revoke_grid_thumbnails(window);
-                } else if let Some(state) = &mut this.grid_thumbnails {
+                } else {
+                    let shell = Shell::current(this, window, expected.folder.key());
+                    let Some(state) = &mut this.grid_thumbnails else { return };
                     state.active = Some(Activation {
                         ticket: Ticket { identity: Rc::new(Cell::new(true)), basis: expected.clone(),
-                            stamp, window: window.viewport_size(), scale: window.scale_factor() },
+                            stamp, shell, window: window.viewport_size(), scale: window.scale_factor(),
+                            refill: Rc::new(PaintRefill::default()) },
                         proof: None,
                         images: Vec::new(),
                     });
@@ -445,15 +546,13 @@ impl Browser {
         })
     }
 
-    pub(super) fn check_grid_thumbnails(&mut self, window: &mut Window) {
+    pub(super) fn check_grid_thumbnails(&mut self, window: &mut Window) -> bool {
         let expired = self
             .grid_thumbnails
             .as_ref()
             .and_then(|state| state.active.as_ref())
             .is_some_and(|active| !active.ticket.live(self, window));
-        if expired {
-            self.revoke_grid_thumbnails(window);
-        }
+        expired && self.revoke_grid_thumbnails(window)
     }
 
     pub(super) fn revoke_grid_thumbnails(&mut self, window: &mut Window) -> bool {
@@ -475,6 +574,7 @@ impl Browser {
         &mut self,
         ticket: &Ticket,
         proof: Option<Proof>,
+        refill: Option<u64>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -493,17 +593,46 @@ impl Browser {
             cx.notify();
             return;
         };
-        if active.proof.is_some() {
+        if let Some(frozen) = &active.proof {
+            if *frozen != proof {
+                self.revoke_grid_thumbnails(window);
+                cx.notify();
+                return;
+            }
+            if refill.is_some_and(|serial| ticket.refill.claim(serial)) {
+                let jobs = admit_reviewed(&mut state.jobs);
+                Self::run_grid_thumbnail_jobs(ticket, jobs, window, cx);
+            }
             return;
-        } // exactly one admission batch
+        }
+        if refill.is_some() {
+            return;
+        }
+        // Only the first accepted paint installs a slot list.
         let slots = proof
             .wells
             .iter()
             .map(|(slot, _)| *slot)
             .collect::<Vec<_>>();
         active.proof = Some(proof);
-        let jobs = admit_batch(&mut state.jobs, slots);
-        let started = !jobs.is_empty();
+        state.jobs.install(slots);
+        let jobs = admit_reviewed(&mut state.jobs);
+        if jobs.is_empty() {
+            // If canceled work still owns both reservations, require a fresh
+            // click; do not leave a delayed, never-started authorization.
+            self.revoke_grid_thumbnails(window);
+            cx.notify();
+            return;
+        }
+        Self::run_grid_thumbnail_jobs(ticket, jobs, window, cx);
+    }
+
+    fn run_grid_thumbnail_jobs(
+        ticket: &Ticket,
+        jobs: Vec<Job>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         for job in jobs {
             let folder = ticket.basis.location.path.clone();
             let row = ticket.basis.location.rows[ticket.basis.order[job.slot()]].clone();
@@ -522,10 +651,6 @@ impl Browser {
             })
             .detach();
         }
-        if !started {
-            self.revoke_grid_thumbnails(window);
-            cx.notify();
-        }
     }
 
     fn settle_grid_thumbnail(
@@ -536,17 +661,38 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.check_grid_thumbnails(window);
+        let revoked = self.check_grid_thumbnails(window);
+        // A previous worker may settle while a new explicitly reviewed batch
+        // is active. Test the current ticket; never use the finished worker's
+        // ticket as proof that a new batch is now visible.
+        let reviewed = self
+            .grid_thumbnails
+            .as_ref()
+            .and_then(|state| state.active.as_ref())
+            .filter(|active| active.proof.is_some() && active.ticket.live(self, window))
+            .map(|active| active.ticket.clone());
         let Some(state) = &mut self.grid_thumbnails else {
             return;
         };
-        let current = state.jobs.settle(&job);
-        if current
+        let (outcome, repaint) = finish_reviewed(
+            &mut state.jobs,
+            &job,
+            reviewed.as_ref().map(|ticket| ticket.refill.as_ref()),
+        );
+        if outcome == Settlement::Current
+            && let Some(reviewed) = &reviewed
+            && Rc::ptr_eq(&reviewed.identity, &ticket.identity)
             && let Some(active) = &mut state.active
-            && Rc::ptr_eq(&active.ticket.identity, &ticket.identity)
+            && active
+                .proof
+                .as_ref()
+                .is_some_and(|proof| proof.wells.iter().any(|(slot, _)| *slot == job.slot()))
             && let Some(image) = result
         {
             active.images.push((job.slot(), image));
+            cx.notify();
+        }
+        if repaint || revoked {
             cx.notify();
         }
     }
@@ -556,17 +702,132 @@ impl Browser {
 mod tests {
     use super::*;
 
+    fn slots(reserved: &[Job]) -> Vec<usize> {
+        reserved.iter().map(Job::slot).collect()
+    }
+
+    fn admit_after_paint(jobs: &mut Jobs, refill: &PaintRefill) -> Vec<Job> {
+        let witness = refill.witness().expect("pending refill");
+        assert!(refill.claim(witness));
+        admit_reviewed(jobs)
+    }
+
     #[test]
-    fn one_shot_batch_does_not_reuse_a_canceled_worker_slot_before_settlement() {
+    fn success_and_failure_both_refill_once_from_the_frozen_batch() {
         let mut jobs = Jobs::default();
-        let old = admit_batch(&mut jobs, [9]).pop().unwrap();
-        let now = admit_batch(&mut jobs, [11, 12, 13]);
-        assert_eq!(now.iter().map(Job::slot).collect::<Vec<_>>(), [11]);
-        assert!(!jobs.settle(&old));
-        assert!(jobs.settle(&now[0]));
-        // The controller never calls admit again until a fresh user action.
-        let next = admit_batch(&mut jobs, [20, 21, 22]);
-        assert_eq!(next.iter().map(Job::slot).collect::<Vec<_>>(), [20, 21]);
+        let refill = PaintRefill::default();
+        jobs.install(0..MAX_VISIBLE_ATTEMPTS);
+        let admitted = admit_reviewed(&mut jobs);
+        assert_eq!(slots(&admitted), [0, 1]);
+        // The fence sees only actual worker completion, not the raster result.
+        assert_eq!(
+            finish_reviewed(&mut jobs, &admitted[0], Some(&refill)),
+            (Settlement::Current, true)
+        );
+        let two = admit_after_paint(&mut jobs, &refill);
+        assert_eq!(slots(&two), [2]);
+        assert_eq!(
+            finish_reviewed(&mut jobs, &admitted[1], Some(&refill)),
+            (Settlement::Current, true)
+        );
+        let three = admit_after_paint(&mut jobs, &refill);
+        assert_eq!(slots(&three), [3]);
+        assert_eq!(
+            finish_reviewed(&mut jobs, &admitted[0], Some(&refill)),
+            (Settlement::Unknown, false)
+        );
+        let mut waiting = vec![two, three];
+        for expected in 4..8 {
+            let done = waiting.remove(0);
+            assert_eq!(
+                finish_reviewed(&mut jobs, &done[0], Some(&refill)),
+                (Settlement::Current, true)
+            );
+            let next = admit_after_paint(&mut jobs, &refill);
+            assert_eq!(slots(&next), [expected]);
+            waiting.push(next);
+        }
+        for done in waiting {
+            assert_eq!(
+                finish_reviewed(&mut jobs, &done[0], Some(&refill)),
+                (Settlement::Current, false)
+            );
+        }
+        assert!(refill.witness().is_none());
+    }
+
+    #[test]
+    fn canceled_workers_release_only_on_actual_completion_with_no_epoch_replay() {
+        let mut jobs = Jobs::default();
+        let refill = PaintRefill::default();
+        jobs.install([0, 1, 2]);
+        let old = admit_reviewed(&mut jobs);
+        jobs.invalidate();
+        jobs.install([0, 1, 7]); // newer identical slots, both old workers held
+        assert!(old.iter().all(|job| {
+            job.cancel_token()
+                .load(std::sync::atomic::Ordering::Relaxed)
+        }));
+        assert!(admit_reviewed(&mut jobs).is_empty());
+        jobs.invalidate(); // a click that started no worker cannot linger
+        assert_eq!(
+            finish_reviewed(&mut jobs, &old[0], None),
+            (Settlement::Revoked, false)
+        );
+        jobs.install([0, 1, 8]); // fresh explicit click while old slot 1 is held
+        let new = admit_reviewed(&mut jobs);
+        assert_eq!(slots(&new), [0]);
+        assert!(admit_reviewed(&mut jobs).is_empty());
+        assert_eq!(
+            finish_reviewed(&mut jobs, &old[0], Some(&refill)),
+            (Settlement::Unknown, false)
+        );
+        assert_eq!(
+            finish_reviewed(&mut jobs, &old[1], Some(&refill)),
+            (Settlement::Revoked, true)
+        );
+        let second = admit_after_paint(&mut jobs, &refill);
+        assert_eq!(slots(&second), [1]);
+        jobs.invalidate();
+        assert_eq!(
+            finish_reviewed(&mut jobs, &new[0], None),
+            (Settlement::Revoked, false)
+        );
+        assert_eq!(
+            finish_reviewed(&mut jobs, &second[0], None),
+            (Settlement::Revoked, false)
+        );
+        assert!(admit_reviewed(&mut jobs).is_empty());
+    }
+
+    #[test]
+    fn unknown_completion_does_not_request_a_refill_even_if_capacity_is_free() {
+        let mut jobs = Jobs::default();
+        let refill = PaintRefill::default();
+        jobs.install([4, 5]);
+        let mut foreign = Jobs::default();
+        foreign.install([4]);
+        let unrelated = foreign.admit().unwrap();
+        assert_eq!(
+            finish_reviewed(&mut jobs, &unrelated, Some(&refill)),
+            (Settlement::Unknown, false)
+        );
+        assert!(refill.witness().is_none());
+        assert_eq!(slots(&admit_reviewed(&mut jobs)), [4, 5]);
+    }
+
+    #[test]
+    fn each_refill_requires_an_unconsumed_fresh_paint_after_latest_completion() {
+        let fence = PaintRefill::default();
+        assert!(fence.witness().is_none());
+        fence.request();
+        assert!(!fence.claim(1)); // last paint, before completion, cannot be used
+        let old_paint = fence.witness().unwrap();
+        fence.request();
+        assert!(!fence.claim(old_paint)); // another completion required a newer paint
+        let new_paint = fence.witness().unwrap();
+        assert!(fence.claim(new_paint));
+        assert!(!fence.claim(new_paint)); // duplicate deferred turn is inert
     }
 
     #[test]

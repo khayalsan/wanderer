@@ -63,8 +63,8 @@ a durable source receipt.
 ## Explicit native Grid action (Linux/X11)
 
 The active ordinary Grid folder's footer has **Preview visible images**.
-One press opens at most two ranked, fully visible PNG/JPEG tiles; **Hide
-image previews** clears them. A new scroll, view, filter, folder, pane, tab,
+One press attempts at most eight ranked, fully visible PNG/JPEG tiles, with no more than two workers at once. A settled worker frees capacity, but the original batch refills only after another actual compatible paint confirms precisely the same fully visible wells and current workspace geometry. **Hide
+image previews** clears it. A new scroll, view, filter, folder, pane, tab,
 window size or window-focus change clears the batch instead of rereading files.
 The action stores no setting, performs no idle scanning, and has no List,
 Details, Wayland or Windows equivalent. The existing F8/F11 private test
