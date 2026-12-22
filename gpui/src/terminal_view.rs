@@ -768,6 +768,7 @@ impl Browser {
         let shortcut_screen = button_screen.clone();
         let has_output = !button_screen.is_empty();
         let clear_output = terminal.output.clone();
+        let return_output = terminal.output.clone();
         let painted_screen = gpui::StyledText::new(button_screen.clone());
         let painted_screen = if screen.colors().next().is_some() {
             let foregrounds = foreground_ink(palette);
@@ -853,7 +854,29 @@ impl Browser {
                                 )
                                 .when(terminal.from_latest != 0, |header| {
                                     header.child(
-                                        div().text_color(rgb(palette.muted)).child("Scrollback"),
+                                        button(
+                                            cx,
+                                            "return-live-terminal",
+                                            if window.viewport_size().width < px(600.) { "Live" } else { "Back to live" },
+                                        )
+                                            .h(px(24.))
+                                            .text_xs()
+                                            .flex_shrink_0()
+                                            .role(gpui::Role::Button)
+                                            .aria_label("Return to live terminal output")
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                if !window.is_window_active() || this.workspace_modal_open() {
+                                                    return;
+                                                }
+                                                let Some(current) = this.terminal.as_mut().filter(|live|
+                                                    Arc::ptr_eq(&live.output, &return_output)
+                                                        && !live.resizing()
+                                                        && live.from_latest != 0
+                                                ) else { return };
+                                                current.from_latest = 0;
+                                                current.focus.focus(window, cx);
+                                                cx.notify();
+                                            })),
                                     )
                                 })
                                 .when(has_output, |header| {
