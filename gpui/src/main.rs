@@ -17,6 +17,7 @@ mod named_workspace_view;
 mod new_folder_view;
 mod path_edit_view;
 mod quick_preview_view;
+mod row_menu;
 mod search_dialog;
 mod search_view;
 mod session_view;
@@ -92,6 +93,7 @@ actions!(
         SwitchPane,
         OpenSettings,
         EditPath,
+        FileContext,
         NextTab,
         PreviousTab
     ]
@@ -221,6 +223,7 @@ struct Browser {
     find: HashMap<(PaneId, u64), (Entity<FindInput>, Subscription)>,
     search_dialog: Option<search_dialog::SearchDialog>,
     path_edit: Option<path_edit_view::PathEditor>,
+    row_menu: Option<row_menu::RowMenu>,
     #[cfg(target_os = "linux")]
     new_folder: Option<new_folder_view::NewFolderDialog>,
     quick_preview: Option<quick_preview_view::QuickPreview>,
@@ -304,6 +307,7 @@ impl Browser {
             find: HashMap::new(),
             search_dialog: None,
             path_edit: None,
+            row_menu: None,
             #[cfg(target_os = "linux")]
             new_folder: None,
             quick_preview: None,
@@ -1187,6 +1191,7 @@ impl Browser {
             .is_some_and(|workspace| workspace.tab().chosen.as_ref() == Some(&row.path));
         let path = row.path.clone();
         let is_folder = row.kind == Kind::Folder;
+        let menu_path = path.clone();
         let icon = |width| self.preview_icon(pane, row, width, cx);
         div()
             .id(("file-row", index))
@@ -1241,6 +1246,13 @@ impl Browser {
                             .child(file_size(row.size)),
                     )
             })
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                    this.row_context(pane, menu_path.clone(), event.position, window, cx);
+                    cx.stop_propagation();
+                }),
+            )
             .on_click(
                 cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                     if !this.state.activate(pane) {
@@ -1483,7 +1495,7 @@ impl Browser {
             .map(|(input, _)| input.clone());
         let scroll = self.scroll.entry((pane, active_tab)).or_default().clone();
         let base_scroll = scroll.0.borrow().base_handle.clone();
-        let preview_open = self.quick_preview.is_some();
+        let wheel_blocked = self.workspace_modal_open() || self.row_menu.is_some();
         let browser = cx.entity().downgrade();
         let selected = self.state.active_id() == pane;
         let split = self.state.other_id().is_some();
@@ -1708,7 +1720,7 @@ impl Browser {
                                             window.on_mouse_event(
                                                 move |event: &ScrollEvent, phase, _, cx| {
                                                     if phase != DispatchPhase::Capture
-                                                        || preview_open
+                                                        || wheel_blocked
                                                         || !event.modifiers.control
                                                         || !bounds.contains(&event.position)
                                                     {
@@ -1817,6 +1829,7 @@ impl Render for Browser {
         #[cfg(target_os = "linux")]
         let appimage_overlay = self.appimage_overlay(window, cx);
         let search_overlay = self.search_overlay(window, cx);
+        let row_context_overlay = self.row_context_overlay(window, cx);
         let path_edit_overlay = self.path_edit_overlay(window, cx);
         #[cfg(target_os = "linux")]
         let new_folder_open = self.new_folder.is_some();
@@ -2052,6 +2065,7 @@ impl Render for Browser {
                     && !self.settings.is_open()
                     && self.path_edit.is_none()
                     && !new_folder_open
+                    && self.row_menu.is_none()
                 {
                     "Wanderer"
                 } else {
@@ -2068,6 +2082,9 @@ impl Render for Browser {
                 if !new_folder_open {
                     this.open_path_edit(window, cx);
                 }
+            }))
+            .on_action(cx.listener(|this, _: &FileContext, window, cx| {
+                this.keyboard_row_context(window, cx)
             }))
             .on_action(cx.listener(|this, _: &DismissSort, window, cx| {
                 #[cfg(target_os = "linux")]
@@ -2391,6 +2408,7 @@ impl Render for Browser {
                     None::<Div>
                 }
             })
+            .children(row_context_overlay)
             .children(search_overlay)
             .children(path_edit_overlay)
             .children({
@@ -2461,6 +2479,7 @@ fn build_startup_keys(
         user!(NextTab, NextTab, Some(tab_keys)),
         user!(PreviousTab, PreviousTab, Some(tab_keys)),
         user!(EditPath, EditPath, Some(tab_keys)),
+        fixed!("shift-f10", FileContext, Some(tab_keys)),
         user!(Settings, OpenSettings, Some("Wanderer && !FindInput && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport")),
         fixed!(
             shortcut_keys::DIVIDER,
