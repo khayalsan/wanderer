@@ -172,16 +172,22 @@ pub struct Preferences {
 impl Preferences {
     /// A preserved custom shortcut can occupy a default added later.
     pub fn default_owner(&self, action: ShortcutAction) -> Option<ShortcutAction> {
-        if !action.may_yield_default() || self.overrides.contains_key(&action) {
+        if !action.available()
+            || !action.may_yield_default()
+            || self.overrides.contains_key(&action)
+        {
             return None;
         }
         self.overrides
             .iter()
-            .find(|(_, key)| key.as_deref() == Some(action.default_key()))
+            .find(|(owner, key)| owner.available() && key.as_deref() == Some(action.default_key()))
             .map(|(&owner, _)| owner)
     }
 
     pub fn effective(&self, action: ShortcutAction) -> Option<&str> {
+        if !action.available() {
+            return None;
+        }
         match self.overrides.get(&action) {
             Some(chord) => chord.as_deref(),
             None if self.default_owner(action).is_some() => None,
@@ -379,12 +385,40 @@ mod tests {
     }
 
     #[test]
+    fn linux_new_folder_shortcut_is_not_active_on_other_platforms() {
+        let action = NewFolder;
+        let original = Preferences::default();
+        assert_eq!(
+            original.effective(action),
+            if cfg!(target_os = "linux") {
+                Some("ctrl-shift-n")
+            } else {
+                None
+            }
+        );
+        let prefs: Preferences = serde_json::from_str(
+            r#"{"version":1,"overrides":{"newTab":"ctrl-shift-n","newFolder":"ctrl-shift-j"}}"#,
+        )
+        .unwrap();
+        assert_eq!(prefs.effective(NewTab), Some("ctrl-shift-n"));
+        assert_eq!(
+            prefs.effective(action),
+            if cfg!(target_os = "linux") {
+                Some("ctrl-shift-j")
+            } else {
+                None
+            }
+        );
+        assert!(serde_json::to_string(&prefs).unwrap().contains("newFolder"));
+    }
+
+    #[test]
     fn defaults_are_complete_and_shared_with_guide() {
         let prefs = Preferences::default();
         assert_eq!(prefs.effective(EditPath), Some("ctrl-l"));
         for (&action, &(name, key)) in ShortcutAction::ALL.iter().zip(crate::shortcut_keys::SHOWN) {
             assert_eq!(action.label(), name);
-            assert_eq!(prefs.effective(action), Some(key));
+            assert_eq!(prefs.effective(action), action.available().then_some(key));
             assert_eq!(prefs.validate(action, key).unwrap(), key);
         }
     }

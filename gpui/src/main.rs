@@ -109,6 +109,7 @@ actions!(
         GridView,
         FindInFolder,
         OpenIndexedSearch,
+        OpenNewFolder,
         ToggleQuickPreview,
         DismissSort,
         DividerBack,
@@ -2590,6 +2591,12 @@ impl Render for Browser {
                     this.open_indexed_search_dialog(window, cx);
                 }
             }))
+            .on_action(cx.listener(|_this, _: &OpenNewFolder, _window, _cx| {
+                #[cfg(target_os = "linux")]
+                if !_this.file_keyboard_blocked() {
+                    _this.open_new_folder(_window, _cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &NewTab, _, cx| this.new_tab(cx)))
             .on_action(cx.listener(|this, _: &NextTab, _, cx| this.cycle_tabs(false, cx)))
             .on_action(cx.listener(|this, _: &PreviousTab, _, cx| this.cycle_tabs(true, cx)))
@@ -2824,6 +2831,11 @@ fn build_startup_keys(
         user!(Sidebar, TogglePlaces, Some(dock_toggle_keys)),
         user!(Details, ToggleDetails, Some(dock_toggle_keys)),
         user!(SystemSearch, OpenIndexedSearch, Some(dock_toggle_keys)),
+        if cfg!(target_os = "linux") {
+            user!(NewFolder, OpenNewFolder, Some(dock_toggle_keys))
+        } else {
+            None
+        },
         user!(NextTab, NextTab, Some(tab_keys)),
         user!(PreviousTab, PreviousTab, Some(tab_keys)),
         user!(EditPath, EditPath, Some(tab_keys)),

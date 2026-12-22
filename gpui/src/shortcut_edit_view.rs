@@ -6,7 +6,9 @@ use wanderer_gpui::{
 };
 
 fn effective_label(prefs: &Preferences, action: ShortcutAction) -> String {
-    if let Some(chord) = prefs.effective(action) {
+    if !action.available() {
+        "Unavailable on this platform".into()
+    } else if let Some(chord) = prefs.effective(action) {
         label(chord)
     } else if let Some(owner) = prefs.default_owner(action) {
         format!("Default used by {}", owner.label())
@@ -132,7 +134,7 @@ impl ShortcutPage {
         self.rows
             .iter()
             .zip(ShortcutAction::ALL)
-            .filter(|(_, action)| action.is_editable())
+            .filter(|(_, action)| action.is_editable() && action.available())
             .map(|(focus, _)| focus.clone())
             .chain(std::iter::once(self.reset_all.clone()))
             .collect()
@@ -186,7 +188,11 @@ impl Browser {
         cx: &mut Context<Self>,
     ) {
         let settings = &mut self.settings.shortcuts;
-        if !action.is_editable() || !settings.loaded.readable || settings.saving {
+        if !action.available()
+            || !action.is_editable()
+            || !settings.loaded.readable
+            || settings.saving
+        {
             return;
         }
         let Some(page) = self.settings.shortcut_page_mut() else {
@@ -482,7 +488,7 @@ impl Browser {
                 )
                 .children(ShortcutAction::ALL.iter().copied().enumerate().map(
                     |(index, action)| {
-                        let editable = action.is_editable();
+                        let editable = action.is_editable() && action.available();
                         let active = effective_label(&prefs.saved, action);
                         div()
                             .id(("shortcut-row", index))
@@ -505,7 +511,7 @@ impl Browser {
                                     .px_2()
                                     .py_1()
                                     .text_xs()
-                                    .child(if editable {
+                                    .child(if editable || !action.available() {
                                         active
                                     } else {
                                         format!("{active} · fixed")
