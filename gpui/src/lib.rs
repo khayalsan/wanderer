@@ -201,3 +201,7 @@ pub mod zip_extract_member;
 #[allow(dead_code)]
 #[path = "../../src-tauri/src/zip_writer.rs"]
 mod zip_writer;
+
+// This model is an acceptance oracle only: no application route can call it.
+#[cfg(test)]
+mod foreground_refresh_model;

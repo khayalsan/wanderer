@@ -377,3 +377,5 @@ The preview focuses on browsing: tabs, independently navigable split panes, hist
 - Tab and Shift+Tab now reach Previous and Next in a multi-page folder comparison. Enter pages through the existing results without rereading either folder. Linux/X11 verified a three-page comparison, inert first and last endpoints, and filter changes returning to the first page without changing either pane.
 
 - Hover an already opened, fully visible folder tab on Linux to see its full checked path. Linux/X11 verified distinct paths for same-named tabs, unopened restored tabs staying unopened, and hints clearing when a tab is closed, dragged, clipped, or loses window focus. Hovering does not reread either folder.
+
+- A test-only automatic-refresh model checks exact pane and snapshot ownership, preserves a fractional List scroll anchor and visual-only selection through an insertion, and defers changed or unproved object identities. It makes no reads or app state changes; the ordinary app still has no automatic folder refresh.
