@@ -272,6 +272,10 @@ impl Browser {
             .w(px(width))
             .overflow_hidden()
             .flex_shrink_0()
+            .children(crate::details_surface::places_wash(
+                self.settings.panel_layout().is_islands(),
+                palette,
+            ))
             .child(
                 div()
                     .id("sidebar-scroll")

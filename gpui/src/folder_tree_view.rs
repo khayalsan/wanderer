@@ -330,6 +330,10 @@ impl Browser {
                         cx.listener(|this, event, window, cx| this.tree_key(event, window, cx)),
                     )
             })
+            .children(crate::details_surface::places_wash(
+                self.settings.panel_layout().is_islands(),
+                palette,
+            ))
             .child(self.dock_header(Dock::Places, cx))
             .child(body)
     }
