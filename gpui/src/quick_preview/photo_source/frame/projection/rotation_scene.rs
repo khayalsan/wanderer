@@ -350,6 +350,21 @@ impl BoundFrame {
         &self,
         before: PhotoCrop,
     ) -> Result<(CropRotationTicket, CropRotationWork), String> {
+        self.prepare_original_transform(before, TransformAction::RotateClockwise)
+    }
+
+    pub(in crate::quick_preview) fn prepare_horizontal_flip(
+        &self,
+        before: PhotoCrop,
+    ) -> Result<(CropRotationTicket, CropRotationWork), String> {
+        self.prepare_original_transform(before, TransformAction::FlipHorizontal)
+    }
+
+    fn prepare_original_transform(
+        &self,
+        before: PhotoCrop,
+        action: TransformAction,
+    ) -> Result<(CropRotationTicket, CropRotationWork), String> {
         if before.transform() != Transform::default() || before.aspect().is_some() {
             return Err(INVALID_CROP.into());
         }
@@ -361,10 +376,7 @@ impl BoundFrame {
         if before.source_size() != size {
             return Err(INVALID_CROP.into());
         }
-        Ok(self.rotation_work(
-            before,
-            before.transform_by(TransformAction::RotateClockwise),
-        ))
+        Ok(self.rotation_work(before, before.transform_by(action)))
     }
 
     pub(in crate::quick_preview) fn prepare_next_rotation(
@@ -372,6 +384,12 @@ impl BoundFrame {
         scene: &CropRotation,
     ) -> Result<CropRotationStep, String> {
         self.revalidate_projection(&scene.ticket.0, &scene.stamp)?;
+        let transform = scene.draft.transform();
+        // Keep mirror and quarter-turn inspection disjoint. There is no
+        // composed transform control or new edit authority in this flow.
+        if transform.flip_x || transform.flip_y || !(1..=3).contains(&transform.turns) {
+            return Err(INVALID_CROP.into());
+        }
         let draft = scene.draft.transform_by(TransformAction::RotateClockwise);
         if draft.transform() == Transform::default() {
             if draft != scene.base {
@@ -431,6 +449,47 @@ mod tests {
         photo_crop::{Field, ImageBounds},
         quick_preview::photo_source::frame::tests::{Fixture, decode, png},
     };
+
+    #[test]
+    fn horizontal_flip_only_projects_a_checked_original_once() {
+        let bytes = png(140, 100, &vec![0; 140 * 100 * 4], true, false);
+        let fixture = Fixture::new("Synthetic.png", &bytes);
+        let original = decode(fixture.prepare()).unwrap();
+        let other_read = decode(fixture.prepare()).unwrap();
+        let base = PhotoCrop::new(ImageBounds::new(100, 140).unwrap())
+            .set_pixel(Field::Width, 23.)
+            .unwrap()
+            .set_pixel(Field::Height, 31.)
+            .unwrap()
+            .set_pixel(Field::Left, 12.)
+            .unwrap()
+            .set_pixel(Field::Top, 19.)
+            .unwrap();
+        crate::quick_preview::RASTER_READS.with(|reads| reads.set(0));
+        let (ticket, work) = original.prepare_horizontal_flip(base).unwrap();
+        let (_, wrong_work) = original.prepare_horizontal_flip(base).unwrap();
+        assert!(other_read.run_rotation(wrong_work).is_err());
+        let scene = original.run_rotation(work).unwrap();
+        assert!(ticket.accepts(&scene));
+        let draft = scene.draft();
+        assert_eq!(
+            draft.transform(),
+            Transform {
+                turns: 0,
+                flip_x: true,
+                flip_y: false
+            }
+        );
+        let crop = draft.crop();
+        assert_eq!((crop.x, crop.y, crop.width, crop.height), (65, 19, 23, 31));
+        assert_eq!(scene.base, base);
+        assert!(original.prepare_horizontal_flip(draft).is_err());
+        assert!(original.prepare_next_rotation(&scene).is_err());
+        let (cancel, work) = original.prepare_horizontal_flip(base).unwrap();
+        cancel.cancel();
+        assert!(original.run_rotation(work).is_err());
+        crate::quick_preview::RASTER_READS.with(|reads| assert_eq!(reads.get(), 0));
+    }
 
     #[test]
     fn repeated_turns_keep_the_sealed_original_and_restore_exact_identity() {

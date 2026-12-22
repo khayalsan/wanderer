@@ -1,14 +1,15 @@
-//! X11 clockwise Crop flow. The rotated scene is a frozen reading of the
+//! X11 checked Crop transforms. Each projected scene is a frozen reading of the
 //! current original crop; editing remains available via Back to original.
 use super::*;
 use gpui::canvas;
 use std::cell::{Cell, RefCell};
+use wanderer_gpui::photo_crop::Transform;
 use wanderer_gpui::quick_preview::{
     CropRotation, CropRotationEpoch, CropRotationPresented, CropRotationStep, CropRotationTicket,
     CropRotationWork, ReviewedRotation,
 };
 
-const PAINT_NEEDED: &str = "Wait until the whole rotated photo is visible before reviewing.";
+const PAINT_NEEDED: &str = "Wait until the whole photo is visible before reviewing.";
 const PRESENTATION_CHANGED: &str = "The crop view changed. Close and reopen Crop to try again.";
 
 /// GPUI's X11 logical click can pair a Left press with a different button's
@@ -105,12 +106,16 @@ impl State {
         matches!(self.phase, Phase::Original)
     }
 
-    pub(super) fn rotate_focus(&self, cx: &App) -> Option<FocusHandle> {
+    fn can_project(&self, cx: &App) -> bool {
         #[cfg(all(test, feature = "dev-crop-scene"))]
         if dev::fixture_mode(cx) {
-            return None;
+            return false;
         }
-        (self.original() && cx.compositor_name() == "X11").then(|| self.rotate.clone())
+        self.original() && cx.compositor_name() == "X11"
+    }
+
+    pub(super) fn rotate_focus(&self, cx: &App) -> Option<FocusHandle> {
+        self.can_project(cx).then(|| self.rotate.clone())
     }
 
     pub(super) fn finished(&self) -> bool {
@@ -199,26 +204,44 @@ pub(super) fn surface(
     let palette = workspace_palette::get(cx);
     let (title, primary, back_label) = match &state.phase {
         Phase::Original => return None,
-        Phase::Rotating(_) => ("Rotating photo…", None, "Cancel rotation"),
+        Phase::Rotating(_) => ("Transforming photo…", None, "Cancel"),
         Phase::Inspect { scene, .. } => (
-            match scene.draft().transform().turns {
-                1 => "Rotated 90° clockwise",
-                2 => "Rotated 180° clockwise",
-                _ => "Rotated 270° clockwise",
+            match scene.draft().transform() {
+                Transform {
+                    turns: 0,
+                    flip_x: true,
+                    flip_y: false,
+                } => "Flipped horizontally",
+                Transform {
+                    turns: 1,
+                    flip_x: false,
+                    flip_y: false,
+                } => "Rotated 90° clockwise",
+                Transform {
+                    turns: 2,
+                    flip_x: false,
+                    flip_y: false,
+                } => "Rotated 180° clockwise",
+                Transform {
+                    turns: 3,
+                    flip_x: false,
+                    flip_y: false,
+                } => "Rotated 270° clockwise",
+                _ => "Transformed photo",
             },
             Some(state.review.clone()),
             "Back to original",
         ),
         Phase::Checking { .. } => ("Checking crop and destination…", None, "Cancel"),
-        Phase::Reviewed { .. } => ("Review rotated copy", None, "Cancel"),
-        Phase::Saving { .. } => ("Saving rotated copy…", None, "Stop saving"),
-        Phase::Finished { .. } => ("Rotated copy", None, "Done"),
+        Phase::Reviewed { .. } => ("Review crop copy", None, "Cancel"),
+        Phase::Saving { .. } => ("Saving crop copy…", None, "Stop saving"),
+        Phase::Finished { .. } => ("Crop copy", None, "Done"),
     };
     let back = state.back.clone();
     let key_back = back.clone();
     let key_primary = primary.clone();
     let inspected = match &state.phase {
-        Phase::Inspect { scene, .. } => Some((scene.image().id, scene.draft().transform().turns)),
+        Phase::Inspect { scene, .. } => Some((scene.image().id, scene.draft().transform())),
         _ => None,
     };
     let review_image = inspected.map(|(image, _)| image);
@@ -389,7 +412,15 @@ pub(super) fn surface(
     } else {
         footer
     };
-    let footer = if let Some((image, turns)) = inspected {
+    let footer = if let Some((
+        image,
+        Transform {
+            turns: turns @ 1..=3,
+            flip_x: false,
+            flip_y: false,
+        },
+    )) = inspected
+    {
         let id = form.id.clone();
         footer.child(
             button(
@@ -416,6 +447,11 @@ pub(super) fn surface(
     Some(panel.child(footer))
 }
 
+enum InitialProjection<'a> {
+    Clockwise,
+    HorizontalFlip(&'a Rc<()>),
+}
+
 impl Browser {
     pub(super) fn invalidate_rotation(&mut self, id: &Rc<()>, cx: &mut Context<Self>) {
         if let Some(form) = self
@@ -431,6 +467,24 @@ impl Browser {
     }
 
     pub(super) fn rotate_crop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.project_original_crop(InitialProjection::Clockwise, window, cx);
+    }
+
+    pub(super) fn flip_crop_horizontal(
+        &mut self,
+        id: &Rc<()>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.project_original_crop(InitialProjection::HorizontalFlip(id), window, cx);
+    }
+
+    fn project_original_crop(
+        &mut self,
+        action: InitialProjection<'_>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if cx.compositor_name() != "X11"
             || !window.is_window_active()
             || self.preview_reader_busy
@@ -442,7 +496,11 @@ impl Browser {
             return;
         };
         let Some(form) = preview.crop.as_mut().filter(|f| {
-            f.rotation.rotate_focus(cx).is_some()
+            f.rotation.can_project(cx)
+                && match action {
+                    InitialProjection::Clockwise => true,
+                    InitialProjection::HorizontalFlip(id) => Rc::ptr_eq(&f.id, id),
+                }
                 && matches!(f.phase, CropPhase::Edit)
                 && !f.pointer.as_ref().is_some_and(pointer::Pointer::editing)
         }) else {
@@ -462,7 +520,11 @@ impl Browser {
         let Some(bound) = opener.bound.as_ref() else {
             return;
         };
-        let Ok((ticket, work)) = bound.prepare_rotation(draft) else {
+        let work = match action {
+            InitialProjection::Clockwise => bound.prepare_rotation(draft),
+            InitialProjection::HorizontalFlip(_) => bound.prepare_horizontal_flip(draft),
+        };
+        let Ok((ticket, work)) = work else {
             return;
         };
         let bound = opener.bound.take().unwrap();

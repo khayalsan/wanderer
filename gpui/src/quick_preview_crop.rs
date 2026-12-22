@@ -574,6 +574,7 @@ impl Browser {
         let action = form.action.clone();
         let rotate = edit.then(|| form.rotation.rotate_focus(cx)).flatten();
         let rotate_key = rotate.clone();
+        let mirror = rotate.is_some().then(|| form.id.clone());
         let mut focus: Vec<_> = if edit {
             form.fields
                 .iter()
@@ -836,6 +837,19 @@ impl Browser {
                                     this.rotate_crop(window, cx);
                                 }
                             })),
+                    )
+                })
+                .when_some(mirror, |footer, id| {
+                    footer.child(
+                        button(cx, "flip-crop-horizontal", "Flip horizontal")
+                            .role(gpui::Role::Button)
+                            .on_click(cx.listener(
+                                move |this, event: &gpui::ClickEvent, window, cx| {
+                                    if rotation::single_left_click(event) {
+                                        this.flip_crop_horizontal(&id, window, cx);
+                                    }
+                                },
+                            )),
                     )
                 })
                 .when(file_action, |footer| {

@@ -1,7 +1,6 @@
-//! Dormant, one-use rotated Review gate. There is no production constructor
-//! for a paint witness in the ordinary app: the optional developer X11
-//! scene must paint the image and outline, not infer a paint from owning an
-//! image. The synthetic constructor below exists only in tests. No Save route.
+//! One-use transformed Review gate. The active X11 scene must paint both
+//! image and outline; owning a projection is not a paint witness. The
+//! synthetic constructor below exists only in tests. Review never saves.
 use super::*;
 use crate::quick_preview::photo_source::frame::publish::{ReviewedCrop, leaf_name};
 
@@ -65,9 +64,14 @@ impl FrozenRotation {
             height: u32::try_from(source.height.0).map_err(|_| INVALID_CROP)?,
         };
         let crop = requested.crop();
-        if transform.turns >= 4
-            || transform.flip_x
-            || transform.flip_y
+        // Admit only the exact no-composition transforms exposed by the
+        // checked Crop scene. This continues to refuse rotated mirrors
+        // and vertical flips (even with a matching projected frame).
+        let supported = matches!(
+            (transform.turns, transform.flip_x, transform.flip_y),
+            (0..=3, false, false) | (0, true, false)
+        );
+        if !supported
             || requested.aspect().is_some()
             || requested.source_size() != original_size
             || !within_frame_budget(original_size.width, original_size.height)
@@ -294,6 +298,35 @@ mod tests {
     }
 
     #[test]
+    fn horizontal_review_outputs_only_exact_original_pixels_without_publishing() {
+        let f = fixture();
+        let data = fs::read(&f.source).unwrap();
+        let original = decode(f.prepare()).unwrap();
+        let epoch = PaintEpoch::synthetic();
+        let draft = PhotoCrop::new(crate::photo_crop::ImageBounds::new(2, 3).unwrap())
+            .set_pixel(Field::Width, 1.)
+            .unwrap()
+            .set_pixel(Field::Height, 2.)
+            .unwrap()
+            .set_pixel(Field::Left, 1.)
+            .unwrap()
+            .transform_by(TransformAction::FlipHorizontal);
+        let painted = witness(&original, &epoch, draft);
+        let ready = FrozenRotation::freeze(&original, &epoch, painted, draft).unwrap();
+        let proposal = ready.propose(original, &AtomicBool::new(false)).unwrap();
+        // EXIF=6: D A / E B / F C becomes A D / B E / C F. Right-top
+        // selection becomes left-top, including hidden and partial alpha.
+        let crop = proposal.draft().crop();
+        assert_eq!((crop.x, crop.y, crop.width, crop.height), (0, 0, 1, 2));
+        assert_eq!(
+            decode_proposal(&proposal),
+            [PIXELS[0], PIXELS[1]].as_flattened()
+        );
+        assert_eq!(fs::read(&f.source).unwrap(), data);
+        assert_eq!(fs::read_dir(f.source.parent().unwrap()).unwrap().count(), 1);
+    }
+
+    #[test]
     fn rotated_review_refuses_an_epoch_invalidated_after_freeze() {
         let f = fixture();
         let original = decode(f.prepare()).unwrap();
@@ -321,7 +354,9 @@ mod tests {
         let aspect = draft
             .choose_aspect(crate::photo_crop::AspectRatio::preset(1, 1))
             .unwrap();
-        for unsupported in [flip, aspect] {
+        let vertical = PhotoCrop::new(crate::photo_crop::ImageBounds::new(2, 3).unwrap())
+            .transform_by(TransformAction::FlipVertical);
+        for unsupported in [flip, vertical, aspect] {
             assert!(
                 FrozenRotation::freeze(
                     &original,

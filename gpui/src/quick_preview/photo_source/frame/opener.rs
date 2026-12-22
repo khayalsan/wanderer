@@ -90,6 +90,13 @@ impl CheckedCropFrame {
         self.0.prepare_rotation(before)
     }
 
+    pub fn prepare_horizontal_flip(
+        &self,
+        before: PhotoCrop,
+    ) -> Result<(CropRotationTicket, CropRotationWork), String> {
+        self.0.prepare_horizontal_flip(before)
+    }
+
     pub fn prepare_next_rotation(&self, scene: &CropRotation) -> Result<CropRotationStep, String> {
         self.0.prepare_next_rotation(scene)
     }
