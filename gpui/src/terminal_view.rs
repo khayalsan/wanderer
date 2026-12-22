@@ -397,6 +397,7 @@ impl Browser {
                 "Terminal",
                 title_toolbar::Glyph::Terminal,
                 false,
+                false,
             )
             .aria_selected(self.terminal.is_some())
             .when(self.terminal.is_some(), |b| b.bg(rgb(palette.accent_soft)))

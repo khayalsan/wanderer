@@ -308,6 +308,7 @@ struct Browser {
     session: session_view::Session,
     tab_motion: wanderer_gpui::reorder::Motion,
     tab_scroll: gpui::ScrollHandle,
+    desktop_rail: title_toolbar::DesktopRail,
     tab_width_budget: Option<f32>,
     tab_reveal: Option<u64>,
     tab_pointer: Option<gpui::Pixels>,
@@ -413,6 +414,7 @@ impl Browser {
             session,
             tab_motion: Default::default(),
             tab_scroll: gpui::ScrollHandle::new(),
+            desktop_rail: title_toolbar::DesktopRail::default(),
             tab_width_budget: None,
             tab_reveal: Some(initial_tab),
             tab_pointer: None,
@@ -1970,19 +1972,13 @@ impl Render for Browser {
             .enumerate()
             .map(|(index, (label, path))| {
                 let path = path.clone();
-                button(cx, ("crumb", index), label.clone()).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.go(path.clone(), Intent::Open, cx);
-                    },
-                ))
+                title_toolbar::nav_item(cx, ("crumb", index), label.clone(), |control| {
+                    control.on_click(cx.listener(move |this, _, _, cx| {
+                        this.go(path.clone(), Intent::Open, cx)
+                    }))
+                })
             })
             .collect::<Vec<_>>();
-        let split_label = if right.is_some() {
-            "Close split"
-        } else {
-            "Split"
-        };
-
         let files_rect = frame.panel(Panel::Files).expect("file workspace");
         let mut body = div().relative().size_full().overflow_hidden().child(
             dock_view::dock_slot(files_rect)
@@ -2136,6 +2132,28 @@ impl Render for Browser {
             .when(self.dock_drag.is_some(), |body| {
                 body.child(self.dock_drag_events(cx))
             });
+
+        let (nav_left, nav_right) = self.nav_contents(
+            current.is_some() && !tab.pending,
+            chosen.is_some_and(|row| row.kind == Kind::File),
+            sidebar_rect.is_some(),
+            has_right,
+            frame.width,
+            crumbs,
+            cx,
+        );
+        let rail_key = title_toolbar::rail_key(window, &nav_left, &nav_right);
+        self.desktop_rail.request(&rail_key);
+        // Don't shift the title's tab track underneath a captured drag.
+        // If its measured environment changed, cancel first, never use an
+        // out-of-date fit to shove existing navigation controls off-screen.
+        if self.tab_motion.grabbing() && self.desktop_rail.needs_measurement(&rail_key) {
+            self.cancel_tab_drag(cx);
+        }
+        let rail_frozen = self.desktop_rail_frozen();
+        let placement = self.desktop_rail.current(&rail_key, rail_frozen);
+        let moved = placement != title_toolbar::Placement::Title;
+        let measure = !rail_frozen && self.desktop_rail.needs_measurement(&rail_key);
 
         div()
             .relative()
@@ -2335,18 +2353,6 @@ impl Render for Browser {
                     .overflow_hidden()
                     .child(settings_view::brand_icon(self.settings.logo(), 26.))
                     .child(tabs)
-                    .child(
-                        title_toolbar::control(
-                            cx,
-                            "system-search",
-                            title_toolbar::indexed_search_label(),
-                            title_toolbar::Glyph::Search,
-                            true,
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_indexed_search_dialog(window, cx)
-                        })),
-                    )
                     .children({
                         #[cfg(target_os = "linux")]
                         {
@@ -2357,21 +2363,13 @@ impl Render for Browser {
                             None::<Stateful<Div>>
                         }
                     })
-                    .child(
-                        title_toolbar::control(
-                            cx,
-                            "settings",
-                            "Settings",
-                            title_toolbar::Glyph::Settings,
-                            false,
-                        )
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
-                        ),
-                    ),
+                    .when(!moved, |title| {
+                        title.child(title_toolbar::desktop_actions(placement, cx))
+                    }),
             )
             .child(
                 div()
+                    .relative()
                     .flex()
                     .items_center()
                     .gap_1()
@@ -2380,92 +2378,11 @@ impl Render for Browser {
                     .px_3()
                     .bg(rgb(palette.toolbar))
                     .overflow_hidden()
-                    .child(button(cx, "back", "←").on_click(
-                        cx.listener(|this, _, _, cx| this.move_in_history(Intent::Back, cx)),
-                    ))
-                    .child(button(cx, "forward", "→").on_click(
-                        cx.listener(|this, _, _, cx| this.move_in_history(Intent::Forward, cx)),
-                    ))
-                    .child(button(cx, "up", "↑").on_click(
-                        cx.listener(|this, _, _, cx| this.move_in_history(Intent::Open, cx)),
-                    ))
-                    .when(current.is_some() && !tab.pending, |nav| {
-                        nav.child(
-                            button(cx, "edit-path", "Path")
-                                .flex_shrink_0()
-                                .role(gpui::Role::Button)
-                                .aria_label("Edit path (Ctrl+L)")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_path_edit(window, cx)
-                                })),
-                        )
-                    })
-                    .children(crumbs)
+                    .children(nav_left.into_iter().map(|item| item.control(moved)))
                     .child(div().flex_1())
-                    .when(self.can_batch_rename(), |nav| {
-                        nav.child(
-                            button(cx, "batch-rename-preview", "Rename preview").on_click(
-                                cx.listener(|this, _, window, cx| {
-                                    this.open_batch_rename(window, cx)
-                                }),
-                            ),
-                        )
-                    })
-                    .when(self.can_compare(), |nav| {
-                        nav.child(button(cx, "compare-folders", "Compare").on_click(
-                            cx.listener(|this, _, window, cx| this.open_compare(window, cx)),
-                        ))
-                    })
-                    .child(button(cx, "workspaces", "Workspaces").on_click(
-                        cx.listener(|this, _, window, cx| this.open_workspace_dialog(window, cx)),
-                    ))
-                    .child(button(cx, "file-activity", "Activity").on_click(
-                        cx.listener(|this, _, window, cx| this.open_file_activity(window, cx)),
-                    ))
-                    .when(sidebar_rect.is_some(), |nav| {
-                        nav.child(
-                            button(
-                                cx,
-                                "toggle-tree",
-                                if self.tree.open { "Places" } else { "Tree" },
-                            )
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.toggle_tree(window, cx)),
-                            ),
-                        )
-                    })
-                    .when(chosen.is_some_and(|row| row.kind == Kind::File), |nav| {
-                        nav.child(
-                            button(cx, "file-action", "Copy / move").on_click(cx.listener(
-                                |this, _, window, cx| this.open_file_action_dialog(window, cx),
-                            )),
-                        )
-                    })
-                    .when(has_right && frame.width >= ACROSS_MIN_WIDTH, |nav| {
-                        nav.child(
-                            button(
-                                cx,
-                                "split-axis",
-                                if self.split_layout.preferred == Axis::Across {
-                                    "Stack"
-                                } else {
-                                    "Side by side"
-                                },
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.cancel_resize();
-                                this.split_layout.preferred = match this.split_layout.preferred {
-                                    Axis::Across => Axis::Down,
-                                    Axis::Down => Axis::Across,
-                                };
-                                cx.notify();
-                            })),
-                        )
-                    })
-                    .child(
-                        button(cx, "toggle-split", split_label)
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_split(cx))),
-                    ),
+                    .children(nav_right.into_iter().map(|item| item.control(moved)))
+                    .when(moved, |nav| nav.child(title_toolbar::desktop_actions(placement, cx)))
+                    .when(measure, |nav| nav.child(title_toolbar::measure_rail(rail_key, cx))),
             )
             .children({
                 #[cfg(target_os = "linux")]

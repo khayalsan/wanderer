@@ -135,6 +135,16 @@ impl TextDraft {
         self.current.exact.as_bytes()
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn original_bytes(&self) -> &[u8] {
+        self.initial.as_bytes()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn content_generation(&self) -> &Arc<()> {
+        &self.generation
+    }
+
     pub fn has_initial_bom(&self) -> bool {
         self.prefix != 0
     }

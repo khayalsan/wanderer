@@ -3,6 +3,7 @@ use super::{
     INVALID_TEXT, MAX_BYTES, Object, PreparedTextDraft, STALE, TOO_LARGE, open_beneath, paths,
     require_path,
 };
+use crate::text_draft_buffer::TextDraft;
 use std::{
     ffi::{CStr, CString},
     fs::File,
@@ -12,6 +13,7 @@ use std::{
         unix::fs::{FileExt, MetadataExt},
     },
     path::{Component, Path, PathBuf},
+    sync::Arc,
 };
 
 const NAME: &str = "Enter a single public file name ending in .txt.";
@@ -62,16 +64,97 @@ fn text_bytes(text: &str) -> Result<&[u8], String> {
     Ok(text.as_bytes())
 }
 
+/// An immutable in-memory payload. The type has no filesystem operation.
+pub struct TextCopyProposal {
+    source: Arc<PreparedTextDraft>,
+    leaf: Box<str>,
+    exact: Box<str>,
+}
+
+impl TextCopyProposal {
+    pub fn source(&self) -> &Path {
+        self.source.source()
+    }
+
+    pub fn file_name(&self) -> &str {
+        &self.leaf
+    }
+
+    pub fn exact_bytes(&self) -> &[u8] {
+        self.exact.as_bytes()
+    }
+}
+
+/// A non-clonable review of one checked source snapshot and draft revision.
+/// Dropping it cancels the review, with no effects. It does not reserve
+/// a name, revalidate the filesystem, or grant permission to publish.
+pub struct ReviewedTextCopy {
+    proposal: TextCopyProposal,
+    generation: Arc<()>,
+}
+
+impl ReviewedTextCopy {
+    pub fn proposal(&self) -> &TextCopyProposal {
+        &self.proposal
+    }
+
+    /// Consume this review once, even if stale. The caller must separately
+    /// check its live modal and pane lifetime. The proposal is still inert.
+    pub fn take_if_current(
+        self,
+        source: &Arc<PreparedTextDraft>,
+        draft: &TextDraft,
+        name: &str,
+    ) -> Option<TextCopyProposal> {
+        if !Arc::ptr_eq(&self.proposal.source, source)
+            || !Arc::ptr_eq(&self.generation, draft.content_generation())
+            || leaf_name(name).ok()? != self.proposal.file_name()
+        {
+            return None;
+        }
+        Some(self.proposal)
+    }
+}
+
 impl PreparedTextDraft {
+    fn ensure_distinct_copy_name(&self, name: &str) -> Result<(), String> {
+        if self.source.file_name() == Some(Path::new(name).as_os_str()) {
+            return Err(EXISTS.into());
+        }
+        Ok(())
+    }
+
+    /// Freeze the exact in-memory bytes and the literal sibling leaf. No
+    /// source reread, destination probe, staging, or write occurs here.
+    pub fn review_copy(
+        self: &Arc<Self>,
+        draft: &TextDraft,
+        name: &str,
+    ) -> Result<ReviewedTextCopy, String> {
+        if draft.original_bytes() != self.text.as_bytes() {
+            return Err(STALE.into());
+        }
+        let name = leaf_name(name)?;
+        let exact = std::str::from_utf8(draft.exact_bytes()).map_err(|_| INVALID_TEXT)?;
+        text_bytes(exact)?;
+        self.ensure_distinct_copy_name(name)?;
+        Ok(ReviewedTextCopy {
+            proposal: TextCopyProposal {
+                source: self.clone(),
+                leaf: name.into(),
+                exact: exact.into(),
+            },
+            generation: draft.content_generation().clone(),
+        })
+    }
+
     /// Explicitly creates a new private .txt file beside the prepared source.
     /// Never overwrites, accepts no destination directory, and stores the
     /// supplied UTF-8 verbatim. No source metadata is copied.
     pub fn save_as(&self, name: &str, text: &str) -> Result<SaveAsOutcome, String> {
         let name = leaf_name(name)?;
         let bytes = text_bytes(text)?;
-        if self.source.file_name() == Some(Path::new(name).as_os_str()) {
-            return Err(EXISTS.into());
-        }
+        self.ensure_distinct_copy_name(name)?;
         let stage = StagedText::write(self, bytes)?;
         let leaf = CString::new(name).map_err(|_| NAME)?;
         stage.publish(&leaf, name)
@@ -292,6 +375,79 @@ mod tests {
         fn draft(&self) -> PreparedTextDraft {
             prepare_inside(&self.home, &self.source).unwrap()
         }
+    }
+
+    #[test]
+    fn review_freezes_exact_bom_terminators_and_literal_name_without_writing() {
+        let fixture = Fixture::new();
+        let original = "\u{feff}one\r\ntwo\rthree\nfour\tlast";
+        fs::write(&fixture.source, original.as_bytes()).unwrap();
+        let source = Arc::new(fixture.draft());
+        let mut draft = TextDraft::from_bytes(source.text().as_bytes()).unwrap();
+        draft.move_caret(crate::text_draft_buffer::Motion::DocumentEnd, false);
+        draft.insert(" + exact").unwrap();
+        let expected = format!("{original} + exact");
+        let review = source.review_copy(&draft, "  Copy β.txt  ").unwrap();
+        assert_eq!(review.proposal().source(), fixture.source);
+        assert_eq!(review.proposal().file_name(), "Copy β.txt");
+        assert_eq!(review.proposal().exact_bytes(), expected.as_bytes());
+        // Caret/selection changes aren't content changes.
+        draft.select_all();
+        let copy = review
+            .take_if_current(&source, &draft, "Copy β.txt")
+            .unwrap();
+        assert_eq!(copy.exact_bytes(), expected.as_bytes());
+        let cancelled = source.review_copy(&draft, "Cancelled.txt").unwrap();
+        drop(cancelled);
+        assert_eq!(fs::read(&fixture.source).unwrap(), original.as_bytes());
+        assert_eq!(fs::read_dir(&fixture.parent).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn review_refuses_mismatched_source_name_and_changed_then_undone_drafts() {
+        let fixture = Fixture::new();
+        let source = Arc::new(fixture.draft());
+        let other_source = Arc::new(fixture.draft());
+        let mut draft = TextDraft::from_bytes(source.text().as_bytes()).unwrap();
+        let review = source.review_copy(&draft, "Copy.txt").unwrap();
+        assert!(
+            review
+                .take_if_current(&other_source, &draft, "Copy.txt")
+                .is_none()
+        );
+        let review = source.review_copy(&draft, "Copy.txt").unwrap();
+        assert!(
+            review
+                .take_if_current(&source, &draft, "Other.txt")
+                .is_none()
+        );
+        let review = source.review_copy(&draft, "Copy.txt").unwrap();
+        draft.insert("changed").unwrap();
+        assert!(draft.undo());
+        assert_eq!(draft.exact_bytes(), source.text().as_bytes());
+        assert!(
+            review
+                .take_if_current(&source, &draft, "Copy.txt")
+                .is_none()
+        );
+        for invalid in ["Original.txt", "../Outside.txt", "Hidden.md", ".Hidden.txt"] {
+            assert!(source.review_copy(&draft, invalid).is_err(), "{invalid}");
+        }
+        let wrong_initial = TextDraft::new("other document".into()).unwrap();
+        assert_eq!(
+            source
+                .review_copy(&wrong_initial, "Copy.txt")
+                .err()
+                .as_deref(),
+            Some(STALE)
+        );
+        draft.insert("\0").unwrap();
+        assert_eq!(
+            source.review_copy(&draft, "Copy.txt").err().as_deref(),
+            Some(INVALID_TEXT)
+        );
+        assert_eq!(fs::read(&fixture.source).unwrap(), source.text().as_bytes());
+        assert_eq!(fs::read_dir(&fixture.parent).unwrap().count(), 1);
     }
 
     #[test]

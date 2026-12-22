@@ -39,6 +39,7 @@ pub(super) fn control(
     label: &'static str,
     glyph: Glyph,
     emphasized: bool,
+    compact: bool,
 ) -> Stateful<Div> {
     let palette = workspace_palette::get(cx);
     div()
@@ -61,6 +62,425 @@ pub(super) fn control(
                 .bg(rgb(palette.inspector))
         })
         .hover(|style| style.bg(rgb(palette.control_hover)))
+        .when(compact, |style| style.w(px(COMPACT_EDGE)).px_0().gap_0())
         .child(glyph.icon(palette.muted))
-        .child(label)
+        .when(!compact, |style| style.child(label))
+}
+
+/// Move a single pair only with a current, intrusion-free budget.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) enum Placement {
+    #[default]
+    Title,
+    NavigationCompact,
+    NavigationLabelled,
+}
+
+fn placement(host: f32, occupied: f32, compact: f32, labelled: f32) -> Placement {
+    if [host, occupied, compact, labelled]
+        .into_iter()
+        .any(|v| !v.is_finite() || v < 0.)
+        || compact > labelled
+    {
+        return Placement::Title;
+    }
+    let free = host - occupied;
+    // Allow a little spare room for rounding at fractional scale.
+    if free >= labelled + 8. {
+        Placement::NavigationLabelled
+    } else if free >= compact + 8. {
+        Placement::NavigationCompact
+    } else {
+        Placement::Title
+    }
+}
+
+pub(super) struct NavItem {
+    label: SharedString,
+    control: Stateful<Div>,
+}
+
+pub(super) fn nav_item(
+    cx: &App,
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    build: impl FnOnce(Stateful<Div>) -> Stateful<Div>,
+) -> NavItem {
+    let label = label.into();
+    let control = build(button(cx, id, label.clone()));
+    NavItem { label, control }
+}
+
+impl NavItem {
+    pub(super) fn control(self, moved: bool) -> Stateful<Div> {
+        // The shape budget is for unwrapped labels; restore the previous
+        // native flex layout unchanged in the title/overflow case.
+        self.control
+            .when(moved, |control| control.flex_shrink_0().whitespace_nowrap())
+    }
+}
+
+#[derive(Clone, Eq, PartialEq)]
+pub(super) struct RailKey {
+    viewport: gpui::Pixels,
+    rem: gpui::Pixels,
+    scale: u32,
+    labels: Vec<SharedString>,
+}
+
+pub(super) fn rail_key(window: &Window, leading: &[NavItem], trailing: &[NavItem]) -> RailKey {
+    RailKey {
+        viewport: window.viewport_size().width,
+        rem: window.rem_size(),
+        scale: window.scale_factor().to_bits(),
+        labels: leading
+            .iter()
+            .chain(trailing)
+            .map(|item| item.label.clone())
+            .collect(),
+    }
+}
+
+#[derive(Default)]
+pub(super) struct DesktopRail {
+    measured: Option<(RailKey, Placement)>,
+    requested: Option<RailKey>,
+}
+
+impl DesktopRail {
+    pub(super) fn current(&self, key: &RailKey, frozen: bool) -> Placement {
+        self.measured
+            .as_ref()
+            .filter(|(previous, _)| {
+                previous == key
+                    || (frozen
+                        && key.viewport >= previous.viewport
+                        && key.rem == previous.rem
+                        && key.scale == previous.scale
+                        && key.labels == previous.labels)
+            })
+            .map_or(Placement::Title, |(_, place)| *place)
+    }
+
+    pub(super) fn request(&mut self, key: &RailKey) {
+        self.requested = Some(key.clone());
+    }
+
+    pub(super) fn needs_measurement(&self, key: &RailKey) -> bool {
+        self.measured
+            .as_ref()
+            .is_none_or(|(previous, _)| previous != key)
+    }
+}
+
+pub(super) fn measure_rail(key: RailKey, cx: &Context<Browser>) -> impl IntoElement + use<> {
+    let browser = cx.entity().downgrade();
+    gpui::canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let host = f32::from(bounds.size.width);
+            let decision = measured_placement(host, &key, window);
+            let browser = browser.clone();
+            let key = key.clone();
+            window.on_next_frame(move |window, cx| {
+                let _ = browser.update(cx, |this, cx| {
+                    // Do not consume a previous-paint sample after a resize
+                    // or while an interaction owns these controls.
+                    if this.desktop_rail_frozen()
+                        || key.viewport != window.viewport_size().width
+                        || key.rem != window.rem_size()
+                        || key.scale != window.scale_factor().to_bits()
+                        || this.desktop_rail.requested.as_ref() != Some(&key)
+                        || this.desktop_rail.measured.as_ref() == Some(&(key.clone(), decision))
+                    {
+                        return;
+                    }
+                    this.desktop_rail.measured = Some((key, decision));
+                    cx.notify();
+                });
+            });
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
+fn measured_placement(host: f32, key: &RailKey, window: &Window) -> Placement {
+    // Path labels are bounded; on a very deep path keep the existing rail.
+    if key.labels.len() > 128
+        || key.labels.iter().map(|s| s.len()).sum::<usize>() > 16_384
+        || key
+            .labels
+            .iter()
+            .any(|label| label.chars().any(char::is_control))
+    {
+        return Placement::Title;
+    }
+    let rem = f32::from(window.rem_size());
+    let style = window.text_style();
+    let shape_width = |label: SharedString| {
+        let run = gpui::TextRun {
+            len: label.len(),
+            font: style.font(),
+            color: style.color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        f32::from(
+            window
+                .text_system()
+                .shape_line(
+                    label,
+                    style.font_size.to_pixels(window.rem_size()),
+                    &[run],
+                    None,
+                )
+                .width,
+        )
+        .ceil()
+    };
+    let gap = 0.25 * rem; // Existing GPUI gap_1.
+    let insets = 1.5 * rem; // Existing GPUI px_3, both edges.
+    let button_padding = rem; // Existing button() px_2, both edges.
+    let labels: f32 = key
+        .labels
+        .iter()
+        .cloned()
+        .map(|label| shape_width(label) + button_padding)
+        .sum();
+    // One zero-min flex spacer is present even in the existing row. Include
+    // its gap, the pair's outer gap, and the pair's internal gap.
+    let occupied = labels + insets + key.labels.len() as f32 * gap;
+    let compact = 2. * COMPACT_EDGE + 2. * gap;
+    let full_search =
+        shape_width(indexed_search_label().into()) + button_padding + 16. + 0.375 * rem + 2.;
+    let labelled = full_search.max(COMPACT_EDGE) + COMPACT_EDGE + 2. * gap;
+    placement(host, occupied, compact, labelled)
+}
+
+const COMPACT_EDGE: f32 = 34.;
+
+pub(super) fn desktop_actions(place: Placement, cx: &Context<Browser>) -> Div {
+    let labelled = place == Placement::NavigationLabelled;
+    let search = control(
+        cx,
+        "system-search",
+        indexed_search_label(),
+        Glyph::Search,
+        true,
+        !labelled,
+    )
+    .on_click(cx.listener(|this, _, window, cx| this.open_indexed_search_dialog(window, cx)));
+    let settings = control(cx, "settings", "Settings", Glyph::Settings, false, true)
+        .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx)));
+    div()
+        .flex()
+        .gap_1()
+        .items_center()
+        .flex_shrink_0()
+        .child(search)
+        .child(settings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pair_fits_exactly_or_leaves_all_existing_commands_in_place() {
+        assert_eq!(
+            placement(800., 618., 76., 188.),
+            Placement::NavigationCompact
+        );
+        assert_eq!(
+            placement(800., 604., 76., 188.),
+            Placement::NavigationLabelled
+        );
+        assert_eq!(
+            placement(800., 716., 76., 188.),
+            Placement::NavigationCompact
+        );
+        assert_eq!(placement(800., 716.01, 76., 188.), Placement::Title);
+        assert_eq!(placement(800., 990., 76., 188.), Placement::Title);
+        assert_eq!(placement(f32::NAN, 604., 76., 188.), Placement::Title);
+        assert_eq!(placement(800., 600., 188., 76.), Placement::Title);
+    }
+
+    #[test]
+    fn exact_host_and_labels_are_required_before_moving_the_controls() {
+        let key = RailKey {
+            viewport: px(900.),
+            rem: px(16.),
+            scale: 1_f32.to_bits(),
+            labels: vec!["Home".into(), "Compare".into()],
+        };
+        let rail = DesktopRail {
+            measured: Some((key.clone(), Placement::NavigationCompact)),
+            requested: None,
+        };
+        assert_eq!(rail.current(&key, false), Placement::NavigationCompact);
+        assert_eq!(
+            rail.current(
+                &RailKey {
+                    viewport: px(890.),
+                    ..key.clone()
+                },
+                false
+            ),
+            Placement::Title
+        );
+        assert_eq!(
+            rail.current(
+                &RailKey {
+                    rem: px(20.),
+                    ..key.clone()
+                },
+                false
+            ),
+            Placement::Title
+        );
+        assert_eq!(
+            rail.current(
+                &RailKey {
+                    labels: vec!["Other folder".into()],
+                    ..key
+                },
+                false
+            ),
+            Placement::Title
+        );
+        let wider = RailKey {
+            viewport: px(1100.),
+            rem: px(16.),
+            scale: 1_f32.to_bits(),
+            labels: vec!["Home".into(), "Compare".into()],
+        };
+        // Growing while a modal is open cannot steal the old rail. A
+        // changed/shrunk layout may retreat to Title to avoid clipping.
+        assert_eq!(rail.current(&wider, true), Placement::NavigationCompact);
+        assert_eq!(rail.current(&wider, false), Placement::Title);
+        let narrower = RailKey {
+            viewport: px(800.),
+            ..wider
+        };
+        assert_eq!(rail.current(&narrower, true), Placement::Title);
+    }
+}
+
+impl Browser {
+    pub(super) fn desktop_rail_frozen(&self) -> bool {
+        self.workspace_modal_open() || self.tab_motion.grabbing()
+    }
+
+    pub(super) fn nav_contents(
+        &self,
+        path_ready: bool,
+        has_chosen_file: bool,
+        has_sidebar: bool,
+        has_right: bool,
+        file_width: f32,
+        crumbs: Vec<NavItem>,
+        cx: &Context<Self>,
+    ) -> (Vec<NavItem>, Vec<NavItem>) {
+        let mut left = [
+            ("back", "←", Intent::Back),
+            ("forward", "→", Intent::Forward),
+            ("up", "↑", Intent::Open),
+        ]
+        .into_iter()
+        .map(|(id, label, intent)| {
+            nav_item(cx, id, label, |control| {
+                control
+                    .on_click(cx.listener(move |this, _, _, cx| this.move_in_history(intent, cx)))
+            })
+        })
+        .collect::<Vec<_>>();
+        if path_ready {
+            left.push(nav_item(cx, "edit-path", "Path", |control| {
+                control
+                    .flex_shrink_0()
+                    .role(gpui::Role::Button)
+                    .aria_label("Edit path (Ctrl+L)")
+                    .on_click(cx.listener(|this, _, window, cx| this.open_path_edit(window, cx)))
+            }));
+        }
+        left.extend(crumbs);
+        let mut right = Vec::new();
+        if self.can_batch_rename() {
+            right.push(nav_item(
+                cx,
+                "batch-rename-preview",
+                "Rename preview",
+                |control| {
+                    control.on_click(
+                        cx.listener(|this, _, window, cx| this.open_batch_rename(window, cx)),
+                    )
+                },
+            ));
+        }
+        if self.can_compare() {
+            right.push(nav_item(cx, "compare-folders", "Compare", |control| {
+                control.on_click(cx.listener(|this, _, window, cx| this.open_compare(window, cx)))
+            }));
+        }
+        right.extend([
+            nav_item(cx, "workspaces", "Workspaces", |control| {
+                control.on_click(
+                    cx.listener(|this, _, window, cx| this.open_workspace_dialog(window, cx)),
+                )
+            }),
+            nav_item(cx, "file-activity", "Activity", |control| {
+                control.on_click(
+                    cx.listener(|this, _, window, cx| this.open_file_activity(window, cx)),
+                )
+            }),
+        ]);
+        if has_sidebar {
+            right.push(nav_item(
+                cx,
+                "toggle-tree",
+                if self.tree.open { "Places" } else { "Tree" },
+                |control| {
+                    control
+                        .on_click(cx.listener(|this, _, window, cx| this.toggle_tree(window, cx)))
+                },
+            ));
+        }
+        if has_chosen_file {
+            right.push(nav_item(cx, "file-action", "Copy / move", |control| {
+                control.on_click(
+                    cx.listener(|this, _, window, cx| this.open_file_action_dialog(window, cx)),
+                )
+            }));
+        }
+        if has_right && file_width >= ACROSS_MIN_WIDTH {
+            right.push(nav_item(
+                cx,
+                "split-axis",
+                if self.split_layout.preferred == Axis::Across {
+                    "Stack"
+                } else {
+                    "Side by side"
+                },
+                |control| {
+                    control.on_click(cx.listener(|this, _, _, cx| {
+                        this.cancel_resize();
+                        this.split_layout.preferred = match this.split_layout.preferred {
+                            Axis::Across => Axis::Down,
+                            Axis::Down => Axis::Across,
+                        };
+                        cx.notify();
+                    }))
+                },
+            ));
+        }
+        right.push(nav_item(
+            cx,
+            "toggle-split",
+            if has_right { "Close split" } else { "Split" },
+            |control| control.on_click(cx.listener(|this, _, _, cx| this.toggle_split(cx))),
+        ));
+        (left, right)
+    }
 }

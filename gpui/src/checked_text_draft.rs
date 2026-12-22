@@ -15,7 +15,7 @@ use std::{
 };
 
 mod save_as;
-pub use save_as::SaveAsOutcome;
+pub use save_as::{ReviewedTextCopy, SaveAsOutcome, TextCopyProposal};
 
 pub const MAX_BYTES: usize = 64 * 1024;
 const UNSUPPORTED: &str = "Choose an owned, unlinked, ordinary .txt file.";
