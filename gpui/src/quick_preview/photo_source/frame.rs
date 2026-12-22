@@ -4,6 +4,7 @@
 //! This module does not install a preview handler, populate the app cache,
 //! reread source bytes, or authorize a write.
 use super::{PreparedSource, SourceReceipt};
+pub(in crate::quick_preview) mod publish;
 use crate::{
     image_preview,
     photo_crop::{ImageSize, PhotoCrop},
