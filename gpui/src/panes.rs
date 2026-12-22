@@ -3,7 +3,9 @@
 use crate::{
     folder_types::FolderTypes,
     folder_view::FolderView,
+    measured_order::{self, MeasuredOrder, Observation},
     navigation::{Kind, Location},
+    pane_sizes::Plan as PaneSizePlan,
     workspace::{Intent, Request, SelectionEdit, TabId, Workspace},
 };
 use std::{
@@ -70,6 +72,28 @@ impl VisualSelectionOrigin {
 pub struct PaneTypesOrigin {
     view: VisualSelectionOrigin,
     pane_activation: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MeasuredOrderRejection {
+    StaleProjection,
+    Proposal(measured_order::Rejected),
+    InvalidCommit,
+}
+
+/// Carries the original exact activation as well as the immutable model
+/// basis. In particular, the caller cannot replace its receipt after switching
+/// away and back while the tab still holds the same listing and order Arcs.
+pub struct PreparedPaneMeasuredOrder {
+    origin: PaneTypesOrigin,
+    proposal: MeasuredOrder,
+}
+
+/// A coherent post-transaction receipt for this measurement only. It does
+/// not reauthorize any interaction captured under the old order.
+pub struct MeasuredOrderCommit {
+    pub origin: PaneTypesOrigin,
+    pub changed: bool,
 }
 
 /// The active, committed location at the moment Edit path opened. No
@@ -291,6 +315,53 @@ impl Panes {
         crate::pane_sizes::project(&location.path, &location.rows, &origin.view.order)
     }
 
+    /// Build a pure proposal from the original explicit measurement scope.
+    /// No worker or selection work is performed here.
+    pub fn prepare_pane_measured_order(
+        &self,
+        origin: &PaneTypesOrigin,
+        dispatched_plan: &PaneSizePlan,
+        observations: &[Observation<'_>],
+    ) -> Result<PreparedPaneMeasuredOrder, MeasuredOrderRejection> {
+        if !self.is_folder_types_current(origin) {
+            return Err(MeasuredOrderRejection::StaleProjection);
+        }
+        let view = &origin.view;
+        let proposal = measured_order::propose(
+            view.location.clone(),
+            view.order.clone(),
+            view.view,
+            dispatched_plan,
+            observations,
+        )
+        .map_err(MeasuredOrderRejection::Proposal)?;
+        Ok(PreparedPaneMeasuredOrder {
+            origin: origin.clone(),
+            proposal,
+        })
+    }
+
+    /// Model-only commit. The caller must separately establish that the
+    /// viewport has no live pointer/capture/scroll interaction before using
+    /// this from a window. Never relax the old receipt to permit a commit.
+    pub fn commit_pane_measured_order(
+        &mut self,
+        prepared: PreparedPaneMeasuredOrder,
+    ) -> Result<MeasuredOrderCommit, MeasuredOrderRejection> {
+        if !self.is_folder_types_current(&prepared.origin) {
+            return Err(MeasuredOrderRejection::StaleProjection);
+        }
+        let changed = self
+            .active_mut()
+            .tab_mut()
+            .apply_measured_order(prepared.proposal)
+            .ok_or(MeasuredOrderRejection::InvalidCommit)?;
+        let origin = self
+            .folder_types_origin()
+            .expect("presentation reorder preserves the active checked folder");
+        Ok(MeasuredOrderCommit { origin, changed })
+    }
+
     pub fn set_folder_types(&mut self, origin: &PaneTypesOrigin, types: FolderTypes) -> bool {
         self.is_folder_types_current(origin) && self.active_mut().tab_mut().set_folder_types(types)
     }
@@ -451,6 +522,7 @@ impl Default for Panes {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::navigation::Row;
 
     fn location(path: &str) -> Location {
         Location {
@@ -497,6 +569,263 @@ mod tests {
         let loc = listed_fixture();
         let initial = panes.begin(pane, loc.path.clone(), Intent::Open).unwrap();
         assert!(panes.finish(initial, Ok(loc)));
+    }
+
+    fn measured_fixture() -> (Panes, PaneId, PathBuf) {
+        let left = if cfg!(target_os = "windows") {
+            PathBuf::from(r"C:\fixtures\measured")
+        } else {
+            PathBuf::from("/fixture/measured")
+        };
+        let mut checked = location(left.to_str().unwrap());
+        let row = |name: &str, kind, size| Row {
+            name: name.into(),
+            path: left.join(name),
+            kind,
+            size,
+            modified: None,
+        };
+        checked.rows = vec![
+            row("Alpha", Kind::Folder, None),
+            row("Beta", Kind::Folder, None),
+            row("Delta", Kind::Folder, None),
+            row("regular", Kind::File, Some(8)),
+            row("Jump", Kind::Link, None),
+        ];
+        #[cfg(target_os = "linux")]
+        {
+            let mut hidden = row(".inert", Kind::Folder, None);
+            hidden.name = "Charlie".into(); // Interleave with the public folder slots.
+            checked.hidden_rows.push(hidden);
+        }
+        let mut panes = Panes::new();
+        let initial = panes
+            .begin(PaneId::Primary, left.clone(), Intent::Open)
+            .unwrap();
+        assert!(panes.finish(initial, Ok(checked)));
+        let tab = panes.primary_mut().tab_mut();
+        tab.view.sort_by(crate::folder_view::Sort::Size);
+        tab.refresh_view();
+        #[cfg(target_os = "linux")]
+        assert!(tab.toggle_hidden());
+        let peer = panes.open_split();
+        let right = left.join("peer");
+        let listing = location(right.to_str().unwrap());
+        let read = panes.begin(peer, right, Intent::Open).unwrap();
+        assert!(panes.finish(read, Ok(listing)));
+        assert_eq!(panes.active_id(), PaneId::Primary);
+        (panes, peer, left)
+    }
+
+    fn measure_fixture_group(
+        panes: &Panes,
+        origin: &PaneTypesOrigin,
+    ) -> (PaneSizePlan, PreparedPaneMeasuredOrder) {
+        let plan = panes.plan_pane_sizes(origin).unwrap();
+        let observations = measured_fixture_observations(&plan);
+        let proposal = panes
+            .prepare_pane_measured_order(origin, &plan, &observations)
+            .unwrap();
+        (plan, proposal)
+    }
+
+    fn measured_fixture_observations(plan: &PaneSizePlan) -> Vec<Observation<'_>> {
+        plan.child_hints()
+            .map(|child| {
+                let bytes = match child.to_str().unwrap() {
+                    "Alpha" => 5,
+                    "Beta" => 100,
+                    "Delta" => 25,
+                    other => panic!("unexpected fixture folder: {other}"),
+                };
+                Observation {
+                    child,
+                    outcome: measured_order::Outcome::Complete(bytes),
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn measured_reorder_keeps_display_only_peer_and_range_anchor_while_invalidating_old_positions()
+    {
+        let (mut panes, peer, left) = measured_fixture();
+        let alpha = left.join("Alpha");
+        let beta = left.join("Beta");
+        let delta = left.join("Delta");
+        let position = panes.visual_selection_origin(PaneId::Primary).unwrap();
+        assert!(panes.edit_visual_selection(&position, &beta, SelectionEdit::Toggle));
+        assert!(panes.edit_visual_selection(
+            &position,
+            &alpha,
+            SelectionEdit::Range { add: false }
+        ));
+        let tab = panes.active().tab();
+        let old_display = tab.display_order();
+        let old_public = tab.visible_order();
+        let old_location = tab.location.clone().unwrap();
+        let old_summary = tab.visual_selection_summary();
+        let old_selection_revision = tab.ordinary_selection_revision();
+        assert_eq!(tab.visual_focus(), Some(alpha.as_path()));
+        assert_eq!(tab.visual_selection_count(), 2);
+        assert!(tab.visual_selected(&alpha) && tab.visual_selected(&beta));
+        assert!(panes.ordinary_selection_origin().is_none());
+        assert_eq!(&*old_public, &[0, 1, 2, 3, 4]);
+        #[cfg(target_os = "linux")]
+        assert_eq!(&*old_display, &[0, 1, 5, 2, 3, 4]);
+        let peer_tab = panes.get(peer).unwrap().tab();
+        let peer_public = peer_tab.visible_order();
+        let peer_display = peer_tab.display_order();
+        let peer_location = peer_tab.location.clone().unwrap();
+        let origin = panes.folder_types_origin().unwrap();
+        let (_, proposal) = measure_fixture_group(&panes, &origin);
+        let committed = panes.commit_pane_measured_order(proposal).unwrap();
+        assert!(committed.changed);
+        assert!(!panes.is_folder_types_current(&origin));
+        assert!(!panes.is_visual_selection_current(&position));
+        assert!(panes.is_folder_types_current(&committed.origin));
+        assert!(!panes.replace_from_marquee(&position, &old_display, &[0]));
+        let tab = panes.active().tab();
+        assert!(!Arc::ptr_eq(&old_public, &tab.visible_order()));
+        assert!(!Arc::ptr_eq(&old_display, &tab.display_order()));
+        assert!(Arc::ptr_eq(&old_location, tab.location.as_ref().unwrap()));
+        assert_eq!(&*tab.visible_order(), &[1, 2, 0, 3, 4]);
+        #[cfg(target_os = "linux")]
+        assert_eq!(&*tab.display_order(), &[1, 2, 5, 0, 3, 4]);
+        assert_eq!(tab.visual_focus(), Some(alpha.as_path()));
+        assert_eq!(tab.visual_selection_summary(), old_summary);
+        assert_eq!(tab.ordinary_selection_revision(), old_selection_revision);
+        assert!(tab.visual_selected(&alpha) && tab.visual_selected(&beta));
+        assert!(panes.ordinary_selection_origin().is_none());
+        let after = panes.visual_selection_origin(PaneId::Primary).unwrap();
+        assert!(panes.edit_visual_selection(&after, &delta, SelectionEdit::Range { add: false }));
+        let tab = panes.active().tab();
+        assert_eq!(tab.visual_focus(), Some(delta.as_path()));
+        assert!(tab.visual_selected(&beta) && tab.visual_selected(&delta));
+        assert!(!tab.visual_selected(&alpha));
+        assert!(panes.ordinary_selection_origin().is_none());
+        let peer_tab = panes.get(peer).unwrap().tab();
+        assert!(Arc::ptr_eq(&peer_public, &peer_tab.visible_order()));
+        assert!(Arc::ptr_eq(&peer_display, &peer_tab.display_order()));
+        assert!(Arc::ptr_eq(
+            &peer_location,
+            peer_tab.location.as_ref().unwrap()
+        ));
+    }
+
+    #[test]
+    fn measured_noop_preserves_arcs_and_ordinary_choice_remains_the_same_path() {
+        let (mut panes, _, left) = measured_fixture();
+        let chosen = left.join("Alpha");
+        let visual = panes.visual_selection_origin(PaneId::Primary).unwrap();
+        assert!(panes.choose_visible_single(&visual, &chosen));
+        let (ordinary, _) = panes.ordinary_selection_origin().unwrap();
+        let origin = panes.folder_types_origin().unwrap();
+        let (_, propose) = measure_fixture_group(&panes, &origin);
+        let committed = panes.commit_pane_measured_order(propose).unwrap();
+        assert!(committed.changed);
+        let tab = panes.active().tab();
+        let public = tab.visible_order();
+        let display = tab.display_order();
+        let current = panes.visual_selection_origin(PaneId::Primary).unwrap();
+        let (_, propose) = measure_fixture_group(&panes, &committed.origin);
+        let unchanged = panes.commit_pane_measured_order(propose).unwrap();
+        assert!(!unchanged.changed);
+        assert!(panes.is_folder_types_current(&committed.origin));
+        assert!(panes.is_folder_types_current(&unchanged.origin));
+        assert!(panes.is_visual_selection_current(&current));
+        assert!(Arc::ptr_eq(&public, &panes.active().tab().visible_order()));
+        assert!(Arc::ptr_eq(&display, &panes.active().tab().display_order()));
+        let (after, row) = panes.ordinary_selection_origin().unwrap();
+        assert_eq!(after, ordinary);
+        assert_eq!(row.path, chosen);
+    }
+
+    #[test]
+    fn unchanged_membership_does_not_reauthorize_stale_measurement_receipts() {
+        type Invalidate = fn(&mut Panes, PaneId, &Path);
+        let invalidate: [Invalidate; 6] = [
+            |panes, _, _| {
+                let tab = panes.active_mut().tab_mut();
+                assert!(tab.set_query("Alpha".into()));
+                assert!(tab.set_query(String::new()));
+            },
+            |panes, _, _| {
+                let tab = panes.active_mut().tab_mut();
+                assert!(tab.set_folder_types(FolderTypes::checked(true, [".txt"]).unwrap()));
+                assert!(tab.set_folder_types(FolderTypes::default()));
+            },
+            |panes, peer, _| {
+                assert!(panes.activate(peer));
+                assert!(panes.activate(PaneId::Primary));
+            },
+            |panes, _, _| {
+                let primary = panes.primary_mut();
+                let original = primary.active;
+                primary.open_tab();
+                primary.activate(original);
+            },
+            |panes, _, path| {
+                let exact_data = panes.active().tab().location.as_deref().unwrap().clone();
+                let refresh = panes
+                    .begin(PaneId::Primary, path.to_owned(), Intent::Refresh)
+                    .unwrap();
+                assert!(panes.finish(refresh, Ok(exact_data)));
+            },
+            |panes, _, _| {
+                let tab = panes.active_mut().tab_mut();
+                tab.view.sort_by(crate::folder_view::Sort::Size);
+                tab.refresh_view();
+                tab.view.sort_by(crate::folder_view::Sort::Size);
+                tab.refresh_view();
+            },
+        ];
+        for invalidate in invalidate {
+            let (mut panes, peer, left) = measured_fixture();
+            let original = panes.folder_types_origin().unwrap();
+            let (plan, proposal) = measure_fixture_group(&panes, &original);
+            let original_order = panes.active().tab().visible_order();
+            invalidate(&mut panes, peer, &left);
+            let current_order = panes.active().tab().visible_order();
+            assert_eq!(original_order, current_order);
+            assert!(!panes.is_folder_types_current(&original));
+            let observations = measured_fixture_observations(&plan);
+            assert_eq!(
+                panes
+                    .prepare_pane_measured_order(&original, &plan, &observations)
+                    .err(),
+                Some(MeasuredOrderRejection::StaleProjection)
+            );
+            assert_eq!(
+                panes.commit_pane_measured_order(proposal).err(),
+                Some(MeasuredOrderRejection::StaleProjection)
+            );
+            assert!(Arc::ptr_eq(
+                &current_order,
+                &panes.active().tab().visible_order()
+            ));
+        }
+    }
+
+    #[test]
+    fn a_fresh_activation_cannot_rebind_a_proposal_with_identical_arcs() {
+        let (mut panes, peer, _) = measured_fixture();
+        let original = panes.folder_types_origin().unwrap();
+        let (_, proposal) = measure_fixture_group(&panes, &original);
+        let public = panes.active().tab().visible_order();
+        let display = panes.active().tab().display_order();
+        assert!(panes.activate(peer));
+        assert!(panes.activate(PaneId::Primary));
+        let fresh = panes.folder_types_origin().unwrap();
+        assert!(Arc::ptr_eq(&original.view.location, &fresh.view.location));
+        assert!(Arc::ptr_eq(&original.view.order, &fresh.view.order));
+        assert_eq!(
+            panes.commit_pane_measured_order(proposal).err(),
+            Some(MeasuredOrderRejection::StaleProjection)
+        );
+        assert!(panes.is_folder_types_current(&fresh));
+        assert!(Arc::ptr_eq(&public, &panes.active().tab().visible_order()));
+        assert!(Arc::ptr_eq(&display, &panes.active().tab().display_order()));
     }
 
     #[cfg(target_os = "linux")]

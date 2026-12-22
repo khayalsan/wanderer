@@ -1,6 +1,7 @@
 use crate::{
     folder_types::{FolderTypes, TypeChoices},
     folder_view::{Filter, FolderView},
+    measured_order::MeasuredOrder,
     navigation::{Location, Row},
     visible_selection::VisibleSelection,
 };
@@ -58,6 +59,47 @@ pub struct Tab {
     revision: u64,
 }
 
+/// The Linux display is the public projection plus separate, inert slots.
+/// Verify its original public subsequence and splice only new public folder
+/// slots; hidden entries (including hidden folders) never participate.
+#[cfg(target_os = "linux")]
+fn remap_measured_display(
+    location: &Location,
+    old_public: &[usize],
+    new_public: &[usize],
+    old_display: &[usize],
+) -> Option<Vec<usize>> {
+    use crate::{navigation::Kind, pane_sizes::MAX_VISIBLE_SLOTS};
+    use std::collections::BTreeSet;
+    if old_public.len() != new_public.len() || old_display.len() > MAX_VISIBLE_SLOTS {
+        return None;
+    }
+    let mut public = old_public.iter().zip(new_public);
+    let mut seen_hidden = BTreeSet::new();
+    let mut display = Vec::with_capacity(old_display.len());
+    for &slot in old_display {
+        let next = if let Some(row) = location.rows.get(slot) {
+            let (&old, &next) = public.next()?;
+            if old != slot
+                || (row.kind != Kind::Folder && next != slot)
+                || (row.kind == Kind::Folder && location.rows.get(next)?.kind != Kind::Folder)
+            {
+                return None;
+            }
+            next
+        } else {
+            let hidden = slot.checked_sub(location.rows.len())?;
+            location.hidden_rows.get(hidden)?;
+            if !seen_hidden.insert(hidden) {
+                return None;
+            }
+            slot
+        };
+        display.push(next);
+    }
+    public.next().is_none().then_some(display)
+}
+
 impl Tab {
     fn new(id: TabId) -> Self {
         Self {
@@ -92,6 +134,36 @@ impl Tab {
             return order.clone();
         }
         self.visible_order()
+    }
+
+    /// Apply only a sealed presentation proposal against its exact old
+    /// listing and public order. Prepare both arrays before changing either.
+    /// Membership, focus, range anchor and action selection are untouched.
+    pub(crate) fn apply_measured_order(&mut self, proposal: MeasuredOrder) -> Option<bool> {
+        let location = self.location.as_ref().filter(|_| !self.pending)?;
+        let public = proposal.into_order_if_basis(location, &self.visible, self.view)?;
+        #[cfg(target_os = "linux")]
+        let display = match &self.display {
+            Some(old) => Some(remap_measured_display(
+                location,
+                &self.visible,
+                &public,
+                old,
+            )?),
+            None => None,
+        };
+        if public == *self.visible {
+            return Some(false);
+        }
+        let visible = Arc::from(public);
+        #[cfg(target_os = "linux")]
+        let display = display.map(Arc::from);
+        self.visible = visible;
+        #[cfg(target_os = "linux")]
+        {
+            self.display = display;
+        }
+        Some(true)
     }
 
     pub fn display_index(&self, path: &Path) -> Option<usize> {
@@ -604,6 +676,79 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn measured_display_rejects_a_mismatched_or_overbound_old_projection() {
+        use crate::navigation::Kind;
+        let path = PathBuf::from("/fixture");
+        let row = |name: &str, kind| Row {
+            name: name.into(),
+            path: path.join(name),
+            kind,
+            size: None,
+            modified: None,
+        };
+        let location = Location {
+            name: "fixture".into(),
+            display_path: "/fixture".into(),
+            path: path.clone(),
+            parent: Some(PathBuf::from("/")),
+            rows: vec![
+                row("Alpha", Kind::Folder),
+                row("Beta", Kind::Folder),
+                row("File", Kind::File),
+            ],
+            hidden_rows: vec![row(".Hidden", Kind::Folder)],
+            crumbs: vec![],
+        };
+        assert_eq!(
+            remap_measured_display(&location, &[0, 1, 2], &[1, 0, 2], &[0, 3, 1, 2]),
+            Some(vec![1, 3, 0, 2])
+        );
+        for malformed in [
+            vec![1, 3, 0, 2],
+            vec![0, 3, 3, 1, 2],
+            vec![0, 4, 1, 2],
+            vec![0, 3, 1],
+        ] {
+            assert!(
+                remap_measured_display(&location, &[0, 1, 2], &[1, 0, 2], &malformed).is_none()
+            );
+        }
+        let too_many = vec![3; crate::pane_sizes::MAX_VISIBLE_SLOTS + 1];
+        assert!(remap_measured_display(&location, &[0, 1, 2], &[1, 0, 2], &too_many).is_none());
+        assert!(remap_measured_display(&location, &[0, 1, 2], &[1, 2, 0], &[0, 3, 1, 2]).is_none());
+
+        let mut tab = Tab::new(1);
+        let visible: Arc<[usize]> = Arc::from([0, 1, 2]);
+        let malformed: Arc<[usize]> = Arc::from([0, 3, 3, 1, 2]);
+        let location = Arc::new(location);
+        tab.location = Some(location.clone());
+        tab.visible = visible.clone();
+        tab.display = Some(malformed.clone());
+        tab.view.sort = crate::folder_view::Sort::Size;
+        let plan = crate::pane_sizes::project(&location.path, &location.rows, &visible).unwrap();
+        let observations: Vec<_> = plan
+            .child_hints()
+            .zip([1, 0])
+            .map(|(child, bytes)| crate::measured_order::Observation {
+                child,
+                outcome: crate::measured_order::Outcome::Complete(bytes),
+            })
+            .collect();
+        let proposal = crate::measured_order::propose(
+            location,
+            visible.clone(),
+            tab.view,
+            &plan,
+            &observations,
+        )
+        .unwrap();
+        assert_eq!(tab.apply_measured_order(proposal), None);
+        assert!(Arc::ptr_eq(&visible, &tab.visible_order()));
+        assert!(Arc::ptr_eq(&malformed, &tab.display_order()));
+    }
+
     use super::*;
     fn location(path: &str) -> Location {
         Location {
