@@ -23,6 +23,29 @@ pub(super) fn passive_toolbar_hint(
     )
 }
 
+// Archive controls and other workspace overlays never join the preview
+// focus scope. This carries labels only, not a path or a preview request.
+#[cfg(target_os = "linux")]
+pub(super) fn passive_preview_neighbor_hint(
+    control: Stateful<Div>,
+    preview: u64,
+    focus: &gpui::FocusHandle,
+    title: &'static str,
+    chord: &'static str,
+    cx: &Context<Browser>,
+) -> Stateful<Div> {
+    hover_tip::decorate(
+        control.relative(),
+        cx.entity().downgrade(),
+        hover_tip::Scope::PreviewNeighbor {
+            id: preview,
+            focus: focus.clone(),
+        },
+        hover_tip::caption(title, Some(chord)),
+        workspace_palette::get(cx),
+    )
+}
+
 // The location caption is supplied only by the existing Details fact from
 // its committed checked listing. This does not select, resolve or open a path.
 pub(super) fn passive_details_location_hint(

@@ -14,6 +14,11 @@ pub(super) enum Scope {
     Details(OrdinarySelectionOrigin),
     #[cfg(target_os = "linux")]
     CommittedTab(TabSource),
+    #[cfg(target_os = "linux")]
+    PreviewNeighbor {
+        id: u64,
+        focus: gpui::FocusHandle,
+    },
 }
 
 #[cfg(target_os = "linux")]
@@ -64,6 +69,12 @@ struct Source {
 
 impl Source {
     fn contains_hover(&self, window: &Window) -> bool {
+        #[cfg(target_os = "linux")]
+        if let Scope::PreviewNeighbor { focus, .. } = &self.scope
+            && !focus.is_focused(window)
+        {
+            return false;
+        }
         self.clipped.size.width > px(0.)
             && self.clipped.size.height > px(0.)
             && window.is_visible()
@@ -80,18 +91,25 @@ impl Source {
             && !cx.has_active_drag()
             && browser.upgrade().is_some_and(|browser| {
                 let this = browser.read(cx);
-                !this.file_keyboard_blocked()
-                    && match &self.scope {
-                        Scope::Folder(origin) => this.state.is_active_folder_current(origin),
-                        #[cfg(target_os = "linux")]
-                        Scope::CommittedTab(tab) => tab.current(this),
-                        Scope::Details(origin) => {
-                            this.details_dock_rendered(&this.file_frame(window))
-                                && this.state.ordinary_selection_origin().is_some_and(
-                                    |(selection, _)| &selection == origin,
-                                )
-                        }
+                match &self.scope {
+                    Scope::Folder(origin) => {
+                        !this.file_keyboard_blocked() && this.state.is_active_folder_current(origin)
                     }
+                    #[cfg(target_os = "linux")]
+                    Scope::CommittedTab(tab) => !this.file_keyboard_blocked() && tab.current(this),
+                    Scope::Details(origin) => {
+                        !this.file_keyboard_blocked()
+                            && this.details_dock_rendered(&this.file_frame(window))
+                            && this
+                                .state
+                                .ordinary_selection_origin()
+                                .is_some_and(|(selection, _)| &selection == origin)
+                    }
+                    #[cfg(target_os = "linux")]
+                    Scope::PreviewNeighbor { id, .. } => {
+                        this.preview_neighbor_hint_current(*id, window)
+                    }
+                }
             })
     }
 }
@@ -133,10 +151,11 @@ struct Mount {
     _activation: Subscription,
     _bounds: Subscription,
     _visibility: Subscription,
+    _focus: Option<Subscription>,
 }
 
 impl Mount {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(focus: Option<&gpui::FocusHandle>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
             owner: Owner::default(),
             _activation: cx.observe_window_activation(window, |mount, window, _| {
@@ -145,6 +164,8 @@ impl Mount {
                 }
             }),
             _bounds: cx.observe_window_bounds(window, |mount, window, _| mount.clear(window)),
+            _focus: focus
+                .map(|focus| cx.on_blur(focus, window, |mount, window, _| mount.clear(window))),
             _visibility: cx.observe_window_visibility(window, |mount, visibility, window, _| {
                 if !visibility.is_visible() {
                     mount.clear(window);
@@ -213,8 +234,12 @@ pub(super) fn decorate(
                 move |bounds, window, cx| {
                     let clipped = bounds.intersect(&window.content_mask().bounds);
                     #[cfg(target_os = "linux")]
-                    let clipped = if matches!(&scope, Scope::CommittedTab(_)) && clipped != bounds {
-                        // Do not arm from a partly hidden overflow tab.
+                    let clipped = if matches!(
+                        &scope,
+                        Scope::CommittedTab(_) | Scope::PreviewNeighbor { .. }
+                    ) && clipped != bounds
+                    {
+                        // No hints from a partly hidden tab or modal header control.
                         Bounds::new(bounds.origin, Size::default())
                     } else {
                         clipped
@@ -227,7 +252,16 @@ pub(super) fn decorate(
                         palette,
                         caption,
                     };
-                    let owner = window.use_state(cx, Mount::new).read(cx).owner.clone();
+                    let focus = match &source.scope {
+                        #[cfg(target_os = "linux")]
+                        Scope::PreviewNeighbor { focus, .. } => Some(focus),
+                        _ => None,
+                    };
+                    let owner = window
+                        .use_state(cx, |window, cx| Mount::new(focus, window, cx))
+                        .read(cx)
+                        .owner
+                        .clone();
                     current.replace(Some(Rc::downgrade(&owner)));
                     let mut state = owner.borrow_mut();
                     if state.source.as_ref() != Some(&source) || !source.contains_hover(window) {

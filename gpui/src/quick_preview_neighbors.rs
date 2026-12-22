@@ -66,17 +66,50 @@ pub(super) fn neighbor_key(stroke: &gpui::Keystroke) -> Option<Direction> {
     }
 }
 
+#[cfg(target_os = "linux")]
+impl Browser {
+    pub(crate) fn preview_neighbor_hint_current(&self, id: u64, window: &Window) -> bool {
+        self.preview_focus.is_focused(window)
+            // The layers rendered *after* Quick Preview supersede it.
+            && !self.settings.is_open()
+            && self.batch_rename.is_none()
+            && self.file_activity.is_none()
+            && self.workspace_dialog.is_none()
+            && self.compare_dialog.is_none()
+            && self.linux_open_with.is_none()
+            && self.appimage_dialog.is_none()
+            && self.quick_preview.as_ref().is_some_and(|preview| {
+                // ID changes on each explicit step, even away and back.
+                preview.id == id
+                    && preview.browse.is_some()
+                    && preview.crop.is_none()
+                    && preview.extract.is_none()
+                    && matches!(preview.phase, Phase::Text { .. } | Phase::Raster(_))
+                    && self.preview_is_current(preview)
+            })
+    }
+}
+
+#[cfg(any(test, target_os = "linux"))]
+fn shortcut_hint(direction: Direction) -> (&'static str, &'static str) {
+    match direction {
+        Direction::Previous => ("Previous preview", "Alt+Left"),
+        Direction::Next => ("Next preview", "Alt+Right"),
+    }
+}
+
 pub(super) fn step_button(
     cx: &Context<Browser>,
     id: u64,
     direction: Direction,
     enabled: bool,
+    #[cfg(target_os = "linux")] focus: &gpui::FocusHandle,
 ) -> gpui::Stateful<Div> {
     let (element, label, shortcut) = match direction {
         Direction::Previous => ("preview-previous", "Previous", "Alt+ArrowLeft"),
         Direction::Next => ("preview-next", "Next", "Alt+ArrowRight"),
     };
-    button(cx, element, label)
+    let control = button(cx, element, label)
         .flex_shrink_0()
         .aria_keyshortcuts(shortcut)
         .when(!enabled, |control| {
@@ -88,7 +121,15 @@ pub(super) fn step_button(
             control.on_click(cx.listener(move |browser, _, window, cx| {
                 browser.step_preview(id, direction, window, cx)
             }))
-        })
+        });
+    #[cfg(target_os = "linux")]
+    if enabled {
+        let (title, chord) = shortcut_hint(direction);
+        return crate::view_switch::passive_preview_neighbor_hint(
+            control, id, focus, title, chord, cx,
+        );
+    }
+    control
 }
 
 #[cfg(test)]
@@ -106,6 +147,30 @@ mod tests {
             kind,
             size: Some(size),
             modified: Some(10),
+        }
+    }
+
+    #[test]
+    fn preview_hints_describe_the_modal_bindings_not_plain_arrows() {
+        for direction in [Direction::Previous, Direction::Next] {
+            let (title, label) = shortcut_hint(direction);
+            let key = label.to_ascii_lowercase().replace('+', "-");
+            let expected = match direction {
+                Direction::Previous => ("Previous preview", "alt-left"),
+                Direction::Next => ("Next preview", "alt-right"),
+            };
+            assert_eq!((title, key.as_str()), expected);
+            assert!(matches!(
+                (
+                    direction,
+                    neighbor_key(&gpui::Keystroke::parse(expected.1).unwrap())
+                ),
+                (Direction::Previous, Some(Direction::Previous))
+                    | (Direction::Next, Some(Direction::Next))
+            ));
+        }
+        for key in ["left", "right", "ctrl-alt-left", "alt-shift-right"] {
+            assert!(neighbor_key(&gpui::Keystroke::parse(key).unwrap()).is_none());
         }
     }
 

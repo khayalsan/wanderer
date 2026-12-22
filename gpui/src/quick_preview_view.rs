@@ -980,8 +980,17 @@ impl Browser {
                             id,
                             Direction::Previous,
                             previous,
+                            #[cfg(target_os = "linux")]
+                            &self.preview_focus,
                         ))
-                        .child(neighbors::step_button(cx, id, Direction::Next, next))
+                        .child(neighbors::step_button(
+                            cx,
+                            id,
+                            Direction::Next,
+                            next,
+                            #[cfg(target_os = "linux")]
+                            &self.preview_focus,
+                        ))
                 },
             )
             .when_some(copy_label, |header, label| {
