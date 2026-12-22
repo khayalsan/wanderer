@@ -213,6 +213,11 @@ pub(super) fn surface(
                     flip_y: false,
                 } => "Flipped horizontally",
                 Transform {
+                    turns: 0,
+                    flip_x: false,
+                    flip_y: true,
+                } => "Flipped vertically",
+                Transform {
                     turns: 1,
                     flip_x: false,
                     flip_y: false,
@@ -450,6 +455,7 @@ pub(super) fn surface(
 enum InitialProjection<'a> {
     Clockwise,
     HorizontalFlip(&'a Rc<()>),
+    VerticalFlip(&'a Rc<()>),
 }
 
 impl Browser {
@@ -479,6 +485,15 @@ impl Browser {
         self.project_original_crop(InitialProjection::HorizontalFlip(id), window, cx);
     }
 
+    pub(super) fn flip_crop_vertical(
+        &mut self,
+        id: &Rc<()>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.project_original_crop(InitialProjection::VerticalFlip(id), window, cx);
+    }
+
     fn project_original_crop(
         &mut self,
         action: InitialProjection<'_>,
@@ -499,7 +514,9 @@ impl Browser {
             f.rotation.can_project(cx)
                 && match action {
                     InitialProjection::Clockwise => true,
-                    InitialProjection::HorizontalFlip(id) => Rc::ptr_eq(&f.id, id),
+                    InitialProjection::HorizontalFlip(id) | InitialProjection::VerticalFlip(id) => {
+                        Rc::ptr_eq(&f.id, id)
+                    }
                 }
                 && matches!(f.phase, CropPhase::Edit)
                 && !f.pointer.as_ref().is_some_and(pointer::Pointer::editing)
@@ -523,6 +540,7 @@ impl Browser {
         let work = match action {
             InitialProjection::Clockwise => bound.prepare_rotation(draft),
             InitialProjection::HorizontalFlip(_) => bound.prepare_horizontal_flip(draft),
+            InitialProjection::VerticalFlip(_) => bound.prepare_vertical_flip(draft),
         };
         let Ok((ticket, work)) = work else {
             return;

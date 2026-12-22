@@ -360,6 +360,13 @@ impl BoundFrame {
         self.prepare_original_transform(before, TransformAction::FlipHorizontal)
     }
 
+    pub(in crate::quick_preview) fn prepare_vertical_flip(
+        &self,
+        before: PhotoCrop,
+    ) -> Result<(CropRotationTicket, CropRotationWork), String> {
+        self.prepare_original_transform(before, TransformAction::FlipVertical)
+    }
+
     fn prepare_original_transform(
         &self,
         before: PhotoCrop,
@@ -489,6 +496,46 @@ mod tests {
         cancel.cancel();
         assert!(original.run_rotation(work).is_err());
         crate::quick_preview::RASTER_READS.with(|reads| assert_eq!(reads.get(), 0));
+    }
+
+    #[test]
+    fn vertical_projection_keeps_its_original_without_admitting_combinations() {
+        let bytes = png(140, 100, &vec![0; 140 * 100 * 4], true, false);
+        let fixture = Fixture::new("Synthetic.png", &bytes);
+        let original = decode(fixture.prepare()).unwrap();
+        let other_read = decode(fixture.prepare()).unwrap();
+        let base = PhotoCrop::new(ImageBounds::new(100, 140).unwrap())
+            .set_pixel(Field::Width, 23.)
+            .unwrap()
+            .set_pixel(Field::Height, 31.)
+            .unwrap()
+            .set_pixel(Field::Left, 12.)
+            .unwrap()
+            .set_pixel(Field::Top, 19.)
+            .unwrap();
+        let (ticket, work) = original.prepare_vertical_flip(base).unwrap();
+        let (_, wrong_work) = original.prepare_vertical_flip(base).unwrap();
+        assert!(other_read.run_rotation(wrong_work).is_err());
+        let scene = original.run_rotation(work).unwrap();
+        assert!(ticket.accepts(&scene));
+        let draft = scene.draft();
+        assert_eq!(
+            draft.transform(),
+            Transform {
+                turns: 0,
+                flip_x: false,
+                flip_y: true
+            }
+        );
+        let crop = draft.crop();
+        assert_eq!((crop.x, crop.y, crop.width, crop.height), (12, 90, 23, 31));
+        assert_eq!(scene.base, base);
+        assert!(original.prepare_vertical_flip(draft).is_err());
+        assert!(original.prepare_horizontal_flip(draft).is_err());
+        assert!(original.prepare_next_rotation(&scene).is_err());
+        let (cancel, work) = original.prepare_vertical_flip(base).unwrap();
+        cancel.cancel();
+        assert!(original.run_rotation(work).is_err());
     }
 
     #[test]

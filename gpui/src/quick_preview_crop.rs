@@ -830,6 +830,7 @@ impl Browser {
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap_2()
                 .child(
@@ -867,17 +868,30 @@ impl Browser {
                     )
                 })
                 .when_some(mirror, |footer, id| {
-                    footer.child(
-                        button(cx, "flip-crop-horizontal", "Flip horizontal")
-                            .role(gpui::Role::Button)
-                            .on_click(cx.listener(
-                                move |this, event: &gpui::ClickEvent, window, cx| {
-                                    if rotation::single_left_click(event) {
-                                        this.flip_crop_horizontal(&id, window, cx);
-                                    }
-                                },
-                            )),
-                    )
+                    let vertical_id = id.clone();
+                    footer
+                        .child(
+                            button(cx, "flip-crop-horizontal", "Flip horizontal")
+                                .role(gpui::Role::Button)
+                                .on_click(cx.listener(
+                                    move |this, event: &gpui::ClickEvent, window, cx| {
+                                        if rotation::single_left_click(event) {
+                                            this.flip_crop_horizontal(&id, window, cx);
+                                        }
+                                    },
+                                )),
+                        )
+                        .child(
+                            button(cx, "flip-crop-vertical", "Flip vertical")
+                                .role(gpui::Role::Button)
+                                .on_click(cx.listener(
+                                    move |this, event: &gpui::ClickEvent, window, cx| {
+                                        if rotation::single_left_click(event) {
+                                            this.flip_crop_vertical(&vertical_id, window, cx);
+                                        }
+                                    },
+                                )),
+                        )
                 })
                 .when(file_action, |footer| {
                     footer.child(
