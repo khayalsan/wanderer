@@ -1,5 +1,6 @@
 use super::*;
 use wanderer_gpui::folder_compare::{self, Pair, ResultKind};
+use wanderer_gpui::list_columns::comparison_modified_label;
 
 const PAGE: usize = 100;
 const FILTER_WIDTH: f32 = 226.;
@@ -501,6 +502,26 @@ impl Browser {
         let first = dialog.page * PAGE;
         let more = count > first + PAGE;
         let column = |value: String| div().flex_1().min_w_0().truncate().child(value);
+        let metadata_column = |value: &str, modified: Option<u64>| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .text_color(rgb(palette.muted))
+                .child(div().truncate().child(value.to_owned()))
+                .when_some(comparison_modified_label(modified), |cell, (date, time)| {
+                    cell.child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_x_1()
+                            .text_xs()
+                            .child(div().min_w_0().truncate().child(date))
+                            .child(div().min_w_0().truncate().child(time)),
+                    )
+                })
+        };
         let rows = dialog
             .rows
             .iter()
@@ -517,8 +538,8 @@ impl Browser {
                     .border_color(rgb(palette.line))
                     .py_2()
                     .child(column(row.name.clone()))
-                    .child(column(row.left.clone()).text_color(rgb(palette.muted)))
-                    .child(column(row.right.clone()).text_color(rgb(palette.muted)))
+                    .child(metadata_column(&row.left, row.left_modified))
+                    .child(metadata_column(&row.right, row.right_modified))
                     .child(column(row.kind.label().into()).text_color(rgb(
                         if row.kind.difference() {
                             palette.accent

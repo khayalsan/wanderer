@@ -32,6 +32,8 @@ pub struct Pair {
     pub kind: ResultKind,
     pub left: String,
     pub right: String,
+    pub left_modified: Option<u64>,
+    pub right_modified: Option<u64>,
 }
 
 fn metadata(rows: &[&Row]) -> String {
@@ -45,6 +47,13 @@ fn metadata(rows: &[&Row]) -> String {
                 .map_or_else(|| "Unknown size".into(), |value| format!("{value} B")),
         },
         many => format!("{} entries", many.len()),
+    }
+}
+
+fn modified(rows: &[&Row]) -> Option<u64> {
+    match rows {
+        [one] if one.kind == Kind::File => one.modified,
+        _ => None,
     }
 }
 
@@ -90,6 +99,8 @@ pub fn compare<'a>(left: &'a [Row], right: &'a [Row]) -> Vec<Pair> {
             kind: classify(&left, &right),
             left: metadata(&left),
             right: metadata(&right),
+            left_modified: modified(&left),
+            right_modified: modified(&right),
         })
         .collect::<Vec<_>>();
     rows.sort_by(|a, b| {
@@ -167,5 +178,39 @@ mod tests {
         assert_eq!(rows[0].kind, ResultKind::LeftOnly);
         assert_eq!(rows[1].kind, ResultKind::RightOnly);
         assert_eq!(rows[2].kind, ResultKind::NotCompared);
+    }
+
+    #[test]
+    fn only_unambiguous_file_cells_retain_their_own_checked_timestamp() {
+        let left = [
+            row("both", Kind::File, Some(20), Some(100)),
+            row("missing", Kind::File, Some(20), None),
+            row("folder", Kind::Folder, None, Some(300)),
+            row("dup", Kind::File, Some(20), Some(400)),
+            row("dup", Kind::File, Some(20), Some(500)),
+            row("link", Kind::Link, None, Some(600)),
+        ];
+        let right = [
+            row("both", Kind::File, Some(20), Some(101)),
+            row("folder", Kind::Folder, None, Some(301)),
+            row("dup", Kind::File, Some(20), Some(401)),
+        ];
+        let rows = compare(&left, &right);
+        let lookup = |name: &str| rows.iter().find(|pair| pair.name == name).unwrap();
+        let same_size = lookup("both");
+        assert_eq!(same_size.kind, ResultKind::Different);
+        assert_eq!(same_size.left, same_size.right);
+        assert_eq!(
+            same_size.left_modified.zip(same_size.right_modified),
+            Some((100, 101))
+        );
+        assert_eq!(lookup("dup").left, "2 entries");
+        assert_eq!(lookup("dup").left_modified, None);
+        assert_eq!(lookup("dup").right_modified, Some(401));
+        for name in ["folder", "link", "missing"] {
+            assert_eq!(lookup(name).left_modified, None);
+            assert_eq!(lookup(name).right_modified, None);
+        }
+        assert_eq!(lookup("missing").right, "—");
     }
 }

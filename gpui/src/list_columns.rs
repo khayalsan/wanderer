@@ -47,6 +47,37 @@ fn label_in<Tz: TimeZone>(seconds: Option<u64>, timezone: &Tz) -> Option<String>
 where
     Tz::Offset: std::fmt::Display,
 {
+    Some(
+        local_modified(seconds, timezone)?
+            .format("%b %-d, %Y")
+            .to_string(),
+    )
+}
+
+/// Compare pairs can differ within one local day or minute. Keep seconds
+/// visible and omit unknown timestamps rather than fabricating a value.
+pub fn comparison_modified_label(seconds: Option<u64>) -> Option<(String, String)> {
+    comparison_label_in(seconds, &Local)
+}
+
+fn comparison_label_in<Tz: TimeZone>(
+    seconds: Option<u64>,
+    timezone: &Tz,
+) -> Option<(String, String)>
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let local = local_modified(seconds, timezone)?;
+    Some((
+        local.format("%b %-d, %Y").to_string(),
+        local.format("%H:%M:%S").to_string(),
+    ))
+}
+
+fn local_modified<Tz: TimeZone>(
+    seconds: Option<u64>,
+    timezone: &Tz,
+) -> Option<chrono::DateTime<Tz>> {
     let seconds: i64 = seconds?.try_into().ok()?;
     let utc = Utc.timestamp_opt(seconds, 0).single()?;
     if utc.year() > 9999 {
@@ -56,7 +87,7 @@ where
     if local.year() > 9999 {
         return None;
     }
-    Some(local.format("%b %-d, %Y").to_string())
+    Some(local)
 }
 
 #[cfg(test)]
@@ -124,5 +155,34 @@ mod tests {
             .unwrap()
             .timestamp() as u64;
         assert_eq!(label_in(Some(boundary), &east), None);
+    }
+
+    #[test]
+    fn comparison_labels_show_the_local_day_and_second_without_guessing() {
+        let east = FixedOffset::east_opt(4 * 3600).unwrap();
+        let west = FixedOffset::west_opt(5 * 3600).unwrap();
+        let first = Utc
+            .with_ymd_and_hms(2026, 12, 21, 20, 0, 1)
+            .unwrap()
+            .timestamp() as u64;
+        assert_eq!(
+            comparison_label_in(Some(first), &east),
+            Some(("Dec 22, 2026".into(), "00:00:01".into()))
+        );
+        assert_eq!(
+            comparison_label_in(Some(first + 1), &east),
+            Some(("Dec 22, 2026".into(), "00:00:02".into()))
+        );
+        assert_eq!(
+            comparison_label_in(Some(first), &west),
+            Some(("Dec 21, 2026".into(), "15:00:01".into()))
+        );
+        let boundary = Utc
+            .with_ymd_and_hms(9999, 12, 31, 23, 59, 59)
+            .unwrap()
+            .timestamp() as u64;
+        assert_eq!(comparison_label_in(Some(boundary), &east), None);
+        assert_eq!(comparison_modified_label(None), None);
+        assert_eq!(comparison_modified_label(Some(u64::MAX)), None);
     }
 }
