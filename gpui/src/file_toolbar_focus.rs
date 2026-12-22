@@ -62,6 +62,30 @@ pub(super) enum FolderAction {
     NewFolder,
 }
 
+const SEARCH_LABEL: &str = "Search subfolders";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SearchPresentation {
+    Icon,
+    Label,
+    IconAndLabel,
+}
+
+impl SearchPresentation {
+    fn for_width(content: f32) -> Self {
+        // Keep the existing compact break point. Do not spend the extra
+        // icon-and-gap width near a wrapping boundary: the original full
+        // label already fits this intermediate presentation.
+        if !content.is_finite() || content < 540. {
+            Self::Icon
+        } else if content < 768. {
+            Self::Label
+        } else {
+            Self::IconAndLabel
+        }
+    }
+}
+
 fn toolbar_order(
     find: bool,
     split: bool,
@@ -151,34 +175,57 @@ impl Browser {
         &self,
         pane: PaneId,
         action: FolderAction,
-        compact: bool,
+        content_width: f32,
         cx: &Context<Self>,
     ) -> Option<Stateful<Div>> {
         let origin = self
             .state
             .active_folder_origin()
             .filter(|origin| origin.key().0 == pane)?;
-        let (tool, id, label, full_label) = match action {
-            FolderAction::Search => (
-                Tool::Search,
-                "subfolder-search",
-                if compact {
-                    "Search"
-                } else {
-                    "Search subfolders"
-                },
-                "Search subfolders",
-            ),
-            #[cfg(target_os = "linux")]
-            FolderAction::NewFolder => (Tool::NewFolder, "new-folder", "New folder", "New folder"),
-        };
         let palette = workspace_palette::get(cx);
-        let control = button(cx, id, label)
+        let presentation = SearchPresentation::for_width(content_width);
+        let (tool, label, control) = match action {
+            FolderAction::Search => {
+                let id = "subfolder-search";
+                let control = match presentation {
+                    SearchPresentation::Label => button(cx, id, SEARCH_LABEL),
+                    SearchPresentation::Icon | SearchPresentation::IconAndLabel => {
+                        title_toolbar::control(
+                            cx,
+                            id,
+                            SEARCH_LABEL,
+                            title_toolbar::Glyph::Search,
+                            false,
+                            presentation == SearchPresentation::Icon,
+                        )
+                    }
+                };
+                let control =
+                    if presentation == SearchPresentation::Icon && !self.file_keyboard_blocked() {
+                        view_switch::passive_toolbar_hint(
+                            control.relative(),
+                            origin.clone(),
+                            SEARCH_LABEL,
+                            cx,
+                        )
+                    } else {
+                        control
+                    };
+                (Tool::Search, SEARCH_LABEL, control)
+            }
+            #[cfg(target_os = "linux")]
+            FolderAction::NewFolder => (
+                Tool::NewFolder,
+                "New folder",
+                button(cx, "new-folder", "New folder"),
+            ),
+        };
+        let control = control
             .flex_shrink_0()
             .border_1()
             .border_color(rgb(palette.line))
             .role(gpui::Role::Button)
-            .aria_label(full_label)
+            .aria_label(label)
             .on_click(cx.listener(move |this, _, window, cx| {
                 // A GPUI mouse press can activate a pane before its click.
                 // Never retarget this button to whichever pane ended active.
@@ -299,6 +346,23 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_reserves_room_before_adding_the_glyph_to_the_full_label() {
+        use SearchPresentation::*;
+        for (width, expected) in [
+            (f32::NAN, Icon),
+            (384., Icon),
+            (540_f32.next_down(), Icon),
+            (540., Label),
+            (700., Label),
+            (768_f32.next_down(), Label),
+            (768., IconAndLabel),
+            (980., IconAndLabel),
+        ] {
+            assert_eq!(SearchPresentation::for_width(width), expected, "{width}");
+        }
+    }
 
     #[test]
     fn toolbar_traversal_follows_visible_order_and_exits_at_edges() {

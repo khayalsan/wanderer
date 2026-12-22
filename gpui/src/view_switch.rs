@@ -6,6 +6,23 @@ use wanderer_gpui::{shortcut_keys::ShortcutAction, theme_palette::Palette};
 
 mod hover_tip;
 
+// Reuse the same mouse-only lifecycle for an icon-only Browse control. No
+// stock tooltip (which reserves touch long press), input or layout changes.
+pub(super) fn passive_toolbar_hint(
+    button: Stateful<Div>,
+    origin: wanderer_gpui::panes::ActiveFolderOrigin,
+    label: &'static str,
+    cx: &Context<Browser>,
+) -> Stateful<Div> {
+    hover_tip::decorate(
+        button,
+        cx.entity().downgrade(),
+        origin,
+        label.into(),
+        workspace_palette::get(cx),
+    )
+}
+
 const DURATION: Duration = Duration::from_millis(215);
 const CELL: f32 = 40.;
 const GAP: f32 = 2.;

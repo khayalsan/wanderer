@@ -335,3 +335,5 @@ The preview focuses on browsing: tabs, independently navigable split panes, hist
 - A private ignored Linux/X11 fixture verified cursor-stop geometry for single decomposed Latin e-acute graphemes in two left-to-right strings. It compared native shaping and visible stop positions against equivalent precomposed controls and checked that hidden, clipped, or stale frames do not produce a usable witness. This does not add editor behavior or general Unicode, IME, clipboard, or saving support.
 
 - The dormant Linux label prototype can append one reviewed revision to an enrolled private namespace. It verifies the same checked history and lock, requires room within the existing scan limits, never replaces an entry, and reports an unverified link separately. It does not activate Tags, create a profile, import 1.5 data, or retry automatically.
+
+- Search subfolders shows a magnifier and caption in roomy panes, a magnifier with a passive mouse hint in compact panes, and the unchanged full caption at intermediate widths. The native Linux/X11 check covered keyboard and mouse activation, dismissal, independent Find, and exact folder scope in both split layouts.

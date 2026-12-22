@@ -1910,7 +1910,7 @@ impl Browser {
                     .children(self.folder_toolbar_action(
                         pane,
                         file_toolbar_focus::FolderAction::Search,
-                        width < 540.,
+                        width,
                         cx,
                     ))
                     .when(current.is_some(), |toolbar| {
@@ -1932,7 +1932,7 @@ impl Browser {
                             self.folder_toolbar_action(
                                 pane,
                                 file_toolbar_focus::FolderAction::NewFolder,
-                                false,
+                                width,
                                 cx,
                             )
                         }
