@@ -110,9 +110,14 @@ impl Browser {
             .track_focus(&self.file_toolbar_focus.handles[tool as usize])
             .key_context("FilePaneToolbar")
             .focus_visible(|style| {
-                style
-                    .bg(rgb(palette.control_hover))
-                    .border_color(rgb(palette.line))
+                if matches!(tool, Tool::List | Tool::Grid) {
+                    // Focus must not cover the separate, moving selection thumb.
+                    style.border_color(rgb(palette.focus))
+                } else {
+                    style
+                        .bg(rgb(palette.control_hover))
+                        .border_color(rgb(palette.line))
+                }
             })
     }
 

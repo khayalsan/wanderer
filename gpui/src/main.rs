@@ -37,6 +37,7 @@ mod terminal_display;
 mod terminal_view;
 mod title_toolbar;
 mod type_picker_view;
+mod view_switch;
 mod workspace_palette;
 
 use file_toolbar_focus::{FileToolbarFocus, Tool};
@@ -233,6 +234,7 @@ struct Browser {
     home_error: Option<String>,
     focus: FocusHandle,
     file_toolbar_focus: FileToolbarFocus,
+    view_motion: [view_switch::Motion; 2],
     state: Panes,
     scroll: HashMap<(PaneId, u64), UniformListScrollHandle>,
     zoom: [PaneZoom; 2],
@@ -329,6 +331,7 @@ impl Browser {
             home_error,
             focus,
             file_toolbar_focus: FileToolbarFocus::new(cx),
+            view_motion: Default::default(),
             state,
             scroll: HashMap::new(),
             zoom: Default::default(),
@@ -553,6 +556,7 @@ impl Browser {
         self.sort_menu = None;
         self.cancel_resize();
         if let Some(pane) = self.state.close_split() {
+            self.view_motion[zoom_owner(pane)] = Default::default();
             self.scroll.retain(|(owner, _), _| *owner != pane);
             self.find.retain(|(owner, _), _| *owner != pane);
         } else {
@@ -1100,12 +1104,22 @@ impl Browser {
         change: impl FnOnce(&mut FolderView),
     ) {
         let width = self.file_width(pane, window);
+        let reduce_motion = self.reduce_motion(cx);
         let Some(model) = self.state.get_mut(pane) else {
             return;
         };
         let tab = model.tab_mut();
         let previous = tab.view;
         change(&mut tab.view);
+        if previous.layout != tab.view.layout {
+            self.view_motion[zoom_owner(pane)].start(
+                (pane, tab.id),
+                previous.layout,
+                tab.view.layout,
+                Instant::now(),
+                reduce_motion,
+            );
+        }
         if (previous.sort, previous.descending, previous.filter)
             != (tab.view.sort, tab.view.descending, tab.view.filter)
         {
@@ -1425,7 +1439,13 @@ impl Browser {
         self.file_toolbar_tool(pane, Tool::Hidden, button, cx)
     }
 
-    fn files(&mut self, pane: PaneId, frame: FileFrame, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn files(
+        &mut self,
+        pane: PaneId,
+        frame: FileFrame,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let palette = crate::workspace_palette::get(cx);
         let tab = self.state.get(pane).expect("rendered pane exists").tab();
         let active_tab = tab.id;
@@ -1448,6 +1468,12 @@ impl Browser {
         let view = tab.view;
         let grid = view.layout == Layout::Grid;
         let owner = zoom_owner(pane);
+        let reduce_motion = self.reduce_motion(cx);
+        let (view_slot, view_moving) =
+            self.view_motion[owner].sample((pane, active_tab), view.layout, Instant::now(), reduce_motion);
+        if view_moving {
+            window.request_animation_frame();
+        }
         let zoom = self.zoom[owner].level;
         let (pane_width, pane_height) = frame.pane_size(pane);
         let width = (pane_width - PANE_INSETS).max(0.);
@@ -1553,26 +1579,7 @@ impl Browser {
                     .py(px(3.))
                     .border_b_1()
                     .border_color(rgb(palette.line))
-                    .children(
-                        [(Layout::List, "List"), (Layout::Grid, "Grid")]
-                            .into_iter()
-                            .map(|(layout, label)| {
-                                let tool = match layout {
-                                    Layout::List => Tool::List,
-                                    Layout::Grid => Tool::Grid,
-                                };
-                                let button = button(cx, label, label)
-                                    .role(gpui::Role::Button)
-                                    .aria_selected(view.layout == layout)
-                                    .when(view.layout == layout, |b| b.bg(rgb(palette.accent_soft)))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.change_view(pane, window, cx, |view| {
-                                            view.layout = layout
-                                        });
-                                    }));
-                                self.file_toolbar_tool(pane, tool, button, cx)
-                            }),
-                    )
+                    .child(self.view_switch(pane, view.layout, view_slot, palette, cx))
                     .when(current.is_some() && find.is_none(), |toolbar| {
                         let button = button(cx, "find-folder", "Find")
                             .role(gpui::Role::Button)
@@ -1901,11 +1908,11 @@ impl Render for Browser {
                     self.sidebar_view(rect.width, window, cx)
                 }
             });
-        let left = self.files(PaneId::Primary, frame, cx);
+        let left = self.files(PaneId::Primary, frame, window, cx);
         let right = self
             .state
             .other_id()
-            .map(|pane| self.files(pane, frame, cx));
+            .map(|pane| self.files(pane, frame, window, cx));
         let has_right = right.is_some();
         let tabs = self.tab_strip(window, cx);
         let tab = self.state.active().tab();

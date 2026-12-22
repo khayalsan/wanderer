@@ -26,6 +26,21 @@ Windows **Open With** on a disposable text file; cancel once, then verify the
 intended app receives that file without changing the default association. This is
 separate from default-open and the Linux-only terminal and ZIP extraction UI.
 
+## Current native UI checks
+
+- In a split, Ctrl+click a second fixture and Shift+click a range in one pane.
+  Verify Details counts the selection, the other pane does not change, and
+  Enter does not open a multi-selection. A plain click should restore normal
+  single-file Quick Preview and Open With behavior.
+- Tab and Shift+Tab through the active pane's List, Grid, Find, Type and
+  Sort controls. Ctrl+Tab must still switch folder tabs. A menu or Find should
+  keep its own keyboard input until dismissed.
+- In Settings → Themes → Custom, preview four identifiable hex colors. Cancel
+  once and verify the existing theme; reopen, enter an invalid value, and
+  verify Save is unavailable. Save a valid palette, confirm it after restart,
+  choose a named theme and verify the saved Custom values are still in the editor.
+  Do not use a real existing profile for this check.
+
 ## Checked backends
 
 Run these from the same prompt. Record the OS build, commit, toolchain, pass/fail

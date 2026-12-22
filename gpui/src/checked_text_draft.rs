@@ -1,5 +1,5 @@
 //! Read-only Linux snapshots of ordinary public text files under the same
-//! checked local Home mount. This module has no publication authority.
+//! checked local Home mount, plus optional explicit private sibling publication.
 use crate::{
     editor_save_as::open_beneath, filesystem, operation_linux_io::mount_id,
     workspace_paths_linux as paths,
@@ -13,6 +13,9 @@ use std::{
     },
     path::{Component, Path, PathBuf},
 };
+
+mod save_as;
+pub use save_as::SaveAsOutcome;
 
 pub const MAX_BYTES: usize = 64 * 1024;
 const UNSUPPORTED: &str = "Choose an owned, unlinked, ordinary .txt file.";
@@ -211,8 +214,8 @@ fn stable_bytes(file: &File) -> Result<(Stamp, Vec<u8>), String> {
     Ok((after, bytes))
 }
 
-/// A verified snapshot, not permission to write. The three held descriptors
-/// and the exact original bytes are private to the read capability.
+/// A verified snapshot, not permission to replace the source or make implicit
+/// writes. The held descriptors and exact original bytes remain private.
 pub struct PreparedTextDraft {
     home: Folder,
     parent: Folder,
