@@ -13,8 +13,9 @@ pub use browse::{neighbor_eligible, read_neighbor};
 #[cfg(all(target_os = "linux", feature = "ui"))]
 pub use photo_source::frame::opener::{
     CheckedCropFrame, CropRotation, CropRotationEpoch, CropRotationPresented,
-    CropRotationReviewWork, CropRotationTicket, CropRotationWork, CropSaveOutcome, OpenerPhoto,
-    ReviewedPhotoCrop, ReviewedRotation, RotationSavePermit, read_opener_photo, validate_crop_name,
+    CropRotationReviewWork, CropRotationStep, CropRotationTicket, CropRotationWork,
+    CropSaveOutcome, OpenerPhoto, ReviewedPhotoCrop, ReviewedRotation, RotationSavePermit,
+    read_opener_photo, validate_crop_name,
 };
 #[cfg(all(target_os = "linux", feature = "ui", feature = "dev-crop-scene"))]
 pub use photo_source::frame::opener::{

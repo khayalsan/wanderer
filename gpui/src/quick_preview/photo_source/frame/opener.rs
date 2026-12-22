@@ -9,7 +9,7 @@ pub use super::projection::dev_scene::{
 };
 pub use super::projection::rotation_scene::{
     CropRotation, CropRotationEpoch, CropRotationPresented, CropRotationReviewWork,
-    CropRotationTicket, CropRotationWork, ReviewedRotation, RotationSavePermit,
+    CropRotationStep, CropRotationTicket, CropRotationWork, ReviewedRotation, RotationSavePermit,
 };
 pub use super::publish::CropSaveOutcome;
 use super::{
@@ -88,6 +88,10 @@ impl CheckedCropFrame {
         before: PhotoCrop,
     ) -> Result<(CropRotationTicket, CropRotationWork), String> {
         self.0.prepare_rotation(before)
+    }
+
+    pub fn prepare_next_rotation(&self, scene: &CropRotation) -> Result<CropRotationStep, String> {
+        self.0.prepare_next_rotation(scene)
     }
 
     pub fn run_rotation(self, work: CropRotationWork) -> (Self, Result<CropRotation, String>) {

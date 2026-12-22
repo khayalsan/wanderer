@@ -4,7 +4,8 @@ use super::*;
 use gpui::canvas;
 use std::cell::{Cell, RefCell};
 use wanderer_gpui::quick_preview::{
-    CropRotation, CropRotationEpoch, CropRotationPresented, CropRotationTicket, ReviewedRotation,
+    CropRotation, CropRotationEpoch, CropRotationPresented, CropRotationStep, CropRotationTicket,
+    CropRotationWork, ReviewedRotation,
 };
 
 const PAINT_NEEDED: &str = "Wait until the whole rotated photo is visible before reviewing.";
@@ -199,8 +200,12 @@ pub(super) fn surface(
     let (title, primary, back_label) = match &state.phase {
         Phase::Original => return None,
         Phase::Rotating(_) => ("Rotating photo…", None, "Cancel rotation"),
-        Phase::Inspect { .. } => (
-            "Rotated 90° clockwise",
+        Phase::Inspect { scene, .. } => (
+            match scene.draft().transform().turns {
+                1 => "Rotated 90° clockwise",
+                2 => "Rotated 180° clockwise",
+                _ => "Rotated 270° clockwise",
+            },
             Some(state.review.clone()),
             "Back to original",
         ),
@@ -212,6 +217,11 @@ pub(super) fn surface(
     let back = state.back.clone();
     let key_back = back.clone();
     let key_primary = primary.clone();
+    let inspected = match &state.phase {
+        Phase::Inspect { scene, .. } => Some((scene.image().id, scene.draft().transform().turns)),
+        _ => None,
+    };
+    let review_image = inspected.map(|(image, _)| image);
     let save_epoch = match &state.phase {
         Phase::Reviewed { epoch, .. } => Some(epoch.clone()),
         _ => None,
@@ -262,8 +272,9 @@ pub(super) fn surface(
                         } else if key_primary
                             .as_ref()
                             .is_some_and(|focus| focus.is_focused(window))
+                            && let Some(image) = review_image
                         {
-                            this.review_rotation(&key_id, window, cx);
+                            this.review_rotation(&key_id, image, window, cx);
                         }
                     }
                     _ => {}
@@ -347,17 +358,19 @@ pub(super) fn surface(
             button(cx, "save-rotated-crop", "Save copy")
                 .role(gpui::Role::Button)
                 .bg(rgb(palette.accent_soft))
-                .on_click(cx.listener(
-                    move |this, event: &gpui::ClickEvent, window, cx| {
+                .on_click(
+                    cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                         if single_left_click(event) {
                             this.save_rotation(&mouse_id, &epoch, window, cx);
                         }
-                    },
-                )),
+                    }),
+                ),
         )
-    } else if let Some(focus) = primary {
+    } else if let Some(focus) = primary
+        && let Some(image) = review_image
+    {
         footer.child(
-            button(cx, "review-rotated-crop", "Review copy")
+            button(cx, ("review-rotated-crop", image.0), "Review copy")
                 .track_focus(&focus)
                 .role(gpui::Role::Button)
                 .bg(rgb(if focus.is_focused(window) {
@@ -365,13 +378,37 @@ pub(super) fn surface(
                 } else {
                     palette.accent_soft
                 }))
-                .on_click(cx.listener(
-                    move |this, event: &gpui::ClickEvent, window, cx| {
+                .on_click(
+                    cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                         if single_left_click(event) {
-                            this.review_rotation(&mouse_id, window, cx);
+                            this.review_rotation(&mouse_id, image, window, cx);
                         }
-                    },
-                )),
+                    }),
+                ),
+        )
+    } else {
+        footer
+    };
+    let footer = if let Some((image, turns)) = inspected {
+        let id = form.id.clone();
+        footer.child(
+            button(
+                cx,
+                ("rotate-crop-again", image.0),
+                if turns == 3 {
+                    "Rotate to original"
+                } else {
+                    "Rotate another 90°"
+                },
+            )
+            .role(gpui::Role::Button)
+            .on_click(cx.listener(
+                move |this, event: &gpui::ClickEvent, window, cx| {
+                    if single_left_click(event) {
+                        this.rotate_crop_more(&id, image, window, cx);
+                    }
+                },
+            )),
         )
     } else {
         footer
@@ -434,6 +471,107 @@ impl Browser {
         form.rotation.phase = Phase::Rotating(ticket);
         form.message = None;
         form.status.focus(window, cx);
+        self.run_crop_rotation(bound, work, id, preview_id, window, cx);
+    }
+
+    fn rotate_crop_more(
+        &mut self,
+        expected_id: &Rc<()>,
+        image: gpui::ImageId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if cx.compositor_name() != "X11"
+            || !window.is_window_active()
+            || self.preview_reader_busy
+            || !self.current_crop()
+        {
+            return;
+        }
+        let Some(preview) = self.quick_preview.as_mut() else {
+            return;
+        };
+        let Some(form) = preview
+            .crop
+            .as_mut()
+            .filter(|f| Rc::ptr_eq(&f.id, expected_id))
+        else {
+            return;
+        };
+        let Phase::Inspect { scene, paint } = &form.rotation.phase else {
+            return;
+        };
+        if scene.image().id != image {
+            return;
+        }
+        if !paint
+            .current
+            .borrow()
+            .as_ref()
+            .is_some_and(|p| p.current_for(scene, window, cx))
+        {
+            form.message =
+                Some("Wait until the whole rotated photo is visible before rotating again.".into());
+            cx.notify();
+            return;
+        }
+        let Some(opener) = preview.crop_opener.as_mut() else {
+            return;
+        };
+        let Some(bound) = opener.bound.as_ref() else {
+            return;
+        };
+        let rotation = match bound.prepare_next_rotation(scene) {
+            Ok(step) => step,
+            Err(reason) => {
+                // A stale checked predecessor cannot remain an actionable
+                // rotated inspection, even if its old pixels still exist.
+                paint.close();
+                scene.retire();
+                let _ = window.drop_image(scene.image().clone());
+                form.rotation.phase = Phase::Finished {
+                    warning: true,
+                    message: reason,
+                };
+                form.message = None;
+                form.status.focus(window, cx);
+                cx.notify();
+                return;
+            }
+        };
+        let (ticket, work) = match rotation {
+            CropRotationStep::Original => {
+                scene.retire();
+                form.message = None;
+                self.back_from_crop(window, cx);
+                return;
+            }
+            CropRotationStep::Project(ticket, work) => (ticket, work),
+        };
+        // Void the view's old proof and retire its derivative before starting
+        // another worker. Until the next draw the previous scene can still
+        // retain one CPU plane; the worker only holds the original and new.
+        paint.close();
+        scene.retire();
+        let _ = window.drop_image(scene.image().clone());
+        let bound = opener.bound.take().unwrap();
+        form.rotation.phase = Phase::Rotating(ticket);
+        form.message = None;
+        form.status.focus(window, cx);
+        let id = form.id.clone();
+        let preview_id = preview.id;
+        self.run_crop_rotation(bound, work, id, preview_id, window, cx);
+    }
+
+    fn run_crop_rotation(
+        &mut self,
+        bound: CheckedCropFrame,
+        work: CropRotationWork,
+        id: Rc<()>,
+        preview_id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.preview_reader_busy = true;
         let job = cx
             .background_executor()
@@ -484,6 +622,7 @@ impl Browser {
     fn review_rotation(
         &mut self,
         expected_id: &Rc<()>,
+        expected_image: gpui::ImageId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -503,6 +642,9 @@ impl Browser {
         let Phase::Inspect { scene, paint } = &form.rotation.phase else {
             return;
         };
+        if scene.image().id != expected_image {
+            return;
+        }
         let Some(name) = form.leaf.read(cx).submission().map(str::to_owned) else {
             return;
         };
