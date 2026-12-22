@@ -303,3 +303,5 @@ The preview focuses on browsing: tabs, independently navigable split panes, hist
 - A dormant checked Linux reader can summarize a small, strict subset of uncompressed PCM WAV files with duration and bounded per-channel waveform data. It rechecks the held file after analysis and does not return source bytes or a path. Quick Preview does not call it yet. No audio playback, broad WAV decoder, or background file reads are added.
 
 - On Linux/X11, Quick Preview can show a read-only waveform, duration, and channels for supported small PCM-16 WAV files. Opening the card does not read its audio. Click **Show waveform** separately to analyze the checked visible file. No playback or broader WAV/audio support is added.
+
+- On Linux/X11 the one-member ZIP review and extraction use separate controls. Cancel remains the default, and both keyboard and mouse confirmation work. The native check exercised cancelled or mismatched clicks, an occupied destination, and replacement of the reviewed archive before extraction. Extraction still never replaces an existing file.

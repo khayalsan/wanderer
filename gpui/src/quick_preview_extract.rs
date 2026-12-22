@@ -20,6 +20,7 @@ pub(super) struct Form {
     stamp: quick_preview::ArchiveStamp,
     input: Entity<FindInput>,
     cancel: FocusHandle,
+    review: FocusHandle,
     confirm: FocusHandle,
     _events: Subscription,
     phase: ExtractPhase,
@@ -231,6 +232,7 @@ impl Browser {
             stamp,
             input,
             cancel: cx.focus_handle(),
+            review: cx.focus_handle(),
             confirm: cx.focus_handle(),
             _events: events,
             phase: ExtractPhase::Draft,
@@ -348,11 +350,14 @@ impl Browser {
         cx.notify();
     }
 
-    fn apply_extract(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn apply_extract(&mut self, id: &Rc<()>, window: &mut Window, cx: &mut Context<Self>) {
+        if !window.is_window_active() {
+            return;
+        }
         let current = self.extract_current();
         let Some(form) = self
             .extract_form_mut()
-            .filter(|f| matches!(f.phase, ExtractPhase::Ready(_)))
+            .filter(|f| Rc::ptr_eq(&f.id, id) && matches!(f.phase, ExtractPhase::Ready(_)))
         else {
             return;
         };
@@ -435,16 +440,26 @@ impl Browser {
         let palette = workspace_palette::get(cx);
         let writing = form.started_write();
         let draft = matches!(form.phase, ExtractPhase::Draft);
-        let choice = matches!(form.phase, ExtractPhase::Draft | ExtractPhase::Ready(_));
+        let ready = matches!(form.phase, ExtractPhase::Ready(_));
         let cancel = form.cancel.clone();
+        let review = form.review.clone();
         let confirm = form.confirm.clone();
         let mut handles = vec![cancel.clone()];
-        if choice {
-            handles.push(confirm.clone());
-        }
         if draft {
             handles.insert(0, form.input.read(cx).focus.clone());
+            handles.push(review.clone());
+        } else if ready {
+            handles.push(confirm.clone());
         }
+        let key_form = form.id.clone();
+        // GPUI retains each element's pending mouse-down across frames.
+        // Neither the Review button nor a reopened form owns this Extract button's state.
+        let form_button = |name: &'static str| {
+            gpui::ElementId::NamedChild(
+                Arc::new(gpui::ElementId::View(form.input.entity_id())),
+                name.into(),
+            )
+        };
         let (archive, member, size) = form.context();
         let mut body = div()
             .flex_1()
@@ -456,6 +471,12 @@ impl Browser {
             .overflow_hidden()
             .on_key_down(
                 cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
+                    if !this
+                        .extract_form_mut()
+                        .is_some_and(|live| Rc::ptr_eq(&live.id, &key_form))
+                    {
+                        return;
+                    }
                     let stroke = &event.keystroke;
                     match stroke.key.as_str() {
                         "tab" if !writing => {
@@ -479,13 +500,14 @@ impl Browser {
                             this.back_from_extract(window, cx);
                         }
                         "enter" | "space"
-                            if !stroke.modifiers.modified() && confirm.is_focused(window) =>
+                            if draft && !stroke.modifiers.modified() && review.is_focused(window) =>
                         {
-                            if draft {
-                                this.review_extract(window, cx);
-                            } else if choice {
-                                this.apply_extract(window, cx);
-                            }
+                            this.review_extract(window, cx);
+                        }
+                        "enter" | "space"
+                            if ready && !stroke.modifiers.modified() && confirm.is_focused(window) =>
+                        {
+                            this.apply_extract(&key_form, window, cx);
                         }
                         _ => return,
                     }
@@ -578,30 +600,59 @@ impl Browser {
                             this.back_from_extract(window, cx);
                         })),
                     )
-                    .when(choice, |footer| {
+                    .when(draft, |footer| {
+                        let id = form.id.clone();
                         footer.child(
-                            button(
-                                cx,
-                                "confirm-zip-extract",
-                                if draft { "Review" } else { "Extract" },
-                            )
-                            .track_focus(&form.confirm)
-                            .role(gpui::Role::Button)
-                            .bg(rgb(palette.accent_soft))
-                            .on_click(cx.listener(
-                                move |this, _, window, cx| {
-                                    if draft {
+                            button(cx, form_button("review-zip-extract"), "Review")
+                                .track_focus(&form.review)
+                                .role(gpui::Role::Button)
+                                .bg(rgb(palette.accent_soft))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    if this
+                                        .extract_form_mut()
+                                        .is_some_and(|live| Rc::ptr_eq(&live.id, &id))
+                                    {
                                         this.review_extract(window, cx);
-                                    } else {
-                                        this.apply_extract(window, cx);
                                     }
-                                },
-                            )),
+                                })),
+                        )
+                    })
+                    .when(ready, |footer| {
+                        let id = form.id.clone();
+                        footer.child(
+                            button(cx, form_button("confirm-zip-extract"), "Extract")
+                                .track_focus(&form.confirm)
+                                .role(gpui::Role::Button)
+                                .bg(rgb(palette.accent_soft))
+                                .on_click(cx.listener(move |this, event, window, cx| {
+                                    if is_primary_extract_activation(event) {
+                                        this.apply_extract(&id, window, cx);
+                                    }
+                                })),
                         )
                     }),
             );
         }
         body
+    }
+}
+
+/// GPUI can pair a Left press with a different button's release. A normal
+/// AccessKit action reaches this same callback as a synthesized primary click.
+/// Keyboard Enter/Space is handled separately by the focused review form.
+fn is_primary_extract_activation(event: &gpui::ClickEvent) -> bool {
+    match event {
+        gpui::ClickEvent::Mouse(mouse) => {
+            mouse.down.button == gpui::MouseButton::Left
+                && mouse.up.button == gpui::MouseButton::Left
+                && mouse.down.click_count == 1
+                && mouse.up.click_count == 1
+                && !mouse.down.first_mouse
+                && !mouse.down.modifiers.modified()
+                && !mouse.up.modifiers.modified()
+        }
+        gpui::ClickEvent::Touch(tap) => tap.tap_count == 1 && !tap.long_press,
+        gpui::ClickEvent::Keyboard(_) => false,
     }
 }
 
@@ -642,4 +693,57 @@ fn receipt_rows(receipt: &Receipt, muted: u32) -> Vec<Div> {
         form_row("Size", exact_size(receipt.size), muted),
         form_row("Create at", visible_path(&receipt.output), muted),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_primary_extract_activation;
+    use gpui::{
+        ClickEvent, MouseButton, MouseClickEvent, MouseDownEvent, MouseUpEvent, TouchClickEvent,
+    };
+
+    #[test]
+    fn extract_pointer_activation_must_be_a_matching_primary_pair_or_single_tap() {
+        let plain = || MouseClickEvent {
+            down: MouseDownEvent {
+                button: MouseButton::Left,
+                click_count: 1,
+                ..Default::default()
+            },
+            up: MouseUpEvent {
+                button: MouseButton::Left,
+                click_count: 1,
+                ..Default::default()
+            },
+        };
+        assert!(is_primary_extract_activation(&ClickEvent::Mouse(plain())));
+        // The GPUI keyboard click event is not itself a second commit route.
+        assert!(!is_primary_extract_activation(&ClickEvent::default()));
+        for change in [
+            (|ev: &mut MouseClickEvent| ev.down.button = MouseButton::Right)
+                as fn(&mut MouseClickEvent),
+            |ev| ev.up.button = MouseButton::Right,
+            |ev| ev.down.click_count = 2,
+            |ev| ev.up.click_count = 2,
+            |ev| ev.down.first_mouse = true,
+            |ev| ev.down.modifiers.shift = true,
+            |ev| ev.up.modifiers.control = true,
+        ] {
+            let mut click = plain();
+            change(&mut click);
+            assert!(!is_primary_extract_activation(&ClickEvent::Mouse(click)));
+        }
+        for (tap_count, long_press, allowed) in
+            [(1, false, true), (2, false, false), (1, true, false)]
+        {
+            assert_eq!(
+                is_primary_extract_activation(&ClickEvent::Touch(TouchClickEvent {
+                    tap_count,
+                    long_press,
+                    ..Default::default()
+                })),
+                allowed
+            );
+        }
+    }
 }
