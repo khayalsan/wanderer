@@ -18,6 +18,10 @@ required-features = ["ui"]
 name = "multiline_draft_fixture"
 required-features = ["ui"]
 
+[[example]]
+name = "photo_crop_fixture"
+required-features = ["ui"]
+
 [dependencies]
 gpui = { version = "=0.3.0", optional = true }
 serde = { version = "1", features = ["derive"] }
