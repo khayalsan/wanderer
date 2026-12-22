@@ -157,3 +157,14 @@ pub mod workspace;
 #[allow(dead_code)]
 #[path = "../../src-tauri/src/zip_directory.rs"]
 mod zip_directory;
+
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+#[path = "../../src-tauri/src/zip_extract_checked.rs"]
+mod zip_extract_checked;
+#[cfg(target_os = "linux")]
+pub mod zip_extract_member;
+#[cfg(all(test, target_os = "linux"))]
+#[allow(dead_code)]
+#[path = "../../src-tauri/src/zip_writer.rs"]
+mod zip_writer;

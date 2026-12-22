@@ -290,7 +290,6 @@ impl Browser {
         self.cancel_sidebar_drag(cx);
         self.cancel_tab_drag(cx);
         self.sort_menu = None;
-        self.sort_cursor = None;
         self.state = panes;
         self.split_layout = split_layout;
         self.dock_widths = dock_widths;

@@ -25,6 +25,8 @@ gpui_platform = { version = "=0.3.0", default-features = false, features = ["way
 unicode-segmentation = { version = "1.13", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+crc32fast = "=1.5.6"
+flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
 libc = "0.2"
 libloading = "=0.8.9"
 

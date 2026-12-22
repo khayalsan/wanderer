@@ -1,10 +1,10 @@
 //! Shared strict local-header preflight and bounded stored/deflate decoder.
 use std::{fs::File, io::{Read, Seek, SeekFrom, Write}};
 use flate2::bufread::DeflateDecoder;
-use crate::zip_browser::{MemberRecord, ParsedZip};
+use crate::zip_directory::{MemberRecord, ParsedZip};
 
-const MAX_OUTPUT: u64 = 16 * 1024 * 1024;
-const MAX_COMPRESSED: u64 = 20 * 1024 * 1024;
+pub(crate) const MAX_OUTPUT: u64 = 16 * 1024 * 1024;
+pub(crate) const MAX_COMPRESSED: u64 = 20 * 1024 * 1024;
 
 fn u16_at(bytes: &[u8], at: usize) -> u16 { u16::from_le_bytes([bytes[at], bytes[at + 1]]) }
 fn u32_at(bytes: &[u8], at: usize) -> u32 { u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]) }

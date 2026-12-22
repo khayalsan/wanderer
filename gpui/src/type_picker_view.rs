@@ -83,7 +83,6 @@ impl Browser {
         };
         let committed = self.state.active().tab().view.filter;
         self.sort_menu = None;
-        self.sort_cursor = None;
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         self.type_picker = Some(TypePicker {
