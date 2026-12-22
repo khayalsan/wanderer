@@ -9,6 +9,10 @@ use std::collections::HashSet;
 #[allow(dead_code)]
 pub(crate) mod linux;
 
+// Planned alternative roster for fixed leaves in the already-held profile.
+#[allow(dead_code)]
+pub(crate) mod namespace;
+
 const FORMAT: &str = "wanderer-native-label-revision";
 const VERSION: u32 = 1;
 pub const MAX_RECORD_BYTES: usize = 48 * 1024;

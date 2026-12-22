@@ -24,6 +24,7 @@ use std::{
 };
 
 pub(crate) mod append;
+pub(crate) mod namespaced_scan;
 
 const STORE: &str = "tag-labels";
 const LOCK: &str = "commit.lock";
@@ -190,17 +191,32 @@ fn checked_directory(
 }
 
 fn bind(anchor: &Path, profile: &Path) -> Result<Bound, ReadError> {
+    bind_fixed(anchor, profile, FixedDirectory::NestedStore)
+}
+
+// A closed set of private destinations, not an arbitrary folder reader.
+enum FixedDirectory {
+    NestedStore,
+    NamespacedProfile,
+}
+
+fn bind_fixed(anchor: &Path, profile: &Path, fixed: FixedDirectory) -> Result<Bound, ReadError> {
     if !exact_absolute(anchor)
         || !exact_absolute(profile)
         || profile.file_name() != Some(OsStr::new("wanderer-gpui"))
     {
         return Err(ReadError::Refused);
     }
-    let store = profile.join(STORE);
-    if !exact_absolute(&store) {
+    let target = match fixed {
+        FixedDirectory::NestedStore => profile.join(STORE),
+        FixedDirectory::NamespacedProfile => profile.to_owned(),
+    };
+    if !exact_absolute(&target) {
         return Err(ReadError::Refused);
     }
-    let relative = store.strip_prefix(anchor).map_err(|_| ReadError::Refused)?;
+    let relative = target
+        .strip_prefix(anchor)
+        .map_err(|_| ReadError::Refused)?;
     if profile == anchor || profile.strip_prefix(anchor).is_err() {
         return Err(ReadError::Refused);
     }
@@ -220,7 +236,7 @@ fn bind(anchor: &Path, profile: &Path) -> Result<Bound, ReadError> {
         }
         held = open_beneath(&held, Path::new(leaf), libc::O_PATH | libc::O_DIRECTORY, 0)
             .map_err(|_| ReadError::Refused)?;
-        let private = path == store;
+        let private = path == target;
         let metadata = checked_directory(&held, &path, uid, path == profile || private, private)?;
         if private {
             let original = Stamp::of(&held, &metadata)?;
