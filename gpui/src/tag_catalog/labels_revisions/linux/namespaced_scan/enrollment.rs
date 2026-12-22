@@ -50,7 +50,14 @@ pub(crate) fn prepare_current() -> Result<PreparedEnrollment, EnrollmentError> {
 
 fn prepare_under(anchor: &Path, profile: &Path) -> Result<PreparedEnrollment, EnrollmentError> {
     let bound = open_profile(anchor, profile)?;
-    let observed = scan_bound_at(&bound, anchor, profile, &bound.original, || {})?;
+    let observed = scan_bound_with_room(
+        &bound,
+        anchor,
+        profile,
+        &bound.original,
+        Some(ProspectiveLeaf::EnrollmentLock),
+        || {},
+    )?;
     require_absent(observed)?;
     Ok(PreparedEnrollment {
         bound,
@@ -87,11 +94,12 @@ impl PreparedEnrollment {
 
     fn require_empty_now(&self) -> Result<(), EnrollmentError> {
         let at = self.observe_current_stamp()?;
-        require_absent(scan_bound_at(
+        require_absent(scan_bound_with_room(
             &self.bound,
             &self.anchor,
             &self.profile,
             &at,
+            Some(ProspectiveLeaf::EnrollmentLock),
             || {},
         )?)
     }
@@ -424,6 +432,100 @@ mod tests {
         );
         assert_eq!(fs::read(old_file).unwrap(), b"synthetic old prototype");
         assert_eq!(f.prepare().err(), Some(EnrollmentError::Occupied));
+    }
+
+    fn fill_ordinary(f: &Fixture, count: usize) {
+        for index in 0..count {
+            fs::write(f.profile.join(format!("opaque-{index:05}")), b"unchanged").unwrap();
+        }
+    }
+
+    #[test]
+    fn full_uninitialized_profile_refuses_but_one_name_room_admits_the_exact_lock() {
+        let f = Fixture::new(true);
+        let sentinel = f.profile.join("opaque-00000");
+        fill_ordinary(&f, MAX_ENTRIES);
+        let before = fs::metadata(&sentinel).unwrap().ino();
+        assert_eq!(f.scan().entries, MAX_ENTRIES);
+        assert_eq!(
+            f.prepare().err(),
+            Some(EnrollmentError::Scan(ScanError::ScanCapacity))
+        );
+        assert_eq!(f.scan().roster, NamedRoster::NoReservedNames);
+        assert!(!f.lock().exists());
+
+        fs::remove_file(f.profile.join(format!("opaque-{:05}", MAX_ENTRIES - 1))).unwrap();
+        assert_eq!(
+            f.prepare().unwrap().publish_with(|| {}, || {}, || {}),
+            Ok(Enrollment::Initialized)
+        );
+        assert_eq!(
+            f.scan(),
+            ObservedNames {
+                roster: NamedRoster::LockNamed(Vec::new()),
+                entries: MAX_ENTRIES,
+            }
+        );
+        assert_eq!(f.prepare().err(), Some(EnrollmentError::Occupied));
+        assert_eq!(fs::metadata(&f.lock()).unwrap().len(), 0);
+        assert_eq!(fs::metadata(&sentinel).unwrap().ino(), before);
+        assert_eq!(fs::read(&sentinel).unwrap(), b"unchanged");
+    }
+
+    #[test]
+    fn exhausting_room_after_review_or_after_staging_refuses_before_link() {
+        for after_stage in [false, true] {
+            let f = Fixture::new(true);
+            fill_ordinary(&f, MAX_ENTRIES - 1);
+            let expected = f.prepare().unwrap();
+            let late = f.profile.join("late-ordinary");
+            if !after_stage {
+                fs::write(&late, b"opaque").unwrap();
+            }
+            assert_eq!(
+                expected.publish_with(
+                    || {
+                        assert!(after_stage, "no stage when first preflight finds no room");
+                        fs::write(&late, b"opaque").unwrap();
+                    },
+                    || panic!("full pre-link profile reached final link"),
+                    || panic!("a lock was installed despite exhaustion"),
+                ),
+                Err(EnrollmentError::Scan(ScanError::ScanCapacity)),
+            );
+            assert_eq!(f.scan().entries, MAX_ENTRIES);
+            assert_eq!(f.scan().roster, NamedRoster::NoReservedNames);
+            assert_eq!(fs::read(&late).unwrap(), b"opaque");
+            assert!(!f.lock().exists());
+        }
+    }
+
+    #[test]
+    fn exhaustion_after_last_stable_prelink_scan_is_uncertain_without_cleanup() {
+        let f = Fixture::new(true);
+        fill_ordinary(&f, MAX_ENTRIES - 1);
+        let expected = f.prepare().unwrap();
+        let late = f.profile.join("competing-ordinary");
+        assert_eq!(
+            expected.publish_with(
+                || {},
+                || fs::write(&late, b"independent late sibling").unwrap(),
+                || {
+                    let independent = File::open(f.lock()).unwrap();
+                    assert!(matches!(
+                        independent.try_lock_shared(),
+                        Err(TryLockError::WouldBlock)
+                    ));
+                },
+            ),
+            Ok(Enrollment::MayHaveInitialized)
+        );
+        assert_eq!(
+            scan_under(&f.anchor, &f.profile, || {}),
+            Err(ScanError::ScanCapacity)
+        );
+        assert_eq!(fs::metadata(&f.lock()).unwrap().len(), 0);
+        assert_eq!(fs::read(&late).unwrap(), b"independent late sibling");
     }
 
     #[test]

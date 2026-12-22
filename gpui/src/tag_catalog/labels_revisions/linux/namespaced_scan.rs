@@ -55,12 +55,18 @@ fn scan_bound_at(
     scan_bound_with_room(bound, anchor, profile, at, None, before_recheck)
 }
 
+#[derive(Clone, Copy)]
+enum ProspectiveLeaf {
+    EnrollmentLock,
+    Revision(Slot),
+}
+
 fn scan_bound_with_room(
     bound: &Store,
     anchor: &Path,
     profile: &Path,
     at: &Stamp,
-    next_slot: Option<Slot>,
+    prospective: Option<ProspectiveLeaf>,
     before_recheck: impl FnOnce(),
 ) -> Result<ObservedNames, ScanError> {
     if at.identity != bound.original.identity
@@ -68,7 +74,7 @@ fn scan_bound_with_room(
     {
         return Err(ScanError::Changed);
     }
-    let names = scan_names(&bound.held, next_slot);
+    let names = scan_names(&bound.held, prospective);
     before_recheck();
     // Changes outrank any apparently valid/invalid parse from the stale
     // enumeration. Do not retain this stamp across future calls or writes.
@@ -81,7 +87,10 @@ fn scan_bound_with_room(
     names
 }
 
-fn scan_names(directory: &File, next_slot: Option<Slot>) -> Result<ObservedNames, ScanError> {
+fn scan_names(
+    directory: &File,
+    prospective: Option<ProspectiveLeaf>,
+) -> Result<ObservedNames, ScanError> {
     // Reopen only the existing checked held directory for getdents through
     // std::fs::ReadDir. Never use entry.path(), metadata(), or file_type().
     let iterator = fs::read_dir(procfd(directory)).map_err(|_| ScanError::Unavailable)?;
@@ -96,10 +105,10 @@ fn scan_names(directory: &File, next_slot: Option<Slot>) -> Result<ObservedNames
     // EOF reached. A partial roster never escapes an iterator/cap error.
     let roster = names.finish().map_err(ScanError::Reserved)?;
     let entries = budget.entries;
-    if let Some(next) = next_slot {
-        // Do not publish the entry that would make this full profile unreadable.
-        // Simulate one fixed next leaf for budget only, not for roster authority.
-        budget.visit(LeafSpace::ProfileV1.revision(next).len())?;
+    if let Some(leaf) = prospective {
+        // Keep the resulting profile readable without claiming this prospective
+        // name exists or granting roster authority to it.
+        budget.reserve(leaf, &roster)?;
     }
     Ok(ObservedNames { roster, entries })
 }
@@ -111,6 +120,19 @@ struct ScanBudget {
 }
 
 impl ScanBudget {
+    fn reserve(&mut self, leaf: ProspectiveLeaf, roster: &NamedRoster) -> Result<(), ScanError> {
+        let bytes = match leaf {
+            ProspectiveLeaf::EnrollmentLock if roster == &NamedRoster::NoReservedNames => {
+                LeafSpace::ProfileV1.lock().len()
+            }
+            // An existing lock is not prospective: preserve the caller's
+            // Occupied result for a valid full roster with the lock present.
+            ProspectiveLeaf::EnrollmentLock => return Ok(()),
+            ProspectiveLeaf::Revision(slot) => LeafSpace::ProfileV1.revision(slot).len(),
+        };
+        self.visit(bytes)
+    }
+
     fn visit(&mut self, bytes: usize) -> Result<(), ScanError> {
         let entries = self.entries.checked_add(1).filter(|n| *n <= MAX_ENTRIES);
         let name_bytes = self
@@ -266,6 +288,43 @@ mod tests {
         assert_eq!(budget.visit(1), Err(ScanError::ScanCapacity));
         assert_eq!(budget.entries, 1);
         assert_eq!(budget.name_bytes, MAX_NAME_BYTES);
+    }
+
+    #[test]
+    fn fixed_lock_reservation_consumes_one_name_and_its_exact_raw_bytes() {
+        let bytes = lock_leaf().len();
+        let mut exact = ScanBudget {
+            entries: MAX_ENTRIES - 1,
+            name_bytes: MAX_NAME_BYTES - bytes,
+        };
+        exact
+            .reserve(
+                ProspectiveLeaf::EnrollmentLock,
+                &NamedRoster::NoReservedNames,
+            )
+            .unwrap();
+        assert_eq!(
+            (exact.entries, exact.name_bytes),
+            (MAX_ENTRIES, MAX_NAME_BYTES)
+        );
+        // This occupied roster does not ask to reserve an already listed name.
+        exact
+            .reserve(
+                ProspectiveLeaf::EnrollmentLock,
+                &NamedRoster::LockNamed(Vec::new()),
+            )
+            .unwrap();
+        let mut one_byte_short = ScanBudget {
+            entries: 1,
+            name_bytes: MAX_NAME_BYTES - bytes + 1,
+        };
+        assert_eq!(
+            one_byte_short.reserve(
+                ProspectiveLeaf::EnrollmentLock,
+                &NamedRoster::NoReservedNames
+            ),
+            Err(ScanError::ScanCapacity)
+        );
     }
 
     #[test]

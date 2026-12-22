@@ -72,14 +72,19 @@ uncertain, never a silent retry, cleanup, or rebase.
 ## Enrollment prerequisites
 
 The isolated single-use operation may publish only the fixed zero-byte lock
-in that already-held profile. It requires no reserved names at review and again
-before publication. It stages an anonymous regular file on the same mount,
-verifies private `0600`, ownership, zero bytes and zero links, then exclusively
-flocks and syncs it **before** one no-replace link exposes its final name. The
+in that already-held profile. It requires no reserved names and room for only
+that fixed lock name within the unchanged entry and raw-byte budgets at review
+and both stable pre-link checks. The reservation is not proof of enrollment
+and does not include a revision. It stages an anonymous regular file on the same
+mount, verifies private `0600`, ownership, zero bytes and zero links, then
+exclusively flocks and syncs it **before** one no-replace link exposes its final
+name. The
 same lock is held through directory sync and complete recheck of binding,
 identity, one link, zero size/mode and sole-lock roster. There is no named staging
 or other fallback. After successful linking, later proof/sync failure reports
-that enrollment may have initialized; no implicit retry, removal, or repair.
+that enrollment may have initialized; this includes a sibling racing the last
+stable scan and leaving the linked profile over capacity. There is no implicit
+retry, removal, or repair.
 
 A missing or non-`0700` profile (including ordinary older `0755` profiles) is
 unavailable. Do not create the profile, silently chmod it, or read or migrate

@@ -82,7 +82,7 @@ fn require_roster_with_room(
         anchor,
         profile,
         at,
-        next_slot,
+        next_slot.map(ProspectiveLeaf::Revision),
         || {},
     )?);
     if &roster != expected {
