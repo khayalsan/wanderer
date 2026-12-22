@@ -140,6 +140,9 @@ impl SearchView {
             if self.draft.kind != Kind::Folders {
                 order.extend([1, 3, 4].map(input));
             }
+            if self.clear_filters_available() || self.clear_filters_focus.is_focused(window) {
+                order.push(self.clear_filters_focus.clone());
+            }
             if self.presets_open
                 && self.submitted.is_some()
                 && self.presets_loaded

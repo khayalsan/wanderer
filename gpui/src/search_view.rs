@@ -7,7 +7,10 @@ mod calendar;
 mod result_controls;
 #[path = "search_type_segments.rs"]
 mod segments;
-use gpui::{Context, Entity, EventEmitter, Render, Subscription, Window, div, prelude::*, px, rgb};
+use gpui::{
+    ClickEvent, Context, Entity, EventEmitter, FocusHandle, Render, Subscription, Window, div,
+    prelude::*, px, rgb,
+};
 use serde_json::{Value, json};
 use std::{
     path::PathBuf,
@@ -204,6 +207,36 @@ fn platform_midnight(year: i32, month: i32, day: i32) -> Result<i64, String> {
 }
 
 impl Draft {
+    fn unfiltered_kind(&self) -> Kind {
+        match self.mode {
+            SearchMode::Names => Kind::Any,
+            SearchMode::Contents => Kind::Files,
+        }
+    }
+
+    fn has_filter_draft(&self) -> bool {
+        self.kind != self.unfiltered_kind()
+            || self.fields[1..].iter().any(|field| !field.is_empty())
+            || self.min_unit != Unit::default()
+            || self.max_unit != Unit::default()
+            || self.hidden
+    }
+
+    fn clear_filters(&mut self) -> bool {
+        if !self.has_filter_draft() {
+            return false;
+        }
+        self.kind = self.unfiltered_kind();
+        for field in &mut self.fields[1..] {
+            field.clear();
+        }
+        self.min_unit = Unit::default();
+        self.max_unit = Unit::default();
+        // Both native Search dialogs start with hidden inclusion off.
+        self.hidden = false;
+        true
+    }
+
     fn prepare(&self) -> Result<(Value, String), String> {
         let mut filters = json!({"kind": self.kind.value()});
         let mut labels = vec![match self.mode {
@@ -329,6 +362,7 @@ pub struct SearchView {
     _subscriptions: Vec<Subscription>,
     draft: Draft,
     type_segments: segments::TypeSegments,
+    clear_filters_focus: FocusHandle,
     calendar: Option<calendar::Calendar>,
     date_anchor: calendar::DateAnchor,
     date_issue: Option<String>,
@@ -442,6 +476,7 @@ impl SearchView {
             _subscriptions: subscriptions,
             draft: Draft::default(),
             type_segments: segments::TypeSegments::new(reduce_motion, cx),
+            clear_filters_focus: cx.focus_handle().tab_stop(false),
             calendar: None,
             date_anchor: Default::default(),
             date_issue: None,
@@ -486,6 +521,47 @@ impl SearchView {
         self.gate.cancel();
         self.searching = false;
         self.error = None;
+    }
+
+    fn clear_filters_available(&self) -> bool {
+        self.calendar.is_none() && !self.searching && !self.presets_open
+    }
+
+    fn clear_filter_draft(&mut self, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let owned = match event {
+            ClickEvent::Keyboard(_) => self.clear_filters_focus.is_focused(window),
+            ClickEvent::Mouse(mouse) => {
+                mouse.down.button == gpui::MouseButton::Left
+                    && mouse.up.button == gpui::MouseButton::Left
+                    && !mouse.down.first_mouse
+                    && !mouse.down.modifiers.modified()
+            }
+            ClickEvent::Touch(_) => false,
+        };
+        if !window.is_window_active()
+            || !owned
+            || event.modifiers().modified()
+            || !self.clear_filters_available()
+        {
+            return;
+        }
+        // A held/repeated activation must remain here after the first clear.
+        // The button stays mounted even when pristine; no implicit query
+        // focus or routing into a search/result action on a later key event.
+        self.clear_filters_focus.focus(window, cx);
+        if !self.draft.clear_filters() {
+            return;
+        }
+        for input in &self.inputs[1..=4] {
+            input.update(cx, |input, cx| input.replace_value(String::new(), cx));
+        }
+        self.type_segments.reset();
+        self.date_issue = None;
+        // Same as an ordinary draft edit: previous results may remain
+        // painted, but no longer carry a current reveal receipt.
+        // The previous submitted preset is not rebuilt from this draft.
+        self.invalidate();
+        cx.notify();
     }
 
     fn change_mode(&mut self, mode: SearchMode, window: &mut Window, cx: &mut Context<Self>) {
@@ -867,6 +943,28 @@ impl SearchView {
             .child(label.into())
     }
 
+    fn clear_filters_button(&self, cx: &Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let palette = crate::workspace_palette::get(cx);
+        let enabled = self.clear_filters_available() && self.draft.has_filter_draft();
+        Self::button(cx, "clear-search-filters", "Clear filters")
+            .role(gpui::Role::Button)
+            .track_focus(&self.clear_filters_focus)
+            .focus_visible(|style| style.bg(rgb(palette.control_hover)))
+            .when(!enabled, |button| {
+                button
+                    .cursor_default()
+                    .text_color(rgb(palette.muted))
+                    .aria_description(if self.clear_filters_available() {
+                        "No filters to clear"
+                    } else {
+                        "Clear filters is unavailable here"
+                    })
+            })
+            .on_click(cx.listener(|this, event, window, cx| {
+                this.clear_filter_draft(event, window, cx)
+            }))
+    }
+
     fn field(&self, cx: &gpui::App, index: usize, label: &'static str) -> gpui::Div {
         let palette = crate::workspace_palette::get(cx);
         div()
@@ -1063,6 +1161,7 @@ impl Render for SearchView {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .gap_2()
                     .child(
                         Self::button(cx, "search-run", "Search")
@@ -1070,6 +1169,7 @@ impl Render for SearchView {
                             .text_color(rgb(palette.accent))
                             .on_click(cx.listener(|this, _, window, cx| this.run(window, cx))),
                     )
+                    .child(self.clear_filters_button(cx))
                     .when(!self.indexed, |row| row.child(
                         Self::button(cx,
                             "show-saved-searches",
@@ -1157,6 +1257,44 @@ mod tests {
         assert_eq!(filters["minimumBytes"], "2500");
         assert_eq!(filters["maximumBytes"], "3000");
         assert_eq!(filters["extensions"], json!([".pdf", ".png"]));
+    }
+
+    #[test]
+    fn clearing_filters_only_returns_to_the_current_mode_defaults() {
+        for (mode, configured_kind, default_kind) in [
+            (SearchMode::Names, Kind::Folders, Kind::Any),
+            (SearchMode::Contents, Kind::Files, Kind::Files),
+        ] {
+            let mut draft = Draft {
+                fields: ["report", ".pdf, .png", "2024-06-12", "2.5", "3"].map(String::from),
+                kind: configured_kind,
+                min_unit: Unit::Kb,
+                max_unit: Unit::Gb,
+                hidden: true,
+                mode,
+            };
+            let submitted = draft.clone();
+            assert!(draft.clear_filters());
+            assert_eq!(draft.mode, mode);
+            assert_eq!(draft.kind, default_kind);
+            assert_eq!(draft.fields, ["report", "", "", "", ""].map(String::from));
+            assert_eq!((draft.min_unit, draft.max_unit), (Unit::Mb, Unit::Mb));
+            assert!(!draft.hidden);
+            assert!(submitted.hidden && submitted.fields[4] == "3");
+            let pristine = draft.clone();
+            assert!(!draft.clear_filters());
+            assert_eq!(draft, pristine);
+        }
+    }
+
+    #[test]
+    fn an_unfilled_nondefault_unit_is_still_a_resettable_draft() {
+        let mut draft = Draft {
+            max_unit: Unit::Gb,
+            ..Default::default()
+        };
+        assert!(draft.clear_filters());
+        assert_eq!(draft, Draft::default());
     }
 
     #[test]

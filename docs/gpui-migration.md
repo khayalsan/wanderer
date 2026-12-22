@@ -369,3 +369,5 @@ The preview focuses on browsing: tabs, independently navigable split panes, hist
 - Hover over Location in Details to see the full containing folder for an ordinary selected file or folder. Linux/X11 verified both panes with same-named folders, dismissal on selection and pane changes or hiding Details, and unchanged List/Grid hints. Hovering did not reopen the fixture folders or files.
 
 - File Activity records expand to show the complete stored labels and error or rename summary. Linux/X11 checked mouse and keyboard access, lookalike entries, and held-Enter dismissal, including release in another window. Expanding an entry does not open the recorded paths.
+
+- Search has a Clear filters action that keeps the typed query and search mode. Previous hits cannot be opened until Search is run again. Linux/X11 checked pointer and keyboard reset, unchanged saved searches and the other pane, and no file reads during reset. Indexed Search was exercised only as a draft, without submitting a query.
