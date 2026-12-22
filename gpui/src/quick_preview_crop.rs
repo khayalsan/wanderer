@@ -49,13 +49,37 @@ pub(super) struct Form {
     status: FocusHandle,
     back: FocusHandle,
     action: FocusHandle,
+    reset: FocusHandle,
     ratio: ratio::State,
     rotation: rotation::State,
     #[cfg(all(test, feature = "dev-crop-scene"))]
     dev: dev::State,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ResetView {
+    Original(gpui::ImageId),
+    Inspect(gpui::ImageId),
+}
+
+fn full_bounds(grid: ImageSize) -> Crop {
+    Crop {
+        x: 0,
+        y: 0,
+        width: grid.width,
+        height: grid.height,
+    }
+}
+
 impl Form {
+    fn can_reset_original(&self, cx: &App) -> bool {
+        matches!(self.phase, CropPhase::Edit)
+            && self.rotation.original()
+            && !self.ratio.open()
+            && !self.pointer.as_ref().is_some_and(pointer::Pointer::editing)
+            && self.draft(cx).is_some()
+    }
+
     pub(super) fn preserve_status(&self) -> bool {
         self.rotation.preserve_status()
             || matches!(
@@ -244,7 +268,7 @@ impl Browser {
             return;
         }
         let grid = ImageSize { width, height };
-        let values = [0, 0, grid.width, grid.height];
+        let values = lock_edit::values(full_bounds(grid));
         #[cfg(all(test, feature = "dev-crop-scene"))]
         let values = dev::initial_fields(&preview.scope.path, values, cx);
         let fields = std::array::from_fn(|i| {
@@ -371,6 +395,7 @@ impl Browser {
             status: cx.focus_handle(),
             back: cx.focus_handle(),
             action: cx.focus_handle(),
+            reset: cx.focus_handle(),
             ratio: ratio::State::new(cx),
             rotation: rotation::State::new(cx),
             #[cfg(all(test, feature = "dev-crop-scene"))]
@@ -452,6 +477,53 @@ impl Browser {
             cx.notify();
         }
         true
+    }
+
+    fn reset_crop(
+        &mut self,
+        id: &Rc<()>,
+        view: ResetView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        #[cfg(all(test, feature = "dev-crop-scene"))]
+        if dev::fixture_mode(cx) {
+            return;
+        }
+        if !window.is_window_active() || !self.current_crop() || self.preview_reader_busy {
+            return;
+        }
+        let Some(form) = self
+            .quick_preview
+            .as_mut()
+            .and_then(|preview| preview.crop.as_mut())
+            .filter(|form| {
+                Rc::ptr_eq(&form.id, id)
+                    && matches!(form.phase, CropPhase::Edit)
+                    && !form.stop.load(Ordering::Relaxed)
+            })
+        else {
+            return;
+        };
+        match view {
+            ResetView::Original(image)
+                if image == form.source.id && form.can_reset_original(cx) => {}
+            ResetView::Inspect(image)
+                if cx.compositor_name() == "X11" && form.rotation.reset_inspect(image, window) => {}
+            _ => return,
+        }
+        // This is draft state only. Keep the original receipt and name
+        // intact, and never reuse a measured gesture or projected scene.
+        if let Some(pointer) = form.pointer.as_mut() {
+            pointer.invalidate();
+        }
+        form.ratio.edited();
+        form.ratio.lock = None;
+        form.replace_bounds(full_bounds(form.grid), cx);
+        form.message = None;
+        // Held activation must not fall through to Review or Save.
+        form.status.focus(window, cx);
+        cx.notify();
     }
 
     fn review_crop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -648,6 +720,9 @@ impl Browser {
         let action = form.action.clone();
         let rotate = edit.then(|| form.rotation.rotate_focus(cx)).flatten();
         let rotate_key = rotate.clone();
+        let original_view = ResetView::Original(form.source.id);
+        let reset_available = edit && form.can_reset_original(cx);
+        let reset_key = reset_available.then(|| (form.reset.clone(), original_view));
         let mirror = rotate.is_some().then(|| form.id.clone());
         let mut focus: Vec<_> = if edit {
             form.fields
@@ -666,6 +741,7 @@ impl Browser {
         if edit {
             focus.extend(form.ratio.focus_order(form.draft(cx)));
         }
+        focus.extend(reset_key.iter().map(|(handle, _)| handle.clone()));
         let picture = if edit {
             form.draft(cx)
                 .map(PhotoCrop::crop)
@@ -776,6 +852,16 @@ impl Browser {
                                 if review {
                                     this.save_crop(window, cx);
                                 }
+                            }
+                        }
+                        "enter" | "space"
+                            if !stroke.modifiers.modified()
+                                && let Some((handle, view)) = &reset_key
+                                && handle.is_rendered(window)
+                                && handle.is_focused(window) =>
+                        {
+                            if !event.is_held {
+                                this.reset_crop(&form_id, *view, window, cx);
                             }
                         }
                         "left" | "right" if stroke.modifiers.alt => {}
@@ -1013,6 +1099,17 @@ impl Browser {
                 })
                 .when(edit, |footer| {
                     footer.child(ratio::trigger(form, window, cx))
+                })
+                .when(edit, |footer| {
+                    // Preserve footer geometry even during a pointer gesture
+                    // or invalid numeric input, when Reset is unavailable.
+                    footer.child(reset_button(
+                        form,
+                        original_view,
+                        reset_available,
+                        window,
+                        cx,
+                    ))
                 }),
         )
         .when_some(
@@ -1020,6 +1117,36 @@ impl Browser {
             |body, menu| body.child(menu),
         )
     }
+}
+
+fn reset_button(
+    form: &Form,
+    view: ResetView,
+    available: bool,
+    window: &Window,
+    cx: &Context<Browser>,
+) -> Stateful<Div> {
+    let key = match view {
+        ResetView::Original(_) => "reset-original-crop",
+        ResetView::Inspect(_) => "reset-transformed-crop",
+    };
+    if !available {
+        return button_body(key, "Reset crop").opacity(0.45);
+    }
+    let id = form.id.clone();
+    button(cx, key, "Reset crop")
+        .track_focus(&form.reset)
+        .role(gpui::Role::Button)
+        .when(form.reset.is_focused(window), |b| {
+            b.bg(rgb(workspace_palette::get(cx).control_hover))
+        })
+        .on_click(
+            cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                if rotation::single_left_click(event) {
+                    this.reset_crop(&id, view, window, cx);
+                }
+            }),
+        )
 }
 
 fn crop_picture(
@@ -1177,6 +1304,18 @@ fn crop_picture(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_reset_is_exact_on_the_already_oriented_grid() {
+        let oriented = ImageSize {
+            width: 100,
+            height: 140,
+        };
+        let reset = draft(oriented, full_bounds(oriented)).unwrap();
+        assert_eq!([0, 0, 100, 140], lock_edit::values(reset.crop()));
+        assert_eq!(reset.source_size(), oriented);
+        assert!(reset.aspect().is_none());
+    }
 
     #[test]
     fn numeric_bounds_are_exact_and_never_clamp_out_of_range_input() {

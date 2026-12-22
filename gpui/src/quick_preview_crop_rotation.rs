@@ -137,6 +137,20 @@ impl State {
         }
     }
 
+    pub(super) fn reset_inspect(&mut self, expected: gpui::ImageId, window: &mut Window) -> bool {
+        let Phase::Inspect { scene, .. } = &self.phase else {
+            return false;
+        };
+        if scene.image().id != expected {
+            return false;
+        }
+        // Unlike continuing a transform, discarding a scene needs no new
+        // measured presentation. Revoke it and use the same retirement path
+        // as Back to original, without a worker or any output operation.
+        scene.retire();
+        matches!(self.back(window), Back::Restored)
+    }
+
     pub(super) fn back(&mut self, window: &mut Window) -> Back {
         match &self.phase {
             Phase::Original => Back::Normal,
@@ -260,6 +274,12 @@ pub(super) fn surface(
         _ => None,
     };
     let review_image = inspected.map(|(image, _)| image);
+    let reset = review_image.map(ResetView::Inspect);
+    let reset_key = reset.map(|view| (form.reset.clone(), view));
+    let tab_order = std::iter::once(key_back.clone())
+        .chain(key_primary.iter().cloned())
+        .chain(reset_key.iter().map(|(handle, _)| handle.clone()))
+        .collect::<Vec<_>>();
     let save_epoch = match &state.phase {
         Phase::Reviewed { epoch, .. } => Some(epoch.clone()),
         _ => None,
@@ -288,21 +308,17 @@ pub(super) fn surface(
                             && !stroke.modifiers.platform
                             && !stroke.modifiers.function =>
                     {
-                        if key_back.is_focused(window)
-                            && let Some(primary) = &key_primary
-                        {
-                            primary.focus(window, cx);
-                        } else if key_primary
-                            .as_ref()
-                            .is_some_and(|focus| focus.is_focused(window))
-                            || !stroke.modifiers.shift
-                        {
-                            key_back.focus(window, cx);
-                        } else if let Some(primary) = &key_primary {
-                            primary.focus(window, cx);
-                        } else {
-                            key_back.focus(window, cx);
-                        }
+                        let current = tab_order
+                            .iter()
+                            .position(|handle| handle.is_focused(window));
+                        let len = tab_order.len();
+                        let next = match (current, stroke.modifiers.shift) {
+                            (Some(index), true) => (index + len - 1) % len,
+                            (Some(index), false) => (index + 1) % len,
+                            (None, true) => len - 1,
+                            (None, false) => 0,
+                        };
+                        tab_order[next].focus(window, cx);
                     }
                     "enter" | "space" if !e.is_held && !stroke.modifiers.modified() => {
                         if key_back.is_focused(window) {
@@ -313,6 +329,11 @@ pub(super) fn surface(
                             && let Some(image) = review_image
                         {
                             this.review_rotation(&key_id, image, window, cx);
+                        } else if let Some((handle, view)) = &reset_key
+                            && handle.is_rendered(window)
+                            && handle.is_focused(window)
+                        {
+                            this.reset_crop(&key_id, *view, window, cx);
                         }
                     }
                     _ => {}
@@ -479,7 +500,9 @@ pub(super) fn surface(
     } else {
         footer
     };
-    Some(panel.child(footer))
+    Some(panel.child(footer.when_some(reset, |row, view| {
+        row.child(reset_button(form, view, true, window, cx))
+    })))
 }
 
 enum InitialProjection<'a> {
