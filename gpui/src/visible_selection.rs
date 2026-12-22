@@ -65,6 +65,19 @@ impl VisibleSelection {
         Self::default()
     }
 
+    /// Each row comes from the exact, validated visible display projection.
+    pub(crate) fn from_marquee<'a>(rows: impl IntoIterator<Item = &'a Row>) -> Self {
+        let mut selection = Self::default();
+        for row in rows {
+            if selection.members.insert(row.path.clone()) {
+                selection.summary.include(row);
+                selection.focus.get_or_insert_with(|| row.path.clone());
+            }
+        }
+        selection.anchor = selection.focus.clone();
+        selection
+    }
+
     pub(crate) fn focus(&self) -> Option<&Path> {
         self.focus.as_deref()
     }

@@ -15,7 +15,10 @@ mod file_toolbar_focus;
 mod find_input;
 mod folder_compare_view;
 mod folder_tree_view;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+mod details_photo_view;
 mod folder_usage_view;
+mod marquee_view;
 mod named_workspace_view;
 #[cfg(target_os = "linux")]
 mod new_folder_view;
@@ -243,6 +246,8 @@ struct Browser {
     path_edit: Option<path_edit_view::PathEditor>,
     row_menu: Option<row_menu::RowMenu>,
     last_plain_row_click: Option<row_selection_view::PlainRowClick>,
+    marquee: Option<marquee_view::Marquee>,
+    _marquee_guards: [Subscription; 3],
     #[cfg(target_os = "linux")]
     new_folder: Option<new_folder_view::NewFolderDialog>,
     quick_preview: Option<quick_preview_view::QuickPreview>,
@@ -276,6 +281,8 @@ struct Browser {
     sidebar: sidebar_view::Sidebar,
     tree: folder_tree_view::TreeState,
     folder_usage: folder_usage_view::FolderUsage,
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    details_photo: details_photo_view::DetailsPhoto,
     #[cfg(target_os = "windows")]
     open_with_working: bool,
     #[cfg(target_os = "linux")]
@@ -341,6 +348,8 @@ impl Browser {
             path_edit: None,
             row_menu: None,
             last_plain_row_click: None,
+            marquee: None,
+            _marquee_guards: marquee_view::window_guards(window, cx),
             #[cfg(target_os = "linux")]
             new_folder: None,
             quick_preview: None,
@@ -376,6 +385,8 @@ impl Browser {
             sidebar: Default::default(),
             tree: folder_tree_view::TreeState::new(cx),
             folder_usage: Default::default(),
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
+            details_photo: details_photo_view::DetailsPhoto::new(cx),
             #[cfg(target_os = "windows")]
             open_with_working: false,
             #[cfg(target_os = "linux")]
@@ -729,6 +740,14 @@ impl Browser {
             placement,
             split,
         }
+    }
+
+    fn details_dock_rendered(&self, frame: &FileFrame) -> bool {
+        frame.panel(Panel::Dock(Dock::Details)).is_some()
+            || self
+                .dock_drag
+                .as_ref()
+                .is_some_and(|drag| drag.lifted && drag.dock == Dock::Details)
     }
 
     fn file_width(&self, pane: PaneId, window: &Window) -> f32 {
@@ -1166,15 +1185,17 @@ impl Browser {
         index: usize,
         grid: bool,
         zoom: Zoom,
-        selection: (Option<&VisualSelectionOrigin>, bool),
+        selection: (Option<&VisualSelectionOrigin>, bool, Option<bool>),
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let palette = crate::workspace_palette::get(cx);
-        let (origin, display_only) = selection;
+        let (origin, display_only, preview_member) = selection;
         let tab = self.state.get(pane).map(|workspace| workspace.tab());
-        let selected = !display_only && tab.is_some_and(|tab| tab.visual_selected(&row.path));
+        let selected = !display_only && preview_member
+            .unwrap_or_else(|| tab.is_some_and(|tab| tab.visual_selected(&row.path)));
         let visual_mode = tab.is_some_and(|tab| tab.visual_selection_active());
         let focused = !display_only
+            && preview_member.is_none()
             && tab.is_some_and(|tab| {
                 if visual_mode {
                     tab.visual_focus() == Some(row.path.as_path())
@@ -1511,6 +1532,21 @@ impl Browser {
         let browser = cx.entity().downgrade();
         let selected = self.state.active_id() == pane;
         let split = self.state.other_id().is_some();
+        let marquee = selection_origin
+            .as_ref()
+            .filter(|_| selected && !view_moving && !wheel_blocked)
+            .map(|origin| {
+                marquee_view::Body::new(
+                    origin.clone(),
+                    order.clone(),
+                    geometry,
+                    grid,
+                    base_scroll.clone(),
+                )
+            });
+        let preview_selection = marquee
+            .as_ref()
+            .and_then(|body| body.preview_members(self));
         let file_location = current.clone();
         let label = tab.caption();
         let id = match pane {
@@ -1674,10 +1710,10 @@ impl Browser {
                         }),
                     )
                     .when(count != 0, |view_el| {
-                        view_el.child(
-                            div()
+                        let body = div()
                                 .relative()
                                 .size_full()
+                                .id("file-virtual-body")
                                 .child(
                                     uniform_list(
                                         ("files", active_tab as usize),
@@ -1709,6 +1745,9 @@ impl Browser {
                                                                 (
                                                                     selection_origin.as_ref(),
                                                                     display_only,
+                                                                    preview_selection
+                                                                        .as_ref()
+                                                                        .map(|slots| slots.binary_search(&i).is_ok()),
                                                                 ),
                                                                 cx,
                                                             )
@@ -1773,8 +1812,12 @@ impl Browser {
                                     )
                                     .absolute()
                                     .inset_0(),
-                                ),
-                        )
+                                );
+                        let body = match marquee {
+                            Some(marquee) => marquee.decorate(body, self, cx),
+                            None => body,
+                        };
+                        view_el.child(body)
                     })
                     .when(count == 0 && current.is_some(), |view_el| {
                         view_el.child(
@@ -1816,6 +1859,7 @@ impl Browser {
 impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.preview_anchor.clear();
+        self.sync_marquee(window, cx);
         let palette = self.settings.palette(settings_view::system_dark(window));
         workspace_palette::set(palette, cx);
         #[cfg(target_os = "linux")]
@@ -1852,12 +1896,10 @@ impl Render for Browser {
         self.sync_type_picker(window, cx);
         self.sync_file_toolbar(window, cx);
         let frame = self.file_frame(window);
-        let details_visible = frame.panel(Panel::Dock(Dock::Details)).is_some()
-            || self
-                .dock_drag
-                .as_ref()
-                .is_some_and(|drag| drag.lifted && drag.dock == Dock::Details);
+        let details_visible = self.details_dock_rendered(&frame);
         self.sync_folder_usage(details_visible, cx);
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        self.sync_details_photo(details_visible, window, cx);
         if self
             .dock_resize
             .as_ref()
@@ -2006,6 +2048,12 @@ impl Render for Browser {
                 .p_3()
                 .gap_2()
                 .child(self.dock_header(Dock::Details, cx))
+                .children({
+                    #[cfg(any(target_os = "linux", target_os = "windows"))]
+                    { self.details_photo_control(cx) }
+                    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+                    { None::<Div> }
+                })
                 .child(div().truncate().child(
                     if visual_count > 0 && tab.visual_selection_active() {
                         format!("{visual_count} selected")
@@ -2554,7 +2602,7 @@ fn build_startup_keys(
     }
     let tab_keys = "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport";
     let row_keys = "Wanderer && !FilePaneToolbar && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport";
-    let preview_base = "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport";
+    let preview_base = "Wanderer && !DetailsPhotoControl && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport";
     let preview_on_space = prefs.map_or(Some(shortcut_keys::PREVIEW), |prefs| {
         prefs.effective(shortcut_keys::ShortcutAction::Preview)
     }) == Some("space");
@@ -2593,7 +2641,7 @@ fn build_startup_keys(
             Preview,
             ToggleQuickPreview,
             Some(if preview_on_space {
-                "Wanderer && !FilePaneToolbar && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport"
+                "Wanderer && !DetailsPhotoControl && !FilePaneToolbar && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport"
             } else {
                 preview_base
             }),
@@ -2654,7 +2702,7 @@ fn build_startup_keys(
             "enter",
             OpenFolder,
             Some(
-                "Wanderer && !FilePaneToolbar && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
+                "Wanderer && !DetailsPhotoControl && !FilePaneToolbar && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
             ),
         ),
         fixed!(

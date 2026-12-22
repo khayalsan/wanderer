@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Wanderer GPUI (local smoke)
+GenericName=File Manager
+Exec=wanderer-gpui
+Icon=dev.khayal.wanderer.gpui
+Terminal=false
+Categories=System;FileTools;FileManager;

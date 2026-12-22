@@ -183,6 +183,12 @@ impl Browser {
             self.file_toolbar_focus.handles[tool as usize].focus(window, cx);
         } else {
             self.file_toolbar_focus.origin = None;
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
+            if !mods.shift && self.focus_details_photo_action(window, cx) {
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
             self.focus.focus(window, cx);
         }
         cx.stop_propagation();

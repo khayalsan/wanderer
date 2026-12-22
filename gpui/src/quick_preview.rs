@@ -4,6 +4,8 @@ use std::{fs::File, io::Read, path::Path};
 
 mod browse;
 pub use browse::{neighbor_eligible, read_neighbor};
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+pub mod details_photo;
 
 pub enum Data {
     Text { value: String, truncated: bool },

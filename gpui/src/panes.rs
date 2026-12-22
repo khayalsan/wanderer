@@ -84,11 +84,22 @@ impl EditPathOrigin {
     }
 }
 
+/// Read-only authorization to use the current ordinary visible selection as
+/// a display nomination. Not an operation receipt or listing-time file ID.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OrdinarySelectionOrigin {
+    location: EditPathOrigin,
+    pane_activation: u64,
+    tab_activation: u64,
+    selection: u64,
+}
+
 pub struct Panes {
     lifetime: u64,
     primary: Workspace,
     split: Option<(PaneId, Workspace)>,
     active: PaneId,
+    active_revision: u64,
     next_generation: u64,
 }
 
@@ -99,6 +110,7 @@ impl Panes {
             primary: Workspace::new(),
             split: None,
             active: PaneId::Primary,
+            active_revision: 0,
             next_generation: 1,
         }
     }
@@ -147,7 +159,13 @@ impl Panes {
         if self.get(pane).is_none() {
             return false;
         }
-        self.active = pane;
+        if self.active != pane {
+            self.active = pane;
+            self.active_revision = self
+                .active_revision
+                .checked_add(1)
+                .expect("active pane generations exhausted");
+        }
         true
     }
     pub fn open_split(&mut self) -> PaneId {
@@ -171,7 +189,7 @@ impl Panes {
     pub fn close_split(&mut self) -> Option<PaneId> {
         let (id, _) = self.split.take()?;
         if self.active == id {
-            self.active = PaneId::Primary;
+            self.activate(PaneId::Primary);
         }
         Some(id)
     }
@@ -227,6 +245,23 @@ impl Panes {
                 .is_some_and(|pane| pane.tab_mut().edit_visual_selection(path, edit))
     }
 
+    /// Release-only, visual replacement. Slots belong to the exact painted
+    /// display order, not filesystem identities or a batch-action receipt.
+    pub fn replace_from_marquee(
+        &mut self,
+        origin: &VisualSelectionOrigin,
+        display: &Arc<[usize]>,
+        slots: &[usize],
+    ) -> bool {
+        self.active == origin.pane
+            && self.is_visual_selection_current(origin)
+            && self.get_mut(origin.pane).is_some_and(|pane| {
+                let tab = pane.tab_mut();
+                Arc::ptr_eq(display, &tab.display_order())
+                    && tab.replace_from_marquee(display, slots)
+            })
+    }
+
     /// An explicit ordinary choice may restore a legacy singleton, but
     /// only for an exact row in the same displayed view.
     pub fn choose_visible_single(&mut self, origin: &VisualSelectionOrigin, path: &Path) -> bool {
@@ -246,6 +281,23 @@ impl Panes {
             revision: tab.navigation_revision(),
             base: location.path.clone(),
         })
+    }
+
+    pub fn ordinary_selection_origin(
+        &self,
+    ) -> Option<(OrdinarySelectionOrigin, &crate::navigation::Row)> {
+        let location = self.edit_path_origin()?;
+        let workspace = self.active();
+        let tab = workspace.tab();
+        Some((
+            OrdinarySelectionOrigin {
+                location,
+                pane_activation: self.active_revision,
+                tab_activation: workspace.activation(),
+                selection: tab.ordinary_selection_revision(),
+            },
+            tab.actionable_single()?,
+        ))
     }
 
     pub fn is_edit_path_current(&self, origin: &EditPathOrigin) -> bool {
@@ -406,6 +458,60 @@ mod tests {
     }
 
     #[test]
+    fn ordinary_selection_scope_survives_view_preferences_but_never_aba() {
+        use crate::folder_view::{Layout, Sort};
+        let mut panes = Panes::new();
+        let pane = PaneId::Primary;
+        let notes = Path::new("/fixture/notes.txt");
+        let summary = Path::new("/fixture/summary.txt");
+        open_listed_fixture(&mut panes, pane);
+        let choose = |panes: &mut Panes, path| {
+            let origin = panes.visual_selection_origin(pane).unwrap();
+            assert!(panes.choose_visible_single(&origin, path));
+        };
+        let scope = |panes: &Panes| panes.ordinary_selection_origin().unwrap().0;
+        choose(&mut panes, notes);
+        let first = scope(&panes);
+        {
+            let tab = panes.primary_mut().tab_mut();
+            tab.view.layout = Layout::Grid;
+            tab.view.sort = Sort::Modified;
+            tab.refresh_view();
+            tab.set_query("notes".into());
+        }
+        assert_eq!(scope(&panes), first);
+        {
+            let tab = panes.primary_mut().tab_mut();
+            tab.set_query("summary".into());
+        }
+        assert!(panes.ordinary_selection_origin().is_none());
+        panes.primary_mut().tab_mut().set_query("".into());
+        let after_filter = scope(&panes);
+        assert_ne!(after_filter, first);
+
+        choose(&mut panes, summary);
+        choose(&mut panes, notes);
+        let after_selection = scope(&panes);
+        assert_ne!(after_selection, after_filter);
+        let other = panes.open_split();
+        panes.activate(other);
+        assert!(panes.ordinary_selection_origin().is_none());
+        panes.activate(pane);
+        let after_pane = scope(&panes);
+        assert_ne!(after_pane, after_selection);
+        let tab = panes.primary().tab().id;
+        panes.primary_mut().open_tab();
+        panes.primary_mut().activate(tab);
+        let after_tab = scope(&panes);
+        assert_ne!(after_tab, after_pane);
+        let projection = panes.visual_selection_origin(pane).unwrap();
+        assert!(panes.edit_visual_selection(&projection, notes, SelectionEdit::Replace));
+        assert!(panes.ordinary_selection_origin().is_none());
+        choose(&mut panes, notes);
+        assert_ne!(scope(&panes), after_tab);
+    }
+
+    #[test]
     fn visual_edits_bootstrap_a_visible_singleton_but_never_set_chosen() {
         let mut panes = Panes::new();
         let pane = PaneId::Primary;
@@ -453,6 +559,63 @@ mod tests {
             Some(notes)
         );
         assert_eq!(tab.visual_selection_count(), 1);
+    }
+
+    #[test]
+    fn marquee_release_is_bound_to_active_display_and_never_adopts_a_target() {
+        let mut panes = Panes::new();
+        let pane = PaneId::Primary;
+        open_listed_fixture(&mut panes, pane);
+        let view = panes.visual_selection_origin(pane).unwrap();
+        let order = panes.primary().tab().display_order();
+        assert!(!panes.replace_from_marquee(&view, &Arc::from(order.as_ref()), &[0]));
+        assert!(!panes.replace_from_marquee(&view, &order, &[order.len()]));
+        assert!(panes.replace_from_marquee(&view, &order, &[0, 0]));
+        assert_eq!(panes.primary().tab().visual_selection_count(), 1);
+        assert!(panes.primary().tab().actionable_single().is_none());
+        let split = panes.open_split();
+        assert!(panes.activate(split));
+        assert!(!panes.replace_from_marquee(&view, &order, &[]));
+        assert_eq!(panes.primary().tab().visual_selection_count(), 1);
+        assert_eq!(panes.active().tab().visual_selection_count(), 0);
+        assert!(panes.activate(pane));
+        assert!(panes.replace_from_marquee(&view, &order, &[]));
+        assert!(panes.active().tab().visual_selection_active());
+        assert!(panes.active().tab().actionable_single().is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn marquee_rejects_display_only_slot_even_when_it_shares_the_current_display_arc() {
+        use crate::navigation::{Kind, Row};
+        let pane = PaneId::Primary;
+        let mut panes = Panes::new();
+        let mut listed = listed_fixture();
+        listed.hidden_rows.push(Row {
+            name: ".private".into(),
+            path: PathBuf::from("/fixture/.private"),
+            kind: Kind::File,
+            size: None,
+            modified: None,
+        });
+        let initial = panes
+            .begin(pane, listed.path.clone(), Intent::Open)
+            .unwrap();
+        assert!(panes.finish(initial, Ok(listed)));
+        let old_display = panes.active().tab().display_order();
+        assert!(panes.active_mut().tab_mut().toggle_hidden());
+        let view = panes.visual_selection_origin(pane).unwrap();
+        let tab = panes.active().tab();
+        let order = tab.display_order();
+        let public = tab.location.as_ref().unwrap().rows.len();
+        let hidden_slot = order.iter().position(|&raw| raw >= public).unwrap();
+        let ordinary_slot = order.iter().position(|&raw| raw < public).unwrap();
+        assert!(!panes.replace_from_marquee(&view, &old_display, &[0]));
+        assert!(!panes.replace_from_marquee(&view, &order, &[ordinary_slot, hidden_slot]));
+        assert_eq!(panes.active().tab().visual_selection_count(), 0);
+        assert!(panes.replace_from_marquee(&view, &order, &[ordinary_slot]));
+        assert_eq!(panes.active().tab().visual_selection_count(), 1);
+        assert!(panes.active().tab().actionable_single().is_none());
     }
 
     #[test]

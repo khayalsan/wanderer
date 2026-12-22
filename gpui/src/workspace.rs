@@ -39,6 +39,7 @@ pub struct Tab {
     pub location: Option<Arc<Location>>,
     pub(crate) resume: Option<PathBuf>,
     pub chosen: Option<PathBuf>,
+    ordinary_selection_revision: u64,
     visual_selection: Option<VisibleSelection>,
     pub view: FolderView,
     query: String,
@@ -61,6 +62,7 @@ impl Tab {
             location: None,
             resume: None,
             chosen: None,
+            ordinary_selection_revision: 0,
             visual_selection: None,
             view: FolderView::default(),
             query: String::new(),
@@ -115,6 +117,7 @@ impl Tab {
             .flat_map(|folder| self.visible.iter().map(|&i| &folder.rows[i]))
     }
     pub fn refresh_view(&mut self) {
+        let choice_was_visible = self.legacy_visible_focus().is_some();
         #[cfg(target_os = "linux")]
         let projected = self
             .location
@@ -153,6 +156,20 @@ impl Tab {
                 .map_or(&[][..], |folder| &folder.rows);
             selection.reconcile(rows, &self.visible);
         }
+        if choice_was_visible != self.legacy_visible_focus().is_some() {
+            self.advance_ordinary_selection();
+        }
+    }
+
+    fn advance_ordinary_selection(&mut self) {
+        self.ordinary_selection_revision = self
+            .ordinary_selection_revision
+            .checked_add(1)
+            .expect("ordinary selection generations exhausted");
+    }
+
+    pub(crate) fn ordinary_selection_revision(&self) -> u64 {
+        self.ordinary_selection_revision
     }
 
     fn legacy_visible_focus(&self) -> Option<&Path> {
@@ -210,6 +227,9 @@ impl Tab {
         if self.pending || !self.visible_rows().any(|row| row.path == path) {
             return false;
         }
+        if self.visual_selection_active() || self.chosen.as_deref() != Some(path) {
+            self.advance_ordinary_selection();
+        }
         self.visual_selection = None;
         self.chosen = Some(path.to_owned());
         true
@@ -238,9 +258,29 @@ impl Tab {
         // A visual edit never creates or reuses a legacy operation target.
         // The UI must explicitly adopt the new representation before actions
         // can again derive a target, including after a visual singleton.
+        if self.chosen.take().is_some() {
+            self.advance_ordinary_selection();
+        }
+        true
+    }
+    /// This projection is immutable and is checked again at pointer release.
+    pub(crate) fn replace_from_marquee(&mut self, display: &[usize], slots: &[usize]) -> bool {
+        let Some(folder) = self.location.as_ref().filter(|_| !self.pending) else {
+            return false;
+        };
+        let public = |slot: &usize| display.get(*slot).and_then(|&index| folder.rows.get(index));
+        if slots.len() > crate::marquee::MAX_SLOTS
+            || slots.iter().any(|slot| public(slot).is_none())
+        {
+            return false;
+        }
+        self.visual_selection = Some(VisibleSelection::from_marquee(
+            slots.iter().filter_map(public),
+        ));
         self.chosen = None;
         true
     }
+
     pub fn query(&self) -> &str {
         &self.query
     }

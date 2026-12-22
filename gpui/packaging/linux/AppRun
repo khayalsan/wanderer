@@ -1,0 +1,5 @@
+#!/bin/sh
+# Relocatable AppDir launcher only; caller controls the profile and environment.
+set -eu
+root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+exec "$root/usr/bin/wanderer-gpui" "$@"

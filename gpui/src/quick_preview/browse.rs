@@ -13,7 +13,8 @@ pub fn neighbor_eligible(row: &Row) -> bool {
         })
 }
 
-const CHANGED: &str = "The file changed. Refresh the folder and open Quick Preview again.";
+pub(super) const CHANGED: &str =
+    "The file changed. Refresh the folder and open Quick Preview again.";
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 #[derive(Eq, PartialEq)]
@@ -100,10 +101,10 @@ pub fn read_neighbor(row: &Row) -> Result<Data, String> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
-fn read_checked(
+pub(super) fn read_checked<T>(
     row: &Row,
-    load: impl FnOnce(&Path, File) -> Result<Data, String>,
-) -> Result<Data, String> {
+    load: impl FnOnce(&Path, File) -> Result<T, String>,
+) -> Result<T, String> {
     with_file(&row.path, |held| {
         #[cfg(target_os = "linux")]
         crate::workspace_paths_linux::verify_write_directory(&held, &row.path)
