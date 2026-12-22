@@ -1148,8 +1148,14 @@ impl Browser {
                 self.preview_icon(pane, row, width, cx)
             }
         };
+        #[cfg(target_os = "linux")]
+        let folder_size = self.pane_folder_size(pane, row, display_only);
+        #[cfg(not(target_os = "linux"))]
+        let folder_size: Option<(String, &'static str)> = None;
+        let accessible_size = folder_size.as_ref().map(|(_, label)| *label);
         div()
             .id(("file-row", index))
+            .when_some(accessible_size, |item, label| item.aria_description(label))
             .when_else(
                 display_only,
                 |item| {
@@ -1191,6 +1197,13 @@ impl Browser {
                             .truncate()
                             .child(row.name.clone()),
                     )
+                    .when_some(folder_size.as_ref(), |tile, (label, _)| {
+                        // Keep the existing fixed virtual tile geometry.
+                        tile.gap_0().child(
+                            div().w_full().truncate().text_center().text_xs()
+                                .text_color(rgb(palette.muted)).child(label.clone()),
+                        )
+                    })
             })
             .when(!grid, |list| {
                 list.w_full()
@@ -1209,7 +1222,7 @@ impl Browser {
                             .flex_shrink_0()
                             .text_right()
                             .text_color(rgb(palette.muted))
-                            .child(file_size(row.size)),
+                            .child(folder_size.as_ref().map_or_else(|| file_size(row.size), |(label, _)| label.clone())),
                     )
             })
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1496,6 +1509,10 @@ impl Browser {
             });
         #[cfg(target_os = "linux")]
         let status = self.linux_document_status(pane).unwrap_or(status);
+        #[cfg(target_os = "linux")]
+        let status = self.pane_sizes_status(pane).map_or(status.clone(), |sizes| {
+            format!("{sizes} · {status}")
+        });
         let find = self
             .find
             .get(&(pane, active_tab))
@@ -1619,6 +1636,12 @@ impl Browser {
                         toolbar.child(self.type_picker(
                             pane, view.filter, selected_types, !tab.pending, cx,
                         ))
+                    })
+                    .children({
+                        #[cfg(target_os = "linux")]
+                        { self.pane_sizes_control(pane, cx) }
+                        #[cfg(not(target_os = "linux"))]
+                        { None::<Stateful<Div>> }
                     })
                     .children({
                         #[cfg(target_os = "linux")]

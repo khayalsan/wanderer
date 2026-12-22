@@ -9,18 +9,20 @@ pub(super) enum Tool {
     Find,
     Search,
     Types,
+    Sizes,
     NewFolder,
     Sort,
     Hidden,
 }
 
 impl Tool {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::List,
         Self::Grid,
         Self::Find,
         Self::Search,
         Self::Types,
+        Self::Sizes,
         Self::NewFolder,
         Self::Sort,
         Self::Hidden,
@@ -54,7 +56,13 @@ pub(super) enum FolderAction {
     NewFolder,
 }
 
-fn toolbar_order(find: bool, split: bool, hidden: bool, new_folder: bool) -> Vec<Tool> {
+fn toolbar_order(
+    find: bool,
+    split: bool,
+    hidden: bool,
+    sizes: bool,
+    new_folder: bool,
+) -> Vec<Tool> {
     let mut order = Vec::with_capacity(Tool::ALL.len());
     if split && hidden {
         order.push(Tool::Hidden);
@@ -64,6 +72,9 @@ fn toolbar_order(find: bool, split: bool, hidden: bool, new_folder: bool) -> Vec
         order.push(Tool::Find);
     }
     order.extend([Tool::Search, Tool::Types]);
+    if sizes {
+        order.push(Tool::Sizes);
+    }
     if new_folder {
         order.push(Tool::NewFolder);
     }
@@ -102,10 +113,15 @@ impl Browser {
     }
 
     fn toolbar_tools(&self, origin: &ActiveFolderOrigin) -> Vec<Tool> {
+        #[cfg(target_os = "linux")]
+        let sizes = self.pane_size_tool_available();
+        #[cfg(not(target_os = "linux"))]
+        let sizes = false;
         toolbar_order(
             !self.find.contains_key(&origin.key()),
             self.state.other_id().is_some(),
             cfg!(target_os = "linux"),
+            sizes,
             cfg!(target_os = "linux"),
         )
     }
@@ -266,10 +282,12 @@ mod tests {
     #[test]
     fn toolbar_traversal_follows_visible_order_and_exits_at_edges() {
         use Tool::*;
-        let split = toolbar_order(true, true, true, true);
+        let split = toolbar_order(true, true, true, true, true);
         assert_eq!(
             split,
-            [Hidden, List, Grid, Find, Search, Types, NewFolder, Sort]
+            [
+                Hidden, List, Grid, Find, Search, Types, Sizes, NewFolder, Sort
+            ]
         );
         assert_eq!(next(&split, None, false), Some(Hidden));
         assert_eq!(next(&split, None, true), Some(Sort));
@@ -277,10 +295,10 @@ mod tests {
         assert_eq!(next(&split, Some(Sort), false), None);
         assert_eq!(next(&split, Some(List), false), Some(Grid));
         assert_eq!(
-            toolbar_order(false, false, true, true),
+            toolbar_order(false, false, true, false, true),
             [List, Grid, Search, Types, NewFolder, Sort, Hidden]
         );
-        let windows = toolbar_order(false, true, false, false);
+        let windows = toolbar_order(false, true, false, false, false);
         assert_eq!(windows, [List, Grid, Search, Types, Sort]);
         assert_eq!(next(&windows, Some(Grid), false), Some(Search));
         assert_eq!(next(&windows, Some(Hidden), true), None);

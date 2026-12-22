@@ -8,6 +8,12 @@ use wanderer_gpui::{
     folder_usage::{self, Total},
     panes::EditPathOrigin,
 };
+#[cfg(target_os = "linux")]
+use wanderer_gpui::{
+    folder_usage::{ChildMeasurement, GroupFailure, GroupMeasurement},
+    pane_sizes::Rejected,
+    panes::PaneTypesOrigin,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Scope {
@@ -54,35 +60,91 @@ impl<T: PartialEq> Selection<T> {
     }
 }
 
+enum Owner {
+    Details {
+        epoch: u64,
+        automatic: bool,
+    },
+    #[cfg(target_os = "linux")]
+    Pane(PaneTypesOrigin),
+}
+
 struct Running {
-    epoch: u64,
-    automatic: bool,
+    owner: Owner,
     cancelled: Arc<AtomicBool>,
+}
+
+/// Shared by manual pane sizes and Details. Stopping is cooperative; only
+/// the exact worker's completion can release this admission slot.
+#[derive(Default)]
+struct Slot(Option<Running>);
+
+impl Slot {
+    fn current(&self) -> Option<&Running> {
+        self.0.as_ref()
+    }
+
+    fn begin(&mut self, owner: Owner) -> Option<Arc<AtomicBool>> {
+        if self.0.is_some() {
+            return None;
+        }
+        let cancelled = Arc::new(AtomicBool::new(false));
+        self.0 = Some(Running {
+            owner,
+            cancelled: cancelled.clone(),
+        });
+        Some(cancelled)
+    }
+
+    fn cancel_if(&self, check: impl FnOnce(&Running) -> bool) {
+        if let Some(job) = self.current().filter(|job| check(job)) {
+            job.cancelled.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn finish(&mut self, token: &Arc<AtomicBool>) -> Option<Owner> {
+        if self
+            .current()
+            .is_some_and(|job| Arc::ptr_eq(&job.cancelled, token))
+        {
+            self.0.take().map(|job| job.owner)
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+struct PaneDone {
+    origin: PaneTypesOrigin,
+    notice: Option<&'static str>,
+    report: Option<GroupMeasurement>,
 }
 
 #[derive(Default)]
 pub(super) struct FolderUsage {
     selection: Selection<Scope>,
-    running: Option<Running>,
+    slot: Slot,
     done: Option<Result<Total, String>>,
+    #[cfg(target_os = "linux")]
+    pane_done: Option<PaneDone>,
 }
 
 impl Drop for FolderUsage {
     fn drop(&mut self) {
-        self.cancel();
+        self.slot.cancel_if(|_| true);
     }
 }
 
 impl FolderUsage {
-    fn cancel(&self) {
-        if let Some(job) = &self.running {
-            job.cancelled.store(true, Ordering::Relaxed);
-        }
+    fn cancel_details(&self) {
+        self.slot
+            .cancel_if(|job| matches!(job.owner, Owner::Details { .. }));
     }
 
     fn observe(&mut self, scope: Option<Scope>) {
         if self.selection.observe(scope) {
-            self.cancel();
+            self.cancel_details();
             self.done = None;
         }
     }
@@ -118,18 +180,21 @@ impl Browser {
         let scope = self.folder_usage_scope();
         self.folder_usage.observe(scope);
         let automatic = self.settings.automatic_folder_sizes();
-        if self
-            .folder_usage
-            .running
-            .as_ref()
-            .is_some_and(|job| job.automatic && (!automatic || !details_visible))
-        {
-            self.folder_usage.cancel();
-        }
+        self.folder_usage.slot.cancel_if(|job| {
+            matches!(
+                job.owner,
+                Owner::Details {
+                    automatic: true,
+                    ..
+                }
+            ) && (!automatic || !details_visible)
+        });
+        #[cfg(target_os = "linux")]
+        self.sync_pane_sizes(automatic);
         if self.folder_usage.selection.should_start(
             automatic,
             details_visible,
-            self.folder_usage.running.is_some(),
+            self.folder_usage.slot.current().is_some(),
         ) {
             self.measure_folder_usage(true, cx);
         }
@@ -147,22 +212,20 @@ impl Browser {
     }
 
     fn measure_folder_usage(&mut self, automatic: bool, cx: &mut Context<Self>) -> bool {
-        if self.folder_usage.running.is_some() {
-            return false;
-        }
         let Some(scope) = self.folder_usage.selection.scope.clone() else {
             return false;
         };
         let epoch = self.folder_usage.selection.epoch;
+        let Some(token) = self
+            .folder_usage
+            .slot
+            .begin(Owner::Details { epoch, automatic })
+        else {
+            return false;
+        };
         self.folder_usage.selection.attempted = true;
         let file = scope.path.clone();
-        let token = Arc::new(AtomicBool::new(false));
         self.folder_usage.done = None;
-        self.folder_usage.running = Some(Running {
-            epoch,
-            automatic,
-            cancelled: token.clone(),
-        });
         let worker = token.clone();
         let job = cx.background_executor().spawn(async move {
             if automatic {
@@ -174,15 +237,9 @@ impl Browser {
         cx.spawn(async move |browser, cx| {
             let result = job.await;
             let _ = browser.update(cx, |this, cx| {
-                if this
-                    .folder_usage
-                    .running
-                    .as_ref()
-                    .is_none_or(|job| !Arc::ptr_eq(&job.cancelled, &token))
-                {
+                let Some(Owner::Details { .. }) = this.folder_usage.slot.finish(&token) else {
                     return;
-                }
-                this.folder_usage.running = None;
+                };
                 if this.folder_usage.selection.current(epoch, Some(&scope))
                     && this.folder_usage_scope().as_ref() == Some(&scope)
                 {
@@ -204,10 +261,19 @@ impl Browser {
         let palette = crate::workspace_palette::get(cx);
         let automatic = self.settings.automatic_folder_sizes();
         let scope = self.folder_usage.selection.scope.as_ref();
-        let waiting = self.folder_usage.running.as_ref();
+        let waiting = self
+            .folder_usage
+            .slot
+            .current()
+            .and_then(|job| match job.owner {
+                Owner::Details { epoch, .. } => Some((job, epoch)),
+                #[cfg(target_os = "linux")]
+                Owner::Pane(_) => None,
+            });
         let result = self.folder_usage.done.as_ref().filter(|_| scope.is_some());
-        let busy_here = waiting.is_some_and(|job| job.epoch == self.folder_usage.selection.epoch);
-        let stopped = waiting.is_some_and(|job| job.cancelled.load(Ordering::Relaxed));
+        let busy_here =
+            waiting.is_some_and(|(_, epoch)| epoch == self.folder_usage.selection.epoch);
+        let stopped = waiting.is_some_and(|(job, _)| job.cancelled.load(Ordering::Relaxed));
         div()
             .flex()
             .flex_col()
@@ -236,20 +302,23 @@ impl Browser {
                         .child(error.clone()),
                 })
             })
-            .when(!automatic && waiting.is_none() && scope.is_some(), |view| {
-                view.child(
-                    button(
-                        cx,
-                        "folder-size",
-                        if result.is_some() {
-                            "Recalculate"
-                        } else {
-                            "Calculate size"
-                        },
+            .when(
+                !automatic && self.folder_usage.slot.current().is_none() && scope.is_some(),
+                |view| {
+                    view.child(
+                        button(
+                            cx,
+                            "folder-size",
+                            if result.is_some() {
+                                "Recalculate"
+                            } else {
+                                "Calculate size"
+                            },
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.start_folder_usage(cx))),
                     )
-                    .on_click(cx.listener(|this, _, _, cx| this.start_folder_usage(cx))),
-                )
-            })
+                },
+            )
             .when(busy_here && !stopped, |view| {
                 view.child(
                     div()
@@ -260,7 +329,7 @@ impl Browser {
                 .child(
                     button(cx, "cancel-folder-size", "Stop").on_click(cx.listener(
                         |this, _, _, cx| {
-                            this.folder_usage.cancel();
+                            this.folder_usage.cancel_details();
                             cx.notify();
                         },
                     )),
@@ -277,9 +346,391 @@ impl Browser {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn pane_sizes_rejection(error: Rejected) -> &'static str {
+    match error {
+        Rejected::TooManyFolders => "Limit: 16 folders. Narrow with Find or Types.",
+        Rejected::TooManyVisibleSlots => "Too many visible items. Narrow with Find or Types.",
+        Rejected::LexicalRoot => "Sizes are unavailable at a drive or mount root.",
+        _ => "Sizes are unavailable for this folder.",
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn pane_sizes_failure(error: GroupFailure) -> &'static str {
+    match error {
+        GroupFailure::Cancelled => "Size calculation stopped",
+        GroupFailure::ParentIsRoot => "Sizes are unavailable at a drive or mount root.",
+        GroupFailure::ParentChanged => "Folder changed during calculation. Try Sizes again.",
+        GroupFailure::ParentUnavailable => "Sizes are unavailable for this folder.",
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn observed_size(bytes: u128) -> String {
+    u64::try_from(bytes).map_or_else(|_| format!("{bytes} B"), |bytes| file_size(Some(bytes)))
+}
+
+#[cfg(target_os = "linux")]
+fn pane_sizes_summary(report: &GroupMeasurement) -> String {
+    let mut complete = 0;
+    let mut partial = 0;
+    let mut unavailable = 0;
+    let mut not_attempted = 0;
+    for (_, measurement) in &report.children {
+        match measurement {
+            ChildMeasurement::Measured {
+                partial: reason, ..
+            } if reason.complete() => complete += 1,
+            ChildMeasurement::Measured { .. } => partial += 1,
+            ChildMeasurement::Unavailable(_) => unavailable += 1,
+            ChildMeasurement::NotAttempted(_) => not_attempted += 1,
+        }
+    }
+    let mut parts = vec![format!("{complete} measured")];
+    if partial > 0 {
+        parts.push(format!("{partial} partial"));
+    }
+    if unavailable > 0 {
+        parts.push(format!("{unavailable} unavailable"));
+    }
+    if not_attempted > 0 {
+        parts.push(format!("{not_attempted} not measured"));
+    }
+    parts.join(" · ")
+}
+
+#[cfg(target_os = "linux")]
+impl Browser {
+    pub(super) fn pane_size_tool_available(&self) -> bool {
+        !self.settings.automatic_folder_sizes()
+            && self.state.folder_types_origin().is_some()
+            && self.folder_usage.slot.current().is_none_or(|job| {
+                matches!(&job.owner, Owner::Pane(origin) if self.state.is_folder_types_current(origin))
+                    && !job.cancelled.load(Ordering::Relaxed)
+            })
+    }
+
+    fn sync_pane_sizes(&mut self, automatic: bool) {
+        let state = &self.state;
+        self.folder_usage.slot.cancel_if(|job| match &job.owner {
+            Owner::Pane(origin) => automatic || !state.is_folder_types_current(origin),
+            Owner::Details { .. } => false,
+        });
+        if self
+            .folder_usage
+            .pane_done
+            .as_ref()
+            .is_some_and(|value| automatic || !state.is_folder_types_current(&value.origin))
+        {
+            self.folder_usage.pane_done = None;
+        }
+    }
+
+    fn pane_sizes_notice(&mut self, origin: PaneTypesOrigin, notice: &'static str) {
+        self.folder_usage.pane_done = Some(PaneDone {
+            origin,
+            notice: Some(notice),
+            report: None,
+        });
+    }
+
+    fn start_pane_sizes(&mut self, origin: &PaneTypesOrigin, cx: &mut Context<Self>) {
+        if self.settings.automatic_folder_sizes()
+            || self.file_keyboard_blocked()
+            || !self.state.is_folder_types_current(origin)
+        {
+            return;
+        }
+        if self.folder_usage.slot.current().is_some() {
+            // A stale start cannot queue behind an in-flight worker.
+            return;
+        }
+        let plan = match self.state.plan_pane_sizes(origin) {
+            Ok(plan) if plan.child_hints().len() != 0 => plan,
+            Ok(_) => {
+                self.pane_sizes_notice(origin.clone(), "No matching folders");
+                cx.notify();
+                return;
+            }
+            Err(error) => {
+                self.pane_sizes_notice(origin.clone(), pane_sizes_rejection(error));
+                cx.notify();
+                return;
+            }
+        };
+        let Some(token) = self.folder_usage.slot.begin(Owner::Pane(origin.clone())) else {
+            return;
+        };
+        self.folder_usage.pane_done = None;
+        let worker = token.clone();
+        let job = cx
+            .background_executor()
+            .spawn(async move { folder_usage::measure_pane(&plan, &worker) });
+        cx.spawn(async move |browser, cx| {
+            let result = job.await;
+            let _ = browser.update(cx, |this, cx| {
+                let Some(Owner::Pane(origin)) = this.folder_usage.slot.finish(&token) else {
+                    return;
+                };
+                if !this.settings.automatic_folder_sizes()
+                    && this.state.is_folder_types_current(&origin)
+                {
+                    if token.load(Ordering::Relaxed) {
+                        this.pane_sizes_notice(origin, "Size calculation stopped");
+                    } else {
+                        match result {
+                            Ok(report) => {
+                                this.folder_usage.pane_done = Some(PaneDone {
+                                    origin,
+                                    notice: None,
+                                    report: Some(report),
+                                });
+                            }
+                            Err(error) => this.pane_sizes_notice(origin, pane_sizes_failure(error)),
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(super) fn pane_sizes_control(
+        &self,
+        pane: PaneId,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        if pane != self.state.active_id() || self.settings.automatic_folder_sizes() {
+            return None;
+        }
+        let origin = self.state.folder_types_origin()?;
+        let palette = workspace_palette::get(cx);
+        let (label, accessible, token, available) = match self.folder_usage.slot.current() {
+            Some(job) if matches!(&job.owner, Owner::Pane(mark) if self.state.is_folder_types_current(mark)) => {
+                if job.cancelled.load(Ordering::Relaxed) {
+                    ("Stop", "Stopping folder size calculation", None, false)
+                } else {
+                    (
+                        "Stop",
+                        "Stop calculating folder sizes",
+                        Some(job.cancelled.clone()),
+                        true,
+                    )
+                }
+            }
+            Some(_) => ("Sizes", "Folder size worker is busy", None, false),
+            None => ("Sizes", "Calculate sizes of matching folders", None, true),
+        };
+        let control = button(cx, "pane-folder-sizes", label)
+            .w(px(56.))
+            .flex_shrink_0()
+            .border_1()
+            .border_color(rgb(palette.line))
+            .role(gpui::Role::Button)
+            .aria_label(accessible)
+            .when(!available, |control| {
+                control.text_color(rgb(palette.muted)).cursor_default()
+            })
+            .when(available, |control| {
+                control.on_click(cx.listener(move |this, _, _, cx| {
+                    if !this.state.is_folder_types_current(&origin) {
+                        return;
+                    }
+                    if let Some(token) = &token {
+                        this.folder_usage
+                            .slot
+                            .cancel_if(|running| Arc::ptr_eq(&running.cancelled, token));
+                        cx.notify();
+                    } else {
+                        this.start_pane_sizes(&origin, cx);
+                    }
+                }))
+            });
+        Some(self.file_toolbar_tool(pane, Tool::Sizes, control, cx))
+    }
+
+    pub(super) fn pane_sizes_status(&self, pane: PaneId) -> Option<String> {
+        if pane != self.state.active_id() || self.settings.automatic_folder_sizes() {
+            return None;
+        }
+        if let Some(job) = self.folder_usage.slot.current()
+            && matches!(&job.owner, Owner::Pane(origin) if self.state.is_folder_types_current(origin))
+        {
+            return Some(
+                if job.cancelled.load(Ordering::Relaxed) {
+                    "Stopping folder size calculation…"
+                } else {
+                    "Calculating folder sizes…"
+                }
+                .to_owned(),
+            );
+        }
+        let done = self
+            .folder_usage
+            .pane_done
+            .as_ref()
+            .filter(|done| self.state.is_folder_types_current(&done.origin))?;
+        done.notice
+            .map(str::to_owned)
+            .or_else(|| done.report.as_ref().map(pane_sizes_summary))
+    }
+
+    pub(super) fn pane_folder_size(
+        &self,
+        pane: PaneId,
+        row: &Row,
+        display_only: bool,
+    ) -> Option<(String, &'static str)> {
+        if display_only
+            || row.kind != Kind::Folder
+            || pane != self.state.active_id()
+            || self.settings.automatic_folder_sizes()
+        {
+            return None;
+        }
+        let done = self
+            .folder_usage
+            .pane_done
+            .as_ref()
+            .filter(|done| self.state.is_folder_types_current(&done.origin))?;
+        let child = row.path.file_name()?;
+        let (_, value) = done
+            .report
+            .as_ref()?
+            .children
+            .iter()
+            .find(|(name, _)| name == child)?;
+        Some(match value {
+            ChildMeasurement::Measured { bytes, partial } if partial.complete() => {
+                (observed_size(*bytes), "Observed logical size")
+            }
+            ChildMeasurement::Measured { bytes, .. } => (
+                format!("≥ {}", observed_size(*bytes)),
+                "Partial folder size, some entries were skipped",
+            ),
+            ChildMeasurement::Unavailable(_) => ("—".into(), "Folder size unavailable"),
+            ChildMeasurement::NotAttempted(_) => (
+                "—".into(),
+                "Folder size not measured within the calculation limit",
+            ),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::Selection;
+
+    #[test]
+    fn cancelling_does_not_release_slot_until_exact_worker_settles() {
+        use super::{Ordering, Owner, Slot};
+        let mut slot = Slot::default();
+        let first = slot
+            .begin(Owner::Details {
+                epoch: 1,
+                automatic: true,
+            })
+            .unwrap();
+        slot.cancel_if(|_| true);
+        assert!(first.load(Ordering::Relaxed));
+        assert!(
+            slot.begin(Owner::Details {
+                epoch: 2,
+                automatic: false
+            })
+            .is_none()
+        );
+        assert!(slot.finish(&first).is_some());
+        let second = slot
+            .begin(Owner::Details {
+                epoch: 2,
+                automatic: false,
+            })
+            .unwrap();
+        assert!(slot.finish(&first).is_none());
+        assert!(slot.current().is_some());
+        assert!(!second.load(Ordering::Relaxed));
+        assert!(slot.finish(&second).is_some());
+        assert!(slot.current().is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pane_and_details_share_admission_but_details_cancellation_cannot_stop_pane() {
+        use super::{FolderUsage, Ordering, Owner};
+        use wanderer_gpui::{
+            navigation::Location,
+            panes::{PaneId, Panes},
+            workspace::Intent,
+        };
+        let mut state = Panes::new();
+        let folder = Location {
+            name: "fixture".into(),
+            display_path: "/fixture".into(),
+            path: "/fixture".into(),
+            parent: Some("/".into()),
+            crumbs: vec![],
+            rows: vec![],
+            hidden_rows: vec![],
+        };
+        let request = state
+            .begin(PaneId::Primary, folder.path.clone(), Intent::Open)
+            .unwrap();
+        assert!(state.finish(request, Ok(folder)));
+        let origin = state.folder_types_origin().unwrap();
+        let mut usage = FolderUsage::default();
+        let details = usage
+            .slot
+            .begin(Owner::Details {
+                epoch: 1,
+                automatic: true,
+            })
+            .unwrap();
+        assert!(usage.slot.begin(Owner::Pane(origin.clone())).is_none());
+        assert!(usage.slot.finish(&details).is_some());
+        let pane = usage.slot.begin(Owner::Pane(origin.clone())).unwrap();
+        usage.cancel_details();
+        assert!(!pane.load(Ordering::Relaxed));
+        assert!(
+            usage
+                .slot
+                .begin(Owner::Details {
+                    epoch: 2,
+                    automatic: false
+                })
+                .is_none()
+        );
+        let peer = state.open_split();
+        assert!(state.activate(peer));
+        assert!(state.activate(PaneId::Primary));
+        assert!(!state.is_folder_types_current(&origin));
+        usage.slot.cancel_if(
+            |job| matches!(&job.owner, Owner::Pane(scope) if !state.is_folder_types_current(scope)),
+        );
+        assert!(pane.load(Ordering::Relaxed));
+        assert!(
+            usage
+                .slot
+                .begin(Owner::Details {
+                    epoch: 2,
+                    automatic: false
+                })
+                .is_none()
+        );
+        assert!(usage.slot.finish(&pane).is_some());
+        assert!(
+            usage
+                .slot
+                .begin(Owner::Details {
+                    epoch: 2,
+                    automatic: false
+                })
+                .is_some()
+        );
+    }
 
     #[test]
     fn automatic_attempt_is_not_repeated_by_stop_error_show_or_mode_change() {
