@@ -1,6 +1,7 @@
 //! A pane lifetime is part of every asynchronous read ticket. Tab IDs and
 //! request revisions are deliberately local to each workspace.
 use crate::{
+    folder_types::FolderTypes,
     folder_view::FolderView,
     navigation::Location,
     workspace::{Intent, Request, SelectionEdit, TabId, Workspace},
@@ -61,6 +62,14 @@ impl VisualSelectionOrigin {
     pub fn pane(&self) -> PaneId {
         self.pane
     }
+}
+
+/// Exact active file view at the start of a Types edit. Switching away
+/// and back to the pane also invalidates this receipt.
+#[derive(Clone)]
+pub struct PaneTypesOrigin {
+    view: VisualSelectionOrigin,
+    pane_activation: u64,
 }
 
 /// The active, committed location at the moment Edit path opened. No
@@ -229,6 +238,23 @@ impl Panes {
                 .as_ref()
                 .is_some_and(|current| Arc::ptr_eq(current, &origin.location))
             && Arc::ptr_eq(&tab.visible_order(), &origin.order)
+    }
+
+    pub fn folder_types_origin(&self) -> Option<PaneTypesOrigin> {
+        Some(PaneTypesOrigin {
+            view: self.visual_selection_origin(self.active)?,
+            pane_activation: self.active_revision,
+        })
+    }
+
+    pub fn is_folder_types_current(&self, origin: &PaneTypesOrigin) -> bool {
+        self.active == origin.view.pane
+            && self.active_revision == origin.pane_activation
+            && self.is_visual_selection_current(&origin.view)
+    }
+
+    pub fn set_folder_types(&mut self, origin: &PaneTypesOrigin, types: FolderTypes) -> bool {
+        self.is_folder_types_current(origin) && self.active_mut().tab_mut().set_folder_types(types)
     }
 
     /// A stale click cannot mutate a different tab or silently activate a
@@ -762,6 +788,77 @@ mod tests {
         assert!(panes.select_all_visible(&view));
         assert_eq!(panes.active().tab().visual_selection_count(), 2);
         assert!(!panes.active().tab().visual_selected(&hidden));
+    }
+
+    #[test]
+    fn pane_types_edits_follow_actual_listing_and_only_the_active_exact_receipt() {
+        use crate::folder_view::Filter;
+        let mut panes = Panes::new();
+        let left = PaneId::Primary;
+        open_listed_fixture(&mut panes, left);
+        let right = panes.open_split();
+        let left_receipt = panes.folder_types_origin().unwrap();
+        assert!(panes.activate(right));
+        assert!(panes.activate(left));
+        let txt = FolderTypes::checked(false, [".txt"]).unwrap();
+        assert!(!panes.set_folder_types(&left_receipt, txt.clone()));
+
+        assert!(panes.active_mut().tab_mut().set_query("summary".into()));
+        assert_eq!(panes.active().tab().visible_order().len(), 1);
+        let choices = panes.active().tab().folder_type_choices();
+        assert_eq!(
+            choices
+                .extensions
+                .iter()
+                .map(Box::as_ref)
+                .collect::<Vec<_>>(),
+            [".csv", ".txt"]
+        );
+        let matching = panes.folder_types_origin().unwrap();
+        assert!(panes.set_folder_types(&matching, txt.clone()));
+        assert!(!panes.set_folder_types(&matching, FolderTypes::default()));
+        assert_eq!(panes.active().tab().visible_order().len(), 1);
+        assert!(!panes.get(right).unwrap().tab().folder_types().is_active());
+
+        let tab = panes.active_mut().tab_mut();
+        tab.view.filter = Filter::Folders;
+        tab.refresh_view();
+        assert!(tab.visible_order().is_empty());
+        let edit = panes.folder_types_origin().unwrap();
+        assert!(panes.set_folder_types(&edit, FolderTypes::default()));
+        assert_eq!(panes.active().tab().view.filter, Filter::Folders);
+        assert_eq!(panes.active().tab().query(), "summary");
+    }
+
+    #[test]
+    fn pane_types_survive_refresh_but_not_navigation_and_do_not_revive_a_target() {
+        let mut panes = Panes::new();
+        let pane = PaneId::Primary;
+        open_listed_fixture(&mut panes, pane);
+        let csv = Path::new("/fixture/notes.csv");
+        let selection = panes.visual_selection_origin(pane).unwrap();
+        assert!(panes.choose_visible_single(&selection, csv));
+        let pick = panes.folder_types_origin().unwrap();
+        let txt = FolderTypes::checked(false, [".txt"]).unwrap();
+        assert!(panes.set_folder_types(&pick, txt.clone()));
+        assert!(panes.active().tab().actionable_single().is_none());
+        let clear = panes.folder_types_origin().unwrap();
+        assert!(panes.set_folder_types(&clear, FolderTypes::default()));
+        assert!(panes.active().tab().actionable_single().is_none());
+
+        let pick = panes.folder_types_origin().unwrap();
+        assert!(panes.set_folder_types(&pick, txt.clone()));
+        let stale = panes.folder_types_origin().unwrap();
+        let refresh = panes
+            .begin(pane, "/fixture".into(), Intent::Refresh)
+            .unwrap();
+        assert!(!panes.set_folder_types(&stale, FolderTypes::default()));
+        assert!(panes.finish(refresh, Ok(listed_fixture())));
+        assert_eq!(*panes.active().tab().folder_types(), txt);
+        assert!(!panes.set_folder_types(&stale, FolderTypes::default()));
+        let next = panes.begin(pane, "/another".into(), Intent::Open).unwrap();
+        assert!(panes.finish(next, Ok(location("/another"))));
+        assert!(!panes.active().tab().folder_types().is_active());
     }
 
     #[test]

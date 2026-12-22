@@ -1,4 +1,5 @@
 use crate::{
+    folder_types::{FolderTypes, TypeChoices},
     folder_view::FolderView,
     navigation::{Location, Row},
     visible_selection::VisibleSelection,
@@ -42,6 +43,7 @@ pub struct Tab {
     ordinary_selection_revision: u64,
     visual_selection: Option<VisibleSelection>,
     pub view: FolderView,
+    folder_types: FolderTypes,
     query: String,
     visible: Arc<[usize]>,
     #[cfg(target_os = "linux")]
@@ -65,6 +67,7 @@ impl Tab {
             ordinary_selection_revision: 0,
             visual_selection: None,
             view: FolderView::default(),
+            folder_types: FolderTypes::default(),
             query: String::new(),
             visible: Arc::from([]),
             #[cfg(target_os = "linux")]
@@ -116,6 +119,33 @@ impl Tab {
             .iter()
             .flat_map(|folder| self.visible.iter().map(|&i| &folder.rows[i]))
     }
+    pub fn folder_types(&self) -> &FolderTypes {
+        &self.folder_types
+    }
+
+    pub fn folder_type_choices(&self) -> TypeChoices {
+        self.folder_types.choices(
+            self.location
+                .iter()
+                .flat_map(|folder| folder.rows.iter().map(|row| (row.kind, row.name.as_str()))),
+        )
+    }
+
+    pub(crate) fn set_folder_types(&mut self, types: FolderTypes) -> bool {
+        if self.pending || self.location.is_none() || types == self.folder_types {
+            return false;
+        }
+        self.folder_types = types;
+        self.refresh_view();
+        // Do not resurrect an old ordinary action target by clearing a
+        // Types filter that hid it. Visual groups are reconciled below.
+        if self.chosen.is_some() && self.legacy_visible_focus().is_none() {
+            self.chosen = None;
+            self.advance_ordinary_selection();
+        }
+        true
+    }
+
     pub fn refresh_view(&mut self) {
         let choice_was_visible = self.legacy_visible_focus().is_some();
         #[cfg(target_os = "linux")]
@@ -124,11 +154,17 @@ impl Tab {
             .as_ref()
             .filter(|folder| self.show_hidden && !folder.hidden_rows.is_empty())
             .map(|folder| {
-                let all = self.view.project_with_display_only(
+                let mut all = self.view.project_with_display_only(
                     &folder.rows,
                     &folder.hidden_rows,
                     &self.query,
                 );
+                if self.folder_types.is_active() {
+                    all.retain(|&slot| {
+                        let (row, _) = folder.display_entry(slot);
+                        self.folder_types.matches(row.kind, &row.name)
+                    });
+                }
                 let public: Arc<[usize]> = all
                     .iter()
                     .copied()
@@ -146,7 +182,16 @@ impl Tab {
             }
             self.location.as_ref().map_or_else(
                 || Arc::from([]),
-                |folder| self.view.project(&folder.rows, &self.query).into(),
+                |folder| {
+                    let mut public = self.view.project(&folder.rows, &self.query);
+                    if self.folder_types.is_active() {
+                        public.retain(|&slot| {
+                            let row = &folder.rows[slot];
+                            self.folder_types.matches(row.kind, &row.name)
+                        });
+                    }
+                    public.into()
+                },
             )
         });
         if let Some(selection) = self.visual_selection.as_mut() {
@@ -329,14 +374,17 @@ impl Tab {
             // Unlike the legacy choice, do not carry visual membership across it.
             self.visual_selection = None;
         }
-        #[cfg(target_os = "linux")]
         if !self
             .location
             .as_ref()
             .zip(location.as_ref())
             .is_some_and(|(old, new)| old.path == new.path)
         {
-            self.show_hidden = false;
+            self.folder_types = FolderTypes::default();
+            #[cfg(target_os = "linux")]
+            {
+                self.show_hidden = false;
+            }
         }
         self.location = location;
         self.refresh_view();

@@ -12,6 +12,9 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+#[cfg(feature = "ui")]
+pub(super) mod frame;
+
 const UNAVAILABLE: &str =
     "Crop requires an ordinary, unlinked photo in a checked local Home folder you control.";
 const CHANGED: &str = "The photo or its folder changed. Reopen Quick Preview before cropping.";

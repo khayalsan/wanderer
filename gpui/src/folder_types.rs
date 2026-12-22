@@ -24,6 +24,15 @@ pub enum InvalidTypes {
     InvalidExtension,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TypeChoices {
+    /// Sorted, canonical labels from the supplied complete public listing,
+    /// plus retained choices that no longer occur in that listing.
+    pub extensions: Vec<Box<str>>,
+    /// If the complete list would overflow, only retained choices are shown.
+    pub limited: bool,
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct FolderTypes {
     folders: bool,
@@ -66,6 +75,32 @@ impl FolderTypes {
 
     pub fn extensions(&self) -> impl ExactSizeIterator<Item = &str> {
         self.extensions.iter().map(|ext| ext.as_ref())
+    }
+
+    /// Derive options from caller-supplied checked public names, before
+    /// Find or any other view filter. Never expose a partial discovery.
+    pub fn choices<'a>(
+        &self,
+        public_rows: impl IntoIterator<Item = (Kind, &'a str)>,
+    ) -> TypeChoices {
+        let mut extensions = self.extensions.clone();
+        for (kind, name) in public_rows {
+            if let Some(ext) = file_extension(kind, name)
+                && !extensions.contains(ext.as_ref())
+            {
+                if extensions.len() == MAX_CHOICES {
+                    return TypeChoices {
+                        extensions: self.extensions.iter().cloned().collect(),
+                        limited: true,
+                    };
+                }
+                extensions.insert(ext.into_owned().into_boxed_str());
+            }
+        }
+        TypeChoices {
+            extensions: extensions.into_iter().collect(),
+            limited: false,
+        }
     }
 
     /// Disabled Types passes all kinds. Otherwise Folders/suffixes are ORed,
@@ -208,6 +243,39 @@ mod tests {
         assert_eq!(
             FolderTypes::checked(false, std::iter::repeat(".txt")),
             Err(InvalidTypes::TooManyChoices)
+        );
+    }
+
+    #[test]
+    fn discovery_uses_public_categories_and_retains_previous_choices_on_overflow() {
+        let filter = FolderTypes::checked(false, [".gone"]).unwrap();
+        let normal = filter.choices([
+            (Kind::File, "readme.TXT"),
+            (Kind::File, "second.txt"),
+            (Kind::Link, "alias.png"),
+            (Kind::Folder, "album.JPG"),
+        ]);
+        assert!(!normal.limited);
+        assert_eq!(
+            normal
+                .extensions
+                .iter()
+                .map(Box::as_ref)
+                .collect::<Vec<_>>(),
+            [".gone", ".txt"]
+        );
+        let names = (0..=MAX_CHOICES)
+            .map(|i| format!("item.ext{i}"))
+            .collect::<Vec<_>>();
+        let overflow = filter.choices(names.iter().map(|name| (Kind::File, name.as_str())));
+        assert!(overflow.limited);
+        assert_eq!(
+            overflow
+                .extensions
+                .iter()
+                .map(Box::as_ref)
+                .collect::<Vec<_>>(),
+            [".gone"]
         );
     }
 

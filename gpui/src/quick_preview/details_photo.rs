@@ -7,8 +7,8 @@ use super::{
 use crate::navigation::{Kind, Row};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-const MAX_SIDE: u32 = 2048;
-const MAX_PIXELS: u64 = 4_000_000;
+pub(super) const MAX_SIDE: u32 = 2048;
+pub(super) const MAX_PIXELS: u64 = 4_000_000;
 const HIDE: &str = "Photo preview stopped.";
 const UNSUPPORTED: &str = "This is not a supported PNG or JPEG.";
 const TOO_LARGE: &str = "This photo is too large for Details. Try Quick Preview.";
@@ -35,7 +35,7 @@ fn checkpoint(cancel: &AtomicBool) -> Result<(), String> {
 // pixel bound doesn't cover ancillary decompression. Leave files carrying
 // compressed text or an ICC profile to the existing explicit Quick Preview;
 // plain metadata and orientation (eXIf) do not require such decompression.
-fn cheap_png_metadata(bytes: &[u8], cancel: &AtomicBool) -> Result<(), String> {
+pub(super) fn cheap_png_metadata(bytes: &[u8], cancel: &AtomicBool) -> Result<(), String> {
     let mut at = 33;
     while at < bytes.len() {
         checkpoint(cancel)?;

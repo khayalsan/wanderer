@@ -1632,7 +1632,11 @@ impl Browser {
                     })
                     .child(div().flex_1().min_w_0())
                     .when(current.is_some(), |toolbar| {
-                        toolbar.child(self.type_picker(pane, view.filter, !tab.pending, cx))
+                        let types = tab.folder_types();
+                        let selected_types = types.extensions().len() + usize::from(types.folders());
+                        toolbar.child(self.type_picker(
+                            pane, view.filter, selected_types, !tab.pending, cx,
+                        ))
                     })
                     .when(current.is_some(), |toolbar| {
                         toolbar.child(self.sort_picker(pane, view, !tab.pending, cx))
