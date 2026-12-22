@@ -522,6 +522,10 @@ impl Browser {
         } else {
             None
         };
+        let idle_pointer = form
+            .pointer
+            .as_ref()
+            .is_some_and(|pointer| !pointer.editing());
         let form_id = form.id.clone();
         let mut body = div()
             .flex_1()
@@ -591,6 +595,7 @@ impl Browser {
                 picture,
                 pending_draw,
                 drawing,
+                idle_pointer,
                 cx,
             ));
         }
@@ -616,7 +621,7 @@ impl Browser {
                         .child(format!(
                             "{} · photo {} × {} pixels",
                             if form.pointer.is_some() {
-                                "Drag to select or enter crop bounds"
+                                "Drag to select, drag inside to move, or enter crop bounds"
                             } else {
                                 "Crop bounds"
                             },
@@ -751,6 +756,7 @@ fn crop_picture(
     crop: Option<Crop>,
     pending_draw: Option<Crop>,
     drawing: Option<pointer::Drawing>,
+    idle_pointer: bool,
     cx: &App,
 ) -> Div {
     let palette = workspace_palette::get(cx);
@@ -769,11 +775,31 @@ fn crop_picture(
     };
     stage.child(
         canvas(
-            move |bounds, _, _| {
-                picture::fit_image_bounds(&source, bounds).map(|target| (source.clone(), target))
+            move |bounds, window, _| {
+                picture::fit_image_bounds(&source, bounds).map(|target| {
+                    let grip = crop
+                        .filter(|crop| idle_pointer && pointer::movable(original, *crop))
+                        .and_then(|crop| {
+                            let inside = pointer::projected(target, original, crop);
+                            // Leave the visible stroke out of the affordance.
+                            // Normal hitbox is cursor-only, does not occlude
+                            // paint or the stage's real mouse-down handling.
+                            let inset = px(0.5);
+                            (inside.size.width > px(1.) && inside.size.height > px(1.)).then(|| {
+                                window.insert_hitbox(
+                                    Bounds::from_corners(
+                                        point(inside.left() + inset, inside.top() + inset),
+                                        point(inside.right() - inset, inside.bottom() - inset),
+                                    ),
+                                    gpui::HitboxBehavior::Normal,
+                                )
+                            })
+                        });
+                    (source.clone(), target, grip)
+                })
             },
             move |bounds, measured, window, _| {
-                let Some((source, target)) = measured else {
+                let Some((source, target, grip)) = measured else {
                     if let Some(hook) = &drawing {
                         hook.paint(window, bounds, None);
                     }
@@ -789,13 +815,19 @@ fn crop_picture(
                 if !painted {
                     return;
                 }
+                if let Some(grip) = grip
+                    && drawing.as_ref().is_some_and(pointer::Drawing::has_fit)
+                {
+                    window.set_cursor_style(gpui::CursorStyle::OpenHand, &grip);
+                }
                 if let Some(crop) = pending_draw.filter(|_| draw_stays_visible).or(crop) {
-                    let scalex = f32::from(target.size.width) / original.width as f32;
-                    let scaley = f32::from(target.size.height) / original.height as f32;
-                    let left = target.left() + px(crop.x as f32 * scalex);
-                    let right = target.left() + px((crop.x + crop.width) as f32 * scalex);
-                    let top = target.top() + px(crop.y as f32 * scaley);
-                    let bottom = target.top() + px((crop.y + crop.height) as f32 * scaley);
+                    let selected = pointer::projected(target, original, crop);
+                    let (left, right, top, bottom) = (
+                        selected.left(),
+                        selected.right(),
+                        selected.top(),
+                        selected.bottom(),
+                    );
                     for (x1, y1, x2, y2) in [
                         (target.left(), target.top(), target.right(), top),
                         (target.left(), bottom, target.right(), target.bottom()),
@@ -809,7 +841,6 @@ fn crop_picture(
                             ));
                         }
                     }
-                    let selected = Bounds::from_corners(point(left, top), point(right, bottom));
                     window.paint_quad(
                         gpui::fill(selected, rgba(0))
                             .border_widths(px(1.))
