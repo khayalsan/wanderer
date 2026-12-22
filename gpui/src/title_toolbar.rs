@@ -93,26 +93,31 @@ pub(super) fn control(
         .when(!compact, |style| style.child(label))
 }
 
-fn navigation_stops(palette: wanderer_gpui::theme_palette::Palette) -> Option<(u32, u32)> {
-    let channels = [16, 8, 0];
-    let mix = |base: u32, extra: u32, percent: u32| {
-        channels.into_iter().fold(0, |acc, shift| {
-            let a = (base >> shift) & 255;
-            let b = (extra >> shift) & 255;
-            acc | (((a * (100 - percent) + b * percent + 50) / 100) << shift)
-        })
-    };
-    let top = mix(palette.toolbar, palette.canvas, 19);
-    let bottom = mix(palette.backdrop, palette.canvas, 7);
-    if top == bottom {
+const RGB_CHANNELS: [u32; 3] = [16, 8, 0];
+
+fn mix_srgb(base: u32, extra: u32, percent: u32) -> u32 {
+    RGB_CHANNELS.into_iter().fold(0, |acc, shift| {
+        let a = (base >> shift) & 255;
+        let b = (extra >> shift) & 255;
+        acc | (((a * (100 - percent) + b * percent + 50) / 100) << shift)
+    })
+}
+
+fn readable_stops(
+    palette: wanderer_gpui::theme_palette::Palette,
+    first: u32,
+    last: u32,
+    luminance_margin: f64,
+) -> Option<(u32, u32)> {
+    if first == last {
         return None;
     }
     // Each interpolated sRGB channel stays within its endpoint range.
     // The envelope bounds luminance even for a custom palette whose
     // channels travel in different directions.
-    let envelope = channels.into_iter().fold(0, |acc, shift| {
-        let a = (top >> shift) & 255;
-        let b = (bottom >> shift) & 255;
+    let envelope = RGB_CHANNELS.into_iter().fold(0, |acc, shift| {
+        let a = (first >> shift) & 255;
+        let b = (last >> shift) & 255;
         acc | ((if palette.dark { a.max(b) } else { a.min(b) }) << shift)
     });
     let luminance = |color: u32| {
@@ -126,7 +131,12 @@ fn navigation_stops(palette: wanderer_gpui::theme_palette::Palette) -> Option<(u
         };
         0.2126 * component(16) + 0.7152 * component(8) + 0.0722 * component(0)
     };
-    let background = luminance(envelope) + 0.05;
+    let adjustment = if palette.dark {
+        luminance_margin
+    } else {
+        -luminance_margin
+    };
+    let background = (luminance(envelope) + adjustment).clamp(0., 1.) + 0.05;
     let readable = |fg, threshold| {
         let foreground = luminance(fg) + 0.05;
         let ratio = if palette.dark {
@@ -140,7 +150,42 @@ fn navigation_stops(palette: wanderer_gpui::theme_palette::Palette) -> Option<(u
         && readable(palette.muted, 4.5)
         && readable(palette.focus, 3.)
         && readable(palette.symbol, 3.))
-    .then_some((top, bottom))
+    .then_some((first, last))
+}
+
+fn navigation_stops(palette: wanderer_gpui::theme_palette::Palette) -> Option<(u32, u32)> {
+    readable_stops(
+        palette,
+        mix_srgb(palette.toolbar, palette.canvas, 19),
+        mix_srgb(palette.backdrop, palette.canvas, 7),
+        0.,
+    )
+}
+
+fn title_stops(palette: wanderer_gpui::theme_palette::Palette) -> Option<(u32, u32)> {
+    readable_stops(
+        palette,
+        mix_srgb(palette.toolbar, palette.accent, 5),
+        palette.toolbar,
+        // Leave extra headroom beyond the ideal sRGB stops for GPUI's
+        // gradient dithering, compositing and display-byte quantization.
+        4. / 255.,
+    )
+}
+
+pub(super) fn title_background(palette: wanderer_gpui::theme_palette::Palette) -> gpui::Background {
+    title_stops(palette).map_or_else(
+        || gpui::solid_background(rgb(palette.toolbar)),
+        |(first, last)| {
+            // Carry the 1.5 leading accent into the client rail: fade to
+            // the base by 72% of its width, with no geometry or overlay.
+            gpui::linear_gradient(
+                90.,
+                gpui::linear_color_stop(rgb(first), 0.),
+                gpui::linear_color_stop(rgb(last), 0.72),
+            )
+        },
+    )
 }
 
 pub(super) fn navigation_background(
@@ -753,6 +798,64 @@ mod tests {
         dark.canvas = dark.toolbar;
         dark.backdrop = dark.toolbar;
         assert_eq!(navigation_stops(dark), None);
+    }
+
+    #[test]
+    fn title_wash_is_five_percent_accent_and_falls_back_to_unchanged_solid() {
+        use wanderer_gpui::theme_palette::{CustomColors, ThemeChoice};
+
+        let dark = ThemeChoice::Obsidian.preset(true).unwrap();
+        let light = ThemeChoice::Light.preset(false).unwrap();
+        assert_eq!(title_stops(dark), Some((0x17191f, 0x101114)));
+        assert_eq!(title_stops(light), Some((0xeff1f6, 0xf8f9fb)));
+        assert_eq!(
+            title_background(dark),
+            gpui::linear_gradient(
+                90.,
+                gpui::linear_color_stop(rgb(0x17191f), 0.),
+                gpui::linear_color_stop(rgb(0x101114), 0.72),
+            )
+        );
+        assert_ne!(
+            title_background(light),
+            gpui::solid_background(rgb(light.toolbar))
+        );
+
+        let mut equal = dark;
+        equal.accent = dark.toolbar;
+        assert_eq!(title_stops(equal), None);
+        assert_eq!(
+            title_background(equal),
+            gpui::solid_background(rgb(dark.toolbar))
+        );
+
+        let mut unsafe_dark = dark;
+        unsafe_dark.muted = 0x252525;
+        let mut unsafe_light = light;
+        unsafe_light.focus = 0xdcdcdc;
+        let mut custom = CustomColors::parse("#0a975c", "#ed1e77", "#486777", "#0fc967")
+            .unwrap()
+            .derive()
+            .palette;
+        custom.symbol = custom.toolbar;
+        for failed in [unsafe_dark, unsafe_light, custom] {
+            assert_eq!(title_stops(failed), None);
+            assert_eq!(
+                title_background(failed),
+                gpui::solid_background(rgb(failed.toolbar))
+            );
+        }
+    }
+
+    #[test]
+    fn title_contrast_headroom_can_reject_ideal_stops_on_the_boundary() {
+        let mut dark = wanderer_gpui::theme_palette::ThemeChoice::Obsidian
+            .preset(true)
+            .unwrap();
+        dark.muted = 0x848484;
+        let first = mix_srgb(dark.toolbar, dark.accent, 5);
+        assert!(readable_stops(dark, first, dark.toolbar, 0.).is_some());
+        assert_eq!(title_stops(dark), None);
     }
 
     #[test]

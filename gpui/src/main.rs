@@ -2877,7 +2877,7 @@ impl Render for Browser {
                     .h(px(TITLE_HEIGHT))
                     .flex_shrink_0()
                     .px_3()
-                    .bg(rgb(palette.toolbar))
+                    .bg(title_toolbar::title_background(palette))
                     .overflow_hidden()
                     .child(settings_view::brand_icon(self.settings.logo(), 26.))
                     .child(tabs)
