@@ -111,7 +111,7 @@ impl Browser {
             .relative()
             .size(px(width))
             .flex_shrink_0()
-            .child(file_icon(cx, row.kind, width))
+            .child(file_kind_icons::entry(cx, row.kind, &row.name, width))
             .when_some(scope, |icon, scope| {
                 icon.child(self.preview_anchor.capture(scope))
             })
@@ -451,13 +451,14 @@ impl Browser {
                                             .gap_2()
                                             .border_b_1()
                                             .border_color(rgb(palette.line))
-                                            .child(file_icon(
+                                            .child(file_kind_icons::entry(
                                                 cx,
                                                 if item.directory {
                                                     Kind::Folder
                                                 } else {
                                                     Kind::File
                                                 },
+                                                &item.name,
                                                 16.,
                                             ))
                                             .child(

@@ -10,6 +10,7 @@ mod desktop_terminal_view;
 mod dock_view;
 mod file_action_dialog;
 mod file_activity_view;
+mod file_kind_icons;
 mod find_input;
 mod folder_compare_view;
 mod folder_tree_view;
