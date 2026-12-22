@@ -20,6 +20,7 @@ mod wave;
 use std::{cell::RefCell, sync::Arc};
 #[cfg(target_os = "linux")]
 use std::{
+    cell::Cell,
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -157,6 +158,13 @@ impl Drop for CropOpener {
     }
 }
 
+#[cfg(target_os = "linux")]
+struct DirectWholeDraft {
+    // A one-shot read-only destination, never a Review or Create gesture.
+    live: Rc<Cell<bool>>,
+    _leases: Vec<gpui::Subscription>,
+}
+
 pub(super) struct QuickPreview {
     id: u64,
     scope: Scope,
@@ -183,6 +191,8 @@ pub(super) struct QuickPreview {
     extract_all: Option<extract_all::Form>,
     #[cfg(target_os = "linux")]
     zip_source: Option<OrdinarySelectionOrigin>,
+    #[cfg(target_os = "linux")]
+    direct_whole_draft: Option<DirectWholeDraft>,
     #[cfg(target_os = "linux")]
     refresh_after_extract: Option<wanderer_gpui::panes::EditPathOrigin>,
     #[cfg(target_os = "linux")]
@@ -268,7 +278,39 @@ impl Browser {
             self.close_quick_preview(window, cx);
             return;
         }
-        if self.search_dialog.is_some() || self.file_action_dialog.is_some() {
+        self.open_fresh_quick_preview(false, window, cx);
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn open_extract_all_from_row(
+        &mut self,
+        expected: OrdinarySelectionOrigin,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace_modal_open()
+            || !window.is_window_active()
+            || !window.is_visible()
+            || !self.state.ordinary_selection_origin().is_some_and(|(live, row)| {
+                live == expected && row.kind == Kind::File && row.path.as_os_str() == path.as_os_str()
+            })
+        {
+            return;
+        }
+        self.open_fresh_quick_preview(true, window, cx);
+    }
+
+    fn open_fresh_quick_preview(
+        &mut self,
+        #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] direct_whole: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.quick_preview.is_some()
+            || self.search_dialog.is_some()
+            || self.file_action_dialog.is_some()
+        {
             return;
         }
         let Some(scope) = self.preview_scope() else {
@@ -358,6 +400,10 @@ impl Browser {
             .filter(|ext| ext.eq_ignore_ascii_case("zip"))
             .and_then(|_| self.state.ordinary_selection_origin())
             .map(|(source, _)| source);
+        #[cfg(target_os = "linux")]
+        if direct_whole && (zip_source.is_none() || !matches!(&phase, Phase::Loading)) {
+            return;
+        }
         self.sort_menu = None;
         self.quick_preview = Some(QuickPreview {
             id,
@@ -386,6 +432,8 @@ impl Browser {
             #[cfg(target_os = "linux")]
             zip_source,
             #[cfg(target_os = "linux")]
+            direct_whole_draft: None,
+            #[cfg(target_os = "linux")]
             refresh_after_extract: None,
             #[cfg(target_os = "linux")]
             refresh_after_peer_extract: None,
@@ -393,7 +441,28 @@ impl Browser {
             refresh_after_crop: None,
         });
         self.preview_focus.focus(window, cx);
-        self.read_latest_preview(cx);
+        #[cfg(target_os = "linux")]
+        if direct_whole {
+            let live = Rc::new(Cell::new(true));
+            let blur = live.clone();
+            let activation = live.clone();
+            let visibility = live.clone();
+            let bounds = live.clone();
+            let leases = vec![
+                cx.on_blur(&self.preview_focus, window, move |_, _, _| blur.set(false)),
+                cx.observe_window_activation(window, move |_, window, _| {
+                    if !window.is_window_active() {
+                        activation.set(false);
+                    }
+                }),
+                cx.observe_window_visibility(window, move |_, _, _, _| visibility.set(false)),
+                cx.observe_window_bounds(window, move |_, _, _| bounds.set(false)),
+            ];
+            if let Some(preview) = self.quick_preview.as_mut() {
+                preview.direct_whole_draft = Some(DirectWholeDraft { live, _leases: leases });
+            }
+        }
+        self.read_latest_preview(window, cx);
         cx.notify();
     }
 
@@ -477,20 +546,46 @@ impl Browser {
         }
         preview.phase = Phase::Loading;
         preview.text_scroll = ScrollHandle::new();
-        self.read_latest_preview(cx);
+        self.read_latest_preview(window, cx);
         cx.notify();
     }
 
     // Keep at most one native read in flight per browser and one pending
     // newest cursor. A held key must not queue unbounded reads or restore
     // results from an older cursor, even when revisiting the same path.
-    fn read_latest_preview(&mut self, cx: &mut Context<Self>) {
+    #[cfg(target_os = "linux")]
+    fn direct_whole_draft_is_current(&self, preview: &QuickPreview, window: &Window) -> bool {
+        preview.direct_whole_draft.as_ref().is_some_and(|draft| draft.live.get())
+            && window.is_window_active()
+            && window.is_visible()
+            && self.preview_focus.is_focused(window)
+            && preview.zip_source.as_ref().is_some_and(|expected| {
+                self.state.ordinary_selection_origin().is_some_and(|(live, row)| {
+                    &live == expected && row.kind == Kind::File
+                        && row.path.as_os_str() == preview.scope.path.as_os_str()
+                })
+            })
+    }
+
+    fn read_latest_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.preview_reader_busy
             || !self
                 .quick_preview
                 .as_ref()
                 .is_some_and(|p| self.preview_is_current(p))
         {
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if self.quick_preview.as_ref().is_some_and(|preview| {
+            preview.pending.is_some() && preview.direct_whole_draft.is_some()
+                && !self.direct_whole_draft_is_current(preview, window)
+        }) {
+            let preview = self.quick_preview.as_mut().expect("checked preview");
+            preview.pending.take();
+            preview.direct_whole_draft.take();
+            preview.phase = Phase::Failed("Open Quick Preview again to view this ZIP.".into());
+            cx.notify();
             return;
         }
         let preview = self.quick_preview.as_mut().expect("checked preview");
@@ -507,10 +602,10 @@ impl Browser {
                 renderer,
             )
         });
-        cx.spawn(async move |browser, cx| {
+        cx.spawn_in(window, async move |browser, cx| {
             let result = task.await;
             let _ =
-                browser.update(cx, |browser, cx| {
+                browser.update_in(cx, |browser, window, cx| {
                     browser.preview_reader_busy = false;
                     if browser.quick_preview.as_ref().is_some_and(|preview| {
                         preview.id == id && browser.preview_is_current(preview)
@@ -520,7 +615,12 @@ impl Browser {
                             .quick_preview
                             .as_ref()
                             .is_some_and(|preview| browser.crop_opener_is_current(preview));
+                        #[cfg(target_os = "linux")]
+                        let offer_draft = browser.quick_preview.as_ref()
+                            .is_some_and(|p| browser.direct_whole_draft_is_current(p, window));
                         let preview = browser.quick_preview.as_mut().expect("checked preview");
+                        #[cfg(target_os = "linux")]
+                        let direct_whole = preview.direct_whole_draft.take().is_some() && offer_draft;
 
                         #[cfg(target_os = "linux")]
                         if matches!(&result, Ok(ReadResult::Opener(_))) && !crop_current {
@@ -529,7 +629,7 @@ impl Browser {
                                 "The file selection changed. Open Quick Preview again.".into(),
                             );
                             cx.notify();
-                            browser.read_latest_preview(cx);
+                            browser.read_latest_preview(window, cx);
                             return;
                         }
                         #[cfg(target_os = "linux")]
@@ -568,9 +668,14 @@ impl Browser {
                             }
                             Err(message) => Phase::Failed(message),
                         };
+                        #[cfg(target_os = "linux")]
+                        if direct_whole && matches!(&preview.phase, Phase::Archive(_)) {
+                            let generation = preview.zip_folders.generation.clone();
+                            browser.open_extract_all(id, &generation, false, window, cx);
+                        }
                         cx.notify();
                     }
-                    browser.read_latest_preview(cx);
+                    browser.read_latest_preview(window, cx);
                 });
         })
         .detach();

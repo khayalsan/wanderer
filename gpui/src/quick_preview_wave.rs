@@ -372,7 +372,7 @@ impl Browser {
                         Err(error) => State::Failed(error),
                     };
                 }
-                browser.read_latest_preview(cx);
+                browser.read_latest_preview(window, cx);
                 cx.notify();
             });
         })

@@ -57,6 +57,8 @@ enum Command {
     CreateZip,
     #[cfg(target_os = "linux")]
     CompressSelection,
+    #[cfg(target_os = "linux")]
+    ExtractAll,
     RemovePin,
     Refresh,
     EditPath,
@@ -82,6 +84,8 @@ impl Command {
             Self::CreateZip => "Compress…",
             #[cfg(target_os = "linux")]
             Self::CompressSelection => "Compress…",
+            #[cfg(target_os = "linux")]
+            Self::ExtractAll => "Extract All…",
             Self::RemovePin => "Remove pin",
             Self::Refresh => "Refresh folder",
             Self::EditPath => "Edit path…",
@@ -278,6 +282,8 @@ pub(super) struct RowMenu {
     #[cfg(target_os = "linux")]
     compress: Option<CompressSelection>,
     #[cfg(target_os = "linux")]
+    extract_all: Option<OrdinarySelectionOrigin>,
+    #[cfg(target_os = "linux")]
     pin: Option<PinOffer>,
     #[cfg(target_os = "linux")]
     _pin_window_leases: Vec<Subscription>,
@@ -287,6 +293,17 @@ pub(super) struct RowMenu {
     restore_sidebar_keyboard: bool,
     #[cfg(target_os = "linux")]
     _sidebar_tab_bounds: Option<Subscription>,
+}
+
+impl RowMenu {
+    fn actions(&self) -> Vec<Command> {
+        #[cfg(target_os = "linux")]
+        if self.extract_all.is_some() {
+            return self.subject.actions().iter().copied()
+                .chain(std::iter::once(Command::ExtractAll)).collect();
+        }
+        self.subject.actions().to_vec()
+    }
 }
 
 impl Browser {
@@ -340,6 +357,7 @@ impl Browser {
     ) {
         self.last_plain_row_click = None;
         let pane = view.pane();
+        let was_active = self.state.active_id() == pane;
         #[cfg(target_os = "linux")]
         if !self.workspace_modal_open()
             && window.is_visible()
@@ -350,7 +368,7 @@ impl Browser {
             && let Some(compress) = self.state.compress_selection()
             && let Some(origin) = self.state.edit_path_origin()
         {
-            self.open_row_menu(origin, path, Subject::CompressSelection, point, window, cx);
+            self.open_row_menu(origin, path, Subject::CompressSelection, false, point, window, cx);
             if self.state.is_compress_selection_current(&compress) {
                 if let Some(menu) = &mut self.row_menu {
                     menu.compress = Some(compress);
@@ -388,7 +406,7 @@ impl Browser {
             cx.notify();
             return;
         }
-        self.open_row_menu(origin, path, subject, point, window, cx);
+        self.open_row_menu(origin, path, subject, was_active, point, window, cx);
     }
 
     pub(super) fn background_context(
@@ -407,7 +425,7 @@ impl Browser {
         // Leave the selected item intact: these actions target the checked
         // current folder, not the selected child or the other pane.
         let path = origin.base().to_path_buf();
-        self.open_row_menu(origin, path, Subject::Background, point, window, cx);
+        self.open_row_menu(origin, path, Subject::Background, false, point, window, cx);
     }
 
     pub(super) fn sidebar_context(
@@ -435,6 +453,7 @@ impl Browser {
                 #[cfg(target_os = "linux")]
                 can_open_new_tab: false,
             },
+            false,
             point,
             window,
             cx,
@@ -500,7 +519,11 @@ impl Browser {
             let pin = menu.pin.take().is_some();
             let duplicate = menu.duplicate.take().is_some();
             let compress = menu.compress.take().is_some();
-            if pin || duplicate || compress {
+            let extract_all = menu.extract_all.take().is_some();
+            if extract_all {
+                menu.current = menu.current.min(menu.subject.actions().len() - 1);
+            }
+            if pin || duplicate || compress || extract_all {
                 cx.notify();
             }
         }
@@ -605,6 +628,7 @@ impl Browser {
         origin: EditPathOrigin,
         row: PathBuf,
         subject: Subject,
+        #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] allow_extract_all: bool,
         point: gpui::Point<gpui::Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -672,9 +696,23 @@ impl Browser {
         #[cfg(target_os = "linux")]
         let pin = self.pin_row_offer(subject, &row, origin.base(), window);
         #[cfg(target_os = "linux")]
+        let extract_all = if allow_extract_all
+            && matches!(subject, Subject::FileRow { kind: Kind::File, .. })
+            && window.is_window_active()
+            && window.is_visible()
+            && row.extension().and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+        {
+            self.state.ordinary_selection_origin()
+                .filter(|(_, chosen)| chosen.path.as_os_str() == row.as_os_str())
+                .map(|(origin, _)| origin)
+        } else {
+            None
+        };
+        #[cfg(target_os = "linux")]
         let mut pin_window_leases = Vec::new();
         #[cfg(target_os = "linux")]
-        if pin.is_some() || duplicate.is_some() || matches!(subject, Subject::CompressSelection) {
+        if pin.is_some() || duplicate.is_some() || extract_all.is_some() || matches!(subject, Subject::CompressSelection) {
             let instance = focus.clone();
             pin_window_leases.push(cx.observe_window_bounds(window, move |this, _, cx| {
                 this.retire_context_offers(&instance, cx);
@@ -709,6 +747,8 @@ impl Browser {
             duplicate,
             #[cfg(target_os = "linux")]
             compress: None,
+            #[cfg(target_os = "linux")]
+            extract_all,
             #[cfg(target_os = "linux")]
             pin,
             #[cfg(target_os = "linux")]
@@ -778,7 +818,7 @@ impl Browser {
         };
         self.focus.focus(window, cx);
         cx.notify();
-        if !menu.subject.actions().contains(&command)
+        if !menu.actions().contains(&command)
             || !self.state.is_edit_path_current(&menu.origin)
             || self.workspace_modal_open()
         {
@@ -854,6 +894,12 @@ impl Browser {
                     self.open_compress_selection(offer, window, cx);
                 }
             }
+            #[cfg(target_os = "linux")]
+            Command::ExtractAll => {
+                if tab_menu_focused && let Some(offer) = menu.extract_all {
+                    self.open_extract_all_from_row(offer, &menu.row, window, cx);
+                }
+            }
             Command::RemovePin => self.remove_sidebar_pin(&menu.row, cx),
             Command::Refresh => self.go_in(menu.origin.key().0, menu.row, Intent::Refresh, cx),
             Command::EditPath => self.open_path_edit(window, cx),
@@ -864,7 +910,7 @@ impl Browser {
 
     pub(super) fn row_context_overlay(&self, window: &Window, cx: &Context<Self>) -> Option<Div> {
         let menu = self.row_menu.as_ref()?;
-        let actions = menu.subject.actions();
+        let actions = menu.actions();
         #[cfg(target_os = "linux")]
         let pin = self
             .pin_offer_current(menu, window)
@@ -953,6 +999,10 @@ impl Browser {
                         .top(px(top))
                         .w(px(width))
                         .p(px(PADDING))
+                        .when(height > f32::from(viewport.height) - 2. * PADDING, |menu| {
+                            menu.max_h(px((f32::from(viewport.height) - 2. * PADDING).max(1.)))
+                                .overflow_y_scroll()
+                        })
                         .shadow_lg()
                         .opacity(reveal.opacity)
                         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -965,7 +1015,7 @@ impl Browser {
                             else {
                                 return;
                             };
-                            let actions = menu.subject.actions();
+                            let actions = menu.actions();
                             let key = event.keystroke.key.as_str();
                             match key {
                                 "down" | "up" => {
@@ -984,8 +1034,11 @@ impl Browser {
                                 "enter" | "space" => {
                                     let action = actions[menu.current];
                                     #[cfg(target_os = "linux")]
-                                    if action == Command::CompressSelection
-                                        && (event.is_held || event.keystroke.modifiers.modified())
+                                    // Space is also the global Quick Preview toggle: a
+                                    // held Space must not navigate the newly opened Draft.
+                                    if (action == Command::ExtractAll && key == "space")
+                                        || (matches!(action, Command::CompressSelection | Command::ExtractAll)
+                                            && (event.is_held || event.keystroke.modifiers.modified()))
                                     {
                                         cx.stop_propagation();
                                         return;
@@ -1040,7 +1093,7 @@ impl Browser {
                                 )
                                 .on_click(cx.listener(move |this, _event, w, cx| {
                                     #[cfg(target_os = "linux")]
-                                    if command == Command::CompressSelection
+                                    if matches!(command, Command::CompressSelection | Command::ExtractAll)
                                         && !crate::zip_create_view::deliberate(_event, w)
                                     {
                                         return;

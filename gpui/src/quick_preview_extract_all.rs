@@ -86,6 +86,7 @@ pub(super) struct Form {
     archive: PathBuf,
     stamp: quick_preview::ArchiveStamp,
     input: Entity<FindInput>,
+    entry: FocusHandle,
     close: FocusHandle,
     review: FocusHandle,
     gesture: Rc<RefCell<Gesture>>,
@@ -139,17 +140,18 @@ impl Browser {
                 .on_click(
                     cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                         if crate::zip_create_view::deliberate(event, window) {
-                            this.open_extract_all(id, &listing_generation, window, cx);
+                            this.open_extract_all(id, &listing_generation, true, window, cx);
                         }
                     }),
                 ),
         )
     }
 
-    fn open_extract_all(
+    pub(super) fn open_extract_all(
         &mut self,
         id: u64,
         generation: &Rc<()>,
+        focus_input: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -178,7 +180,10 @@ impl Browser {
             .unwrap_or("Extracted")
             .to_owned();
         let input = cx.new(|cx| FindInput::new_selected_labeled(suggested, "New folder name", cx));
-        let focus = input.read(cx).focus.clone();
+        // The row-menu shortcut may have been activated by Return or
+        // Space. Its repeats must never land in a freshly focused input.
+        let entry = cx.focus_handle();
+        let focus = if focus_input { input.read(cx).focus.clone() } else { entry.clone() };
         let id = Rc::new(());
         let leases = vec![
             cx.observe_window_activation(window, |this, _, _| this.revoke_whole_press()),
@@ -205,6 +210,7 @@ impl Browser {
             archive,
             stamp,
             input,
+            entry,
             close: cx.focus_handle(),
             review: cx.focus_handle(),
             gesture: Default::default(),
@@ -634,6 +640,7 @@ impl Browser {
                 )
             });
         body.child(controls)
+            .track_focus(&form.entry)
             .capture_any_mouse_down(cx.listener(|this, e: &gpui::MouseDownEvent, _, _| {
                 if e.button != gpui::MouseButton::Left {
                     this.revoke_whole_press();
@@ -654,13 +661,12 @@ impl Browser {
                             this.back_from_whole_id(&id, window, cx);
                         }
                         "tab" if !writing => {
-                            let at = stops.iter().position(|f| f.is_focused(window)).unwrap_or(0);
-                            let step = if e.keystroke.modifiers.shift {
-                                stops.len() - 1
-                            } else {
-                                1
+                            let backward = e.keystroke.modifiers.shift;
+                            let next = match stops.iter().position(|f| f.is_focused(window)) {
+                                Some(at) => (at + if backward { stops.len() - 1 } else { 1 }) % stops.len(),
+                                None => if backward { stops.len() - 1 } else { 0 },
                             };
-                            stops[(at + step) % stops.len()].focus(window, cx);
+                            stops[next].focus(window, cx);
                         }
                         "enter" | "space"
                             if !e.is_held

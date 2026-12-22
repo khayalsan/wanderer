@@ -617,7 +617,7 @@ impl Browser {
                     form.status.focus(window, cx);
                     cx.notify();
                 }
-                this.read_latest_preview(cx);
+                this.read_latest_preview(window, cx);
             });
         })
         .detach();
@@ -691,7 +691,7 @@ impl Browser {
                     form.status.focus(window, cx);
                     cx.notify();
                 }
-                this.read_latest_preview(cx);
+                this.read_latest_preview(window, cx);
             });
         }).detach();
         cx.notify();
