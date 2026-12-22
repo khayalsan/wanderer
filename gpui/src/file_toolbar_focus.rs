@@ -15,7 +15,7 @@ pub(super) enum Tool {
     Hidden,
     ResetZoom,
     #[cfg(target_os = "linux")]
-    GridPreview,
+    VisibleImagePreview,
 }
 
 impl Tool {
@@ -31,7 +31,7 @@ impl Tool {
         Self::Hidden,
         Self::ResetZoom,
         #[cfg(target_os = "linux")]
-        Self::GridPreview,
+        Self::VisibleImagePreview,
     ];
 }
 
@@ -138,9 +138,9 @@ impl Browser {
         #[cfg(target_os = "linux")]
         let order = {
             let mut order = order;
-            if self.grid_preview_control_available(origin.key().0) {
+            if self.visible_preview_control_available(origin.key().0) {
                 let index = order.iter().position(|tool| *tool == Tool::ResetZoom).unwrap_or(order.len());
-                order.insert(index, Tool::GridPreview);
+                order.insert(index, Tool::VisibleImagePreview);
             }
             order
         };

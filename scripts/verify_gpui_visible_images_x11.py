@@ -336,7 +336,7 @@ def run_main(browser, watch, right):
         foreign.wait(timeout=6)
 
 
-def main():
+def main(cases=run_main, surface="Grid"):
     require(len(sys.argv) == 5, "usage: verify_gpui_visible_images_x11.py BINARY XVFB XAUTH XDOTOOL")
     binary, xvfb, xauth, xdo = sys.argv[1:]
     root = Path(tempfile.mkdtemp(prefix="wanderer-normal-images-")).resolve()
@@ -396,10 +396,10 @@ def main():
         with (root / "browser.log").open("w") as log:
             app = sp.Popen([binary, str(left)], env=env, stdout=log, stderr=sp.STDOUT)
             browser = Browser(xdo, env)
-            run_main(browser, watch, right)
+            cases(browser, watch, right)
             browser.shot().save(root / "final.png")
         require(not (root / "config" / "wanderer-gpui").exists(), "action wrote a profile")
-        print(f"PASS normal GPUI eight original attempts, failed-source refill, ordered observed access cycles and viewport reset ({root})")
+        print(f"PASS normal GPUI {surface}: eight original attempts, failed-source refill, ordered observed access cycles and viewport reset ({root})")
     except BaseException:
         print(f"Evidence: {root}", file=sys.stderr)
         if app is not None and app.poll() is None:

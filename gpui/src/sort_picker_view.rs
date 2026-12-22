@@ -155,7 +155,7 @@ impl Browser {
         true
     }
 
-    pub(super) fn commit_sort_cursor(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn commit_sort_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(picker) = self.sort_menu.as_ref() else {
             return false;
         };
@@ -169,7 +169,7 @@ impl Browser {
         true
     }
 
-    fn commit_sort_picker(&mut self, sort: Sort, window: &Window, cx: &mut Context<Self>) {
+    fn commit_sort_picker(&mut self, sort: Sort, window: &mut Window, cx: &mut Context<Self>) {
         let Some(picker) = self.sort_menu.take() else {
             return;
         };

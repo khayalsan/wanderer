@@ -1,4 +1,4 @@
-//! Opt-in image previews for one already-settled X11 Grid viewport. Nothing
+//! Opt-in image previews for one already-settled X11 List or Grid viewport. Nothing
 //! is persisted. Changing the viewport revokes the entire bounded batch.
 use super::*;
 use gpui::{Bounds, Corners, ObjectFit, Pixels, RenderImage, Size};
@@ -120,6 +120,7 @@ pub(super) struct Basis {
     pub order: Arc<[usize]>,
     pub scroll: UniformListScrollHandle,
     pub geometry: Geometry,
+    pub layout: Layout,
     pub zoom: Zoom,
 }
 
@@ -183,7 +184,8 @@ impl Basis {
             && !browser.file_keyboard_blocked()
             && browser.state.is_active_folder_current(&self.folder)
             && browser.state.is_folder_types_current(&self.origin)
-            && active.view.layout == Layout::Grid
+            && browser.marquee.is_none()
+            && active.view.layout == self.layout
             && browser.zoom[zoom_owner(key.0)].level == self.zoom
             && active
                 .location
@@ -201,6 +203,7 @@ impl Basis {
             && Arc::ptr_eq(&self.location, &other.location)
             && Arc::ptr_eq(&self.order, &other.order)
             && Rc::ptr_eq(&self.scroll.0, &other.scroll.0)
+            && self.layout == other.layout
             && self.zoom == other.zoom
             && self.geometry.columns == other.geometry.columns
             && self.geometry.row_height == other.geometry.row_height
@@ -210,6 +213,7 @@ impl Basis {
 
 #[derive(Clone, Debug, PartialEq)]
 struct Proof {
+    layout: Layout,
     clip: Bounds<Pixels>,
     viewport: Viewport,
     wells: Vec<(usize, Bounds<Pixels>)>,
@@ -245,6 +249,26 @@ fn near(a: Pixels, b: Pixels) -> bool {
 
 fn inside(outer: Bounds<Pixels>, inner: Bounds<Pixels>) -> bool {
     inner.size.width > px(0.) && inner.size.height > px(0.) && inner.intersect(&outer) == inner
+}
+
+fn accepted_list_well(
+    expected: Bounds<Pixels>,
+    clip: Bounds<Pixels>,
+    line: Painted,
+    well: Painted,
+    icon: Pixels,
+) -> bool {
+    // The List line is its entire viewport-width item, including its
+    // decoration geometry. A square glyph may be visible on a clipped line,
+    // but its visibility alone never grants a read.
+    near(expected.origin.x, line.rect.origin.x)
+        && near(expected.origin.y, line.rect.origin.y)
+        && near(expected.size.width, line.rect.size.width)
+        && near(expected.size.height, line.rect.size.height)
+        && well.rect.size.width == icon
+        && well.rect.size.height == icon
+        && inside(clip.intersect(&line.mask.bounds), line.rect)
+        && inside(line.rect.intersect(&well.mask.bounds), well.rect)
 }
 
 fn visible_lines(lines: usize, height: f32, offset: f32, row_height: f32) -> Option<Range<usize>> {
@@ -327,6 +351,9 @@ impl Body {
         }
         let geometry = ticket.basis.geometry;
         let columns = geometry.columns;
+        if columns == 0 || (ticket.basis.layout == Layout::List && columns != 1) {
+            return None;
+        }
         let total = ticket.basis.order.len().div_ceil(columns);
         if total == 0 {
             return None;
@@ -368,23 +395,33 @@ impl Body {
                 let tile = observed.tiles.get(&slot)?;
                 (tile.cell?, tile.well?)
             };
-            let x = bounds.origin.x + px((slot % columns) as f32 * geometry.tile_width);
-            let y = bounds.origin.y + stamp.offset.y + px((slot / columns) as f32 * measured_row);
-            let expected_tile =
-                Bounds::new(point(x, y), size(px(geometry.tile_width), px(measured_row)));
-            // Actual complete tile and actual icon well both have to fit.
-            // Never treat the measured range or a slot number as a paint.
-            if !inside(expected_tile, cell.rect)
-                || !inside(clip.intersect(&cell.mask.bounds), cell.rect)
-                || !inside(cell.rect.intersect(&well.mask.bounds), well.rect)
-            {
-                return None;
-            }
-            Some((slot, well.rect))
+            let accepted = match ticket.basis.layout {
+                Layout::Grid => {
+                    let x = bounds.origin.x + px((slot % columns) as f32 * geometry.tile_width);
+                    let y = bounds.origin.y + stamp.offset.y + px((slot / columns) as f32 * measured_row);
+                    let expected_tile =
+                        Bounds::new(point(x, y), size(px(geometry.tile_width), px(measured_row)));
+                    // Actual complete tile and actual icon well both have to fit.
+                    // Never treat the measured range or a slot number as a paint.
+                    inside(expected_tile, cell.rect)
+                        && inside(clip.intersect(&cell.mask.bounds), cell.rect)
+                        && inside(cell.rect.intersect(&well.mask.bounds), well.rect)
+                }
+                Layout::List => {
+                    let y = f64::from(measured_row) * slot as f64 + f64::from(f32::from(stamp.offset.y));
+                    let expected_line = Bounds::new(
+                        bounds.origin + point(px(0.), px(y as f32)),
+                        size(bounds.size.width, px(measured_row)),
+                    );
+                    accepted_list_well(expected_line, clip, cell, well, px(ticket.basis.zoom.pixels(16.)))
+                }
+            };
+            accepted.then_some((slot, well.rect))
         })
         .take(MAX_VISIBLE_ATTEMPTS)
         .collect();
         Some(Proof {
+            layout: ticket.basis.layout,
             clip,
             viewport,
             wells,
@@ -485,11 +522,12 @@ fn finish_reviewed(jobs: &mut Jobs, job: &Job, refill: Option<&PaintRefill>) -> 
 }
 
 impl Browser {
-    pub(super) fn grid_preview_control_available(&self, pane: PaneId) -> bool {
+    pub(super) fn visible_preview_control_available(&self, pane: PaneId) -> bool {
         self.grid_thumbnails.is_some()
             && pane == self.state.active_id()
             && self.state.active_folder_origin().is_some()
-            && self.state.active().tab().view.layout == Layout::Grid
+            && !self.state.active().tab().display_order().is_empty()
+            && self.marquee.is_none()
     }
 
     pub(super) fn grid_thumbnail_control(
@@ -533,7 +571,7 @@ impl Browser {
                 }
                 cx.notify();
             }));
-        self.file_toolbar_tool(pane, Tool::GridPreview, control, cx)
+        self.file_toolbar_tool(pane, Tool::VisibleImagePreview, control, cx)
     }
 
     pub(super) fn grid_thumbnail_body(&self, basis: &Basis, window: &Window) -> Option<Body> {
@@ -828,6 +866,46 @@ mod tests {
         let new_paint = fence.witness().unwrap();
         assert!(fence.claim(new_paint));
         assert!(!fence.claim(new_paint)); // duplicate deferred turn is inert
+    }
+
+    #[test]
+    fn list_requires_the_actual_full_width_line_and_its_exposed_ordinary_well() {
+        let rect = |x, y, w, h| Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
+        let with_mask = |rect, bounds| Painted {
+            rect,
+            mask: gpui::ContentMask { bounds },
+        };
+        let body = rect(40., 100., 415., 384.);
+        let line = rect(40., 135., 415., 36.);
+        let well = rect(54., 145., 16., 16.);
+        let check = |clip, line, well| accepted_list_well(
+            rect(40., 135., 415., 36.), clip, line, well, px(16.),
+        );
+        let full_line = with_mask(line, body);
+        let full_well = with_mask(well, body);
+        assert!(check(body, full_line, full_well));
+        // Both clips would reveal the entire thumbnail well, but not the
+        // entire List line.
+        assert!(!check(rect(40., 141., 415., 300.), full_line, full_well));
+        assert!(!check(rect(40., 110., 415., 55.), full_line, full_well));
+        assert!(!check(rect(44., 100., 411., 384.), full_line, full_well));
+        assert!(!check(body, with_mask(rect(42., 135., 413., 36.), body), full_well));
+        assert!(!check(body, with_mask(rect(40., 99., 415., 36.), body), full_well));
+        assert!(!check(body, full_line, with_mask(well, rect(55., 139., 54., 38.))));
+        assert!(!check(body, full_line, with_mask(rect(54., 145., 17., 16.), body)));
+    }
+
+    #[test]
+    fn same_slot_and_geometry_cannot_reuse_another_layouts_paint() {
+        let clip = Bounds::new(point(px(0.), px(0.)), size(px(150.), px(120.)));
+        let grid = Proof {
+            layout: Layout::Grid,
+            clip,
+            viewport: Viewport { columns: 1, rendered: 0..1, visible: 0..1 },
+            wells: vec![(0, clip)],
+        };
+        let list = Proof { layout: Layout::List, ..grid.clone() };
+        assert_ne!(grid, list);
     }
 
     #[test]

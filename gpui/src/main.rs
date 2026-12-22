@@ -1157,7 +1157,7 @@ impl Browser {
     fn change_view(
         &mut self,
         pane: PaneId,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut FolderView),
     ) {
@@ -1169,6 +1169,8 @@ impl Browser {
         let tab = model.tab_mut();
         let previous = tab.view;
         change(&mut tab.view);
+        #[cfg(target_os = "linux")]
+        let changed = previous != tab.view;
         if previous.layout != tab.view.layout {
             self.view_motion[zoom_owner(pane)].start(
                 (pane, tab.id),
@@ -1192,6 +1194,12 @@ impl Browser {
             .and_then(|focus| tab.display_index(focus));
         let handle = self.scroll.entry((pane, tab.id)).or_default();
         handle.scroll_to_item(selected.unwrap_or(0) / stride, ScrollStrategy::Top);
+        // Do not let a same-geometry layout/filter round-trip retain an
+        // authorization while UniformList still has the old paint stamp.
+        #[cfg(target_os = "linux")]
+        if changed && pane == self.state.active_id() {
+            self.revoke_grid_thumbnails(window);
+        }
         cx.notify();
     }
 
@@ -1281,7 +1289,7 @@ impl Browser {
         };
         let tile = div();
         #[cfg(target_os = "linux")]
-        let tile = tile.when_some(thumbnail, |tile, body| {
+        let tile = tile.when_some(thumbnail.filter(|_| grid), |tile, body| {
             let body = body.clone();
             tile.relative().child(canvas(|_,_,_| (), move |bounds, (), window, _| body.observe(index, false, bounds, window)).absolute().inset_0())
         });
@@ -1775,12 +1783,12 @@ impl Browser {
         let selected = self.state.active_id() == pane;
         let split = self.state.other_id().is_some();
         #[cfg(target_os = "linux")]
-        let thumbnail_basis = (grid && selected && !view_moving && !wheel_blocked && self.grid_preview_control_available(pane))
+        let thumbnail_basis = (selected && !view_moving && !wheel_blocked && self.visible_preview_control_available(pane))
             .then(|| Some(grid_thumbnail_view::Basis {
                 folder: self.state.active_folder_origin()?,
                 origin: self.state.folder_types_origin()?,
                 location: current.clone()?,
-                order: order.clone(), scroll: scroll.clone(), geometry, zoom,
+                order: order.clone(), scroll: scroll.clone(), geometry, layout: view.layout, zoom,
             })).flatten();
         #[cfg(target_os = "linux")]
         let production_thumbnails = thumbnail_basis.as_ref().and_then(|basis| self.grid_thumbnail_body(basis, window));
@@ -2093,6 +2101,22 @@ impl Browser {
                                                                 cx,
                                                             )
                                                         }));
+                                                    #[cfg(target_os = "linux")]
+                                                    let line = line.when_some(
+                                                        thumbnail_rows_production.as_ref()
+                                                            .filter(|body| !grid && body.candidate(index)),
+                                                        |line, body| {
+                                                            let body = body.clone();
+                                                            // The paint witness is the full-width virtual line, not
+                                                            // the bordered row's inner decoration or the measured row.
+                                                            line.relative().child(
+                                                                canvas(
+                                                                    |_, _, _| (),
+                                                                    move |bounds, (), window, _| body.observe(index, false, bounds, window),
+                                                                ).absolute().inset_0()
+                                                            )
+                                                        },
+                                                    );
                                                     #[cfg(all(test, target_os = "linux"))]
                                                     let line = line.when_some(
                                                         thumbnail_rows.as_ref().filter(|body| body.active_scope.is_some()),

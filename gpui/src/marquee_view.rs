@@ -365,6 +365,8 @@ impl Browser {
         }
         self.focus.focus(window, cx);
         self.last_plain_row_click = None;
+        #[cfg(target_os = "linux")]
+        self.revoke_grid_thumbnails(window);
         self.marquee = Some(Marquee {
             origin: body.origin.clone(),
             order: body.order.clone(),

@@ -1,6 +1,6 @@
 # Checked Linux thumbnail decoder
 
-The Linux UI-enabled decoder waits for one nominated ordinary local PNG or JPEG row. The narrow Linux/X11 Grid action below is the only ordinary viewport entry. There is no saved setting or automatic discovery. It never runs automatically, saves a thumbnail, writes metadata, or opens another file as a fallback.
+The Linux UI-enabled decoder waits for one nominated ordinary local PNG or JPEG row. The narrow Linux/X11 List/Grid action below is the only ordinary viewport entry. There is no saved setting or automatic discovery. It never runs automatically, saves a thumbnail, writes metadata, or opens another file as a fallback.
 
 The decoder reuses Details’ encoded-size, static-image and ancillary-metadata gates: 4 MiB input, at most 2,048 pixels per side and 4 MP, and no compressed PNG metadata. Its thumbnail-only reader takes the caller’s exact active folder, not a folder inferred from the row. It binds the folder and its exact direct child with no-follow metadata descriptors, checks their matching Linux mount IDs and supported local filesystem before opening the held file for data, and compares the held file and its current folder/attachment before and after decoding. Checks refuse unknown mounts without falling back to the generic preview reader; pathname metadata lookup is not a promise of no remote metadata traffic. This rejects a byte-identical replacement seen during the job; an earlier listing is not an inode receipt. Cancellation is checked during bounded reads and scaling, before and after the synchronous codec, and after the final validity check.
 
@@ -60,18 +60,28 @@ measurement pass, and disposal through pane, filter, scroll, resize and
 tab/navigation changes. The settled fixture result is a view snapshot, not
 a durable source receipt.
 
-## Explicit native Grid action (Linux/X11)
+## Explicit native List and Grid action (Linux/X11)
 
-The active ordinary Grid folder's footer has **Preview visible images**.
-One press attempts at most eight ranked, fully visible PNG/JPEG tiles, with no more than two workers at once. A settled worker frees capacity, but the original batch refills only after another actual compatible paint confirms precisely the same fully visible wells and current workspace geometry. **Hide
-image previews** clears it. A new scroll, view, filter, folder, pane, tab,
-window size or window-focus change clears the batch instead of rereading files.
-The action stores no setting, performs no idle scanning, and has no List,
-Details, Wayland or Windows equivalent. The existing F8/F11 private test
-controls are separate and not compiled into the application.
+The active ordinary List or Grid folder's footer has **Preview visible images**.
+One press attempts at most eight ranked local PNG/JPEG files whose entire row
+or tile and icon well painted inside the actual viewport. In List, it draws
+inside the existing file glyph well; the column widths and row height stay
+unchanged. Both views share two worker reservations, including workers that
+are still stopping after an earlier batch is canceled. A settled worker frees
+capacity, but the original batch refills only after a new compatible body
+paint confirms the same fully visible wells and current workspace geometry.
+**Hide image previews** clears it. Scrolling or changes to the view, filter,
+folder, pane, tab, window/dock geometry, focus, or starting a marquee selection
+clear the batch instead of rereading files.
 
-`scripts/verify_gpui_visible_images_x11.py BINARY XVFB XAUTH XDOTOOL` runs
-the normal Linux binary with an independent authenticated Xvfb, isolated
-HOME/XDG and synthetic candidate files. It uses xdotool, xmessage, ImageMagick's
-`import`, Tesseract and Pillow to drive the real footer and verify pixels;
-inotify confirms content opens only for the explicitly nominated sources.
+There is no saved setting, idle scanning, disk cache, automatic fallback, or
+equivalent route for Details, Wayland or Windows. The F8/F11 private fixture
+controls above are separate and not compiled into the ordinary application.
+
+`scripts/verify_gpui_visible_images_x11.py BINARY XVFB XAUTH XDOTOOL` checks
+Grid. `scripts/verify_gpui_visible_list_images_x11.py BINARY XVFB XAUTH XDOTOOL`
+checks List. They run the normal Linux binary on independent authenticated
+Xvfb with isolated HOME/XDG and synthetic images. xdotool, xmessage,
+ImageMagick's `import`, Tesseract, and Pillow drive the real footer and check
+pixels. Inotify verifies observed open/access/close cycles on nominated
+sources; it does not count individual read calls or show all metadata access.
