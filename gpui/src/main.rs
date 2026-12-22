@@ -1669,9 +1669,17 @@ impl Browser {
             })
             .child(
                 div()
+                    .id(("file-list-background", active_tab as usize))
                     .flex_1()
                     .min_h_0()
                     .p_1()
+                    .on_mouse_down(
+                        gpui::MouseButton::Right,
+                        cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                            this.background_context(pane, event.position, window, cx);
+                            cx.stop_propagation();
+                        }),
+                    )
                     .when(count != 0, |view_el| {
                         view_el.child(
                             div()

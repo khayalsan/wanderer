@@ -14,6 +14,10 @@ enum Command {
     Preview,
     CopyOrMove,
     RemovePin,
+    Refresh,
+    EditPath,
+    #[cfg(target_os = "linux")]
+    NewFolder,
 }
 
 impl Command {
@@ -23,6 +27,10 @@ impl Command {
             Self::Preview => "Quick Preview",
             Self::CopyOrMove => "Copy / Move…",
             Self::RemovePin => "Remove pin",
+            Self::Refresh => "Refresh folder",
+            Self::EditPath => "Edit path…",
+            #[cfg(target_os = "linux")]
+            Self::NewFolder => "New Folder…",
         }
     }
 }
@@ -30,6 +38,7 @@ impl Command {
 #[derive(Clone, Copy)]
 enum Subject {
     FileRow(Kind),
+    Background,
     Sidebar { section: Section, can_unpin: bool },
 }
 
@@ -39,6 +48,12 @@ impl Subject {
             Self::FileRow(Kind::Folder) => &[Command::OpenFolder],
             Self::FileRow(Kind::File) => &[Command::Preview, Command::CopyOrMove],
             Self::FileRow(Kind::Link) => &[],
+            Self::Background => &[
+                #[cfg(target_os = "linux")]
+                Command::NewFolder,
+                Command::Refresh,
+                Command::EditPath,
+            ],
             Self::Sidebar {
                 section: Section::Pins,
                 can_unpin: true,
@@ -50,6 +65,7 @@ impl Subject {
     fn label(self) -> &'static str {
         match self {
             Self::FileRow(_) => "File actions",
+            Self::Background => "Folder actions",
             Self::Sidebar {
                 section: Section::Places,
                 ..
@@ -137,6 +153,25 @@ impl Browser {
         self.open_row_menu(origin, path, subject, point, window, cx);
     }
 
+    pub(super) fn background_context(
+        &mut self,
+        pane: PaneId,
+        point: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace_modal_open() || !self.state.activate(pane) {
+            return;
+        }
+        let Some(origin) = self.state.edit_path_origin() else {
+            return;
+        };
+        // Leave the selected item intact: these actions target the checked
+        // current folder, not the selected child or the other pane.
+        let path = origin.base().to_path_buf();
+        self.open_row_menu(origin, path, Subject::Background, point, window, cx);
+    }
+
     pub(super) fn sidebar_context(
         &mut self,
         section: Section,
@@ -192,17 +227,13 @@ impl Browser {
 
     pub(super) fn keyboard_row_context(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let pane = self.state.active_id();
-        let Some(path) = self.state.active().tab().chosen.clone() else {
-            return;
-        };
         let viewport = window.viewport_size();
-        self.row_context(
-            pane,
-            path,
-            point(viewport.width / 2., viewport.height / 2.),
-            window,
-            cx,
-        );
+        let center = point(viewport.width / 2., viewport.height / 2.);
+        if let Some(path) = self.state.active().tab().chosen.clone() {
+            self.row_context(pane, path, center, window, cx);
+        } else {
+            self.background_context(pane, center, window, cx);
+        }
     }
 
     fn dismiss_row_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -235,6 +266,11 @@ impl Browser {
                     return;
                 }
             }
+            Subject::Background => {
+                if menu.origin.base() != menu.row {
+                    return;
+                }
+            }
             Subject::Sidebar { section, .. } => {
                 if !self.sidebar_row_current(section, &menu.row) {
                     return;
@@ -246,6 +282,10 @@ impl Browser {
             Command::Preview => self.toggle_quick_preview(window, cx),
             Command::CopyOrMove => self.open_file_action_dialog(window, cx),
             Command::RemovePin => self.remove_sidebar_pin(&menu.row, cx),
+            Command::Refresh => self.go_in(menu.origin.key().0, menu.row, Intent::Refresh, cx),
+            Command::EditPath => self.open_path_edit(window, cx),
+            #[cfg(target_os = "linux")]
+            Command::NewFolder => self.open_new_folder(window, cx),
         }
     }
 
