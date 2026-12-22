@@ -8,6 +8,9 @@ mod crop;
 mod extract;
 #[path = "quick_preview_picture.rs"]
 mod picture;
+#[cfg(target_os = "linux")]
+#[path = "quick_preview_wave.rs"]
+mod wave;
 use std::{cell::RefCell, sync::Arc};
 #[cfg(target_os = "linux")]
 use std::{
@@ -37,20 +40,40 @@ struct Scope {
 
 type IconBounds = Bounds<gpui::Pixels>;
 
+struct IconPaint {
+    scope: Scope,
+    bounds: IconBounds,
+    #[cfg(target_os = "linux")]
+    wav_view: Option<VisualSelectionOrigin>,
+}
+
 #[derive(Default)]
-pub(super) struct PreviewAnchor(Rc<RefCell<Option<(Scope, IconBounds)>>>);
+pub(super) struct PreviewAnchor(Rc<RefCell<Option<IconPaint>>>);
 
 impl PreviewAnchor {
     pub fn clear(&self) {
         self.0.borrow_mut().take();
     }
 
-    fn capture(&self, scope: Scope) -> impl IntoElement {
+    fn capture(
+        &self,
+        scope: Scope,
+        #[cfg(target_os = "linux")] wav_view: Option<VisualSelectionOrigin>,
+    ) -> impl IntoElement {
         let bounds_cache = self.0.clone();
         canvas(
             |_, _, _| (),
-            move |bounds, (), _, _| {
-                *bounds_cache.borrow_mut() = Some((scope, bounds));
+            move |bounds, (), _window, _| {
+                *bounds_cache.borrow_mut() = Some(IconPaint {
+                    scope,
+                    bounds,
+                    #[cfg(target_os = "linux")]
+                    wav_view: wav_view.filter(|_| {
+                        bounds.size.width > px(0.)
+                            && bounds.size.height > px(0.)
+                            && bounds.intersect(&_window.content_mask().bounds) == bounds
+                    }),
+                });
             },
         )
         .absolute()
@@ -66,6 +89,8 @@ enum Phase {
     },
     Raster(picture::Raster),
     Archive(Arc<quick_preview::ArchiveListing>),
+    #[cfg(target_os = "linux")]
+    Wave(wave::Card),
     Unsupported,
     Failed(String),
 }
@@ -212,7 +237,15 @@ impl Browser {
             .flex_shrink_0()
             .when(draw_glyph, |icon| icon.child(file_kind_icons::entry(cx, row.kind, &row.name, width)))
             .when_some(scope, |icon, scope| {
-                icon.child(self.preview_anchor.capture(scope))
+                #[cfg(target_os = "linux")]
+                let wav_view = (cx.compositor_name() == "X11" && wave::wav_path(&row.path))
+                    .then(|| self.state.visual_selection_origin(pane))
+                    .flatten();
+                icon.child(self.preview_anchor.capture(
+                    scope,
+                    #[cfg(target_os = "linux")]
+                    wav_view,
+                ))
             })
     }
 
@@ -242,7 +275,7 @@ impl Browser {
             .0
             .borrow()
             .as_ref()
-            .and_then(|(painted, bounds)| (*painted == scope).then_some(*bounds));
+            .and_then(|painted| (painted.scope == scope).then_some(painted.bounds));
         let browse = quick_preview::neighbor_eligible(&row)
             .then(|| self.state.visual_selection_origin(scope.pane))
             .flatten()
@@ -256,6 +289,8 @@ impl Browser {
             ReadRequest::Existing(scope.path.clone())
         };
         let id = self.next_preview_id();
+        #[cfg(target_os = "linux")]
+        let waveform_offer = self.wav_offer(&scope, &row, window, cx);
         #[cfg(target_os = "linux")]
         let (request, crop_opener) = if let Some((home, origin)) = self
             .home
@@ -294,15 +329,22 @@ impl Browser {
         } else {
             (request, None)
         };
+        #[cfg(target_os = "linux")]
+        let (phase, pending) = match waveform_offer {
+            Some(card) => (Phase::Wave(card), None),
+            None => (Phase::Loading, Some(request)),
+        };
+        #[cfg(not(target_os = "linux"))]
+        let (phase, pending) = (Phase::Loading, Some(request));
         self.sort_menu = None;
         self.quick_preview = Some(QuickPreview {
             id,
             scope,
             browse,
-            pending: Some(request),
+            pending,
             opener: window.focused(cx),
             name: row.name,
-            phase: Phase::Loading,
+            phase,
             #[cfg(target_os = "linux")]
             crop_opener,
             #[cfg(target_os = "linux")]
@@ -658,6 +700,10 @@ impl Browser {
             if preview.crop_opener.is_some() && !self.crop_opener_is_current(preview) {
                 return true;
             }
+            #[cfg(target_os = "linux")]
+            if let Phase::Wave(card) = &preview.phase && !card.scope_is_current(self) {
+                return true;
+            }
             !self.preview_is_current(preview)
         }) {
             self.close_quick_preview(window, cx);
@@ -869,6 +915,10 @@ impl Browser {
                 archive
             }
             Phase::Raster(picture) => picture.render(cx),
+            #[cfg(target_os = "linux")]
+            Phase::Wave(card) => {
+                wave::render(card, preview.id, position >= 1., self.preview_reader_busy, cx)
+            }
         };
         #[cfg(target_os = "linux")]
         let content = if let Some(form) = &preview.crop {
