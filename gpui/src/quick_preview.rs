@@ -35,6 +35,7 @@ pub mod details_photo;
 #[cfg(all(target_os = "linux", feature = "ui"))]
 pub mod thumbnail;
 pub mod pdf_reply;
+pub mod wav_waveform;
 
 pub enum Data {
     Text { value: String, truncated: bool },
