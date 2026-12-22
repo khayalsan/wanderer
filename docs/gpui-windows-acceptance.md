@@ -32,9 +32,35 @@ separate from default-open and the Linux-only terminal and ZIP extraction UI.
   Verify Details counts the selection, the other pane does not change, and
   Enter does not open a multi-selection. A plain click should restore normal
   single-file Quick Preview and Open With behavior.
-- Tab and Shift+Tab through the active pane's List, Grid, Find, Type and
-  Sort controls. Ctrl+Tab must still switch folder tabs. A menu or Find should
-  keep its own keyboard input until dismissed.
+- In both split panes, Tab and Shift+Tab through the active pane's List,
+  Grid, Find, Search subfolders, Types and Sort controls. At narrow widths,
+  verify that the active pane's scoped Search stays reachable, even when its
+  label is shortened to Search or the toolbar wraps. The separate Search
+  this PC action must not change which folder a scoped search uses. Ctrl+Tab
+  must still switch folder tabs. A menu or Find should keep its own keyboard
+  input until dismissed. New folder remains gated in the Windows UI.
+- In an ordinary local fixture folder, create two inert files named
+  `WindowsRevealTarget.log` and `Unrelated.txt`. In that pane, set Types to
+  `.txt` and Find to `Unrelated` so the log is hidden. Search subfolders for
+  `WindowsRevealTarget`, then use Show in folder. Verify the log becomes a
+  visual selection, only the originating pane clears its filters, and Enter
+  does not launch the visually selected log. Repeat from the other pane.
+  An unavailable installed Windows Search index is not a scoped-search
+  failure or evidence that indexed search works.
+- Save a named workspace containing a third fixture folder and a different
+  Other folder. Return to the live filtered split with a selected text file.
+  Open the saved workspace: existing selection, filter, and active folder
+  must remain; new folder tabs should be inactive until selected, and the
+  occupied Other pane should remain in place. Open the same name again (no
+  duplicate tabs), then close the Other pane and reopen the saved name.
+  Verify that only the empty Other slot opens the saved folder, without
+  stealing focus or changing dock preferences.
+- Compare the centered Details empty state and ordinary selected-file
+  details in a wide and narrow window. Dark Islands should show a subtle
+  upper tint on Details; Joined and light themes should remain flat.
+  Check both on the actual Windows renderer; testing on a second display
+  scale is separate evidence. Do not expect the Linux-only Crop action in
+  Windows Quick Preview.
 - In Settings → Themes → Custom, preview four identifiable hex colors. Cancel
   once and verify the existing theme; reopen, enter an invalid value, and
   verify Save is unavailable. Save a valid palette, confirm it after restart,
