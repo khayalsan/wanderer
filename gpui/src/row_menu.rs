@@ -49,6 +49,8 @@ enum Command {
     OpenWith,
     Preview,
     CopyOrMove,
+    #[cfg(target_os = "linux")]
+    Duplicate,
     RemovePin,
     Refresh,
     EditPath,
@@ -68,6 +70,8 @@ impl Command {
             Self::OpenWith => "Open with",
             Self::Preview => "Quick Preview",
             Self::CopyOrMove => "Copy / Move…",
+            #[cfg(target_os = "linux")]
+            Self::Duplicate => "Duplicate…",
             Self::RemovePin => "Remove pin",
             Self::Refresh => "Refresh folder",
             Self::EditPath => "Edit path…",
@@ -83,6 +87,8 @@ enum Subject {
         kind: Kind,
         #[cfg(target_os = "linux")]
         can_open_document: bool,
+        #[cfg(target_os = "linux")]
+        can_duplicate: bool,
     },
     Background,
     Sidebar {
@@ -103,6 +109,25 @@ impl Subject {
             Self::FileRow {
                 kind: Kind::File,
                 can_open_document: true,
+                can_duplicate: true,
+            } => &[
+                Command::OpenDocument,
+                Command::OpenWith,
+                Command::Preview,
+                Command::CopyOrMove,
+                Command::Duplicate,
+            ],
+            #[cfg(target_os = "linux")]
+            Self::FileRow {
+                kind: Kind::File,
+                can_open_document: false,
+                can_duplicate: true,
+            } => &[Command::Preview, Command::CopyOrMove, Command::Duplicate],
+            #[cfg(target_os = "linux")]
+            Self::FileRow {
+                kind: Kind::File,
+                can_open_document: true,
+                can_duplicate: false,
             } => &[
                 Command::OpenDocument,
                 Command::OpenWith,
@@ -221,6 +246,8 @@ pub(super) struct RowMenu {
     current: usize,
     opened: Instant,
     #[cfg(target_os = "linux")]
+    duplicate: Option<crate::file_action_dialog::DuplicateOffer>,
+    #[cfg(target_os = "linux")]
     pin: Option<PinOffer>,
     #[cfg(target_os = "linux")]
     _pin_window_leases: Vec<Subscription>,
@@ -302,6 +329,8 @@ impl Browser {
             kind: row.kind,
             #[cfg(target_os = "linux")]
             can_open_document: wanderer_gpui::desktop_open::supports_linux_default(&path),
+            #[cfg(target_os = "linux")]
+            can_duplicate: false,
         };
         if subject.actions().is_empty() {
             self.dismiss_row_menu(window, cx);
@@ -413,12 +442,15 @@ impl Browser {
     }
 
     #[cfg(target_os = "linux")]
-    fn retire_pin_offer(&mut self, instance: &FocusHandle, cx: &mut Context<Self>) {
+    fn retire_context_offers(&mut self, instance: &FocusHandle, cx: &mut Context<Self>) {
         if let Some(menu) = &mut self.row_menu
             && &menu.focus == instance
-            && menu.pin.take().is_some()
         {
-            cx.notify();
+            let pin = menu.pin.take().is_some();
+            let duplicate = menu.duplicate.take().is_some();
+            if pin || duplicate {
+                cx.notify();
+            }
         }
     }
 
@@ -554,6 +586,25 @@ impl Browser {
             _ => (subject, None),
         };
         #[cfg(target_os = "linux")]
+        let (subject, duplicate) = match subject {
+            Subject::FileRow {
+                kind: Kind::File,
+                can_open_document,
+                ..
+            } if window.is_window_active() => {
+                let offer = self.duplicate_offer();
+                (
+                    Subject::FileRow {
+                        kind: Kind::File,
+                        can_open_document,
+                        can_duplicate: offer.is_some(),
+                    },
+                    offer,
+                )
+            }
+            _ => (subject, None),
+        };
+        #[cfg(target_os = "linux")]
         let sidebar_tab_bounds = sidebar_tab_origin.as_ref().map(|_| {
             let instance = focus.clone();
             cx.observe_window_bounds(window, move |this, _, _| {
@@ -571,27 +622,27 @@ impl Browser {
         #[cfg(target_os = "linux")]
         let mut pin_window_leases = Vec::new();
         #[cfg(target_os = "linux")]
-        if pin.is_some() {
+        if pin.is_some() || duplicate.is_some() {
             let instance = focus.clone();
             pin_window_leases.push(cx.observe_window_bounds(window, move |this, _, cx| {
-                this.retire_pin_offer(&instance, cx);
+                this.retire_context_offers(&instance, cx);
             }));
             let instance = focus.clone();
             pin_window_leases.push(cx.observe_window_activation(
                 window,
                 move |this, window, cx| {
                     if !window.is_window_active() {
-                        this.retire_pin_offer(&instance, cx);
+                        this.retire_context_offers(&instance, cx);
                     }
                 },
             ));
             let instance = focus.clone();
             pin_window_leases.push(cx.observe_window_visibility(window, move |this, _, _, cx| {
-                this.retire_pin_offer(&instance, cx);
+                this.retire_context_offers(&instance, cx);
             }));
             let instance = focus.clone();
             pin_window_leases.push(cx.on_blur(&focus, window, move |this, _, cx| {
-                this.retire_pin_offer(&instance, cx);
+                this.retire_context_offers(&instance, cx);
             }));
         }
         self.row_menu = Some(RowMenu {
@@ -602,6 +653,8 @@ impl Browser {
             focus,
             current: 0,
             opened: Instant::now(),
+            #[cfg(target_os = "linux")]
+            duplicate,
             #[cfg(target_os = "linux")]
             pin,
             #[cfg(target_os = "linux")]
@@ -717,6 +770,12 @@ impl Browser {
             Command::OpenWith => self.open_linux_with(menu.row, window, cx),
             Command::Preview => self.toggle_quick_preview(window, cx),
             Command::CopyOrMove => self.open_file_action_dialog(window, cx),
+            #[cfg(target_os = "linux")]
+            Command::Duplicate => {
+                if tab_menu_focused && let Some(offer) = menu.duplicate {
+                    self.open_duplicate_dialog(offer, window, cx);
+                }
+            }
             Command::RemovePin => self.remove_sidebar_pin(&menu.row, cx),
             Command::Refresh => self.go_in(menu.origin.key().0, menu.row, Intent::Refresh, cx),
             Command::EditPath => self.open_path_edit(window, cx),
@@ -944,7 +1003,9 @@ mod tests {
             Subject::FileRow {
                 kind: Kind::Link,
                 #[cfg(target_os = "linux")]
-                can_open_document: false
+                can_open_document: false,
+                #[cfg(target_os = "linux")]
+                can_duplicate: false,
             }
             .actions()
             .is_empty()
@@ -953,7 +1014,9 @@ mod tests {
             Subject::FileRow {
                 kind: Kind::Folder,
                 #[cfg(target_os = "linux")]
-                can_open_document: false
+                can_open_document: false,
+                #[cfg(target_os = "linux")]
+                can_duplicate: false,
             }
             .actions(),
             &[Command::OpenFolder]
@@ -962,7 +1025,9 @@ mod tests {
             Subject::FileRow {
                 kind: Kind::File,
                 #[cfg(target_os = "linux")]
-                can_open_document: false
+                can_open_document: false,
+                #[cfg(target_os = "linux")]
+                can_duplicate: false,
             }
             .actions()
             .contains(&Command::Preview)
@@ -1015,7 +1080,9 @@ mod tests {
         assert_eq!(
             Subject::FileRow {
                 kind: Kind::Folder,
-                can_open_document: false
+                can_open_document: false,
+                #[cfg(target_os = "linux")]
+                can_duplicate: false,
             }
             .actions(),
             &[Command::OpenFolder],
@@ -1033,6 +1100,7 @@ mod tests {
         let subject = |kind| Subject::FileRow {
             kind,
             can_open_document: false,
+            can_duplicate: false,
         };
         let base = Path::new("/synthetic/Atlas");
         let child = Path::new("/synthetic/Atlas/Same");

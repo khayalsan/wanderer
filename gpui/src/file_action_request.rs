@@ -57,6 +57,21 @@ fn safe_duplicate_leaf(name: &str) -> bool {
 #[cfg(target_os = "linux")]
 impl NumberedDuplicate {
     pub fn from_snapshot(pane: PaneId, folder: &Location, source: &Row) -> Option<Self> {
+        Self::proposal(pane, folder, source, false)
+    }
+
+    /// Dedicated Duplicate offers the usual copy name when it appears free.
+    /// The same checked worker still has the last word on every exact leaf.
+    pub fn for_duplicate(pane: PaneId, folder: &Location, source: &Row) -> Option<Self> {
+        Self::proposal(pane, folder, source, true)
+    }
+
+    fn proposal(
+        pane: PaneId,
+        folder: &Location,
+        source: &Row,
+        plain_allowed: bool,
+    ) -> Option<Self> {
         use std::{collections::HashSet, ffi::OsStr};
 
         const MAX_ROWS: usize = 16_384;
@@ -85,13 +100,19 @@ impl NumberedDuplicate {
         };
         let occupied: HashSet<&str> = folder.rows.iter().map(|row| row.name.as_str()).collect();
         let first = leaf(1);
-        if !safe_duplicate_leaf(&first) || !occupied.contains(first.as_str()) {
+        if !safe_duplicate_leaf(&first) {
             return None;
         }
-        let name = (2..=MAX_SUFFIX)
-            .map(leaf)
-            .take_while(|name| safe_duplicate_leaf(name))
-            .find(|name| !occupied.contains(name.as_str()))?;
+        let name = if occupied.contains(first.as_str()) {
+            (2..=MAX_SUFFIX)
+                .map(leaf)
+                .take_while(|name| safe_duplicate_leaf(name))
+                .find(|name| !occupied.contains(name.as_str()))?
+        } else if plain_allowed {
+            first
+        } else {
+            return None;
+        };
         Some(Self {
             pane,
             source: source.path.clone(),
@@ -373,13 +394,42 @@ mod tests {
     }
 
     #[test]
+    fn dedicated_duplicate_candidate_uses_the_exact_plain_or_numbered_leaf() {
+        let (_, mut from, _) = setup();
+        assert!(
+            NumberedDuplicate::for_duplicate(PaneId::Primary, &from, &from.rows[0].clone())
+                .is_none()
+        );
+        assert_eq!(
+            NumberedDuplicate::for_duplicate(PaneId::Primary, &from, &from.rows[0])
+                .unwrap()
+                .name(),
+            "memo copy.txt"
+        );
+        assert!(NumberedDuplicate::from_snapshot(PaneId::Primary, &from, &from.rows[0]).is_none());
+        snapshot_with_occupied_copy(&mut from);
+        for number in 3..=100 {
+            let offer =
+                NumberedDuplicate::for_duplicate(PaneId::Primary, &from, &from.rows[0]).unwrap();
+            assert_eq!(offer.name(), format!("memo copy {number}.txt"));
+            let mut occupied = from.rows[1].clone();
+            occupied.name = offer.name().into();
+            occupied.path = from.path.join(&occupied.name);
+            from.rows.push(occupied);
+        }
+        assert!(NumberedDuplicate::for_duplicate(PaneId::Primary, &from, &from.rows[0]).is_none());
+    }
+
+    #[test]
     fn numbered_duplicate_nomination_is_pure_exact_and_bounded() {
         let (_, mut from, _) = setup();
         assert!(NumberedDuplicate::from_snapshot(PaneId::Primary, &from, &from.rows[0]).is_none());
         snapshot_with_occupied_copy(&mut from);
         let source = &from.rows[0];
         // Same values do not substitute for the exact committed singleton.
-        assert!(NumberedDuplicate::from_snapshot(PaneId::Primary, &from, &source.clone()).is_none());
+        assert!(
+            NumberedDuplicate::from_snapshot(PaneId::Primary, &from, &source.clone()).is_none()
+        );
         assert_eq!(
             NumberedDuplicate::from_snapshot(PaneId::Primary, &from, source)
                 .unwrap()
@@ -464,8 +514,14 @@ mod tests {
         assert_eq!(outcome.unwrap(), late);
         assert_eq!(fs::read(&late).unwrap(), b"synthetic bytes");
         assert_eq!(fs::read(&source.path).unwrap(), b"synthetic bytes");
-        assert_eq!(fs::read(from.path.join("memo copy.txt")).unwrap(), b"keep first");
-        assert_eq!(fs::read(from.path.join("memo copy 2.txt")).unwrap(), b"keep second");
+        assert_eq!(
+            fs::read(from.path.join("memo copy.txt")).unwrap(),
+            b"keep first"
+        );
+        assert_eq!(
+            fs::read(from.path.join("memo copy 2.txt")).unwrap(),
+            b"keep second"
+        );
         assert!(clean_draft.begin(Action::Copy, home.path()).is_err());
     }
 

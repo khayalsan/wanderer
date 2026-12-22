@@ -38,6 +38,8 @@ pub struct FileActionView {
     history_error: bool,
     #[cfg(target_os = "linux")]
     numbered: Option<(NumberedDuplicate, NumberedOriginCheck)>,
+    #[cfg(target_os = "linux")]
+    duplicate_name: Option<String>,
 }
 impl EventEmitter<ActionEvent> for FileActionView {}
 
@@ -70,6 +72,8 @@ impl FileActionView {
             history_error: false,
             #[cfg(target_os = "linux")]
             numbered: None,
+            #[cfg(target_os = "linux")]
+            duplicate_name: None,
         }
     }
 
@@ -80,6 +84,24 @@ impl FileActionView {
         current_origin: impl Fn(&gpui::App) -> bool + 'static,
     ) {
         self.numbered = Some((proposal, Box::new(current_origin)));
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn prepare_duplicate(
+        &mut self,
+        proposal: NumberedDuplicate,
+        current_origin: impl Fn(&gpui::App) -> bool + 'static,
+    ) -> bool {
+        let Some(folder) = self.folders.first() else {
+            return false;
+        };
+        self.draft.choose_folder(folder);
+        if !self.draft.choose_numbered_duplicate(&proposal) {
+            return false;
+        }
+        self.duplicate_name = Some(proposal.name().to_owned());
+        self.offer_numbered_duplicate(proposal, current_origin);
+        true
     }
 
     #[cfg(target_os = "linux")]
@@ -168,14 +190,23 @@ impl FileActionView {
             return;
         }
         #[cfg(target_os = "linux")]
+        if self.duplicate_name.is_some()
+            && (action != Action::Copy || !self.draft.is_numbered_duplicate())
+        {
+            return;
+        }
+        #[cfg(target_os = "linux")]
         let numbered = self.draft.is_numbered_duplicate();
         #[cfg(target_os = "linux")]
         if numbered {
-            let approved = self.numbered.as_ref().is_some_and(|(proposal, current_origin)| {
-                proposal.matches_draft(&self.draft)
-                    && self.draft.name() == Some(proposal.name())
-                    && current_origin(cx)
-            });
+            let approved = self
+                .numbered
+                .as_ref()
+                .is_some_and(|(proposal, current_origin)| {
+                    proposal.matches_draft(&self.draft)
+                        && self.draft.name() == Some(proposal.name())
+                        && current_origin(cx)
+                });
             if !approved {
                 self.draft.refuse_stale_numbered_duplicate();
                 self.numbered = None;
@@ -270,8 +301,83 @@ fn name_choices(source: &Path) -> Vec<String> {
     }
 }
 
+#[cfg(target_os = "linux")]
+impl FileActionView {
+    fn duplicate_content(&self, name: &str, cx: &Context<Self>) -> Div {
+        let status = match self.draft.status() {
+            Status::Choose => Some("This selection is no longer available.".to_owned()),
+            Status::Ready => None,
+            Status::Working => Some("Duplicating…".to_owned()),
+            Status::Succeeded { path, .. } => {
+                Some(format!("Created {}", display_path(&self.home, path)))
+            }
+            Status::Conflict => Some(
+                "That name is already taken. Close this review and reopen Duplicate to check again."
+                    .to_owned(),
+            ),
+            Status::Failed(error) if error.starts_with("The folder or selection changed.") => {
+                Some("This review has expired. Close it and reopen Duplicate.".to_owned())
+            }
+            Status::Failed(error) => Some(error.clone()),
+        };
+        let source = self
+            .draft
+            .source()
+            .map(|path| display_path(&self.home, path))
+            .unwrap_or_default();
+        let ready = matches!(self.draft.status(), Status::Ready);
+        div()
+            .key_context("FileActionDialog")
+            .track_focus(&self.focus)
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_4()
+            .bg(rgb(SURFACE))
+            .text_color(rgb(INK))
+            .child(div().text_color(rgb(MUTED)).child("File"))
+            .child(div().child(source))
+            .child(div().text_color(rgb(MUTED)).child("Copy as"))
+            .child(div().child(name.to_owned()))
+            .when(ready, |view| {
+                view.child(
+                    choice("confirm-duplicate-action", "Duplicate".into(), false).on_click(
+                        cx.listener(|this, event: &gpui::ClickEvent, window, cx| {
+                            if window.is_window_active()
+                                && matches!(event, gpui::ClickEvent::Mouse(click)
+                                    if click.down.button == gpui::MouseButton::Left
+                                        && click.up.button == gpui::MouseButton::Left
+                                        && click.down.click_count == 1
+                                        && click.up.click_count == 1
+                                        && !click.down.first_mouse
+                                        && !click.down.modifiers.modified()
+                                        && !click.up.modifiers.modified())
+                            {
+                                this.submit(Action::Copy, cx);
+                            }
+                        }),
+                    ),
+                )
+            })
+            .when_some(status, |view, status| {
+                view.child(div().text_color(rgb(MUTED)).child(status))
+            })
+            .when(self.history_error, |view| {
+                view.child(
+                    div()
+                        .text_color(rgb(MUTED))
+                        .child("File activity could not be saved."),
+                )
+            })
+    }
+}
+
 impl Render for FileActionView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(target_os = "linux")]
+        if let Some(name) = self.duplicate_name.as_deref() {
+            return self.duplicate_content(name, cx);
+        }
         let mut sources = div().flex().flex_col().gap_1();
         for (index, row) in self.sources.iter().enumerate() {
             let selected = self.draft.source() == Some(row.path.as_path());
@@ -329,9 +435,11 @@ impl Render for FileActionView {
         }
 
         #[cfg(target_os = "linux")]
-        if let Some((proposal, _)) = self.numbered.as_ref().filter(|(proposal, _)| {
-            proposal.matches_draft(&self.draft) && !self.working()
-        }) {
+        if let Some((proposal, _)) = self
+            .numbered
+            .as_ref()
+            .filter(|(proposal, _)| proposal.matches_draft(&self.draft) && !self.working())
+        {
             let selected = self.draft.is_numbered_duplicate();
             names = names.child(
                 choice(
