@@ -5,6 +5,8 @@ mod appimage_view;
 mod batch_rename_view;
 #[cfg(all(test, target_os = "linux"))]
 mod browser_fence_test;
+#[cfg(all(test, target_os = "linux"))]
+mod browser_draft_test;
 #[cfg(target_os = "linux")]
 mod viewport_fence;
 #[cfg(target_os = "linux")]
@@ -255,6 +257,8 @@ struct Browser {
     grid_thumbnails: Option<grid_thumbnail_view::GridThumbnails>,
     #[cfg(all(test, target_os = "linux"))]
     native_fence: Option<browser_fence_test::Probe>,
+    #[cfg(all(test, target_os = "linux"))]
+    native_draft: Option<browser_draft_test::Fixture>,
     #[cfg(target_os = "linux")]
     measured_tracker: Option<measured_sort_view::Tracker>,
     #[cfg(target_os = "linux")]
@@ -378,6 +382,8 @@ impl Browser {
             grid_thumbnails,
             #[cfg(all(test, target_os = "linux"))]
             native_fence: None,
+            #[cfg(all(test, target_os = "linux"))]
+            native_draft: None,
             #[cfg(target_os = "linux")]
             measured_tracker: measured_sort_view::Tracker::x11(window, cx),
             #[cfg(target_os = "linux")]
@@ -609,7 +615,7 @@ impl Browser {
     }
     fn open_selection(&mut self, cx: &mut Context<Self>) {
         #[cfg(all(test, target_os = "linux"))]
-        if self.native_fence.is_some() {
+        if self.native_fence.is_some() || self.native_draft.is_some() {
             println!("BROWSER blocked attempted file activation");
             return;
         }
@@ -2601,7 +2607,8 @@ impl Render for Browser {
         #[cfg(all(test, target_os = "linux"))]
         let root = root
             .children(self.native_fence.as_ref().map(browser_fence_test::Probe::capture))
-            .on_key_down(cx.listener(browser_fence_test::Probe::probe_key));
+            .on_key_down(cx.listener(browser_fence_test::Probe::probe_key))
+            .on_key_down(cx.listener(Browser::draft_fixture_key));
         root.relative()
             .size_full()
             .flex()
@@ -2619,6 +2626,12 @@ impl Render for Browser {
                     && self.type_picker.is_none()
                     && self.search_dialog.is_none()
                     && !linux_open_with_open
+                    && {
+                        #[cfg(all(test, target_os = "linux"))]
+                        { !self.native_draft.as_ref().is_some_and(browser_draft_test::Fixture::owns_input) }
+                        #[cfg(not(all(test, target_os = "linux")))]
+                        { true }
+                    }
                 {
                     "Wanderer"
                 } else {
@@ -2895,6 +2908,12 @@ impl Render for Browser {
             .children(compare_overlay)
             .children(batch_rename_overlay)
             .children(settings_overlay)
+            .children({
+                #[cfg(all(test, target_os = "linux"))]
+                { self.native_draft.as_ref().and_then(browser_draft_test::Fixture::overlay) }
+                #[cfg(not(all(test, target_os = "linux")))]
+                { None::<gpui::AnyElement> }
+            })
             .children({
                 #[cfg(target_os = "linux")]
                 {

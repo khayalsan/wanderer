@@ -160,6 +160,10 @@ impl Browser {
     }
 
     pub(super) fn other_workspace_modal_open(&self) -> bool {
+        #[cfg(all(test, target_os = "linux"))]
+        if self.native_draft.as_ref().is_some_and(browser_draft_test::Fixture::owns_input) {
+            return true;
+        }
         self.settings.is_open()
             || self.batch_rename.is_some()
             || self.path_edit.is_some()
