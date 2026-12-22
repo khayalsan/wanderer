@@ -11,6 +11,7 @@ use std::{
     time::Instant,
 };
 use wanderer_gpui::{
+    panes::Panes,
     reorder::{Motion, Slot},
     sidebar::{self, Place, SidebarPrefs, SidebarStore},
     workspace::Intent,
@@ -18,6 +19,17 @@ use wanderer_gpui::{
 
 const ROW: f32 = 30.;
 const GAP: f32 = 4.;
+
+fn is_current_folder(panes: &Panes, path: &Path) -> bool {
+    // Location is the committed listing, even while a different folder is
+    // being read. Compare the paths as stored, without guessing aliases.
+    panes
+        .active()
+        .tab()
+        .location
+        .as_ref()
+        .is_some_and(|folder| folder.path.as_os_str() == path.as_os_str())
+}
 
 #[derive(Default)]
 pub struct Sidebar {
@@ -498,6 +510,7 @@ impl Browser {
             .map(|(index, ((path, label), slot))| {
                 let lifted = dragged == Some(slot.id);
                 let icon = section.row_icon(width, self.home.as_deref(), &path);
+                let current = is_current_folder(&self.state, &path);
                 let element = self
                     .sidebar_row(
                         section,
@@ -509,6 +522,8 @@ impl Browser {
                         editable,
                         slot.id,
                         bounds.clone(),
+                        current,
+                        lifted,
                         cx,
                     )
                     .absolute()
@@ -554,10 +569,12 @@ impl Browser {
         editable: bool,
         item_id: u64,
         bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+        current: bool,
+        lifted: bool,
         cx: &Context<Self>,
     ) -> gpui::Stateful<Div> {
         let kind = section.label();
-        let color = crate::workspace_palette::get(cx).muted;
+        let palette = crate::workspace_palette::get(cx);
         let id: SharedString = format!("{kind}:{}", path.display()).into();
         let open = path.clone();
         let remove = path.clone();
@@ -597,10 +614,30 @@ impl Browser {
                     .min_w_0()
                     .justify_start()
                     .aria_label(format!("Open {label}"))
+                    .when(current, |button| button.aria_description("Current folder"))
+                    // Keep the drag fill on the lifted row and the action
+                    // controls outside of the ordinary location highlight.
+                    .when(current && !lifted, |button| {
+                        button
+                            .relative()
+                            .bg(rgb(palette.accent_soft))
+                            // Keep a quiet shape cue even when a light or custom
+                            // theme's selection tint is close to the sidebar.
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left(px(2.))
+                                    .top(px(8.))
+                                    .bottom(px(8.))
+                                    .w(px(2.))
+                                    .rounded_full()
+                                    .bg(rgb(palette.focus)),
+                            )
+                    })
                     .when_some(icon, |button, glyph| {
                         button
                             .gap_1p5()
-                            .child(glyph.icon(color))
+                            .child(glyph.icon(palette.muted))
                             .child(div().flex_1().min_w_0().truncate().child(label.to_owned()))
                     })
                     .when(icon.is_none(), |button| {
@@ -656,6 +693,61 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wanderer_gpui::{navigation::Location, panes::PaneId};
+
+    fn location(path: &Path) -> Location {
+        Location {
+            name: sidebar::label(path),
+            display_path: path.display().to_string(),
+            path: path.to_path_buf(),
+            parent: None,
+            crumbs: Vec::new(),
+            rows: Vec::new(),
+            #[cfg(target_os = "linux")]
+            hidden_rows: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn highlights_only_the_exact_settled_folder_in_the_active_pane() {
+        let home = Path::new("/synthetic/home");
+        let settled = home.join("Documents");
+        let unrelated = home.join("Other").join("Documents");
+        let refused = home.join("Unavailable");
+        let side = home.join("Downloads");
+        let mut panes = Panes::new();
+        let primary = PaneId::Primary;
+        assert!(!is_current_folder(&panes, &settled));
+
+        let load = panes.begin(primary, settled.clone(), Intent::Open).unwrap();
+        assert!(panes.finish(load, Ok(location(&settled))));
+        assert!(is_current_folder(&panes, &settled));
+        assert!(!is_current_folder(&panes, &unrelated));
+        assert!(!is_current_folder(&panes, &home.join("documents")));
+        assert!(!is_current_folder(&panes, home));
+
+        let stale = panes
+            .begin(primary, unrelated.clone(), Intent::Open)
+            .unwrap();
+        let latest = panes.begin(primary, refused.clone(), Intent::Open).unwrap();
+        assert!(is_current_folder(&panes, &settled));
+        assert!(!is_current_folder(&panes, &refused));
+        assert!(!panes.finish(stale, Ok(location(&unrelated))));
+        assert!(panes.finish(latest, Err("unavailable".into())));
+        assert!(is_current_folder(&panes, &settled));
+
+        let split = panes.open_split();
+        let split_load = panes.begin(split, side.clone(), Intent::Open).unwrap();
+        assert!(panes.finish(split_load, Ok(location(&side))));
+        assert!(is_current_folder(&panes, &settled));
+        assert!(panes.activate(split));
+        assert!(is_current_folder(&panes, &side));
+        assert!(!is_current_folder(&panes, &settled));
+        panes.active_mut().open_tab();
+        assert!(!is_current_folder(&panes, &side));
+        assert_eq!(panes.close_split(), Some(split));
+        assert!(is_current_folder(&panes, &settled));
+    }
 
     #[test]
     fn places_use_known_home_paths_and_pins_keep_separate_glyphs() {

@@ -327,3 +327,5 @@ The preview focuses on browsing: tabs, independently navigable split panes, hist
 - List and Grid mouse hints show the currently active shortcut when one is bound. Saved changes pending restart and disabled shortcuts are not advertised. Linux/X11 checked default and remapped bindings, name-only hints for a disabled shortcut, and unchanged pixels outside the hints.
 
 - A dormant Linux prototype can enroll only the fixed empty Tag-label lock in an existing checked private native profile. The anonymous staging file is locked before its single no-replace link. It does not create the profile or activate Settings; uncertainty after linking is distinct from a clean refusal.
+
+- Places and Pinned mark the active pane’s last successfully opened folder. If the same path is listed twice, both rows are marked; a different folder with the same name is not. Native Linux/X11 checked failed navigation, split-pane switching, hover, and narrow widths without changing saved order or preferences.
