@@ -1483,6 +1483,7 @@ impl Browser {
             .map(|(input, _)| input.clone());
         let scroll = self.scroll.entry((pane, active_tab)).or_default().clone();
         let base_scroll = scroll.0.borrow().base_handle.clone();
+        let preview_open = self.quick_preview.is_some();
         let browser = cx.entity().downgrade();
         let selected = self.state.active_id() == pane;
         let split = self.state.other_id().is_some();
@@ -1707,6 +1708,7 @@ impl Browser {
                                             window.on_mouse_event(
                                                 move |event: &ScrollEvent, phase, _, cx| {
                                                     if phase != DispatchPhase::Capture
+                                                        || preview_open
                                                         || !event.modifiers.control
                                                         || !bounds.contains(&event.position)
                                                     {

@@ -1,5 +1,7 @@
 use super::*;
-use gpui::{Image, ImageFormat, ObjectFit, ScrollHandle, StyledImage};
+use gpui::ScrollHandle;
+#[path = "quick_preview_picture.rs"]
+mod picture;
 use std::{cell::RefCell, sync::Arc};
 use wanderer_gpui::quick_preview::{self, Data};
 
@@ -39,7 +41,7 @@ enum Phase {
         value: SharedString,
         truncated: bool,
     },
-    Raster(Arc<Image>),
+    Raster(picture::Raster),
     Archive(Arc<Vec<wanderer_gpui::quick_preview::ArchiveEntry>>),
     Unsupported,
     Failed(String),
@@ -170,14 +172,9 @@ impl Browser {
                         value: value.into(),
                         truncated,
                     },
-                    Ok(Data::Raster { bytes, png }) => Phase::Raster(Arc::new(Image::from_bytes(
-                        if png {
-                            ImageFormat::Png
-                        } else {
-                            ImageFormat::Jpeg
-                        },
-                        bytes,
-                    ))),
+                    Ok(Data::Raster { bytes, png }) => {
+                        Phase::Raster(picture::Raster::new(bytes, png))
+                    }
                     Ok(Data::Archive(entries)) => Phase::Archive(Arc::new(entries)),
                     Ok(Data::Unsupported) => Phase::Unsupported,
                     Err(message) => Phase::Failed(message),
@@ -197,6 +194,9 @@ impl Browser {
     }
 
     fn scroll_preview_with_key(&mut self, event: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
+        if self.image_preview_key(event, cx) {
+            return;
+        }
         let Some(preview) = self.quick_preview.as_ref() else {
             return;
         };
@@ -236,14 +236,18 @@ impl Browser {
         {
             self.close_quick_preview(window, cx);
         }
-        let preview = self.quick_preview.as_ref()?;
+        let reduced = self.reduce_motion(cx);
+        let preview = self.quick_preview.as_mut()?;
+        if let Phase::Raster(picture) = &mut preview.phase {
+            picture.prepare(window, cx);
+        }
         let viewport = window.viewport_size();
         let w = f32::from(viewport.width);
         let h = f32::from(viewport.height);
         let width = (w - 28.).clamp(120., 820.);
         let height = (h - 32.).clamp(120., 600.);
         let duration = 0.20;
-        let position = if self.reduce_motion(cx) {
+        let position = if reduced {
             1.
         } else {
             (preview.started.elapsed().as_secs_f32() / duration).clamp(0., 1.)
@@ -383,16 +387,7 @@ impl Browser {
                         )
                     })
             }
-            Phase::Raster(image) => div()
-                .flex_1()
-                .min_h_0()
-                .p_3()
-                .bg(rgb(palette.canvas))
-                .child(
-                    img(image.clone())
-                        .size_full()
-                        .object_fit(ObjectFit::Contain),
-                ),
+            Phase::Raster(picture) => picture.render(cx),
         };
         Some(
             div()
