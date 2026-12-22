@@ -329,3 +329,5 @@ The preview focuses on browsing: tabs, independently navigable split panes, hist
 - A dormant Linux prototype can enroll only the fixed empty Tag-label lock in an existing checked private native profile. The anonymous staging file is locked before its single no-replace link. It does not create the profile or activate Settings; uncertainty after linking is distinct from a clean refusal.
 
 - Places and Pinned mark the active pane’s last successfully opened folder. If the same path is listed twice, both rows are marked; a different folder with the same name is not. Native Linux/X11 checked failed navigation, split-pane switching, hover, and narrow widths without changing saved order or preferences.
+
+- The dormant Linux label prototype can load a checked namespaced snapshot after independent lock, roster, exact byte and identity verification. It leaves unrelated settings and the previous prototype untouched. It does not create or change any profile, enable Settings, or import 1.5 data.

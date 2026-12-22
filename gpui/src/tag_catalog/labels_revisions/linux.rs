@@ -259,6 +259,29 @@ fn bind_fixed(anchor: &Path, profile: &Path, fixed: FixedDirectory) -> Result<Bo
     Err(ReadError::Refused)
 }
 
+// Closed filename projections, never caller-provided path authority.
+#[derive(Clone, Copy)]
+enum LeafSpace {
+    Nested,
+    ProfileV1,
+}
+
+impl LeafSpace {
+    fn lock(self) -> String {
+        match self {
+            Self::Nested => LOCK.to_owned(),
+            Self::ProfileV1 => super::namespace::lock_leaf(),
+        }
+    }
+
+    fn revision(self, slot: Slot) -> String {
+        match self {
+            Self::Nested => slot.filename(),
+            Self::ProfileV1 => super::namespace::revision_leaf(slot),
+        }
+    }
+}
+
 #[derive(Eq, PartialEq)]
 struct Roster {
     lock: bool,
@@ -317,7 +340,7 @@ impl Store {
             return Err(ReadError::Refused);
         }
         if meta.len() > max_len as u64 {
-            return if name == LOCK {
+            return if max_len == 0 {
                 Err(ReadError::Refused)
             } else {
                 Err(ReadError::Malformed(FormatError::TooLarge))
@@ -417,12 +440,17 @@ struct Scan {
 }
 
 fn scan_locked(store: &Store, roster: &Roster) -> Result<Scan, ReadError> {
+    scan_locked_in(store, roster, LeafSpace::Nested)
+}
+
+fn scan_locked_in(store: &Store, roster: &Roster, space: LeafSpace) -> Result<Scan, ReadError> {
     let mut index = Index::default();
     let mut records = Vec::with_capacity(roster.slots.len());
     let mut bad = None;
     // At most 256 held record descriptors and 12 MiB of frozen bytes.
     for slot in &roster.slots {
-        let frozen = HeldFile::open(store, slot.filename(), MAX_RECORD_BYTES)?.freeze(store)?;
+        let frozen =
+            HeldFile::open(store, space.revision(*slot), MAX_RECORD_BYTES)?.freeze(store)?;
         let validated = index.add(slot.number(), &frozen.bytes);
         records.push(frozen);
         if let Err(error) = validated {
@@ -449,13 +477,22 @@ impl Scan {
         self.bad
             .map_or(Ok(()), |error| Err(ReadError::Malformed(error)))
     }
+
+    fn into_latest(self) -> Result<Option<Record>, ReadError> {
+        self.complete()?;
+        self.index.into_latest().map_err(ReadError::Malformed)
+    }
 }
 
 fn shared_lock(store: &Store, roster: &Roster) -> Result<HeldFile, ReadError> {
+    shared_lock_in(store, roster, LeafSpace::Nested)
+}
+
+fn shared_lock_in(store: &Store, roster: &Roster, space: LeafSpace) -> Result<HeldFile, ReadError> {
     if !roster.lock {
         return Err(ReadError::Malformed(FormatError::MissingLock));
     }
-    let lock = HeldFile::open(store, LOCK.to_owned(), 0)?;
+    let lock = HeldFile::open(store, space.lock(), 0)?;
     lock.file.try_lock_shared().map_err(|error| match error {
         TryLockError::WouldBlock => ReadError::Busy,
         TryLockError::Error(_) => ReadError::Refused,
@@ -492,8 +529,7 @@ fn read_under(
     if !store.roster().is_ok_and(|next| next == roster) || !store.still_bound(anchor, profile) {
         return Err(ReadError::Changed);
     }
-    scan.complete()?;
-    match scan.index.into_latest().map_err(ReadError::Malformed)? {
+    match scan.into_latest()? {
         Some(head) => Ok(Snapshot::Revision(head)),
         None => Ok(Snapshot::Empty),
     }

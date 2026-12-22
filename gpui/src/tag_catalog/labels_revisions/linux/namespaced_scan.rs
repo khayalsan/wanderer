@@ -5,6 +5,7 @@ use super::*;
 use crate::tag_catalog::labels_revisions::namespace::{NamespacedNames, Roster as NamedRoster};
 
 pub(crate) mod enrollment;
+pub(crate) mod snapshot;
 
 const MAX_ENTRIES: usize = 2_048;
 const MAX_NAME_BYTES: usize = 512 * 1024;
@@ -290,16 +291,16 @@ mod tests {
     }
 
     #[derive(Debug)]
-    struct Event {
-        watch: i32,
-        mask: u32,
-        name: Vec<u8>,
+    pub(super) struct Event {
+        pub(super) watch: i32,
+        pub(super) mask: u32,
+        pub(super) name: Vec<u8>,
     }
 
-    struct Watch(File);
+    pub(super) struct Watch(File);
 
     impl Watch {
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             // SAFETY: flags are valid and a successful call returns a fresh fd.
             let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
             assert!(
@@ -310,7 +311,7 @@ mod tests {
             Self(unsafe { File::from_raw_fd(fd) })
         }
 
-        fn add(&self, path: &Path) -> i32 {
+        pub(super) fn add(&self, path: &Path) -> i32 {
             let name = CString::new(path.as_os_str().as_bytes()).unwrap();
             let mask =
                 libc::IN_OPEN | libc::IN_ACCESS | libc::IN_CLOSE_NOWRITE | libc::IN_DONT_FOLLOW;
@@ -320,7 +321,7 @@ mod tests {
             id
         }
 
-        fn drain(&mut self) -> Vec<Event> {
+        pub(super) fn drain(&mut self) -> Vec<Event> {
             let mut events = Vec::new();
             let mut bytes = [0u8; 8192];
             loop {

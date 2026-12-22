@@ -1,8 +1,9 @@
 # Proposed fixed native label names
 
-The namespaced roster adapter, Linux name-only scanner, and Linux lock-only
-enrollment prototype are dormant. None has a normal profile caller or UI.
-The previous dormant subdirectory prototype is separate and is not opened.
+The namespaced roster adapter, Linux name-only scanner, verified Linux
+snapshot reader, and Linux lock-only enrollment prototype are dormant. None
+has a normal profile caller or UI. The previous dormant subdirectory
+prototype is separate and is not opened by any of these namespaced routes.
 
 ## Name discovery
 
@@ -30,6 +31,29 @@ record. Future transactions must compare checked ledger witnesses and directory
 identity, not a shared profile's old mtime alone. A series of fixed filename
 lookups would miss malformed leaves within the reserved prefix.
 
+## Verified read-only snapshots
+
+The explicit private reader can report uninitialized only after stable scans
+find no reserved names in the exact bound profile. For a named lock it binds
+a same-mount, owned, single-link, zero-byte 0600 regular file, holding its
+shared nonblocking flock through record validation. A checked sole lock is
+empty; a valid first record with no labels is still a revision. Only exact
+reserved records from the valid roster can be opened: the same existing
+bounded revision Index validates the entire contiguous chain. The reader
+compares exact current names, held file identities and all snapshot bytes
+again before returning a detached result.
+
+Each roster pass must be complete and stable, including one short final
+directory witness spanning record/byte rechecks through the last roster and
+ancestor rebind. An unrelated preference name might make a strict scan refuse
+while it is changing; a settled unrelated change between passes does not
+count as a ledger change. A busy, replaced,
+misbound, oversized or malformed store is not a partial snapshot. Shared
+flock coordinates a future cooperating writer; it is not a claim of
+authenticity, rollback prevention or protection against arbitrary
+lock-ignoring same-UID actions. No parallel preference file or old-store
+contents are checked as part of this read.
+
 ## Enrollment prerequisites
 
 The isolated single-use operation may publish only the fixed zero-byte lock
@@ -45,6 +69,6 @@ that enrollment may have initialized; no implicit retry, removal, or repair.
 A missing or non-`0700` profile (including ordinary older `0755` profiles) is
 unavailable. Do not create the profile, silently chmod it, or read or migrate
 the previous dormant store. No UI, discovery, onboarding, or storage is
-enabled by this prototype. It does not append or read any namespaced revision.
+enabled by this prototype. Enrollment itself does not append any revision.
 The format allows up to 256 records, each at most 48 KiB; there is no compaction
 or rollback/authenticity guarantee.
