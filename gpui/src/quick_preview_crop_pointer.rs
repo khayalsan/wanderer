@@ -7,7 +7,7 @@ use gpui::{
     MouseUpEvent, Pixels, Point, Size, WeakEntity,
 };
 use std::cell::Cell;
-use wanderer_gpui::photo_crop::{Delta, Handle, Point as ImagePoint, Viewport};
+use wanderer_gpui::photo_crop::{Delta, Handle, Point as ImagePoint, Viewport, locked::LockedCrop};
 
 #[derive(Clone, Copy, PartialEq)]
 struct Fit {
@@ -279,6 +279,7 @@ struct Drag {
     revision: u64,
     anchor: ImagePoint,
     base: PhotoCrop,
+    lock: Option<LockedCrop>,
     gesture: Gesture,
     pending: Option<Crop>,
 }
@@ -292,15 +293,23 @@ impl Drag {
         if delta == (Delta { x: 0, y: 0 }) {
             return Ok(None);
         }
-        match self.gesture {
-            Gesture::Draw => Ok(self
+        match (self.gesture, self.lock) {
+            (Gesture::Draw, Some(lock)) => lock
+                .draw(self.anchor, delta)
+                .map(|p| p.map(LockedCrop::bounds))
+                .map_err(|_| OutsideCrop),
+            (Gesture::Resize(handle), Some(lock)) => lock
+                .resize(handle, delta)
+                .map(|p| p.map(LockedCrop::bounds))
+                .map_err(|_| OutsideCrop),
+            (Gesture::Draw, None) => Ok(self
                 .base
                 .draw(self.anchor, delta, false)
                 .map(PhotoCrop::crop)),
-            Gesture::Resize(handle) => {
+            (Gesture::Resize(handle), None) => {
                 resize_exact(self.base.source_size(), self.base.crop(), handle, delta)
             }
-            Gesture::Move => {
+            (Gesture::Move, _) => {
                 let crop = self.base.crop();
                 let grid = self.base.source_size();
                 let x = i64::from(crop.x) + delta.x;
@@ -345,6 +354,13 @@ impl Pointer {
 
     pub(super) fn abort(&mut self) -> bool {
         self.drag.take().is_some()
+    }
+
+    pub(super) fn invalidate(&mut self) -> bool {
+        let mut painted = self.fit.get();
+        painted.invalidate();
+        self.fit.set(painted);
+        self.abort()
     }
 }
 
@@ -452,10 +468,7 @@ impl Browser {
 
     pub(super) fn invalidate_crop_draw(&mut self, id: &Rc<()>, cx: &mut Context<Self>) {
         if let Some(pointer) = self.draw_form(id).and_then(|form| form.pointer.as_mut()) {
-            let mut painted = pointer.fit.get();
-            painted.invalidate();
-            pointer.fit.set(painted);
-            if pointer.abort() {
+            if pointer.invalidate() {
                 cx.notify();
             }
         }
@@ -484,15 +497,21 @@ impl Browser {
         let Some(form) = self.draw_form(id) else {
             return;
         };
-        if form.ratio.open() {
+        if form.ratio.open() || !form.commit_locked_bounds(cx) {
             return;
         }
-        let Some(base) = form
-            .draft(cx)
-            .or_else(|| ImageBounds::new(form.grid.width, form.grid.height).map(PhotoCrop::new))
-        else {
+        let lock = form.ratio.lock.map(lock_edit::LockEdit::committed);
+        let Some(base) = form.draft(cx).or_else(|| {
+            if lock.is_some() {
+                return None;
+            }
+            ImageBounds::new(form.grid.width, form.grid.height).map(PhotoCrop::new)
+        }) else {
             return;
         };
+        if lock.is_some_and(|lock| lock.bounds() != base.crop()) {
+            return;
+        }
         let Some(pointer) = form.pointer.as_mut().filter(|pointer| !pointer.editing()) else {
             return;
         };
@@ -511,6 +530,7 @@ impl Browser {
             revision: painted.revision,
             anchor,
             base,
+            lock,
             gesture: gesture(snap, base, event.position),
             pending: None,
         });
@@ -538,6 +558,7 @@ impl Browser {
             return;
         };
         if current
+            && form.ratio.lock.map(lock_edit::LockEdit::committed) == drag.lock
             && event.pressed_button == Some(MouseButton::Left)
             && pointer.fit.get().still_matches(drag)
             && drag.snap.current_window(window, image_id)
@@ -570,6 +591,7 @@ impl Browser {
             return;
         };
         if current
+            && form.ratio.lock.map(lock_edit::LockEdit::committed) == drag.lock
             && event.button == MouseButton::Left
             && drag.pending.is_some()
             && pointer.fit.get().still_matches(drag)
@@ -577,9 +599,23 @@ impl Browser {
             && let Some(point) = drag.snap.at(drag.base, event.position)
             && let Ok(Some(crop)) = drag.sample(point)
         {
-            form.ratio.edited();
-            form.replace_bounds(crop, cx);
-            form.message = None;
+            let next_lock = drag.lock.and_then(|lock| {
+                let grid = drag.base.source_size();
+                LockedCrop::new(
+                    ImageBounds::new(grid.width, grid.height)?,
+                    lock.ratio(),
+                    crop,
+                )
+            });
+            if drag.lock.is_none() || next_lock.is_some() {
+                if next_lock.is_some() {
+                    pointer.invalidate();
+                }
+                form.ratio.edited();
+                form.ratio.lock = next_lock.map(lock_edit::LockEdit::new);
+                form.replace_bounds(crop, cx);
+                form.message = None;
+            }
         }
         // A press begun on the photo isn't a click on a footer control.
         cx.stop_propagation();
@@ -625,6 +661,7 @@ mod tests {
             revision: 1,
             anchor: ImagePoint { x: 24, y: 20 },
             base,
+            lock: None,
             gesture: Gesture::Draw,
             pending: None,
         };
@@ -648,6 +685,69 @@ mod tests {
         assert!(
             !painted.still_matches(drag),
             "never resurrect an invalid paint"
+        );
+    }
+
+    #[test]
+    fn locked_drag_samples_exact_edges_without_changing_the_free_path() {
+        let grid = ImageBounds::new(100, 140).unwrap();
+        let base = PhotoCrop::new(grid)
+            .set_pixel(Field::Width, 24.)
+            .unwrap()
+            .set_pixel(Field::Height, 18.)
+            .unwrap()
+            .set_pixel(Field::Left, 23.)
+            .unwrap()
+            .set_pixel(Field::Top, 19.)
+            .unwrap();
+        let photo = Bounds::new(point(px(10.), px(10.)), size(px(100.), px(140.)));
+        let lock = LockedCrop::new(
+            grid,
+            wanderer_gpui::photo_crop::AspectRatio::preset(4, 3).unwrap(),
+            base.crop(),
+        )
+        .unwrap();
+        let drag = Drag {
+            snap: Fit::visible(photo, photo, photo, size(px(150.), px(170.)), 1., 7).unwrap(),
+            revision: 1,
+            base,
+            lock: Some(lock),
+            anchor: ImagePoint { x: 47, y: 28 },
+            gesture: Gesture::Resize(Handle::East),
+            pending: None,
+        };
+        let target = ImagePoint { x: 55, y: 60 };
+        assert_eq!(
+            drag.sample(target),
+            Ok(Some(Crop {
+                x: 23,
+                y: 16,
+                width: 32,
+                height: 24
+            }))
+        );
+        assert_eq!(
+            Drag { lock: None, ..drag }.sample(target),
+            Ok(Some(Crop {
+                x: 23,
+                y: 19,
+                width: 32,
+                height: 18
+            }))
+        );
+        assert_eq!(drag.sample(ImagePoint { x: 23, y: 60 }), Err(OutsideCrop));
+        assert_eq!(
+            Drag {
+                gesture: Gesture::Move,
+                ..drag
+            }
+            .sample(target),
+            Ok(Some(Crop {
+                x: 31,
+                y: 51,
+                width: 24,
+                height: 18
+            }))
         );
     }
 
@@ -677,6 +777,7 @@ mod tests {
             revision: 0,
             base,
             anchor: ImagePoint { x: 14, y: 13 },
+            lock: None,
             gesture: Gesture::Move,
             pending: None,
         };

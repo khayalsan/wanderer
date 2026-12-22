@@ -1,5 +1,8 @@
 //! Pixel geometry for a photograph whose visual orientation is already known.
 //! No image data, file actions, rendering or metadata interpretation.
+#[path = "photo_crop_locked.rs"]
+pub mod locked;
+
 const MAX_SIDE: u32 = 4096;
 const MAX_PIXELS: u64 = 16_000_000;
 

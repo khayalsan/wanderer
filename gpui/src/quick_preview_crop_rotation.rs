@@ -323,12 +323,23 @@ pub(super) fn surface(
         .child(div().text_lg().child(title));
     match &state.phase {
         Phase::Inspect { scene, paint } => {
-            panel = panel.child(picture(scene, paint, stable, cx)).child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(palette.muted))
-                    .child("To adjust the crop or file name, go back to the original."),
+            let hint = "To adjust the crop or file name, go back to the original.";
+            let ratio = form.ratio.lock.and_then(|lock| {
+                wanderer_gpui::photo_crop::locked::visual_ratio(
+                    lock.committed().ratio(),
+                    scene.draft().transform(),
+                )
+            });
+            let hint = ratio.map_or_else(
+                || hint.to_owned(),
+                |ratio| {
+                    let (w, h) = ratio.parts();
+                    format!("Ratio {w}:{h} locked. {hint}")
+                },
             );
+            panel = panel
+                .child(picture(scene, paint, stable, cx))
+                .child(div().text_xs().text_color(rgb(palette.muted)).child(hint));
         }
         Phase::Reviewed { ready, epoch, .. } => {
             panel = panel.child(div().child(format!("{} × {} pixels · PNG copy", ready.size().width, ready.size().height)))
@@ -542,6 +553,9 @@ impl Browser {
         }) else {
             return;
         };
+        if !form.commit_locked_bounds(cx) {
+            return;
+        }
         let Some(draft) = form.draft(cx) else {
             form.message = Some(BOUNDS.into());
             cx.notify();

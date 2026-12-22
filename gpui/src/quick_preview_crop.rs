@@ -4,6 +4,8 @@ use super::*;
 #[cfg(all(test, feature = "dev-crop-scene"))]
 #[path = "quick_preview_crop_dev_scene.rs"]
 mod dev;
+#[path = "quick_preview_crop_lock_edit.rs"]
+mod lock_edit;
 #[path = "quick_preview_crop_pointer.rs"]
 mod pointer;
 #[path = "quick_preview_crop_ratio.rs"]
@@ -19,6 +21,7 @@ use wanderer_gpui::{
 
 const STALE: &str = "The photo selection changed. Reopen Quick Preview to crop it.";
 const BOUNDS: &str = "Enter a crop rectangle inside the photo, in whole pixels.";
+const LOCK_BOUNDS: &str = "Finish the locked crop bounds in whole pixels inside the photo.";
 const NAME: &str = "Enter a single file name ending in .png (up to 200 bytes).";
 const LABELS: [&str; 4] = ["Left", "Top", "Width", "Height"];
 
@@ -71,24 +74,50 @@ impl Form {
         }
     }
 
+    fn entered_bounds(&self, cx: &App) -> [Option<u32>; 4] {
+        self.fields
+            .each_ref()
+            .map(|field| lock_edit::pixels(field.read(cx).submission()))
+    }
+
     fn draft(&self, cx: &App) -> Option<PhotoCrop> {
-        let [left, top, width, height] = self.fields.each_ref().map(|field| {
-            let value = field.read(cx).submission()?;
-            if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
-                return None;
-            }
-            value.parse::<u32>().ok()
-        });
-        let (left, top, width, height) = (left?, top?, width?, height?);
+        let entered = self.entered_bounds(cx);
+        if let Some(lock) = self.ratio.lock {
+            // An exact rectangle only, never an aspect-bearing proof.
+            let crop = lock.candidate(entered)?.bounds();
+            return draft(self.grid, crop).filter(|draft| draft.crop() == crop);
+        }
+        let [left, top, width, height] = entered;
         draft(
             self.grid,
             Crop {
-                x: left,
-                y: top,
-                width,
-                height,
+                x: left?,
+                y: top?,
+                width: width?,
+                height: height?,
             },
         )
+    }
+
+    fn commit_locked_bounds(&mut self, cx: &mut Context<Browser>) -> bool {
+        let Some(lock) = self.ratio.lock else {
+            return true;
+        };
+        let Some(crop) = lock.candidate(self.entered_bounds(cx)) else {
+            self.message = Some(LOCK_BOUNDS.into());
+            cx.notify();
+            return false;
+        };
+        if lock.pending().is_some() {
+            self.replace_bounds(crop.bounds(), cx);
+            self.ratio.lock = Some(lock_edit::LockEdit::new(crop));
+            if let Some(pointer) = self.pointer.as_mut() {
+                pointer.invalidate();
+            }
+            self.message = None;
+            cx.notify();
+        }
+        true
     }
 }
 
@@ -256,23 +285,45 @@ impl Browser {
                         return;
                     };
                     match event {
+                        FindEvent::Active => {
+                            if let Some(prior) =
+                                form.ratio.lock.and_then(lock_edit::LockEdit::pending)
+                                && prior != index
+                                && !form.commit_locked_bounds(cx)
+                            {
+                                let focus = form.fields[prior].read(cx).focus.clone();
+                                focus.focus(window, cx);
+                            }
+                        }
                         FindEvent::Changed(_) => {
+                            form.message = None;
                             if index < LABELS.len() {
                                 form.ratio.edited();
+                                if let Some(lock) = form.ratio.lock.as_mut()
+                                    && !lock.mark(index)
+                                {
+                                    form.message = Some(LOCK_BOUNDS.into());
+                                }
                             } else {
                                 form.ratio.close();
                             }
                             if let Some(pointer) = form.pointer.as_mut() {
-                                pointer.abort();
+                                if index < LABELS.len() && form.ratio.lock.is_some() {
+                                    pointer.invalidate();
+                                } else {
+                                    pointer.abort();
+                                }
                             }
-                            form.message = None;
                             cx.notify();
                         }
-                        FindEvent::Done => form.action.focus(window, cx),
+                        FindEvent::Done => {
+                            if form.commit_locked_bounds(cx) {
+                                form.action.focus(window, cx);
+                            }
+                        }
                         FindEvent::Dismiss => {
                             this.back_from_crop(window, cx);
                         }
-                        _ => {}
                     }
                 }
             }));
@@ -428,6 +479,9 @@ impl Browser {
         let result = (|| {
             if !current {
                 return Err(STALE.into());
+            }
+            if !form.commit_locked_bounds(cx) {
+                return Err(LOCK_BOUNDS.into());
             }
             let draft = form.draft(cx).ok_or(BOUNDS)?;
             let name = form.leaf.read(cx).submission().ok_or(NAME)?.to_owned();
@@ -613,7 +667,9 @@ impl Browser {
             focus.extend(form.ratio.focus_order(form.draft(cx)));
         }
         let picture = if edit {
-            form.draft(cx).map(PhotoCrop::crop)
+            form.draft(cx)
+                .map(PhotoCrop::crop)
+                .or_else(|| form.ratio.lock.map(|lock| lock.committed().bounds()))
         } else {
             form.crop
         };
@@ -621,15 +677,17 @@ impl Browser {
             .pointer
             .as_ref()
             .and_then(|pointer| pointer.pending(window, form.source.id.0));
-        let drawing = if edit && !form.ratio.open() {
+        let can_draw = form.ratio.lock.is_none() || form.draft(cx).is_some();
+        let drawing = if edit && can_draw && !form.ratio.open() {
             pointer::Drawing::new(form, cx)
         } else {
             None
         };
-        let idle_pointer = form
-            .pointer
-            .as_ref()
-            .is_some_and(|pointer| !pointer.editing());
+        let idle_pointer = can_draw
+            && form
+                .pointer
+                .as_ref()
+                .is_some_and(|pointer| !pointer.editing());
         let form_id = form.id.clone();
         let mut body = div()
             .flex_1()
@@ -662,6 +720,21 @@ impl Browser {
                                 && !stroke.modifiers.function =>
                         {
                             this.abort_crop_draw(&form_id, cx);
+                            if edit
+                                && let Some(form) = this
+                                    .quick_preview
+                                    .as_mut()
+                                    .and_then(|preview| preview.crop.as_mut())
+                                    .filter(|form| {
+                                        Rc::ptr_eq(&form.id, &form_id)
+                                            && matches!(form.phase, CropPhase::Edit)
+                                            && form.rotation.original()
+                                    })
+                                && !form.commit_locked_bounds(cx)
+                            {
+                                cx.stop_propagation();
+                                return;
+                            }
                             let current = focus.iter().position(|item| item.is_focused(window));
                             let next = match current {
                                 Some(index) if stroke.modifiers.shift => {
@@ -752,20 +825,31 @@ impl Browser {
                         .child(div().text_xs().text_color(rgb(palette.muted)).child(label))
                         .child(field.clone())
                 }));
+            let locked_preview = form
+                .ratio
+                .lock
+                .filter(|state| state.pending().is_some())
+                .and_then(|_| form.draft(cx))
+                .map(|draft| {
+                    let crop = draft.crop();
+                    format!(" · locked preview {} × {}", crop.width, crop.height)
+                })
+                .unwrap_or_default();
             body = body
                 .child(
                     div()
                         .text_sm()
                         .text_color(rgb(palette.muted))
                         .child(format!(
-                            "{} · photo {} × {} pixels",
+                            "{} · photo {} × {} pixels{}",
                             if form.pointer.is_some() {
                                 "Drag to select, move inside, resize at handles, or enter bounds"
                             } else {
                                 "Crop bounds"
                             },
                             form.grid.width,
-                            form.grid.height
+                            form.grid.height,
+                            locked_preview
                         )),
                 )
                 .child(fields)
