@@ -1093,6 +1093,12 @@ impl Browser {
                             cx.stop_propagation();
                         }))
                         .children(actions.iter().copied().enumerate().map(|(i, command)| {
+                            #[cfg(target_os = "linux")]
+                            let shortcut = (command == Command::Rename)
+                                .then(|| self.settings.shortcuts.active_chord_label(
+                                    crate::shortcut_keys::ShortcutAction::RenameFile,
+                                ))
+                                .flatten();
                             // Only this row's paint moves. Its parent keeps the
                             // same pointer target, accessibility bounds and click.
                             const ROW_HOVER: &str = "file-context-option-hover";
@@ -1122,7 +1128,18 @@ impl Browser {
                                         .group_hover(ROW_HOVER, |style| {
                                             style.bg(rgb(palette.control_hover))
                                         })
-                                        .child(command.label()),
+                                        .justify_between()
+                                        .child(command.label())
+                                        .children({
+                                            #[cfg(target_os = "linux")]
+                                            {
+                                                shortcut.map(|label| {
+                                                    div().text_xs().text_color(rgb(palette.muted)).child(label)
+                                                })
+                                            }
+                                            #[cfg(not(target_os = "linux"))]
+                                            { None::<Div> }
+                                        }),
                                 )
                                 .on_click(cx.listener(move |this, _event, w, cx| {
                                     #[cfg(target_os = "linux")]

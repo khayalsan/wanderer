@@ -88,7 +88,83 @@ pub(super) struct Dialog {
     message: Option<String>,
 }
 
+fn same_shortcut(key: &gpui::Keystroke, chord: &gpui::Keystroke) -> bool {
+    key.key == chord.key && key.modifiers == chord.modifiers
+}
+
 impl Browser {
+    pub(super) fn single_rename_key_down(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let stroke = &event.keystroke;
+        let available_workspace = self.focus.is_focused(window)
+            && !self.file_keyboard_blocked()
+            && self.marquee.is_none()
+            && !self.tab_motion.grabbing()
+            && !self.sidebar.grabbing()
+            && !cx.has_active_drag()
+            && !self
+                .terminal
+                .as_ref()
+                .is_some_and(|terminal| terminal.resizing());
+        if self
+            .single_rename_key
+            .as_ref()
+            .is_some_and(|(key, modifiers)| key == &stroke.key && *modifiers == stroke.modifiers)
+            && (self.single_rename.is_some() || available_workspace)
+        {
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
+        let Some(chord) = self
+            .settings
+            .shortcuts
+            .active_keystroke(crate::shortcut_keys::ShortcutAction::RenameFile)
+        else {
+            return;
+        };
+        if !available_workspace
+            || !window.is_visible()
+            || !window.is_window_active()
+            || !same_shortcut(stroke, &chord)
+        {
+            return;
+        }
+        let Some((origin, row)) = self
+            .state
+            .ordinary_selection_origin()
+            .filter(|(_, row)| row.kind == Kind::File)
+        else {
+            return;
+        };
+        let path = row.path.clone();
+        window.prevent_default();
+        cx.stop_propagation();
+        if !event.is_held {
+            self.single_rename_key = Some((stroke.key.clone(), stroke.modifiers));
+            self.open_single_rename(origin, path, false, window, cx);
+        }
+    }
+
+    pub(super) fn single_rename_key_up(
+        &mut self,
+        event: &gpui::KeyUpEvent,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) {
+        if self
+            .single_rename_key
+            .as_ref()
+            .is_some_and(|(key, _)| key == &event.keystroke.key)
+        {
+            self.single_rename_key = None;
+        }
+    }
+
     pub(super) fn single_rename_writing(&self) -> bool {
         self.single_rename
             .as_ref()

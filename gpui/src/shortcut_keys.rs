@@ -38,13 +38,13 @@ macro_rules! shortcuts {
             /// Defaults added after the first native shortcut catalog may
             /// not steal an already-customized chord from a saved profile.
             pub const fn may_yield_default(self) -> bool {
-                matches!(self, Self::SystemSearch | Self::NewFolder | Self::Sidebar | Self::Details | Self::Terminal)
+                matches!(self, Self::SystemSearch | Self::NewFolder | Self::Sidebar | Self::Details | Self::Terminal | Self::RenameFile)
             }
 
             /// Keep reserved profile IDs across platforms without claiming
             /// native capability for an ordinary unavailable action.
             pub const fn available(self) -> bool {
-                !matches!(self, Self::NewFolder | Self::Terminal) || cfg!(target_os = "linux")
+                !matches!(self, Self::NewFolder | Self::Terminal | Self::RenameFile) || cfg!(target_os = "linux")
             }
 
             /// F6 and Ctrl+F6 also route focus out of the embedded Terminal.
@@ -69,6 +69,7 @@ shortcuts! {
     FIND: Find("find"), "ctrl-f" => "Find in folder",
     SYSTEM_SEARCH: SystemSearch("systemSearch"), "ctrl-shift-f" => "Search system index",
     NEW_FOLDER: NewFolder("newFolder"), "ctrl-shift-n" => "New folder",
+    RENAME_FILE: RenameFile("renameFile"), "f2" => "Rename selected file",
     LIST: List("list"), "ctrl-1" => "List view",
     GRID: Grid("grid"), "ctrl-2" => "Grid view",
     PREVIEW: Preview("preview"), "space" => "Quick Preview",

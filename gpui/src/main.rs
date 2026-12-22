@@ -306,6 +306,8 @@ struct Browser {
     zip_create: Option<zip_create_view::ZipCreateDialog>,
     #[cfg(target_os = "linux")]
     single_rename: Option<single_rename_view::Dialog>,
+    #[cfg(target_os = "linux")]
+    single_rename_key: Option<(String, gpui::Modifiers)>,
     quick_preview: Option<quick_preview_view::QuickPreview>,
     preview_anchor: quick_preview_view::PreviewAnchor,
     preview_focus: FocusHandle,
@@ -402,6 +404,17 @@ impl Browser {
         );
         let initial_tab = state.primary().active;
         #[cfg(target_os = "linux")]
+        {
+            cx.observe_window_activation(window, |this, window, _| {
+                if !window.is_window_active() {
+                    this.single_rename_key = None;
+                }
+            }).detach();
+            cx.observe_window_visibility(window, |this, _, _, _| {
+                this.single_rename_key = None;
+            }).detach();
+        }
+        #[cfg(target_os = "linux")]
         let grid_thumbnails = (cx.compositor_name() == "X11").then(|| {
             cx.observe_window_bounds(window, |this, window, cx| {
                 if this.revoke_grid_thumbnails(window) { cx.notify(); }
@@ -449,6 +462,8 @@ impl Browser {
             zip_create: None,
             #[cfg(target_os = "linux")]
             single_rename: None,
+            #[cfg(target_os = "linux")]
+            single_rename_key: None,
             quick_preview: None,
             preview_anchor: Default::default(),
             preview_focus: cx.focus_handle(),
@@ -2849,6 +2864,8 @@ impl Render for Browser {
             .on_modifiers_changed(cx.listener(Browser::measured_modifiers))
             .on_key_down(cx.listener(Browser::crumb_picker_key_down))
             .on_key_up(cx.listener(Browser::crumb_picker_key_up))
+            .on_key_down(cx.listener(Browser::single_rename_key_down))
+            .capture_key_up(cx.listener(Browser::single_rename_key_up))
             // Passive revocation only. Existing routing and button ownership
             // stay with the same controls; nothing consumes these events.
             .capture_any_mouse_down(cx.listener(|this, _, _, _| {

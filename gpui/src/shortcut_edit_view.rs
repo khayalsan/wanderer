@@ -73,6 +73,12 @@ impl ShortcutSettings {
         self.loaded.active().effective(action).map(label)
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn active_keystroke(&self, action: ShortcutAction) -> Option<gpui::Keystroke> {
+        self.loaded.active().effective(action)
+            .and_then(|key| gpui::Keystroke::parse_with_os(key, gpui::OperatingSystem::Linux).ok())
+    }
+
     fn warning(&self) -> Option<&str> {
         self.status.as_deref().or(if self.loaded.fallback {
             Some("Wanderer could not activate the saved shortcuts on this keyboard. Defaults are active for now.")

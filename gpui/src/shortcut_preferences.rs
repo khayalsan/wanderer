@@ -586,4 +586,18 @@ mod tests {
             }
         }
     }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rename_has_its_own_f2_and_respects_remap_or_disable() {
+        use crate::shortcut_keys::ShortcutAction::{NewTab, RenameFile};
+        let mut p=Preferences::default();
+        assert_eq!(p.effective(RenameFile), Some("f2"));
+        assert!(p.set(NewTab, "f2").is_err());
+        p.set(RenameFile, "ctrl-j").unwrap();
+        assert_eq!(p.effective(RenameFile), Some("ctrl-j"));
+        assert_eq!(p.effective(NewTab), Some("ctrl-t"));
+        p.disable(RenameFile).unwrap();
+        assert_eq!(p.effective(RenameFile), None);
+    }
+
 }
