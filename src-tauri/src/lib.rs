@@ -61,6 +61,8 @@ mod desktop_open_windows;
 #[cfg(target_os = "windows")]
 mod shortcut_icon_windows;
 #[cfg(target_os = "linux")]
+mod desktop_document_linux;
+#[cfg(target_os = "linux")]
 mod desktop_open_linux;
 #[cfg(target_os = "windows")]
 mod file_clipboard_windows;
