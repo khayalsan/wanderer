@@ -94,6 +94,53 @@ impl Receipt {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn from_verified_single_rename(
+        home: &Path,
+        folder: &Path,
+        outcome: &crate::checked_batch_rename::Outcome,
+    ) -> Option<Self> {
+        use crate::checked_batch_rename::ResultKind;
+        let [row] = outcome.rows.as_slice() else {
+            return None;
+        };
+        if outcome.warning.is_some() || row.kind != ResultKind::Renamed {
+            return None;
+        }
+        let location = |leaf: &str| {
+            let path = folder.join(leaf);
+            let label = if let Ok(relative) = path.strip_prefix(home) {
+                format!("~/{}", relative.display())
+            } else {
+                path.to_string_lossy().into_owned()
+            };
+            // Receipt labels are display only. Make edge whitespace visible,
+            // and preserve the changed basename if the folder is very long.
+            let escape = |text: &str| {
+                let (stem, trailing) = text.split_at(text.trim_end().len());
+                let mut shown = crate::tag_catalog::projection::display_label(stem)
+                    .text()
+                    .to_owned();
+                for ch in trailing.chars() {
+                    shown.extend(ch.escape_unicode());
+                }
+                shown
+            };
+            let mut shown = escape(&label);
+            if shown.len() > MAX_LABEL {
+                shown = format!("…/{}", escape(leaf));
+            }
+            display(&shown)
+        };
+        Some(Self {
+            unix_seconds: now(),
+            action: "Rename".into(),
+            source: location(&row.before),
+            destination: location(&row.after),
+            error: None,
+        })
+    }
+
     fn valid(&self) -> bool {
         fn label(text: &str) -> bool {
             !text.is_empty() && text.len() <= MAX_LABEL && !text.chars().any(char::is_control)
@@ -243,5 +290,46 @@ mod tests {
         std::fs::write(&path, future).unwrap();
         assert!(store.append(receipt(106)).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), future);
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_verified_one_file_rename_becomes_display_activity() {
+        use crate::checked_batch_rename::{Outcome, ResultKind, ResultRow};
+        let home = Path::new("/fixture-home");
+        let folder = home.join("Review");
+        let mut outcome = Outcome {
+            rows: vec![ResultRow {
+                before: "Old.txt".into(),
+                after: "New.txt ".into(),
+                kind: ResultKind::Renamed,
+            }],
+            warning: None,
+        };
+        let receipt = Receipt::from_verified_single_rename(home, &folder, &outcome).unwrap();
+        assert_eq!(receipt.action, "Rename");
+        assert_eq!(receipt.source, "~/Review/Old.txt");
+        assert_eq!(
+            receipt.destination,
+            format!("~/Review/New.txt{}", ' '.escape_unicode())
+        );
+        assert_eq!(receipt.error, None);
+        assert!(receipt.valid());
+        assert_eq!(
+            serde_json::from_str::<Receipt>(&serde_json::to_string(&receipt).unwrap()).unwrap(),
+            receipt
+        );
+
+        outcome.warning = Some("Could not verify".into());
+        assert!(Receipt::from_verified_single_rename(home, &folder, &outcome).is_none());
+        outcome.warning = None;
+        outcome.rows[0].kind = ResultKind::Refused("already exists".into());
+        assert!(Receipt::from_verified_single_rename(home, &folder, &outcome).is_none());
+        outcome.rows[0].kind = ResultKind::Renamed;
+        outcome.rows.push(ResultRow {
+            before: "Other.txt".into(),
+            after: "Another.txt".into(),
+            kind: ResultKind::Renamed,
+        });
+        assert!(Receipt::from_verified_single_rename(home, &folder, &outcome).is_none());
     }
 }

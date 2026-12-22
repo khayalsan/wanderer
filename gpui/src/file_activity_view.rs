@@ -132,16 +132,25 @@ struct Labels {
 
 fn record_labels(record: &Receipt) -> Labels {
     let failed = record.error.is_some();
+    // Version-one batch receipts store the exact summary grammar. Keep that
+    // label without changing the wire format or treating display text as a path.
+    let batch = record.action == "Rename" && record.destination
+        .strip_suffix(" names changed")
+        .and_then(|value| value.split_once(" of "))
+        .and_then(|(changed, total)| Some((changed.parse::<u16>().ok()?, total.parse::<u16>().ok()?)))
+        .is_some_and(|(changed, total)| changed <= total);
     let title = match (record.action.as_str(), failed) {
         ("Copy", false) => "Copied",
         ("Move", false) => "Moved",
         ("Copy", true) => "Copy failed",
         ("Move", true) => "Move failed",
-        ("Rename", false) => "Batch rename",
-        ("Rename", true) => "Batch rename needs review",
+        ("Rename", false) if batch => "Batch rename",
+        ("Rename", true) if batch => "Batch rename needs review",
+        ("Rename", false) => "Renamed",
+        ("Rename", true) => "Rename needs review",
         _ => "File operation",
     };
-    if record.action == "Rename" {
+    if batch {
         Labels {
             title,
             source: "Folder",
@@ -835,5 +844,17 @@ mod tests {
             }
         );
         assert_eq!(record.destination, "1 of 3 names changed");
+
+        record.destination = "~/Review/1 of 3 names changed".into();
+        record.error = None;
+        assert_eq!(
+            record_labels(&record),
+            Labels {
+                title: "Renamed",
+                source: "From",
+                destination: "To",
+                note: "Error",
+            }
+        );
     }
 }

@@ -270,6 +270,10 @@ impl SingleRenameReview {
         (self.draft.current_name(), &self.after)
     }
 
+    pub fn folder(&self) -> &Path {
+        self.draft.folder.identity()
+    }
+
     pub fn edit(self) -> SingleRenameDraft {
         self.draft
     }

@@ -444,18 +444,34 @@ impl Browser {
         dialog.surface.focus(window, cx);
         let id = id.clone();
         let after = literal(review.names().1);
-        let job = cx
-            .background_executor()
-            .spawn(async move { review.apply() });
+        let folder = review.folder().to_path_buf();
+        let home = self.home.clone();
+        let job = cx.background_executor().spawn(async move {
+            use wanderer_gpui::file_activity::{ActivityStore, Receipt};
+            let result = review.apply();
+            let record_saved = match result.as_ref() {
+                Ok(outcome) if outcome.warning.is_none()
+                    && matches!(outcome.rows.as_slice(), [row] if row.kind == ResultKind::Renamed) =>
+                {
+                    home.as_deref().and_then(|home| {
+                        let receipt = Receipt::from_verified_single_rename(home, &folder, outcome)?;
+                        Some(ActivityStore::for_user(Some(home))?.append(receipt).is_ok())
+                    }).unwrap_or(false)
+                }
+                _ => true,
+            };
+            (result, record_saved)
+        });
         cx.spawn_in(window, async move |browser, cx| {
-            let result = job.await;
+            let (result, record_saved) = job.await;
             let _ = browser.update_in(cx, |this, window, cx| {
                 let Some(d) = this.single_rename.as_mut().filter(|d| {
                     Rc::ptr_eq(&d.id, &id) && matches!(d.phase, Phase::Writing)
                 }) else { return; };
                 let (message, refresh) = match result {
                     Ok(outcome) if outcome.warning.is_none() && matches!(outcome.rows.as_slice(), [row] if row.kind == ResultKind::Renamed) => {
-                        (format!("Renamed to {after}."), true)
+                        let notice = if record_saved { "" } else { " Could not save this rename in Activity." };
+                        (format!("Renamed to {after}.{notice}"), true)
                     }
                     Ok(outcome) => {
                         let message = outcome.warning.or_else(|| match outcome.rows.as_slice() {
