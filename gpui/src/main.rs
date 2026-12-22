@@ -307,6 +307,7 @@ struct Browser {
     session: session_view::Session,
     tab_motion: wanderer_gpui::reorder::Motion,
     tab_scroll: gpui::ScrollHandle,
+    tab_width_budget: Option<f32>,
     tab_reveal: Option<u64>,
     tab_pointer: Option<gpui::Pixels>,
     tab_content_origin: Rc<Cell<Option<gpui::Pixels>>>,
@@ -411,6 +412,7 @@ impl Browser {
             session,
             tab_motion: Default::default(),
             tab_scroll: gpui::ScrollHandle::new(),
+            tab_width_budget: None,
             tab_reveal: Some(initial_tab),
             tab_pointer: None,
             tab_content_origin: Default::default(),
@@ -2324,22 +2326,7 @@ impl Render for Browser {
                     .bg(rgb(palette.toolbar))
                     .overflow_hidden()
                     .child(settings_view::brand_icon(self.settings.logo(), 26.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .overflow_hidden()
-                            .child(tabs)
-                            .child(
-                                button(cx, "new-tab", "+")
-                                    .flex_shrink_0()
-                                    .on_click(cx.listener(|this, _, _, cx| this.new_tab(cx))),
-                            ),
-                    )
+                    .child(tabs)
                     .child(
                         title_toolbar::control(
                             cx,

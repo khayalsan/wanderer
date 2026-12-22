@@ -10,17 +10,85 @@ use wanderer_gpui::{
     reorder::{GAP, Slot},
 };
 
+const IDEAL_TAB_WIDTH: f32 = 208.;
+const TITLE_TAB_GAP: f32 = 8.;
+
 impl Browser {
     pub fn tab_slots(&self) -> Vec<Slot> {
-        self.state
-            .primary()
-            .tabs
+        let tabs = &self.state.primary().tabs;
+        let bases: Vec<_> = tabs
             .iter()
-            .map(|tab| Slot {
+            .map(|tab| (62. + tab.caption().chars().take(24).count() as f32 * 8.).clamp(156., 230.))
+            .collect();
+        let fraction = comfort_fraction(&bases, self.tab_width_budget);
+        tabs.iter()
+            .zip(bases)
+            .map(|(tab, base)| Slot {
                 id: tab.id,
-                size: (62. + tab.caption().chars().take(24).count() as f32 * 8.).clamp(156., 230.),
+                size: base + (IDEAL_TAB_WIDTH - base).max(0.) * fraction,
             })
             .collect()
+    }
+
+    pub fn tab_strip(&mut self, window: &mut Window, cx: &Context<Self>) -> Div {
+        let scroll = self.tab_scroller(window, cx);
+        let plus_width = Rc::new(Cell::new(None::<Pixels>));
+        let measured_plus = plus_width.clone();
+        let browser = cx.entity().downgrade();
+        let last_width = self.tab_width_budget;
+        let freeze = self.tab_motion.grabbing();
+        // The scroller shrink-wraps its content when it fits. Measure the
+        // available outer track and actual New Tab button instead of feeding
+        // the occupied scroller width back into the sizing calculation.
+        let sensor = canvas(
+            |bounds, _, _| bounds,
+            move |_, rail, window, _| {
+                let Some(plus) = plus_width.get() else { return };
+                let width = (f32::from(rail.size.width - plus) - TITLE_TAB_GAP)
+                    .max(0.)
+                    .floor();
+                if freeze || last_width == Some(width) {
+                    return;
+                }
+                let owner = browser.clone();
+                window.on_next_frame(move |_, cx| {
+                    let _ = owner.update(cx, |this, cx| {
+                        if this.tab_motion.grabbing() || this.tab_width_budget == Some(width) {
+                            return;
+                        }
+                        this.tab_width_budget = Some(width);
+                        this.tab_reveal = Some(this.state.primary().active);
+                        cx.notify();
+                    });
+                });
+            },
+        )
+        .absolute()
+        .inset_0();
+        let plus_sensor = canvas(
+            move |bounds, _, _| measured_plus.set(Some(bounds.size.width)),
+            |_, _, _, _| (),
+        )
+        .absolute()
+        .inset_0();
+        div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .items_center()
+            .gap(px(TITLE_TAB_GAP))
+            .overflow_hidden()
+            .child(sensor)
+            .child(scroll)
+            .child(
+                button(cx, "new-tab", "+")
+                    .relative()
+                    .flex_shrink_0()
+                    .child(plus_sensor)
+                    .on_click(cx.listener(|this, _, _, cx| this.new_tab(cx))),
+            )
     }
 
     pub fn cancel_tab_drag(&mut self, cx: &mut Context<Self>) -> bool {
@@ -65,7 +133,7 @@ impl Browser {
         dragged
     }
 
-    pub fn tab_strip(&mut self, window: &mut Window, cx: &Context<Self>) -> gpui::Stateful<Div> {
+    fn tab_scroller(&mut self, window: &mut Window, cx: &Context<Self>) -> gpui::Stateful<Div> {
         let palette = crate::workspace_palette::get(cx);
         let slots = self.tab_slots();
         let now = Instant::now();
@@ -308,6 +376,21 @@ impl Browser {
     }
 }
 
+fn comfort_fraction(bases: &[f32], budget: Option<f32>) -> f32 {
+    let Some(budget) = budget.filter(|width| width.is_finite() && *width >= 0.) else {
+        return 0.;
+    };
+    let occupied = bases.iter().sum::<f32>() + GAP * bases.len().saturating_sub(1) as f32;
+    let desired = bases
+        .iter()
+        .map(|base| (IDEAL_TAB_WIDTH - *base).max(0.))
+        .sum::<f32>();
+    if desired == 0. {
+        return 0.;
+    }
+    ((budget - occupied) / desired).clamp(0., 1.)
+}
+
 fn reveal_offset(current: f32, viewport: f32, left: f32, right: f32) -> f32 {
     if left < current || right - left > viewport {
         left
@@ -320,7 +403,19 @@ fn reveal_offset(current: f32, viewport: f32, left: f32, right: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::reveal_offset;
+    use super::{comfort_fraction, reveal_offset};
+
+    #[test]
+    fn short_tabs_use_only_spare_width_and_preserve_crowded_slots() {
+        let widths = [156., 230., 178.];
+        assert_eq!(comfort_fraction(&widths, None), 0.);
+        assert_eq!(comfort_fraction(&widths, Some(579.)), 0.);
+        assert_eq!(comfort_fraction(&widths, Some(621.)), 0.5);
+        assert_eq!(comfort_fraction(&widths, Some(900.)), 1.);
+        assert_eq!(comfort_fraction(&[230.], Some(900.)), 0.);
+        assert_eq!(comfort_fraction(&[156.], Some(f32::NAN)), 0.);
+    }
+
     #[test]
     fn reveals_a_tab_by_the_smallest_scroll_distance() {
         assert_eq!(reveal_offset(90., 100., 20., 65.), 20.);
