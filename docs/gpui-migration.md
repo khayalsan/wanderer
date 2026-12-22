@@ -267,3 +267,5 @@ The preview focuses on browsing: tabs, independently navigable split panes, hist
 - A dormant PDF reader reuses the ordinary checked file gate and returns a byte-only snapshot. It matches 1.5's 16 MiB cap and complete header marker within the first 1,024 bytes, checks cancellation between reads, and refuses a source replaced during the held read. This is not PDF parsing, password handling, or a Quick Preview route. Native PDF rendering and its process isolation are still open.
 
 - Crop’s keyboard-accessible **Fit ratio** chooser fits the current rectangle once. It preserves the filename and offers Undo while the fitted bounds are unchanged. It does not lock later numeric or pointer edits and never writes before the usual Review and Save. Native X11 verified exact square output, Undo, rotation after fitting and unchanged pointer-handle behavior.
+
+- Path uses the 1.5 outline folder glyph when the navigation rail has room. The width budget includes the glyph and gap; smaller windows keep the same label-only action. Native X11 verified the glyph pixels, unchanged workspace, and the existing editor at 1,200, 1,000 and 700 px.

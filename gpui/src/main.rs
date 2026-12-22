@@ -2494,6 +2494,7 @@ impl Render for Browser {
             [sidebar_rect.is_some(), details_visible],
             has_right,
             frame.width,
+            f32::from(window.viewport_size().width),
             crumbs,
             cx,
         );

@@ -4,6 +4,7 @@ use wanderer_gpui::crumb_suffix::{self, CrumbSuffix, CurrentCrumb};
 use wanderer_gpui::panes::ActiveFolderOrigin;
 
 const CRUMB_MARK_WIDTH: f32 = 10.;
+const PATH_ICON_MIN_WIDTH: f32 = 900.;
 const CURRENT_WEIGHT: gpui::FontWeight = gpui::FontWeight::SEMIBOLD;
 
 pub(super) fn indexed_search_label() -> &'static str {
@@ -19,6 +20,7 @@ pub(super) enum Glyph {
     Back,
     Forward,
     Parent,
+    Folder,
     Places,
     Details,
     Search,
@@ -33,6 +35,7 @@ impl Glyph {
             Self::Back => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m14.5 5-7 7 7 7"/></svg>"#,
             Self::Forward => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m9.5 5 7 7-7 7"/></svg>"#,
             Self::Parent => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m6 15 6-6 6 6"/></svg>"#,
+            Self::Folder => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 7.5A2.5 2.5 0 0 1 5 5h4.1l2.1 2H19a2.5 2.5 0 0 1 2.5 2.5v9A2.5 2.5 0 0 1 19 21H5a2.5 2.5 0 0 1-2.5-2.5z"/></svg>"#,
             Self::Places => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3" width="19" height="18" rx="2.5"/><path d="M8.5 3v18"/></svg>"#,
             Self::Details => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01" stroke-width="2.6"/></svg>"#,
             Self::Search => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.8" cy="10.8" r="6.6"/><path d="m16 16 5 5"/></svg>"#,
@@ -180,6 +183,7 @@ pub(super) struct NavItem {
     control: Stateful<Div>,
     current: Option<(gpui::ElementId, SharedString)>,
     fixed_icon: bool,
+    leading_icon: bool,
     ancestor_mark: bool,
 }
 
@@ -196,6 +200,7 @@ pub(super) fn nav_item(
         control,
         current: None,
         fixed_icon: false,
+        leading_icon: false,
         ancestor_mark: false,
     }
 }
@@ -237,6 +242,7 @@ pub(super) fn nav_label(
         control,
         current: is_current.then_some((id, accessible)),
         fixed_icon: false,
+        leading_icon: false,
         ancestor_mark: false,
     }
 }
@@ -281,6 +287,7 @@ fn dock_visibility_item(
         control,
         current: None,
         fixed_icon: true,
+        leading_icon: false,
         ancestor_mark: false,
     }
 }
@@ -343,6 +350,7 @@ fn history_item(
         control,
         current: None,
         fixed_icon: true,
+        leading_icon: false,
         ancestor_mark: false,
     }
 }
@@ -423,6 +431,7 @@ pub(super) struct MeasuredRail {
 enum Footprint {
     FixedIcon,
     Text(SharedString),
+    IconText(SharedString),
     Ancestor(SharedString),
     Current(SharedString),
 }
@@ -431,7 +440,7 @@ impl Footprint {
     fn text(&self) -> Option<&SharedString> {
         match self {
             Self::FixedIcon => None,
-            Self::Text(label) | Self::Ancestor(label) | Self::Current(label) => Some(label),
+            Self::Text(label) | Self::IconText(label) | Self::Ancestor(label) | Self::Current(label) => Some(label),
         }
     }
 }
@@ -472,6 +481,8 @@ pub(super) fn rail_key(
             .map(|item| {
                 if item.fixed_icon {
                     Footprint::FixedIcon
+                } else if item.leading_icon {
+                    Footprint::IconText(item.label.clone())
                 } else if item.current.is_some() {
                     Footprint::Current(item.label.clone())
                 } else if item.ancestor_mark {
@@ -620,6 +631,9 @@ fn measured_rail(host: f32, key: &RailKey, window: &Window) -> MeasuredRail {
         .map(|item| match item {
             Footprint::FixedIcon => COMPACT_EDGE,
             Footprint::Text(label) => shape_width(label.clone(), false) + button_padding,
+            Footprint::IconText(label) => {
+                shape_width(label.clone(), false) + button_padding + 16. + 0.375 * rem
+            }
             Footprint::Ancestor(label) => {
                 shape_width(label.clone(), false) + button_padding + gap + CRUMB_MARK_WIDTH
             }
@@ -879,6 +893,7 @@ impl Browser {
         docks_rendered: [bool; 2],
         has_right: bool,
         file_width: f32,
+        nav_width: f32,
         crumbs: Vec<NavItem>,
         cx: &Context<Self>,
     ) -> (Vec<NavItem>, Vec<NavItem>) {
@@ -939,7 +954,19 @@ impl Browser {
             }),
         );
         left.extend(crumbs);
-        if path_ready {
+        if path_ready && nav_width >= PATH_ICON_MIN_WIDTH {
+            left.push(NavItem {
+                label: "Path".into(),
+                control: control(cx, "edit-path", "Path", Glyph::Folder, false, false)
+                    .aria_label("Edit path (Ctrl+L)")
+                    .on_click(cx.listener(|this, _, window, cx| this.open_path_edit(window, cx))),
+                current: None,
+                fixed_icon: false,
+                leading_icon: true,
+                ancestor_mark: false,
+            });
+        } else if path_ready {
+            // Do not spend mandatory navigation width on decoration.
             left.push(nav_item(cx, "edit-path", "Path", |control| {
                 control
                     .flex_shrink_0()
