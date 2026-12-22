@@ -367,3 +367,5 @@ The preview focuses on browsing: tabs, independently navigable split panes, hist
 - On Linux, the full current-folder breadcrumb opens a list of public child folders from the checked listing already on screen. It shows up to 32 folders and tells you when more are available in the pane. Opening or dismissing the list does not read any folders. Choose a child with the pointer or arrow keys and Enter to navigate in the active pane. On Linux/X11, opening the picker read no folders and choosing a child read only that folder. Ancestor breadcrumbs and the compact path editor are unchanged.
 
 - Hover over Location in Details to see the full containing folder for an ordinary selected file or folder. Linux/X11 verified both panes with same-named folders, dismissal on selection and pane changes or hiding Details, and unchanged List/Grid hints. Hovering did not reopen the fixture folders or files.
+
+- File Activity records expand to show the complete stored labels and error or rename summary. Linux/X11 checked mouse and keyboard access, lookalike entries, and held-Enter dismissal, including release in another window. Expanding an entry does not open the recorded paths.
