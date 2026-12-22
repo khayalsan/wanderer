@@ -40,6 +40,29 @@ pub(super) fn passive_details_location_hint(
     )
 }
 
+// A tab's hint is only a label of a committed, already held folder. An
+// unopened restore target is not a source and must not be probed on hover.
+#[cfg(target_os = "linux")]
+pub(super) fn passive_tab_location_hint(
+    value: Stateful<Div>,
+    workspace: u64,
+    tab: wanderer_gpui::workspace::TabId,
+    location: &Arc<wanderer_gpui::navigation::Location>,
+    cx: &Context<Browser>,
+) -> Stateful<Div> {
+    hover_tip::decorate(
+        value.relative(),
+        cx.entity().downgrade(),
+        hover_tip::Scope::CommittedTab(hover_tip::TabSource {
+            workspace,
+            id: tab,
+            location: Arc::downgrade(location),
+        }),
+        location.display_path.clone().into(),
+        workspace_palette::get(cx),
+    )
+}
+
 const DURATION: Duration = Duration::from_millis(215);
 const CELL: f32 = 40.;
 const GAP: f32 = 2.;

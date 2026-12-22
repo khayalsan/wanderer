@@ -315,6 +315,32 @@ impl Browser {
                 let dragged = drag == Some(id);
                 let label = tab.caption();
                 let show_close = slots.len() > 1;
+                #[cfg(target_os = "linux")]
+                let committed = (!self.file_keyboard_blocked()
+                    && !self.sidebar.grabbing()
+                    && !self.tab_motion.grabbing()
+                    && !self.tab_motion.animating()
+                    && !tab.pending
+                    && tab.error.is_none())
+                .then_some(tab.location.as_ref())
+                .flatten();
+                let control = button(cx, ("tab", id as usize), "")
+                    .flex_1()
+                    .min_w_0()
+                    .justify_start()
+                    .aria_label(format!("Open tab {label}"))
+                    .child(file_icon(cx, Kind::Folder, 15.))
+                    .child(div().w_full().truncate().child(label));
+                #[cfg(target_os = "linux")]
+                let control = control.when_some(committed, |tab, location| {
+                    super::view_switch::passive_tab_location_hint(
+                        tab,
+                        self.state.lifetime(),
+                        id,
+                        location,
+                        cx,
+                    )
+                });
                 (
                     dragged,
                     div()
@@ -346,13 +372,7 @@ impl Browser {
                             tab.child(active_tab_glint(palette.accent))
                         })
                         .child(
-                            button(cx, ("tab", id as usize), "")
-                                .flex_1()
-                                .min_w_0()
-                                .justify_start()
-                                .aria_label(format!("Open tab {label}"))
-                                .child(file_icon(cx, Kind::Folder, 15.))
-                                .child(div().w_full().truncate().child(label))
+                            control
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(move |this, event: &MouseDownEvent, window, cx| {

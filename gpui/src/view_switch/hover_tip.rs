@@ -12,6 +12,44 @@ type Owner = Rc<RefCell<Hover>>;
 pub(super) enum Scope {
     Folder(ActiveFolderOrigin),
     Details(OrdinarySelectionOrigin),
+    #[cfg(target_os = "linux")]
+    CommittedTab(TabSource),
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Clone)]
+pub(super) struct TabSource {
+    pub workspace: u64,
+    pub id: wanderer_gpui::workspace::TabId,
+    pub location: std::sync::Weak<wanderer_gpui::navigation::Location>,
+}
+
+#[cfg(target_os = "linux")]
+impl PartialEq for TabSource {
+    fn eq(&self, other: &Self) -> bool {
+        self.workspace == other.workspace
+            && self.id == other.id
+            && self.location.ptr_eq(&other.location)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl TabSource {
+    fn current(&self, browser: &Browser) -> bool {
+        browser.state.lifetime() == self.workspace
+            && !browser.sidebar.grabbing()
+            && !browser.tab_motion.grabbing()
+            && !browser.tab_motion.animating()
+            && browser.state.primary().tabs.iter().any(|tab| {
+                tab.id == self.id
+                    && !tab.pending
+                    && tab.error.is_none()
+                    && tab
+                        .location
+                        .as_ref()
+                        .is_some_and(|live| self.location.as_ptr() == Arc::as_ptr(live))
+            })
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -45,6 +83,8 @@ impl Source {
                 !this.file_keyboard_blocked()
                     && match &self.scope {
                         Scope::Folder(origin) => this.state.is_active_folder_current(origin),
+                        #[cfg(target_os = "linux")]
+                        Scope::CommittedTab(tab) => tab.current(this),
                         Scope::Details(origin) => {
                             this.details_dock_rendered(&this.file_frame(window))
                                 && this.state.ordinary_selection_origin().is_some_and(
@@ -171,9 +211,17 @@ pub(super) fn decorate(
         .child(
             canvas(
                 move |bounds, window, cx| {
+                    let clipped = bounds.intersect(&window.content_mask().bounds);
+                    #[cfg(target_os = "linux")]
+                    let clipped = if matches!(&scope, Scope::CommittedTab(_)) && clipped != bounds {
+                        // Do not arm from a partly hidden overflow tab.
+                        Bounds::new(bounds.origin, Size::default())
+                    } else {
+                        clipped
+                    };
                     let source = Source {
                         scope,
-                        clipped: bounds.intersect(&window.content_mask().bounds),
+                        clipped,
                         viewport: window.viewport_size(),
                         scale: window.scale_factor(),
                         palette,
@@ -199,7 +247,7 @@ pub(super) fn decorate(
                                 let mut state = owner.borrow_mut();
                                 let live = state.source.as_ref() == Some(&source)
                                     && source.contains_hover(window)
-                                    && (!matches!(&source.scope, Scope::Details(_))
+                                    && (matches!(&source.scope, Scope::Folder(_))
                                         || source.current(&browser, window, cx));
                                 if !live {
                                     state.invalidate();
@@ -263,11 +311,13 @@ pub(super) fn decorate(
                         state.stage = Stage::Shown {
                             position: window.mouse_position(),
                             view: cx
-                                .new(|_| Tip(
-                                    source.caption.clone(),
-                                    source.palette,
-                                    matches!(&source.scope, Scope::Details(_)),
-                                ))
+                                .new(|_| {
+                                    Tip(
+                                        source.caption.clone(),
+                                        source.palette,
+                                        !matches!(&source.scope, Scope::Folder(_)),
+                                    )
+                                })
                                 .into(),
                         };
                         window.refresh();
@@ -292,6 +342,33 @@ mod tests {
             caption("List view", Some("Ctrl+Shift+8")).as_ref(),
             "List view (Ctrl+Shift+8)"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn committed_tab_hints_distinguish_the_exact_snapshot_and_tab() {
+        use wanderer_gpui::navigation::Location;
+        let open = Arc::new(Location {
+            name: "Same".into(),
+            display_path: "/synthetic/Same".into(),
+            path: "/synthetic/Same".into(),
+            parent: Some("/synthetic".into()),
+            crumbs: Vec::new(),
+            rows: Vec::new(),
+            hidden_rows: Vec::new(),
+        });
+        let replacement = Arc::new((*open).clone());
+        let tab = |workspace, id, location: &Arc<Location>| {
+            Scope::CommittedTab(TabSource {
+                workspace,
+                id,
+                location: Arc::downgrade(location),
+            })
+        };
+        assert!(tab(1, 2, &open) == tab(1, 2, &open));
+        assert!(tab(1, 2, &open) != tab(1, 2, &replacement));
+        assert!(tab(1, 2, &open) != tab(1, 3, &open));
+        assert!(tab(1, 2, &open) != tab(4, 2, &open));
     }
 
     #[test]
