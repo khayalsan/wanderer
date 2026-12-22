@@ -359,3 +359,5 @@ The preview focuses on browsing: tabs, independently navigable split panes, hist
 - Search results have a keyboard stop after the existing filter controls. Use Up or Down to move to a result and Enter to reveal that exact result in its folder. Changing the query or filters makes the previous results read-only until the next search. Linux/X11 verified duplicate names, scrolling, stale results, paired Enter, and preservation of the other pane’s selection.
 
 - Reset crop restores the full original orientation and Free ratio without changing the output filename or writing a file. Back still retains the prior crop when leaving a transformed preview. Linux/X11 verified original and rotated views, keyboard activation, invalid inputs, and explicit Review and Save. Reset and Review also worked at 400 × 720; Escape dismissed the review without writing a copy.
+
+- On Linux, right-click an ordinary folder and click Pin folder to save it without opening it. The existing context-menu keyboard commands are unchanged. Linux/X11 verified List and Grid, exact same-name folders in two panes, preserved pin order after restart, and no reads from the pinned folders.

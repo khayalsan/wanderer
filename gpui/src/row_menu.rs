@@ -1,10 +1,12 @@
 //! Context actions on confirmed visible file and sidebar rows. Menu commands only open existing
-//! checked workflows; no filesystem mutation is dispatched from the menu.
+//! checked workflows or edit the Pins preference; no target mutation is dispatched.
 use super::*;
 use crate::sidebar_view::Section;
 #[cfg(target_os = "linux")]
-use wanderer_gpui::panes::ActiveFolderOrigin;
+use std::path::Path;
 use wanderer_gpui::panes::EditPathOrigin;
+#[cfg(target_os = "linux")]
+use wanderer_gpui::panes::{ActiveFolderOrigin, OrdinarySelectionOrigin, PaneTypesOrigin};
 
 const WIDTH: f32 = 220.;
 const ROW_HEIGHT: f32 = 34.;
@@ -168,6 +170,48 @@ fn menu_axis(pointer: f32, extent: f32, length: f32) -> f32 {
     wished.clamp(PADDING, (extent - length - PADDING).max(PADDING))
 }
 
+#[cfg(target_os = "linux")]
+fn can_offer_folder_pin(subject: Subject, path: &Path, folder: &Path) -> bool {
+    matches!(
+        subject,
+        Subject::FileRow {
+            kind: Kind::Folder,
+            ..
+        }
+    ) && path.parent().map(Path::as_os_str) == Some(folder.as_os_str())
+}
+
+#[cfg(target_os = "linux")]
+struct PinOffer {
+    selection: OrdinarySelectionOrigin,
+    projection: PaneTypesOrigin,
+    sidebar_revision: u64,
+    press: Option<PinPress>,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PinPress(gpui::Point<gpui::Pixels>);
+
+#[cfg(target_os = "linux")]
+impl PinPress {
+    fn capture(event: &gpui::MouseDownEvent) -> Option<Self> {
+        (event.button == gpui::MouseButton::Left
+            && event.click_count == 1
+            && !event.first_mouse
+            && !event.modifiers.modified())
+        .then_some(Self(event.position))
+    }
+
+    fn completes(self, event: &gpui::ClickEvent) -> bool {
+        matches!(event, gpui::ClickEvent::Mouse(click)
+            if Self::capture(&click.down) == Some(self)
+                && click.up.button == gpui::MouseButton::Left
+                && click.up.click_count == 1
+                && !click.up.modifiers.modified())
+    }
+}
+
 pub(super) struct RowMenu {
     origin: EditPathOrigin,
     row: PathBuf,
@@ -176,6 +220,10 @@ pub(super) struct RowMenu {
     focus: FocusHandle,
     current: usize,
     opened: Instant,
+    #[cfg(target_os = "linux")]
+    pin: Option<PinOffer>,
+    #[cfg(target_os = "linux")]
+    _pin_window_leases: Vec<Subscription>,
     #[cfg(target_os = "linux")]
     sidebar_tab_origin: Option<(ActiveFolderOrigin, u64)>,
     #[cfg(target_os = "linux")]
@@ -191,7 +239,11 @@ impl Browser {
 
     pub(super) fn other_workspace_modal_open(&self) -> bool {
         #[cfg(all(test, target_os = "linux"))]
-        if self.native_draft.as_ref().is_some_and(browser_draft_test::Fixture::owns_input) {
+        if self
+            .native_draft
+            .as_ref()
+            .is_some_and(browser_draft_test::Fixture::owns_input)
+        {
             return true;
         }
         self.settings.is_open()
@@ -309,6 +361,157 @@ impl Browser {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    fn pin_row_offer(
+        &self,
+        kind: Subject,
+        path: &Path,
+        folder: &Path,
+        window: &Window,
+    ) -> Option<PinOffer> {
+        if !can_offer_folder_pin(kind, path, folder)
+            || !window.is_visible()
+            || !window.is_window_active()
+        {
+            return None;
+        }
+        let (width, height) = self.file_frame(window).pane_size(self.state.active_id());
+        if width < 1. || height < 1. {
+            return None;
+        }
+        let (selection, row) = self.state.ordinary_selection_origin()?;
+        if row.kind != Kind::Folder || row.path.as_os_str() != path.as_os_str() {
+            return None;
+        }
+        Some(PinOffer {
+            selection,
+            projection: self.state.folder_types_origin()?,
+            sidebar_revision: self.sidebar_pin_add_revision(path)?,
+            press: None,
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    fn pin_offer_current(&self, menu: &RowMenu, window: &Window) -> bool {
+        let Some(offer) = &menu.pin else { return false };
+        if !menu.focus.is_focused(window)
+            || self.workspace_modal_open()
+            || !self.state.is_edit_path_current(&menu.origin)
+            || !self.state.is_folder_types_current(&offer.projection)
+        {
+            return false;
+        }
+        self.pin_row_offer(menu.subject, &menu.row, menu.origin.base(), window)
+            .is_some_and(|actual| {
+                actual.selection == offer.selection
+                    && actual.sidebar_revision == offer.sidebar_revision
+            })
+    }
+
+    #[cfg(target_os = "linux")]
+    fn retire_pin_offer(&mut self, instance: &FocusHandle, cx: &mut Context<Self>) {
+        if let Some(menu) = &mut self.row_menu
+            && &menu.focus == instance
+            && menu.pin.take().is_some()
+        {
+            cx.notify();
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn pin_press_slot(&mut self, instance: &FocusHandle) -> Option<&mut Option<PinPress>> {
+        let menu = self
+            .row_menu
+            .as_mut()
+            .filter(|menu| &menu.focus == instance)?;
+        Some(&mut menu.pin.as_mut()?.press)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn press_pin_offer(
+        &mut self,
+        instance: &FocusHandle,
+        event: &gpui::MouseDownEvent,
+        window: &Window,
+    ) {
+        let press = self.row_menu.as_ref().and_then(|menu| {
+            if &menu.focus != instance || !self.pin_offer_current(menu, window) {
+                return None;
+            }
+            PinPress::capture(event)
+        });
+        if let Some(slot) = self.pin_press_slot(instance) {
+            *slot = press;
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn release_pin_offer(
+        &mut self,
+        instance: &FocusHandle,
+        event: &gpui::ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self
+            .pin_press_slot(instance)
+            .and_then(Option::take)
+            .is_some_and(|press| press.completes(event))
+            || !self
+                .row_menu
+                .as_ref()
+                .is_some_and(|menu| self.pin_offer_current(menu, window))
+        {
+            return;
+        }
+        let Some(menu) = self.row_menu.take() else {
+            return;
+        };
+        let Some(offer) = menu.pin else { return };
+        self.focus.focus(window, cx);
+        self.add_sidebar_pin_from_menu(menu.row, offer.sidebar_revision, cx);
+        cx.notify();
+    }
+
+    #[cfg(target_os = "linux")]
+    fn pin_pointer_row(&self, instance: &FocusHandle, cx: &Context<Self>) -> gpui::Stateful<Div> {
+        // Kept outside the old keyboard action list: its key-down handler
+        // dismisses immediately, and a held Enter could then reach File Open.
+        let press = instance.clone();
+        let release = instance.clone();
+        let outside = instance.clone();
+        let palette = workspace_palette::get(cx);
+        div()
+            .id("pin-folder-context-click")
+            .role(gpui::Role::MenuItem)
+            .aria_label("Pin folder")
+            .h(px(ROW_HEIGHT))
+            .px_2()
+            .flex()
+            .items_center()
+            .rounded_md()
+            .cursor_pointer()
+            .hover(|row| row.bg(rgb(palette.control_hover)))
+            .child("Pin folder")
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |this, event, w, _| {
+                    this.press_pin_offer(&press, event, w);
+                }),
+            )
+            .on_mouse_up_out(
+                gpui::MouseButton::Left,
+                cx.listener(move |this, _, _, _| {
+                    if let Some(slot) = this.pin_press_slot(&outside) {
+                        *slot = None;
+                    }
+                }),
+            )
+            .on_click(cx.listener(move |this, event, w, cx| {
+                this.release_pin_offer(&release, event, w, cx);
+            }))
+    }
+
     fn open_row_menu(
         &mut self,
         origin: EditPathOrigin,
@@ -359,6 +562,34 @@ impl Browser {
                 }
             })
         });
+        #[cfg(target_os = "linux")]
+        let pin = self.pin_row_offer(subject, &row, origin.base(), window);
+        #[cfg(target_os = "linux")]
+        let mut pin_window_leases = Vec::new();
+        #[cfg(target_os = "linux")]
+        if pin.is_some() {
+            let instance = focus.clone();
+            pin_window_leases.push(cx.observe_window_bounds(window, move |this, _, cx| {
+                this.retire_pin_offer(&instance, cx);
+            }));
+            let instance = focus.clone();
+            pin_window_leases.push(cx.observe_window_activation(
+                window,
+                move |this, window, cx| {
+                    if !window.is_window_active() {
+                        this.retire_pin_offer(&instance, cx);
+                    }
+                },
+            ));
+            let instance = focus.clone();
+            pin_window_leases.push(cx.observe_window_visibility(window, move |this, _, _, cx| {
+                this.retire_pin_offer(&instance, cx);
+            }));
+            let instance = focus.clone();
+            pin_window_leases.push(cx.on_blur(&focus, window, move |this, _, cx| {
+                this.retire_pin_offer(&instance, cx);
+            }));
+        }
         self.row_menu = Some(RowMenu {
             origin,
             row,
@@ -367,6 +598,10 @@ impl Browser {
             focus,
             current: 0,
             opened: Instant::now(),
+            #[cfg(target_os = "linux")]
+            pin,
+            #[cfg(target_os = "linux")]
+            _pin_window_leases: pin_window_leases,
             #[cfg(target_os = "linux")]
             sidebar_tab_origin,
             #[cfg(target_os = "linux")]
@@ -489,14 +724,27 @@ impl Browser {
     pub(super) fn row_context_overlay(&self, window: &Window, cx: &Context<Self>) -> Option<Div> {
         let menu = self.row_menu.as_ref()?;
         let actions = menu.subject.actions();
+        #[cfg(target_os = "linux")]
+        let pin = self
+            .pin_offer_current(menu, window)
+            .then(|| self.pin_pointer_row(&menu.focus, cx));
+        #[cfg(not(target_os = "linux"))]
+        let pin: Option<gpui::Stateful<Div>> = None;
         let keyboard_instance = menu.focus.clone();
         let pointer_instance = menu.focus.clone();
+        #[cfg(target_os = "linux")]
+        let reset_pin_press = menu.focus.clone();
+        #[cfg(target_os = "linux")]
+        let reset_pin_release = menu.focus.clone();
+        #[cfg(target_os = "linux")]
+        let reset_pin_modifiers = menu.focus.clone();
         let palette = workspace_palette::get(cx);
         let viewport = window.viewport_size();
         let width = (f32::from(viewport.width) - 2. * PADDING)
             .min(WIDTH)
             .max(1.);
-        let height = actions.len() as f32 * ROW_HEIGHT + 2. * PADDING;
+        let height =
+            (actions.len() + usize::from(pin.is_some())) as f32 * ROW_HEIGHT + 2. * PADDING;
         let left = menu_axis(f32::from(menu.point.x), f32::from(viewport.width), width);
         let pointer_top = f32::from(menu.point.y);
         let top = menu_axis(pointer_top, f32::from(viewport.height), height);
@@ -508,8 +756,34 @@ impl Browser {
         if reveal.animating {
             window.request_animation_frame();
         }
+        let overlay = div();
+        #[cfg(target_os = "linux")]
+        let overlay = overlay
+            .capture_any_mouse_down(cx.listener(move |this, _, _, _| {
+                if let Some(slot) = this.pin_press_slot(&reset_pin_press) {
+                    *slot = None;
+                }
+            }))
+            .capture_any_mouse_up(cx.listener(move |this, event: &gpui::MouseUpEvent, _, _| {
+                if (event.button != gpui::MouseButton::Left
+                    || event.click_count != 1
+                    || event.modifiers.modified())
+                    && let Some(slot) = this.pin_press_slot(&reset_pin_release)
+                {
+                    *slot = None;
+                }
+            }))
+            .on_modifiers_changed(cx.listener(
+                move |this, event: &gpui::ModifiersChangedEvent, _, _| {
+                    if event.modifiers.modified()
+                        && let Some(slot) = this.pin_press_slot(&reset_pin_modifiers)
+                    {
+                        *slot = None;
+                    }
+                },
+            ));
         Some(
-            div()
+            overlay
                 .absolute()
                 .inset_0()
                 .occlude()
@@ -619,7 +893,8 @@ impl Browser {
                                 .on_click(cx.listener(move |this, _, w, cx| {
                                     this.commit_row_menu(command, &instance, w, cx)
                                 }))
-                        })),
+                        }))
+                        .children(pin),
                 ),
         )
     }
@@ -746,5 +1021,73 @@ mod tests {
                 .actions()
                 .contains(&Command::OpenFolderInNewTab)
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn direct_pin_nominates_only_the_checked_ordinary_child_folder_not_a_peer_or_link() {
+        let subject = |kind| Subject::FileRow {
+            kind,
+            can_open_document: false,
+        };
+        let base = Path::new("/synthetic/Atlas");
+        let child = Path::new("/synthetic/Atlas/Same");
+        assert!(can_offer_folder_pin(subject(Kind::Folder), child, base));
+        assert!(!can_offer_folder_pin(subject(Kind::Link), child, base));
+        assert!(!can_offer_folder_pin(subject(Kind::File), child, base));
+        assert!(!can_offer_folder_pin(Subject::Background, child, base));
+        assert!(!can_offer_folder_pin(subject(Kind::Folder), base, base));
+        assert!(!can_offer_folder_pin(
+            subject(Kind::Folder),
+            Path::new("/synthetic/Birch/Same"),
+            base
+        ));
+        assert!(!can_offer_folder_pin(
+            subject(Kind::Folder),
+            Path::new("/synthetic/Atlas/Nested/Same"),
+            base
+        ));
+        // The new row can be clicked only with its own pointer receipt. It
+        // deliberately cannot become a key-down/hold target in the old menu.
+        assert_eq!(subject(Kind::Folder).actions(), &[Command::OpenFolder]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pin_pointer_rejects_mixed_modified_focusing_or_unpaired_clicks() {
+        let down = gpui::MouseDownEvent {
+            button: gpui::MouseButton::Left,
+            position: point(px(45.), px(62.)),
+            click_count: 1,
+            ..Default::default()
+        };
+        let up = gpui::MouseUpEvent {
+            button: gpui::MouseButton::Left,
+            position: point(px(46.), px(64.)),
+            click_count: 1,
+            ..Default::default()
+        };
+        let event = |down, up| gpui::ClickEvent::Mouse(gpui::MouseClickEvent { down, up });
+        let receipt = PinPress::capture(&down).unwrap();
+        assert!(receipt.completes(&event(down.clone(), up.clone())));
+        assert!(!receipt.completes(&gpui::ClickEvent::default()));
+        let mut other = down.clone();
+        other.position.x += px(1.);
+        assert!(!receipt.completes(&event(other, up.clone())));
+        let mut focusing = down.clone();
+        focusing.first_mouse = true;
+        assert!(PinPress::capture(&focusing).is_none());
+        let mut modified = down.clone();
+        modified.modifiers.control = true;
+        assert!(PinPress::capture(&modified).is_none());
+        let mut mixed = up.clone();
+        mixed.button = gpui::MouseButton::Right;
+        assert!(!receipt.completes(&event(down.clone(), mixed)));
+        let mut late_modifier = up.clone();
+        late_modifier.modifiers.shift = true;
+        assert!(!receipt.completes(&event(down.clone(), late_modifier)));
+        let mut repeat = up;
+        repeat.click_count = 2;
+        assert!(!receipt.completes(&event(down, repeat)));
     }
 }

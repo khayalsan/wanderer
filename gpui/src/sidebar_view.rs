@@ -256,6 +256,31 @@ impl Browser {
         self.sidebar.tab_row_revision(section, path)
     }
 
+    /// A new bookmark may name only the existing selection's exact path.
+    /// This checks profile state without inspecting or opening that path.
+    #[cfg(target_os = "linux")]
+    pub(super) fn sidebar_pin_add_revision(&self, path: &Path) -> Option<u64> {
+        (path.is_absolute()
+            && self.sidebar.store.is_some()
+            && !self.sidebar.saving
+            && self.sidebar.preview.is_none()
+            && self.sidebar.prefs.pins().len() < sidebar::MAX_PINS
+            && !self.sidebar.prefs.pins().iter().any(|pin| pin == path))
+        .then_some(self.sidebar.tab_row_revision)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn add_sidebar_pin_from_menu(
+        &mut self,
+        path: PathBuf,
+        expected: u64,
+        cx: &mut Context<Self>,
+    ) {
+        if self.sidebar_pin_add_revision(&path) == Some(expected) {
+            self.edit_sidebar(cx, |prefs, _| prefs.pin(path));
+        }
+    }
+
     pub(super) fn sidebar_pin_can_remove(&self, path: &Path) -> bool {
         self.sidebar.store.is_some()
             && !self.sidebar.saving
