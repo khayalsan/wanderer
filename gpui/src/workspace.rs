@@ -516,6 +516,21 @@ impl Tab {
         true
     }
 
+    /// Clear only Find. The current listing cannot restore an ordinary
+    /// selection which was absent from the old projected public view.
+    pub fn clear_inline_find(&mut self) -> bool {
+        if self.pending || self.location.is_none() || self.query.is_empty() {
+            return false;
+        }
+        if self.chosen.is_some() && self.legacy_visible_focus().is_none() {
+            self.chosen = None;
+            self.advance_ordinary_selection();
+        }
+        // Existing visual groups are reconciled by intersection and cannot
+        // grow or acquire ordinary action authority as Find broadens.
+        self.set_query(String::new())
+    }
+
     pub fn set_location(&mut self, location: Option<Arc<Location>>) {
         if !self
             .location
@@ -936,6 +951,52 @@ mod tests {
             tab.visible_rows()
                 .any(|row| Some(&row.path) == tab.chosen.as_ref())
         );
+    }
+
+    #[test]
+    fn inline_find_clear_never_resurrects_a_hidden_choice_or_group_member() {
+        use crate::navigation::Kind;
+        let mut workspace = Workspace::new();
+        let mut folder = location("fixture");
+        for name in ["alpha.txt", "beta.txt", "alpha.png"] {
+            folder.rows.push(Row {
+                name: name.into(),
+                path: folder.path.join(name),
+                kind: Kind::File,
+                size: None,
+                modified: None,
+            });
+        }
+        let alpha = folder.path.join("alpha.txt");
+        let beta = folder.path.join("beta.txt");
+        let request = workspace.begin(folder.path.clone(), Intent::Open);
+        assert!(workspace.finish(request, Ok(folder)));
+        let tab = workspace.tab_mut();
+        assert!(tab.set_folder_types(FolderTypes::checked(false, [".txt"]).unwrap()));
+        assert!(tab.choose_visible_single(&alpha));
+        assert!(tab.set_query("alpha".into()));
+        let generation = tab.ordinary_selection_revision();
+        assert!(tab.clear_inline_find());
+        assert_eq!(tab.actionable_single().unwrap().path, alpha);
+        assert_eq!(tab.ordinary_selection_revision(), generation);
+        assert_eq!(tab.visible_rows().count(), 2);
+
+        assert!(tab.choose_visible_single(&beta));
+        assert!(tab.set_query("alpha".into()));
+        assert!(tab.actionable_single().is_none());
+        assert!(tab.clear_inline_find());
+        assert!(tab.chosen.is_none());
+        assert!(tab.actionable_single().is_none());
+
+        assert!(tab.edit_visual_selection(&alpha, SelectionEdit::Toggle));
+        assert!(tab.edit_visual_selection(&beta, SelectionEdit::Toggle));
+        assert!(tab.set_query("alpha".into()));
+        assert!(tab.clear_inline_find());
+        assert!(tab.visual_selected(&alpha));
+        assert!(!tab.visual_selected(&beta));
+        assert!(tab.actionable_single().is_none());
+        assert_eq!(tab.visible_rows().count(), 2);
+        assert!(!tab.clear_inline_find());
     }
 
     #[test]

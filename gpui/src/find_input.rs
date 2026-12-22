@@ -68,6 +68,8 @@ pub struct FindInput {
     marked: Option<Range<usize>>,
     strict_limit: Option<usize>,
     limit_exceeded: bool,
+    #[cfg(target_os = "linux")]
+    text_revision: u64,
     line: Option<(ShapedLine, Bounds<Pixels>)>,
     scroll_x: Pixels,
     dragging: bool,
@@ -89,6 +91,8 @@ impl FindInput {
             marked: None,
             strict_limit: None,
             limit_exceeded: false,
+            #[cfg(target_os = "linux")]
+            text_revision: 0,
             line: None,
             scroll_x: px(0.),
             dragging: false,
@@ -127,7 +131,27 @@ impl FindInput {
         cx.notify();
     }
 
+    #[cfg(target_os = "linux")]
+    fn advance_text_revision(&mut self) {
+        self.text_revision = self.text_revision.checked_add(1).expect("Find revisions exhausted");
+    }
+
+    /// Check the exact committed pane query, not a transient composition.
+    #[cfg(target_os = "linux")]
+    pub(super) fn inline_clear_revision(&self, committed: &str) -> Option<u64> {
+        (!committed.is_empty() && self.submission() == Some(committed))
+            .then_some(self.text_revision)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn clear_inline_value(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.replace_value(String::new(), cx);
+        window.notify_text_input_changed(&self.focus);
+    }
+
     pub fn replace_value(&mut self, value: String, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        self.advance_text_revision();
         self.text = value;
         self.anchor = self.text.len();
         self.caret = self.anchor;
@@ -187,6 +211,8 @@ impl FindInput {
     }
 
     fn publish(&mut self, window: &Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        self.advance_text_revision();
         window.notify_text_input_changed(&self.focus);
         if self.marked.is_none() {
             cx.emit(FindEvent::Changed(self.text.clone()));

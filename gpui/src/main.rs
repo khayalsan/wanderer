@@ -26,6 +26,8 @@ mod file_kind_icons;
 mod file_toolbar_focus;
 #[cfg(target_os = "linux")]
 mod grid_thumbnail_view;
+#[cfg(target_os = "linux")]
+mod find_clear_view;
 mod find_input;
 mod folder_compare_view;
 mod folder_tree_view;
@@ -282,6 +284,8 @@ struct Browser {
     scroll: HashMap<(PaneId, u64), UniformListScrollHandle>,
     zoom: [PaneZoom; 2],
     find: HashMap<(PaneId, u64), (Entity<FindInput>, Subscription)>,
+    #[cfg(target_os = "linux")]
+    inline_find_offer: Option<find_clear_view::Offer>,
     search_dialog: Option<search_dialog::SearchDialog>,
     path_edit: Option<path_edit_view::PathEditor>,
     row_menu: Option<row_menu::RowMenu>,
@@ -415,6 +419,8 @@ impl Browser {
             scroll: HashMap::new(),
             zoom: Default::default(),
             find: HashMap::new(),
+            #[cfg(target_os = "linux")]
+            inline_find_offer: None,
             search_dialog: None,
             path_edit: None,
             row_menu: None,
@@ -710,13 +716,17 @@ impl Browser {
             return;
         };
         if model.tab_mut().set_query(query) {
-            if let Some(scroll) = self.scroll.get(&key) {
-                scroll
-                    .0
-                    .borrow()
-                    .base_handle
-                    .set_offset(point(px(0.), px(0.)));
-            }
+            self.reset_find_scroll(key);
+        }
+    }
+
+    fn reset_find_scroll(&self, key: (PaneId, u64)) {
+        if let Some(scroll) = self.scroll.get(&key) {
+            scroll
+                .0
+                .borrow()
+                .base_handle
+                .set_offset(point(px(0.), px(0.)));
         }
     }
 
@@ -1970,6 +1980,10 @@ impl Browser {
                     }),
             )
             .when_some(find, |panel, input| {
+                #[cfg(target_os = "linux")]
+                let clear = self.inline_find_clear(pane, &input, cx);
+                #[cfg(not(target_os = "linux"))]
+                let clear = None::<Stateful<Div>>;
                 panel.child(
                     div()
                         .flex()
@@ -1978,6 +1992,7 @@ impl Browser {
                         .px_2()
                         .py_1()
                         .child(div().flex_1().min_w_0().child(input))
+                        .children(clear)
                         .child(
                             button(cx, "close-find", "×")
                                 .aria_label("Close Find in folder")
@@ -2431,6 +2446,8 @@ impl Render for Browser {
                     self.sidebar_view(rect.width, window, cx)
                 }
             });
+        #[cfg(target_os = "linux")]
+        self.sync_inline_find_clear(window, cx);
         #[cfg(not(all(test, target_os = "linux")))]
         let (left, right) = {
             let left = self.files(PaneId::Primary, frame, window, cx);
@@ -2786,20 +2803,25 @@ impl Render for Browser {
             .capture_any_mouse_down(cx.listener(|this, _, _, _| {
                 this.details_quick_preview.revoke();
                 this.no_match_recovery.revoke();
+                this.revoke_inline_find_press();
             }))
             .capture_any_mouse_up(cx.listener(|this, event: &gpui::MouseUpEvent, _, _| {
                 if event.button != gpui::MouseButton::Left || event.modifiers.modified() {
                     this.details_quick_preview.revoke();
                     this.no_match_recovery.revoke();
+                    this.revoke_inline_find_press();
                 }
             }))
             .capture_key_down(cx.listener(|this, _, _, _| {
                 this.details_quick_preview.revoke();
                 this.no_match_recovery.revoke();
+                this.revoke_inline_find_press();
             }))
+            .capture_key_up(cx.listener(|this, _, _, _| this.revoke_inline_find_press()))
             .on_modifiers_changed(cx.listener(|this, _, _, _| {
                 this.details_quick_preview.revoke();
                 this.no_match_recovery.revoke();
+                this.revoke_inline_find_press();
             }));
         #[cfg(all(test, target_os = "linux"))]
         let root = root

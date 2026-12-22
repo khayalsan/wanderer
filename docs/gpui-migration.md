@@ -381,3 +381,5 @@ The preview focuses on browsing: tabs, independently navigable split panes, hist
 - A test-only automatic-refresh model checks exact pane and snapshot ownership, preserves a fractional List scroll anchor and visual-only selection through an insertion, and defers changed or unproved object identities. It makes no reads or app state changes; the ordinary app still has no automatic folder refresh.
 
 - When Find or Types hides every result in the active Linux file pane, its empty results view offers Clear search, Clear filters, or Clear search and filters. It reapplies the existing listing without rereading the folder or restoring an old selection. Linux/X11 verified all three labels and matching pointer releases; a genuinely empty folder and hidden-only rows with Show Hidden off do not offer the action.
+
+- The active List’s Find field offers **Clear** when the typed search still has matches. Clearing it keeps Find open for immediate typing, leaves Types and the other pane unchanged, and does not restore a selection the search had hidden. Linux/X11 verified real pointer release and no new file or folder reads in the watched fixture.
