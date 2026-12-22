@@ -1,7 +1,10 @@
 //! Pure, bounded multiline draft for exact UTF-8 bytes. No path, file,
 //! platform text input, clipboard, or persistence authority lives here.
 //! Offsets refer to the editable body, excluding an initial preserved BOM.
-use std::{collections::VecDeque, ops::Range};
+use std::{collections::VecDeque, ops::Range, sync::Arc};
+
+mod geometry;
+pub use geometry::{LineMap, LineSpan, LineViewport, ViewportError};
 
 pub const MAX_DRAFT_BYTES: usize = 64 * 1024;
 const HISTORY_LIMIT: usize = 16;
@@ -85,6 +88,7 @@ struct Snapshot {
 pub struct TextDraft {
     prefix: usize,
     initial: String,
+    generation: Arc<()>,
     current: Snapshot,
     undo: VecDeque<Snapshot>,
     redo: VecDeque<Snapshot>,
@@ -108,6 +112,7 @@ impl TextDraft {
         Ok(Self {
             prefix: if exact.starts_with(BOM) { BOM.len() } else { 0 },
             initial: exact.clone(),
+            generation: Arc::new(()),
             current: Snapshot {
                 exact,
                 selection: Selection::collapsed(0),
@@ -267,6 +272,7 @@ impl TextDraft {
             },
         );
         push_history(&mut self.undo, previous);
+        self.generation = Arc::new(());
         self.redo.clear();
         self.preferred_scalar_column = None;
         Ok(())
@@ -281,6 +287,7 @@ impl TextDraft {
             &mut self.redo,
             std::mem::replace(&mut self.current, previous),
         );
+        self.generation = Arc::new(());
         self.preferred_scalar_column = None;
         true
     }
@@ -290,6 +297,7 @@ impl TextDraft {
             return false;
         };
         push_history(&mut self.undo, std::mem::replace(&mut self.current, next));
+        self.generation = Arc::new(());
         self.preferred_scalar_column = None;
         true
     }
