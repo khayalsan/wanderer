@@ -2,6 +2,8 @@
 //! keeps its existing fallback, and only the exact decoder result can carry
 //! crop provenance. The public workflow moves that sealed frame through an
 //! explicit no-write review and a one-use, sibling-only Save.
+#[cfg(feature = "dev-crop-scene")]
+pub use super::projection::dev_scene::{DevCropScene, DevCropSceneTicket, DevCropSceneWork};
 pub use super::publish::CropSaveOutcome;
 use super::{
     super::read_preview_with_receipt,
@@ -27,6 +29,25 @@ pub struct CheckedCropFrame(BoundFrame);
 impl CheckedCropFrame {
     pub fn image(&self) -> &Arc<RenderImage> {
         self.0.frame()
+    }
+
+    #[cfg(feature = "dev-crop-scene")]
+    pub fn prepare_dev_scene(
+        &self,
+        before: PhotoCrop,
+    ) -> Result<(DevCropSceneTicket, DevCropSceneWork), String> {
+        self.0.prepare_dev_scene(before)
+    }
+
+    #[cfg(feature = "dev-crop-scene")]
+    pub fn run_dev_scene(self, work: DevCropSceneWork) -> (Self, Result<DevCropScene, String>) {
+        let scene = self.0.run_dev_scene(work);
+        (self, scene)
+    }
+
+    #[cfg(feature = "dev-crop-scene")]
+    pub fn dev_scene_source_current(&self) -> bool {
+        self.0.revalidate().is_ok()
     }
 
     /// No writes: checked geometry in the same visual grid, one generated

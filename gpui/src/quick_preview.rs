@@ -15,6 +15,8 @@ pub use photo_source::frame::opener::{
     CheckedCropFrame, CropSaveOutcome, OpenerPhoto, ReviewedPhotoCrop, read_opener_photo,
     validate_crop_name,
 };
+#[cfg(all(target_os = "linux", feature = "ui", feature = "dev-crop-scene"))]
+pub use photo_source::frame::opener::{DevCropScene, DevCropSceneTicket, DevCropSceneWork};
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub mod details_photo;
 

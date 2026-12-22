@@ -8,6 +8,7 @@ publish = false
 [features]
 default = []
 ui = ["dep:gpui", "dep:gpui_platform", "dep:image", "dep:unicode-segmentation"]
+dev-crop-scene = ["ui"]
 
 [[bin]]
 name = "wanderer-gpui"

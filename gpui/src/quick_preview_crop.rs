@@ -1,6 +1,9 @@
 //! Linux-only, exact opener crop. The raster for the modal is the very frame
 //! admitted by Quick Preview. Only a separate, frozen Save can publish.
 use super::*;
+#[cfg(all(test, feature = "dev-crop-scene"))]
+#[path = "quick_preview_crop_dev_scene.rs"]
+mod dev;
 #[path = "quick_preview_crop_pointer.rs"]
 mod pointer;
 use gpui::{Corners, RenderImage};
@@ -39,6 +42,8 @@ pub(super) struct Form {
     status: FocusHandle,
     back: FocusHandle,
     action: FocusHandle,
+    #[cfg(all(test, feature = "dev-crop-scene"))]
+    dev: dev::State,
 }
 
 impl Form {
@@ -72,6 +77,8 @@ impl Form {
 
 impl Drop for Form {
     fn drop(&mut self) {
+        #[cfg(all(test, feature = "dev-crop-scene"))]
+        self.dev.cancel();
         self.stop.store(true, Ordering::Relaxed);
     }
 }
@@ -191,6 +198,8 @@ impl Browser {
         }
         let grid = ImageSize { width, height };
         let values = [0, 0, grid.width, grid.height];
+        #[cfg(all(test, feature = "dev-crop-scene"))]
+        let values = dev::initial_fields(&preview.scope.path, values, cx);
         let fields = std::array::from_fn(|i| {
             cx.new(|cx| FindInput::new_bounded_labeled(values[i].to_string(), LABELS[i], 4, cx))
         });
@@ -245,13 +254,19 @@ impl Browser {
         let pointer = if cx.compositor_name() == "X11" {
             events.push(cx.observe_window_bounds(window, {
                 let id = id.clone();
-                move |this, _, cx| this.invalidate_crop_draw(&id, cx)
+                move |this, _, cx| {
+                    this.invalidate_crop_draw(&id, cx);
+                    #[cfg(all(test, feature = "dev-crop-scene"))]
+                    this.invalidate_dev_crop_scene(&id, false, cx);
+                }
             }));
             events.push(cx.observe_window_activation(window, {
                 let id = id.clone();
                 move |this, window, cx| {
                     if !window.is_window_active() {
                         this.invalidate_crop_draw(&id, cx);
+                        #[cfg(all(test, feature = "dev-crop-scene"))]
+                        this.invalidate_dev_crop_scene(&id, true, cx);
                     }
                 }
             }));
@@ -276,6 +291,8 @@ impl Browser {
             status: cx.focus_handle(),
             back: cx.focus_handle(),
             action: cx.focus_handle(),
+            #[cfg(all(test, feature = "dev-crop-scene"))]
+            dev: dev::State::for_opener(&preview.scope.path, cx),
         });
         focus.focus(window, cx);
         cx.notify();
@@ -295,17 +312,28 @@ impl Browser {
         if !self.current_crop() {
             if let Some(form) = self.quick_preview.as_ref().and_then(|p| p.crop.as_ref()) {
                 form.stop.store(true, Ordering::Relaxed);
+                #[cfg(all(test, feature = "dev-crop-scene"))]
+                form.dev.cancel();
             }
         }
     }
 
     pub(super) fn back_from_crop(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        #[cfg(all(test, feature = "dev-crop-scene"))]
+        let dev_current = self.current_crop();
         let Some(preview) = self.quick_preview.as_mut() else {
             return false;
         };
         let Some(form) = preview.crop.as_mut() else {
             return false;
         };
+        #[cfg(all(test, feature = "dev-crop-scene"))]
+        if form.dev.back(window, cx) && dev_current {
+            let id = form.id.clone();
+            form.status.focus(window, cx);
+            self.invalidate_crop_draw(&id, cx);
+            return true;
+        }
         if form.pointer.as_mut().is_some_and(pointer::Pointer::abort) {
             cx.notify();
             return true;
@@ -331,6 +359,10 @@ impl Browser {
     }
 
     fn review_crop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(all(test, feature = "dev-crop-scene"))]
+        if dev::fixture_mode(cx) {
+            return;
+        }
         let current = self.current_crop();
         if self.preview_reader_busy {
             return;
@@ -421,6 +453,10 @@ impl Browser {
     }
 
     fn save_crop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(all(test, feature = "dev-crop-scene"))]
+        if dev::fixture_mode(cx) {
+            return;
+        }
         if self.preview_reader_busy {
             return;
         }
@@ -490,9 +526,16 @@ impl Browser {
     }
 
     pub(super) fn photo_crop_form(form: &Form, window: &Window, cx: &Context<Self>) -> Div {
+        #[cfg(all(test, feature = "dev-crop-scene"))]
+        if let Some(inspect) = dev::inspect(form, cx) {
+            return inspect;
+        }
         let palette = workspace_palette::get(cx);
         let edit = matches!(form.phase, CropPhase::Edit);
         let review = matches!(form.phase, CropPhase::Review(_));
+        let file_action = edit || review;
+        #[cfg(all(test, feature = "dev-crop-scene"))]
+        let file_action = file_action && !dev::fixture_mode(cx);
         let back = form.back.clone();
         let action = form.action.clone();
         let mut focus: Vec<_> = if edit {
@@ -505,7 +548,7 @@ impl Browser {
             vec![]
         };
         focus.push(back.clone());
-        if edit || review {
+        if file_action {
             focus.push(action.clone());
         }
         let picture = if edit {
@@ -539,6 +582,13 @@ impl Browser {
             .on_key_down(
                 cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
                     let stroke = &event.keystroke;
+                    #[cfg(all(test, feature = "dev-crop-scene"))]
+                    if stroke.key == "q"
+                        && !stroke.modifiers.modified()
+                        && this.finish_dev_crop_scene(window, cx)
+                    {
+                        return;
+                    }
                     match stroke.key.as_str() {
                         "tab"
                             if !stroke.modifiers.alt
@@ -588,6 +638,18 @@ impl Browser {
             )
             .child(div().text_lg().child("Crop photo"));
 
+        #[cfg(all(test, feature = "dev-crop-scene"))]
+        if form.dev.ready() {
+            body = body.child(
+                button(cx, "fixture-rotate-crop", "Rotate 90° (fixture)")
+                    .role(gpui::Role::Button)
+                    .on_click(cx.listener(|this, event: &gpui::ClickEvent, window, cx| {
+                        if event.click_count() == 1 {
+                            this.start_dev_crop_scene(window, cx);
+                        }
+                    })),
+            );
+        }
         if edit || review {
             body = body.child(crop_picture(
                 form.source.clone(),
@@ -596,6 +658,8 @@ impl Browser {
                 pending_draw,
                 drawing,
                 idle_pointer,
+                #[cfg(all(test, feature = "dev-crop-scene"))]
+                form.dev.original_paint(form, cx),
                 cx,
             ));
         }
@@ -712,7 +776,7 @@ impl Browser {
                         this.back_from_crop(window, cx);
                     })),
                 )
-                .when(edit || review, |footer| {
+                .when(file_action, |footer| {
                     footer.child(
                         button(
                             cx,
@@ -757,6 +821,7 @@ fn crop_picture(
     pending_draw: Option<Crop>,
     drawing: Option<pointer::Drawing>,
     idle_pointer: bool,
+    #[cfg(all(test, feature = "dev-crop-scene"))] dev_paint: Option<dev::Paint>,
     cx: &App,
 ) -> Div {
     let palette = workspace_palette::get(cx);
@@ -812,6 +877,10 @@ fn crop_picture(
                 })
             },
             move |bounds, measured, window, _| {
+                #[cfg(all(test, feature = "dev-crop-scene"))]
+                if let Some(dev) = &dev_paint {
+                    dev.clear();
+                }
                 let Some((source, target, grip, resize)) = measured else {
                     if let Some(hook) = &drawing {
                         hook.paint(window, bounds, None);
@@ -840,7 +909,8 @@ fn crop_picture(
                         }
                     }
                 }
-                if let Some(crop) = pending_draw.filter(|_| draw_stays_visible).or(crop) {
+                let overlay = pending_draw.filter(|_| draw_stays_visible).or(crop);
+                if let Some(crop) = overlay {
                     let selected = pointer::projected(target, original, crop);
                     let (left, right, top, bottom) = (
                         selected.left(),
@@ -878,6 +948,10 @@ fn crop_picture(
                             );
                         }
                     }
+                }
+                #[cfg(all(test, feature = "dev-crop-scene"))]
+                if let Some(dev) = &dev_paint {
+                    dev.record(window, bounds, target, image_id, original, overlay);
                 }
             },
         )

@@ -1,6 +1,8 @@
 //! Dormant full-grid viewport derivation. A projection is display-only and
 //! cannot become a BoundFrame, CropProposal, or destination receipt.
 use super::*;
+#[cfg(feature = "dev-crop-scene")]
+pub(super) mod dev_scene;
 mod rotation_review;
 
 use crate::{
