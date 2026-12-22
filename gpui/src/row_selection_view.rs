@@ -41,6 +41,54 @@ fn plain_modifiers(mods: gpui::Modifiers) -> bool {
     !mods.control && !mods.shift && !mods.alt && !mods.platform && !mods.function
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Boundary {
+    First,
+    Last,
+}
+
+impl Boundary {
+    fn key(stroke: &gpui::Keystroke, prefer_character_input: bool) -> Option<Self> {
+        let mods = stroke.modifiers;
+        if prefer_character_input || mods.control || mods.alt || mods.platform || mods.function {
+            return None;
+        }
+        match stroke.key.as_str() {
+            "home" => Some(Self::First),
+            "end" => Some(Self::Last),
+            _ => None,
+        }
+    }
+
+    fn target(
+        self,
+        public: &[usize],
+        display: &[usize],
+        row_count: usize,
+        extend: bool,
+    ) -> Option<(usize, usize)> {
+        // An existing visual range can span the whole projection. Do not
+        // allocate or partially change membership past the existing set cap.
+        if extend && public.len() > wanderer_gpui::marquee::MAX_SLOTS {
+            return None;
+        }
+        let &row = match self {
+            Self::First => public.first(),
+            Self::Last => public.last(),
+        }?;
+        if row >= row_count {
+            return None;
+        }
+        // Hidden slots are not in public. Their real painted positions still
+        // count when mapping the public endpoint back to a scroll line.
+        let index = match self {
+            Self::First => display.iter().position(|&slot| slot == row),
+            Self::Last => display.iter().rposition(|&slot| slot == row),
+        }?;
+        Some((row, index))
+    }
+}
+
 /// Find a real public cell using the rendered geometry, not compressed selection indices.
 fn next_display_row(
     order: &[usize],
@@ -111,6 +159,76 @@ impl Browser {
             if self.state.select_all_visible(&origin) {
                 cx.notify();
             }
+        }
+    }
+
+    pub(super) fn select_file_boundary_key(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(boundary) = Boundary::key(&event.keystroke, event.prefer_character_input) else {
+            return;
+        };
+        // No Home/End binding on the shared root. Input, editor, drawer,
+        // Terminal, and divider handlers keep their own native routing.
+        if !self.focus.is_focused(window)
+            || self.file_keyboard_blocked()
+            || self.marquee.is_some()
+            || self.tab_motion.grabbing()
+            || self.sidebar.grabbing()
+            || cx.has_active_drag()
+        {
+            return;
+        }
+        let pane = self.state.active_id();
+        let Some(origin) = self.state.visual_selection_origin(pane) else {
+            return;
+        };
+        let tab = self.state.active().tab();
+        let Some(folder) = &tab.location else {
+            return;
+        };
+        let extend = event.keystroke.modifiers.shift;
+        let Some((row, index)) = boundary.target(
+            &tab.visible_order(),
+            &tab.display_order(),
+            folder.rows.len(),
+            extend,
+        ) else {
+            return;
+        };
+        cx.stop_propagation();
+        if event.is_held {
+            return;
+        }
+        let path = folder.rows[row].path.clone();
+        let tab_id = tab.id;
+        let width = self.file_width(pane, window);
+        let stride = self.zoom[zoom_owner(pane)]
+            .level
+            .geometry(tab.view.layout, width)
+            .columns;
+        self.last_plain_row_click = None;
+        let accepted = if extend {
+            self.state
+                .edit_visual_selection(&origin, &path, SelectionEdit::Range { add: false })
+        } else {
+            self.state.choose_visible_single(&origin, &path)
+        };
+        if accepted {
+            self.scroll
+                .entry((pane, tab_id))
+                .or_default()
+                .scroll_to_item(
+                    index / stride,
+                    match boundary {
+                        Boundary::First => ScrollStrategy::Top,
+                        Boundary::Last => ScrollStrategy::Bottom,
+                    },
+                );
+            cx.notify();
         }
     }
 
@@ -272,7 +390,65 @@ impl Browser {
 
 #[cfg(test)]
 mod display_navigation_tests {
-    use super::{next_display_row, scoped_select_all_chord, select_all_chord};
+    use super::{Boundary, next_display_row, scoped_select_all_chord, select_all_chord};
+
+    #[test]
+    fn home_end_allow_only_bare_and_shift_canvas_commands() {
+        for (key, boundary) in [
+            ("home", Boundary::First),
+            ("shift-home", Boundary::First),
+            ("end", Boundary::Last),
+            ("shift-end", Boundary::Last),
+        ] {
+            let key = gpui::Keystroke::parse(key).unwrap();
+            assert_eq!(Boundary::key(&key, false), Some(boundary));
+            assert_eq!(Boundary::key(&key, true), None);
+        }
+        for key in [
+            "left",
+            "ctrl-home",
+            "alt-end",
+            "super-end",
+            "ctrl-shift-end",
+        ] {
+            assert_eq!(
+                Boundary::key(&gpui::Keystroke::parse(key).unwrap(), false),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn endpoints_select_public_order_but_scroll_by_true_display_index() {
+        let public = [7, 5, 3];
+        let display = [12, 7, 13, 5, 3, 14];
+        assert_eq!(
+            Boundary::First.target(&public, &display, 8, false),
+            Some((7, 1))
+        );
+        assert_eq!(
+            Boundary::Last.target(&public, &display, 8, true),
+            Some((3, 4))
+        );
+        assert_eq!(Boundary::First.target(&public, &[5, 3], 8, false), None);
+        assert_eq!(Boundary::Last.target(&public, &display, 3, false), None);
+        assert_eq!(Boundary::First.target(&[], &display, 8, false), None);
+    }
+
+    #[test]
+    fn extended_endpoint_refuses_an_over_budget_projection_without_partial_range() {
+        let max = wanderer_gpui::marquee::MAX_SLOTS;
+        let order = (0..=max).collect::<Vec<_>>();
+        assert_eq!(
+            Boundary::Last.target(&order[..max], &order, max + 1, true),
+            Some((max - 1, max - 1))
+        );
+        assert_eq!(Boundary::Last.target(&order, &order, max + 1, true), None);
+        assert_eq!(
+            Boundary::Last.target(&order, &order, max + 1, false),
+            Some((max, max))
+        );
+    }
 
     #[test]
     fn only_exact_control_a_is_the_file_pane_chord() {

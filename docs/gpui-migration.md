@@ -361,3 +361,5 @@ The preview focuses on browsing: tabs, independently navigable split panes, hist
 - Reset crop restores the full original orientation and Free ratio without changing the output filename or writing a file. Back still retains the prior crop when leaving a transformed preview. Linux/X11 verified original and rotated views, keyboard activation, invalid inputs, and explicit Review and Save. Reset and Review also worked at 400 × 720; Escape dismissed the review without writing a copy.
 
 - On Linux, right-click an ordinary folder and click Pin folder to save it without opening it. The existing context-menu keyboard commands are unchanged. Linux/X11 verified List and Grid, exact same-name folders in two panes, preserved pin order after restart, and no reads from the pinned folders.
+
+- Home and End select and scroll to the first or last public item in the active file pane, respecting the current filter and sort. Shift extends a visual range from the existing anchor without granting file-operation targets. Verified on Linux/X11 in List and Grid: text entry and the focused split divider keep their own Home and End behavior.
