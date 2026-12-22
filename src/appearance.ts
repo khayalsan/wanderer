@@ -1,4 +1,4 @@
-import { themePresets } from "./themePresets";
+import { themePresets } from "./themePresets.ts";
 
 export const themes = ["system", "light", "dark", "linen", "lagoon", ...themePresets.map(preset => preset.id), "custom"] as const;
 export type Theme = (typeof themes)[number];

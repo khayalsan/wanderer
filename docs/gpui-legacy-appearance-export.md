@@ -1,0 +1,11 @@
+# Preserved Wanderer 1.5 appearance exporter contract
+`src/appearanceTransfer.ts` is a pure serializer in the 1.x React reference on `gpui`. It accepts the two **raw** values `wanderer.appearance.v1` and `wanderer.logoColor`, plus the exact native label `linux` or `windows`. It does not read storage, open a picker, write files or use the clipboard. It does not change a shipping 1.5 application.
+
+Malformed/non-object/oversize appearance storage and duplicate root keys are not interpreted as settings. Known stored System or named themes, boolean Islands (mapped to Islands/Joined), and available shared asset logo IDs are emitted without fallbacks. A Custom selection is emitted only as its ID so GPUI can report that it is unsupported; no colors or other settings/path data are included. No valid recorded fields means no transfer document.
+
+## Follow-up UI (not implemented)
+Place **Export appearance for Wanderer 2…** in the preserved React `App.tsx` Settings appearance group near the workspace layout/logo, for packaged native Linux/Windows only. On explicit open, read exactly the two allowed values (not a storage key dump); show the serializer's recorded selections as a review and clearly explain what will not transfer. Don't call the effective-value readers, which fill defaults. The released React app may already have persisted effective appearance defaults through its startup save effect, so old JSON alone cannot prove those values were deliberately selected. Describe them as *recorded* and let the person confirm or omit them; a future packaging change can capture genuinely absent keys before normalization. Do not silently generate or claim manually chosen settings.
+
+On separate Save, choose an explicitly selected local destination in a compatible bridge build, with one bounded `.json` write through checked, no-overwrite publication on that platform. Don't loosen the generic editor's suffix rules, guess a destination, overwrite, or treat JSON as executable. An official 1.5 binary without such a build still has no supported exporter.
+
+Synthetic test: `node --test scripts/verify_appearance_transfer.mjs` (Node with TypeScript stripping and JSON module import support). This is not a native exporter or a packaged WebView smoke.
