@@ -84,6 +84,25 @@ Apply. Linux-only previews and actions are not expected on Windows.
   choose a named theme and verify the saved Custom values are still in the editor.
   Do not use a real existing profile for this check.
 
+## Deferred: Show Hidden
+
+The Windows app still omits hidden rows from List and Grid. A pure regression
+test uses preclassified synthetic file, folder, and link entries to check that
+the shared display projection preserves public order and that hidden paths
+cannot acquire public selection or file actions. It does not read a folder or
+exercise Windows attributes. From the x64 MSVC prompt, run:
+
+```cmd
+cargo +stable test --locked --manifest-path gpui/Cargo.toml --lib preclassified_hidden_rows_project_without_public_action_authority
+```
+
+Before enabling Show Hidden, verify actual hidden attributes and dot names on
+a disposable standard-user NTFS fixture. Include a hidden file without the
+system attribute and a hidden directory. In a native window, verify that the
+toggle starts off, hidden rows are display-only in List and Grid, and showing
+them does not reread a folder, grant actions, or change the other pane. The
+pure test does not establish protected system-file handling or native UI parity.
+
 ## Checked backends
 
 Run these from the same prompt. Record the OS build, commit, toolchain, pass/fail
