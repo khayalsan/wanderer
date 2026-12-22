@@ -172,7 +172,7 @@ impl Body {
         }
     }
 
-    pub(super) fn paint(&self, bounds: Bounds<Pixels>, window: &Window) {
+    pub(super) fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window) {
         let y = self.scroll.0.borrow().base_handle.offset().y;
         let Some(probe) = self.probe.0.upgrade() else {
             return;
@@ -203,8 +203,13 @@ impl Body {
             );
         }
         let clip = bounds.intersect(&window.content_mask().bounds);
-        if let Some(thumbnail) = obs.thumbnail.as_mut() {
+        if let Some(thumbnail) = obs
+            .thumbnail
+            .as_mut()
+            .filter(|_| self.active_scope.is_some())
+        {
             thumbnail.viewport(self, bounds, clip, window.viewport_size(), scroll);
+            thumbnail.draw(window);
         }
         obs.body.insert(
             self.pane,
@@ -224,10 +229,10 @@ impl Probe {
         WeakProbe(Rc::downgrade(&self.0))
     }
 
-    fn new() -> Self {
+    fn new(source: Option<PathBuf>) -> Self {
         let thumbnail = std::env::var_os("WANDERER_THUMBNAIL_PROBE")
             .is_some_and(|value| value == "1")
-            .then(thumbnail_viewport::Observation::default);
+            .then(|| thumbnail_viewport::Observation::new(source));
         Self(Rc::new(RefCell::new(Observation {
             thumbnail,
             ..Observation::default()
@@ -236,6 +241,36 @@ impl Probe {
 
     pub(super) fn nominates_thumbnails(&self) -> bool {
         self.0.borrow().thumbnail.is_some()
+    }
+
+    pub(super) fn validate_thumbnail(&self, browser: &Browser, window: &mut Window) {
+        let mut obs = self.0.borrow_mut();
+        let active = browser.state.active_id();
+        let scroll = obs
+            .body
+            .get(&active)
+            .and_then(|p| obs.scroll_stamp(&p.body.scroll));
+        if let Some(thumbnail) = &mut obs.thumbnail {
+            thumbnail.check_live(browser, window, scroll);
+        }
+    }
+
+    pub(super) fn settle_thumbnail(
+        &self,
+        browser: &Browser,
+        window: &mut Window,
+        job: wanderer_gpui::thumbnail_jobs::Job,
+        frame: Option<Arc<gpui::RenderImage>>,
+    ) {
+        let mut obs = self.0.borrow_mut();
+        let active = browser.state.active_id();
+        let scroll = obs
+            .body
+            .get(&active)
+            .and_then(|p| obs.scroll_stamp(&p.body.scroll));
+        if let Some(thumbnail) = &mut obs.thumbnail {
+            thumbnail.settle(browser, window, scroll, job, frame);
+        }
     }
 
     pub(super) fn capture(&self) -> Div {
@@ -434,6 +469,23 @@ impl Probe {
             return;
         }
         let key = event.keystroke.key.as_str();
+        if matches!(key, "f8" | "f11") {
+            let mut obs = probe.0.borrow_mut();
+            let active = browser.state.active_id();
+            let scroll = obs
+                .body
+                .get(&active)
+                .and_then(|p| obs.scroll_stamp(&p.body.scroll));
+            if let Some(thumbnail) = obs.thumbnail.as_mut().filter(|t| t.renders_thumbnail()) {
+                if key == "f8" {
+                    thumbnail.arm(browser, window, scroll, cx);
+                } else {
+                    thumbnail.expose(browser, window, scroll, cx);
+                }
+                cx.stop_propagation();
+                return;
+            }
+        }
         if matches!(key, "f7" | "f9" | "f10") {
             let mut obs = probe.0.borrow_mut();
             if obs.thumbnail.is_some() {
@@ -488,6 +540,29 @@ fn actual_browser_x11_fence() {
     assert_eq!(left.canonicalize().unwrap(), left);
     assert_eq!(right.canonicalize().unwrap(), right);
 
+    let source = std::env::var_os("WANDERER_THUMBNAIL_RENDER")
+        .is_some_and(|value| value == "1")
+        .then(|| {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(root.parent(), Some(Path::new("/tmp")));
+            assert!(
+                root.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with("wanderer-thumbnail-view-test-"))
+            );
+            assert_eq!(
+                std::fs::metadata(&root).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+            assert_eq!(
+                std::env::var_os("XAUTHORITY").as_deref(),
+                Some(root.join("xauth").as_os_str())
+            );
+            assert!(
+                std::env::var("DISPLAY").is_ok_and(|display| display.starts_with("127.0.0.1:"))
+            );
+            left.join("Left001.jpg")
+        });
     gpui_platform::application().run(move |cx| {
         assert_eq!(
             cx.compositor_name(),
@@ -521,7 +596,7 @@ fn actual_browser_x11_fence() {
                         desktop_terminal_view::DesktopTerminal::load(),
                         cx,
                     );
-                    browser.native_fence = Some(Probe::new());
+                    browser.native_fence = Some(Probe::new(source));
                     cx.observe_window_activation(window, |browser: &mut Browser, window, _| {
                         if !window.is_window_active()
                             && let Some(probe) = browser.native_fence.as_ref()
@@ -529,6 +604,9 @@ fn actual_browser_x11_fence() {
                             let mut obs = probe.0.borrow_mut();
                             obs.fence.blur();
                             obs.row_click = None;
+                            if let Some(thumbnail) = &mut obs.thumbnail {
+                                thumbnail.revoke(window);
+                            }
                         }
                     })
                     .detach();

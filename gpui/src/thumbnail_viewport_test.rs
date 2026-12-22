@@ -1,10 +1,14 @@
 //! Test-only provenance for the pure thumbnail planner. Rows observed during
 //! layout/probing cannot enter this recorder: only row canvas paint calls it.
 use super::{Body, ScrollStamp, side};
-use crate::{Browser, Window, zoom_owner};
-use gpui::{Bounds, Pixels, Size};
-use std::{collections::BTreeMap, ops::Range, rc::Rc, sync::Arc};
-use wanderer_gpui::thumbnail_plan::{Viewport, planned_slots};
+use crate::{Browser, Context, Window, zoom_owner};
+use gpui::{Bounds, Corners, ObjectFit, Pixels, RenderImage, Size, point, px, size};
+use std::{collections::BTreeMap, ops::Range, path::PathBuf, rc::Rc, sync::Arc};
+use wanderer_gpui::{
+    quick_preview::thumbnail,
+    thumbnail_jobs::{Job, Jobs},
+    thumbnail_plan::{Viewport, planned_slots},
+};
 
 const GEOMETRY_TOLERANCE: f32 = 0.51;
 
@@ -15,6 +19,7 @@ pub(super) struct Observation {
     duplicate: bool,
     current: Option<Snapshot>,
     prior: Option<u64>,
+    render: Option<RenderProbe>,
 }
 
 struct Line {
@@ -23,6 +28,7 @@ struct Line {
     mask: Bounds<Pixels>,
 }
 
+#[derive(Clone)]
 struct Snapshot {
     frame: u64,
     body: Body,
@@ -31,6 +37,55 @@ struct Snapshot {
     clip: Bounds<Pixels>,
     viewport: Viewport,
     slots: Vec<usize>,
+    decoded_rects: BTreeMap<usize, Bounds<Pixels>>,
+}
+
+/// Exactly one synthetic fixture path in the ignored test, never a real profile.
+/// The independent driver releases an already settled result with F11; the gap
+/// makes stale-disposal testing deterministic without racing the image codec.
+struct RenderProbe {
+    source: PathBuf,
+    jobs: Jobs,
+    live: Option<(Snapshot, usize, Bounds<Pixels>)>,
+    staged: Option<Arc<RenderImage>>,
+    shown: Option<Arc<RenderImage>>,
+}
+
+impl RenderProbe {
+    fn clear(&mut self, window: &mut Window) {
+        if self.live.take().is_some() {
+            println!("THUMBNAIL_DECODE revoked");
+        }
+        self.jobs.invalidate();
+        self.staged.take();
+        if let Some(frame) = self.shown.take() {
+            let _ = window.drop_image(frame);
+        }
+    }
+
+    fn same_paint(&self, current: Option<&Snapshot>) -> bool {
+        self.live.as_ref().is_none_or(|(seen, slot, cell)| {
+            current.is_some_and(|now| {
+                same_geometry(&seen.body, &now.body)
+                    && now.scroll == seen.scroll
+                    && now.window == seen.window
+                    && now.clip == seen.clip
+                    && now.viewport == seen.viewport
+                    && now.slots == seen.slots
+                    && now.decoded_rects.get(slot) == Some(cell)
+            })
+        })
+    }
+}
+
+fn render_image(image: thumbnail::Thumbnail) -> Option<Arc<RenderImage>> {
+    let (w, h) = image.dimensions();
+    let mut bgra = image.rgba().to_vec();
+    for pixel in bgra.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+    let frame = image::RgbaImage::from_raw(w, h, bgra)?;
+    Some(Arc::new(RenderImage::new([image::Frame::new(frame)])))
 }
 
 fn near(a: Pixels, b: Pixels) -> bool {
@@ -89,6 +144,187 @@ fn virtual_range(
 }
 
 impl Observation {
+    pub(super) fn new(source: Option<PathBuf>) -> Self {
+        Self {
+            render: source.map(|source| RenderProbe {
+                source,
+                jobs: Jobs::default(),
+                live: None,
+                staged: None,
+                shown: None,
+            }),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn renders_thumbnail(&self) -> bool {
+        self.render.is_some()
+    }
+
+    pub(super) fn revoke(&mut self, window: &mut Window) {
+        if let Some(render) = &mut self.render {
+            render.clear(window);
+        }
+    }
+
+    pub(super) fn check_live(
+        &mut self,
+        browser: &Browser,
+        window: &mut Window,
+        scroll: Option<ScrollStamp>,
+    ) {
+        if self
+            .render
+            .as_ref()
+            .and_then(|r| r.live.as_ref())
+            .is_some_and(|(seen, _, _)| !Self::live(seen, browser, window, scroll))
+        {
+            self.revoke(window);
+        }
+    }
+
+    pub(super) fn arm(
+        &mut self,
+        browser: &Browser,
+        window: &mut Window,
+        scroll: Option<ScrollStamp>,
+        cx: &mut Context<Browser>,
+    ) {
+        let paint = self.verified(browser, window, scroll).cloned();
+        let Some(render) = &mut self.render else {
+            return;
+        };
+        render.clear(window);
+        let selected = paint.and_then(|paint| {
+            let picked = paint.slots.iter().find_map(|&slot| {
+                let &cell = paint.decoded_rects.get(&slot)?;
+                let row = paint.body.location.rows.get(*paint.body.order.get(slot)?)?;
+                (row.path == render.source).then(|| (slot, cell, row.clone()))
+            });
+            picked.map(|(slot, cell, row)| (paint, slot, cell, row))
+        });
+        let Some((seen, slot, cell, row)) = selected else {
+            println!("THUMBNAIL_DECODE refused");
+            cx.notify();
+            return;
+        };
+        render.jobs.install([slot]);
+        let Some(job) = render.jobs.admit() else {
+            println!("THUMBNAIL_DECODE busy");
+            cx.notify();
+            return;
+        };
+        render.live = Some((seen, slot, cell));
+        println!("THUMBNAIL_DECODE armed {slot}");
+        let worker = cx.background_executor().spawn(async move {
+            let result = thumbnail::load(&row, job.cancel_token())
+                .ok()
+                .and_then(render_image);
+            (job, result)
+        });
+        cx.spawn_in(window, async move |browser, cx| {
+            let (job, result) = worker.await;
+            let _ = browser.update_in(cx, |this, window, _| {
+                if let Some(probe) = &this.native_fence {
+                    probe.settle_thumbnail(this, window, job, result);
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(super) fn settle(
+        &mut self,
+        browser: &Browser,
+        window: &mut Window,
+        scroll: Option<ScrollStamp>,
+        job: Job,
+        result: Option<Arc<RenderImage>>,
+    ) {
+        self.check_live(browser, window, scroll);
+        let current = self.verified(browser, window, scroll).cloned();
+        let Some(render) = &mut self.render else {
+            return;
+        };
+        if render.jobs.settle(&job)
+            && render.same_paint(current.as_ref())
+            && render
+                .live
+                .as_ref()
+                .is_some_and(|(_, slot, _)| *slot == job.slot())
+        {
+            render.staged = result;
+            println!(
+                "THUMBNAIL_DECODE {}",
+                if render.staged.is_some() {
+                    "staged"
+                } else {
+                    "failed"
+                }
+            );
+        } else {
+            println!("THUMBNAIL_DECODE stale worker");
+        }
+    }
+
+    pub(super) fn expose(
+        &mut self,
+        browser: &Browser,
+        window: &mut Window,
+        scroll: Option<ScrollStamp>,
+        cx: &mut Context<Browser>,
+    ) {
+        self.check_live(browser, window, scroll);
+        let current = self.verified(browser, window, scroll).cloned();
+        let Some(render) = &mut self.render else {
+            return;
+        };
+        if render.same_paint(current.as_ref())
+            && let Some(frame) = render.staged.take()
+        {
+            render.shown = Some(frame);
+            println!("THUMBNAIL_EXPOSE approved");
+            cx.notify();
+        } else {
+            println!("THUMBNAIL_EXPOSE absent");
+        }
+    }
+
+    // Runs after actual virtual rows have painted, never during the row measurement
+    // callbacks. An invalid body frame can revoke a held job but never gains a slot.
+    pub(super) fn draw(&mut self, window: &mut Window) {
+        let Some(render) = &mut self.render else {
+            return;
+        };
+        if !render.same_paint(self.current.as_ref()) {
+            render.clear(window);
+            return;
+        }
+        if let (Some(frame), Some((_, _, bounds))) = (&render.shown, &render.live) {
+            let target = ObjectFit::Contain.get_bounds(*bounds, frame.size(0));
+            if window
+                .paint_image(
+                    *bounds,
+                    target,
+                    Corners::all(px(0.)),
+                    frame.clone(),
+                    0,
+                    false,
+                )
+                .is_ok()
+            {
+                println!(
+                    "THUMBNAIL_DRAW {:.0},{:.0},{:.0},{:.0}",
+                    f32::from(target.origin.x),
+                    f32::from(target.origin.y),
+                    f32::from(target.size.width),
+                    f32::from(target.size.height)
+                );
+            }
+        }
+    }
+
     pub(super) fn begin_frame(&mut self) {
         self.frame = self
             .frame
@@ -220,6 +456,40 @@ impl Observation {
         // This test only probes the painted viewport. It does not route the
         // pure planner's optional priority from Details or any automatic I/O.
         let slots = planned_slots(&body.location, &body.order, &viewport, true, None);
+        let mut decoded_rects = BTreeMap::new();
+        if self.render.is_some() && body.layout == crate::Layout::Grid {
+            for &slot in &slots {
+                let line_index = slot / columns;
+                if !viewport.visible.contains(&line_index) {
+                    continue;
+                }
+                let Some(line) = self.lines.get(&line_index) else {
+                    continue;
+                };
+                // A deliberately small synthetic paint well within the cell;
+                // leave tile sizing, semantics, focus and hit testing unchanged.
+                let tile_width = body.geometry.tile_width;
+                if tile_width < 60. || f32::from(line.rect.size.height) < 55. {
+                    continue;
+                }
+                let cell = Bounds::new(
+                    point(
+                        line.rect.origin.x
+                            + px(tile_width * (slot % columns) as f32 + (tile_width - 48.) / 2.),
+                        line.rect.origin.y + px(4.),
+                    ),
+                    size(px(48.), px(32.)),
+                );
+                if cell
+                    .intersect(&line.rect)
+                    .intersect(&line.mask)
+                    .intersect(&clip)
+                    == cell
+                {
+                    decoded_rects.insert(slot, cell);
+                }
+            }
+        }
         self.current = Some(Snapshot {
             frame: self.frame,
             body: body.clone(),
@@ -228,6 +498,7 @@ impl Observation {
             clip,
             viewport,
             slots,
+            decoded_rects,
         });
     }
 
@@ -238,9 +509,18 @@ impl Observation {
         scroll: Option<ScrollStamp>,
     ) -> Option<&Snapshot> {
         let snapshot = self.current.as_ref()?;
+        (snapshot.frame == self.frame && Self::live(snapshot, browser, window, scroll))
+            .then_some(snapshot)
+    }
+
+    fn live(
+        snapshot: &Snapshot,
+        browser: &Browser,
+        window: &Window,
+        scroll: Option<ScrollStamp>,
+    ) -> bool {
         let body = &snapshot.body;
-        if snapshot.frame != self.frame
-            || window.viewport_size() != snapshot.window
+        if window.viewport_size() != snapshot.window
             || !window.is_window_active()
             || browser.workspace_modal_open()
             || browser.sort_menu.is_some()
@@ -255,16 +535,20 @@ impl Observation {
             || browser.zoom[zoom_owner(body.pane)].level != body.zoom
             || scroll != Some(snapshot.scroll)
         {
-            return None;
+            return false;
         }
         let tab = browser.state.active().tab();
-        let scroll = browser.scroll.get(&(body.pane, body.tab))?;
-        (tab.id == body.tab
+        let Some(scroll) = browser.scroll.get(&(body.pane, body.tab)) else {
+            return false;
+        };
+        tab.id == body.tab
             && tab.view.layout == body.layout
-            && Arc::ptr_eq(tab.location.as_ref()?, &body.location)
+            && tab
+                .location
+                .as_ref()
+                .is_some_and(|loc| Arc::ptr_eq(loc, &body.location))
             && Arc::ptr_eq(&tab.display_order(), &body.order)
-            && Rc::ptr_eq(&scroll.0, &body.scroll.0))
-        .then_some(snapshot)
+            && Rc::ptr_eq(&scroll.0, &body.scroll.0)
     }
 
     pub(super) fn report(

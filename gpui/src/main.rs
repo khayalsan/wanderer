@@ -2186,6 +2186,10 @@ impl Browser {
 
 impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(all(test, target_os = "linux"))]
+        if let Some(probe) = &self.native_fence {
+            probe.validate_thumbnail(self, window);
+        }
         self.preview_anchor.clear();
         self.sync_marquee(window, cx);
         let palette = self.settings.palette(settings_view::system_dark(window));

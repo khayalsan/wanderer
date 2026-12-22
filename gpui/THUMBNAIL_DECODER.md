@@ -1,6 +1,6 @@
 # Checked Linux thumbnail decoder
 
-This is a dormant decoder for a single nominated ordinary local PNG or JPEG row in the Linux UI-enabled build. It is not connected to the viewport planner or any app setting. It never runs automatically, saves a thumbnail, writes metadata, or opens another file as a fallback.
+This is a dormant decoder for a single nominated ordinary local PNG or JPEG row in the Linux UI-enabled build. It is not connected to the ordinary runtime viewport or any app setting. It never runs automatically, saves a thumbnail, writes metadata, or opens another file as a fallback.
 
 The decoder reuses the Details reader’s encoded-size, static-image and ancillary-metadata gates: 4 MiB input, at most 2,048 pixels per side and 4 MP, and no compressed PNG metadata. The reader compares the held file and the currently attached path after decoding and scaling. This rejects a byte-identical replacement seen during the job; an earlier listing is not an inode receipt. Cancellation is checked during bounded reads and scaling, before and after the synchronous codec, and after the final validity check.
 
@@ -22,8 +22,8 @@ planner's full-line model.
 Only the live active pane/tab, exact projection, focused window and current
 paint epoch can nominate slots. The trace is just ranks/slot numbers, never
 file authority. A prior witness deliberately expires on any newer paint,
-even when the pane returns to indistinguishable geometry. The proof does
-not implement a renderer hook, cache, read budget, or worker admission.
+even when the pane returns to indistinguishable geometry. The default observer
+does not attach a renderer, cache, reader, or worker.
 
 Use the Linux unit-test executable printed by the first command for TEST_BINARY:
 
@@ -37,3 +37,25 @@ The runner opens its own authenticated Xvfb and observes the synthetic
 image candidates with inotify. No user profile or clipboard is accessed. It verifies real
 scroll and resize, List/Grid and Find projection, peer isolation, pane and
 tab away/back, and no candidate content opens.
+
+## Separate test-only Grid render
+
+Add `--render` to the Python command above (it also requires Pillow and
+ImageMagick's `import`). A second opt-in in the ignored test harness enables
+one fixed synthetic JPEG in the temporary private profile. F8 takes a fresh
+painted nomination and admits only that ordinary currently fully visible
+Grid slot; none of the other candidates are read. A single checked worker
+loads the source with the existing admission and decoder; F11 separately
+releases a settled result so the harness can reproducibly try releasing an
+old result after a scope change. Both controls exist only in this ignored
+test. There is no List thumbnail, generic automatic reader, setting, cache
+or production render path.
+
+The runner uses a 96×48 synthetic EXIF-rotated JPEG. Independent X11 pixel
+capture checks the correct red top / blue bottom orientation after one
+straight RGBA→BGRA conversion, the contained 16×32 image, and no changed
+pixels outside that image. It checks read/open masks on only the selected
+fixture photo, no reads while inactive/offscreen/on the peer or during a
+measurement pass, and disposal through pane, filter, scroll, resize and
+tab/navigation changes. The settled fixture result is a view snapshot, not
+a durable source receipt.
