@@ -484,6 +484,9 @@ impl Browser {
         let Some(form) = self.draw_form(id) else {
             return;
         };
+        if form.ratio.open() {
+            return;
+        }
         let Some(base) = form
             .draft(cx)
             .or_else(|| ImageBounds::new(form.grid.width, form.grid.height).map(PhotoCrop::new))
@@ -574,13 +577,8 @@ impl Browser {
             && let Some(point) = drag.snap.at(drag.base, event.position)
             && let Ok(Some(crop)) = drag.sample(point)
         {
-            for (field, value) in form
-                .fields
-                .iter()
-                .zip([crop.x, crop.y, crop.width, crop.height])
-            {
-                field.update(cx, |input, cx| input.replace_value(value.to_string(), cx));
-            }
+            form.ratio.edited();
+            form.replace_bounds(crop, cx);
             form.message = None;
         }
         // A press begun on the photo isn't a click on a footer control.

@@ -6,6 +6,8 @@ use super::*;
 mod dev;
 #[path = "quick_preview_crop_pointer.rs"]
 mod pointer;
+#[path = "quick_preview_crop_ratio.rs"]
+mod ratio;
 #[path = "quick_preview_crop_rotation.rs"]
 mod rotation;
 use gpui::{Corners, RenderImage};
@@ -44,6 +46,7 @@ pub(super) struct Form {
     status: FocusHandle,
     back: FocusHandle,
     action: FocusHandle,
+    ratio: ratio::State,
     rotation: rotation::State,
     #[cfg(all(test, feature = "dev-crop-scene"))]
     dev: dev::State,
@@ -56,6 +59,16 @@ impl Form {
                 self.phase,
                 CropPhase::Saving(_) | CropPhase::Finished { .. }
             )
+    }
+
+    fn replace_bounds(&self, crop: Crop, cx: &mut Context<Browser>) {
+        for (field, value) in self
+            .fields
+            .iter()
+            .zip([crop.x, crop.y, crop.width, crop.height])
+        {
+            field.update(cx, |input, cx| input.replace_value(value.to_string(), cx));
+        }
     }
 
     fn draft(&self, cx: &App) -> Option<PhotoCrop> {
@@ -226,7 +239,7 @@ impl Browser {
             cx.new(|cx| FindInput::new_bounded_labeled(suggested, "Output file name", 200, cx));
         let id = Rc::new(());
         let mut events = Vec::new();
-        for input in fields.iter().chain(std::iter::once(&leaf)) {
+        for (index, input) in fields.iter().chain(std::iter::once(&leaf)).enumerate() {
             events.push(cx.subscribe_in(input, window, {
                 let id = id.clone();
                 move |this, _, event: &FindEvent, window, cx| {
@@ -244,6 +257,11 @@ impl Browser {
                     };
                     match event {
                         FindEvent::Changed(_) => {
+                            if index < LABELS.len() {
+                                form.ratio.edited();
+                            } else {
+                                form.ratio.close();
+                            }
                             if let Some(pointer) = form.pointer.as_mut() {
                                 pointer.abort();
                             }
@@ -302,6 +320,7 @@ impl Browser {
             status: cx.focus_handle(),
             back: cx.focus_handle(),
             action: cx.focus_handle(),
+            ratio: ratio::State::new(cx),
             rotation: rotation::State::new(cx),
             #[cfg(all(test, feature = "dev-crop-scene"))]
             dev: dev::State::for_opener(&preview.scope.path, cx),
@@ -432,6 +451,7 @@ impl Browser {
         };
         form.phase = CropPhase::Checking;
         form.message = None;
+        form.ratio.close();
         form.crop = Some(draft.crop());
         form.status.focus(window, cx);
         let id = form.id.clone();
@@ -589,6 +609,9 @@ impl Browser {
         if file_action {
             focus.push(action.clone());
         }
+        if edit {
+            focus.extend(form.ratio.focus_order(form.draft(cx)));
+        }
         let picture = if edit {
             form.draft(cx).map(PhotoCrop::crop)
         } else {
@@ -598,7 +621,7 @@ impl Browser {
             .pointer
             .as_ref()
             .and_then(|pointer| pointer.pending(window, form.source.id.0));
-        let drawing = if edit {
+        let drawing = if edit && !form.ratio.open() {
             pointer::Drawing::new(form, cx)
         } else {
             None
@@ -625,6 +648,10 @@ impl Browser {
                         && !stroke.modifiers.modified()
                         && this.finish_dev_crop_scene(window, cx)
                     {
+                        return;
+                    }
+                    if edit && this.crop_ratio_key(&form_id, event, window, cx) {
+                        cx.stop_propagation();
                         return;
                     }
                     match stroke.key.as_str() {
@@ -885,7 +912,14 @@ impl Browser {
                             },
                         )),
                     )
+                })
+                .when(edit, |footer| {
+                    footer.child(ratio::trigger(form, window, cx))
                 }),
+        )
+        .when_some(
+            edit.then(|| ratio::menu(form, cx)).flatten(),
+            |body, menu| body.child(menu),
         )
     }
 }

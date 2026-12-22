@@ -530,6 +530,7 @@ impl Browser {
         let bound = opener.bound.take().unwrap();
         let id = form.id.clone();
         let preview_id = preview.id;
+        form.ratio.close();
         form.rotation.phase = Phase::Rotating(ticket);
         form.message = None;
         form.status.focus(window, cx);
