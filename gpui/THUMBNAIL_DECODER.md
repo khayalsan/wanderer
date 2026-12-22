@@ -1,6 +1,6 @@
 # Checked Linux thumbnail decoder
 
-This is a dormant decoder for a single nominated ordinary local PNG or JPEG row in the Linux UI-enabled build. It is not connected to the ordinary runtime viewport or any app setting. It never runs automatically, saves a thumbnail, writes metadata, or opens another file as a fallback.
+The Linux UI-enabled decoder waits for one nominated ordinary local PNG or JPEG row. The narrow Linux/X11 Grid action below is the only ordinary viewport entry. There is no saved setting or automatic discovery. It never runs automatically, saves a thumbnail, writes metadata, or opens another file as a fallback.
 
 The decoder reuses Details’ encoded-size, static-image and ancillary-metadata gates: 4 MiB input, at most 2,048 pixels per side and 4 MP, and no compressed PNG metadata. Its thumbnail-only reader takes the caller’s exact active folder, not a folder inferred from the row. It binds the folder and its exact direct child with no-follow metadata descriptors, checks their matching Linux mount IDs and supported local filesystem before opening the held file for data, and compares the held file and its current folder/attachment before and after decoding. Checks refuse unknown mounts without falling back to the generic preview reader; pathname metadata lookup is not a promise of no remote metadata traffic. This rejects a byte-identical replacement seen during the job; an earlier listing is not an inode receipt. Cancellation is checked during bounded reads and scaling, before and after the synchronous codec, and after the final validity check.
 
@@ -59,3 +59,19 @@ fixture photo, no reads while inactive/offscreen/on the peer or during a
 measurement pass, and disposal through pane, filter, scroll, resize and
 tab/navigation changes. The settled fixture result is a view snapshot, not
 a durable source receipt.
+
+## Explicit native Grid action (Linux/X11)
+
+The active ordinary Grid folder's footer has **Preview visible images**.
+One press opens at most two ranked, fully visible PNG/JPEG tiles; **Hide
+image previews** clears them. A new scroll, view, filter, folder, pane, tab,
+window size or window-focus change clears the batch instead of rereading files.
+The action stores no setting, performs no idle scanning, and has no List,
+Details, Wayland or Windows equivalent. The existing F8/F11 private test
+controls are separate and not compiled into the application.
+
+`scripts/verify_gpui_visible_images_x11.py BINARY XVFB XAUTH XDOTOOL` runs
+the normal Linux binary with an independent authenticated Xvfb, isolated
+HOME/XDG and synthetic candidate files. It uses xdotool, xmessage, ImageMagick's
+`import`, Tesseract and Pillow to drive the real footer and verify pixels;
+inotify confirms content opens only for the explicitly nominated sources.

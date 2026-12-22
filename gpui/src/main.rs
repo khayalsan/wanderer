@@ -18,6 +18,8 @@ mod file_action_dialog;
 mod file_activity_view;
 mod file_kind_icons;
 mod file_toolbar_focus;
+#[cfg(target_os = "linux")]
+mod grid_thumbnail_view;
 mod find_input;
 mod folder_compare_view;
 mod folder_tree_view;
@@ -249,6 +251,8 @@ fn axis_position(axis: Axis, point: gpui::Point<gpui::Pixels>) -> f32 {
 }
 
 struct Browser {
+    #[cfg(target_os = "linux")]
+    grid_thumbnails: Option<grid_thumbnail_view::GridThumbnails>,
     #[cfg(all(test, target_os = "linux"))]
     native_fence: Option<browser_fence_test::Probe>,
     #[cfg(target_os = "linux")]
@@ -359,7 +363,19 @@ impl Browser {
             |snapshot| snapshot.restore(),
         );
         let initial_tab = state.primary().active;
+        #[cfg(target_os = "linux")]
+        let grid_thumbnails = (cx.compositor_name() == "X11").then(|| {
+            cx.observe_window_bounds(window, |this, window, cx| {
+                if this.revoke_grid_thumbnails(window) { cx.notify(); }
+            }).detach();
+            cx.observe_window_activation(window, |this, window, cx| {
+                if !window.is_window_active() && this.revoke_grid_thumbnails(window) { cx.notify(); }
+            }).detach();
+            grid_thumbnail_view::GridThumbnails::default()
+        });
         let mut browser = Self {
+            #[cfg(target_os = "linux")]
+            grid_thumbnails,
             #[cfg(all(test, target_os = "linux"))]
             native_fence: None,
             #[cfg(target_os = "linux")]
@@ -1196,10 +1212,13 @@ impl Browser {
         zoom: Zoom,
         modified_column: Option<ModifiedColumn>,
         selection: (Option<&VisualSelectionOrigin>, bool, Option<bool>),
+        #[cfg(target_os = "linux")] thumbnail: Option<&grid_thumbnail_view::Body>,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let palette = crate::workspace_palette::get(cx);
         let (origin, display_only, preview_member) = selection;
+        #[cfg(target_os = "linux")]
+        let thumbnail = thumbnail.filter(|body| !display_only && body.candidate(index));
         let tab = self.state.get(pane).map(|workspace| workspace.tab());
         let selected = !display_only && preview_member
             .unwrap_or_else(|| tab.is_some_and(|tab| tab.visual_selected(&row.path)));
@@ -1224,7 +1243,17 @@ impl Browser {
                     .flex_shrink_0()
                     .child(file_kind_icons::entry(cx, row.kind, &row.name, width))
             } else {
-                self.preview_icon(pane, row, width, cx)
+                #[cfg(target_os = "linux")]
+                let draw_glyph = thumbnail.is_none_or(|body| !body.ready(index));
+                #[cfg(not(target_os = "linux"))]
+                let draw_glyph = true;
+                let icon = self.preview_icon(pane, row, width, draw_glyph, cx);
+                #[cfg(target_os = "linux")]
+                let icon = icon.when_some(thumbnail, |icon, body| {
+                    let body = body.clone();
+                    icon.child(canvas(|_,_,_| (), move |bounds, (), window, _| body.observe(index, true, bounds, window)).absolute().inset_0())
+                });
+                icon
             }
         };
         #[cfg(target_os = "linux")]
@@ -1238,8 +1267,13 @@ impl Browser {
             0 => row_namespace,
             generation => format!("file-row-measured-{generation}").into(),
         };
-        div()
-            .id((row_namespace, index))
+        let tile = div();
+        #[cfg(target_os = "linux")]
+        let tile = tile.when_some(thumbnail, |tile, body| {
+            let body = body.clone();
+            tile.relative().child(canvas(|_,_,_| (), move |bounds, (), window, _| body.observe(index, false, bounds, window)).absolute().inset_0())
+        });
+        tile.id((row_namespace, index))
             .when_some(accessible_size, |item, label| item.aria_description(label))
             .when_else(
                 display_only,
@@ -1728,6 +1762,16 @@ impl Browser {
         let browser = cx.entity().downgrade();
         let selected = self.state.active_id() == pane;
         let split = self.state.other_id().is_some();
+        #[cfg(target_os = "linux")]
+        let thumbnail_basis = (grid && selected && !view_moving && !wheel_blocked && self.grid_preview_control_available(pane))
+            .then(|| Some(grid_thumbnail_view::Basis {
+                folder: self.state.active_folder_origin()?,
+                origin: self.state.folder_types_origin()?,
+                location: current.clone()?,
+                order: order.clone(), scroll: scroll.clone(), geometry, zoom,
+            })).flatten();
+        #[cfg(target_os = "linux")]
+        let production_thumbnails = thumbnail_basis.as_ref().and_then(|basis| self.grid_thumbnail_body(basis, window));
         let marquee = selection_origin
             .as_ref()
             .filter(|_| selected && !view_moving && !wheel_blocked)
@@ -1990,6 +2034,8 @@ impl Browser {
                         }),
                     )
                     .when(count != 0, |view_el| {
+                        #[cfg(target_os = "linux")]
+                        let thumbnail_rows_production = production_thumbnails.clone();
                         let body = div()
                                 .relative()
                                 .size_full()
@@ -2030,6 +2076,8 @@ impl Browser {
                                                                         .as_ref()
                                                                         .map(|slots| slots.binary_search(&i).is_ok()),
                                                                 ),
+                                                                #[cfg(target_os = "linux")]
+                                                                thumbnail_rows_production.as_ref(),
                                                                 cx,
                                                             )
                                                         }));
@@ -2059,7 +2107,20 @@ impl Browser {
                                 .child(
                                     canvas(
                                         |_, _, _| (),
-                                        move |bounds, (), window, _| {
+                                        move |bounds, (), window, _cx| {
+                                            #[cfg(target_os = "linux")]
+                                            if let Some(body) = &production_thumbnails {
+                                                body.finish(bounds, browser.clone(), window, _cx);
+                                                let weak = browser.clone();
+                                                let clip = bounds.intersect(&window.content_mask().bounds);
+                                                window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                                                    if phase == DispatchPhase::Capture && clip.contains(&event.position) {
+                                                        let _ = weak.update(cx, |this, cx| {
+                                                            if this.revoke_grid_thumbnails(window) { cx.notify(); }
+                                                        });
+                                                    }
+                                                });
+                                            }
                                             #[cfg(all(test, target_os = "linux"))]
                                             if let Some(body) = &native_body {
                                                 body.paint(bounds, window);
@@ -2151,6 +2212,12 @@ impl Browser {
                     .text_xs()
                     .text_color(rgb(palette.muted))
                     .child(div().flex_1().truncate().child(status))
+                    .children({
+                        #[cfg(target_os = "linux")]
+                        { thumbnail_basis.as_ref().map(|basis| self.grid_thumbnail_control(basis, width < 190., cx)) }
+                        #[cfg(not(target_os = "linux"))]
+                        { None::<Stateful<Div>> }
+                    })
                     .when_some(self.session.error.filter(|_| selected), |bar, message| {
                         bar.child(div().truncate().child(message))
                     })
@@ -2190,6 +2257,8 @@ impl Render for Browser {
         if let Some(probe) = &self.native_fence {
             probe.validate_thumbnail(self, window);
         }
+        #[cfg(target_os = "linux")]
+        self.check_grid_thumbnails(window);
         self.preview_anchor.clear();
         self.sync_marquee(window, cx);
         let palette = self.settings.palette(settings_view::system_dark(window));

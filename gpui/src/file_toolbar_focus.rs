@@ -14,10 +14,12 @@ pub(super) enum Tool {
     Sort,
     Hidden,
     ResetZoom,
+    #[cfg(target_os = "linux")]
+    GridPreview,
 }
 
 impl Tool {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 10 + cfg!(target_os = "linux") as usize] = [
         Self::List,
         Self::Grid,
         Self::Find,
@@ -28,6 +30,8 @@ impl Tool {
         Self::Sort,
         Self::Hidden,
         Self::ResetZoom,
+        #[cfg(target_os = "linux")]
+        Self::GridPreview,
     ];
 }
 
@@ -123,14 +127,24 @@ impl Browser {
         let sizes = self.pane_size_tool_available();
         #[cfg(not(target_os = "linux"))]
         let sizes = false;
-        toolbar_order(
+        let order = toolbar_order(
             !self.find.contains_key(&origin.key()),
             self.state.other_id().is_some(),
             cfg!(target_os = "linux"),
             sizes,
             cfg!(target_os = "linux"),
             self.zoom[zoom_owner(origin.key().0)].level != Zoom::default(),
-        )
+        );
+        #[cfg(target_os = "linux")]
+        let order = {
+            let mut order = order;
+            if self.grid_preview_control_available(origin.key().0) {
+                let index = order.iter().position(|tool| *tool == Tool::ResetZoom).unwrap_or(order.len());
+                order.insert(index, Tool::GridPreview);
+            }
+            order
+        };
+        order
     }
 
     pub(super) fn folder_toolbar_action(

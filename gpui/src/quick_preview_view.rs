@@ -192,7 +192,7 @@ impl Browser {
         })
     }
 
-    pub(super) fn preview_icon(&self, pane: PaneId, row: &Row, width: f32, cx: &App) -> Div {
+    pub(super) fn preview_icon(&self, pane: PaneId, row: &Row, width: f32, draw_glyph: bool, cx: &App) -> Div {
         let tab = self.state.active().tab();
         let scope = (pane == self.state.active_id()
             && row.kind == Kind::File
@@ -210,7 +210,7 @@ impl Browser {
             .relative()
             .size(px(width))
             .flex_shrink_0()
-            .child(file_kind_icons::entry(cx, row.kind, &row.name, width))
+            .when(draw_glyph, |icon| icon.child(file_kind_icons::entry(cx, row.kind, &row.name, width)))
             .when_some(scope, |icon, scope| {
                 icon.child(self.preview_anchor.capture(scope))
             })

@@ -59,6 +59,16 @@ macro_rules! icon {
     };
 }
 
+const IMAGE_ICON: &[u8] = icon!(
+    r#"<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m4 17 5-5 3 3 3-4 6 7"/>"#
+);
+
+#[cfg(target_os = "linux")]
+pub(super) fn paint_image_fallback(window: &mut Window, cx: &App, bounds: gpui::Bounds<gpui::Pixels>) {
+    let color = rgb(workspace_palette::get(cx).image).into();
+    let _ = window.paint_svg(bounds, "wanderer-grid-photo-symbol".into(), Some(IMAGE_ICON), Default::default(), color, cx);
+}
+
 pub(super) fn entry(cx: &App, kind: Kind, name: &str, width: f32) -> gpui::Svg {
     let palette = workspace_palette::get(cx);
     let (data, color) = match classify(kind, name) {
@@ -66,9 +76,7 @@ pub(super) fn entry(cx: &App, kind: Kind, name: &str, width: f32) -> gpui::Svg {
         Glyph::Link => return file_icon(cx, Kind::Link, width),
         Glyph::File => return file_icon(cx, Kind::File, width),
         Glyph::Image => (
-            icon!(
-                r#"<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m4 17 5-5 3 3 3-4 6 7"/>"#
-            ),
+            IMAGE_ICON,
             palette.image,
         ),
         Glyph::Video => (
