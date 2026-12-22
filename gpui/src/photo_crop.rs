@@ -153,6 +153,34 @@ impl PhotoCrop {
         self.transform
     }
 
+    /// The checked Crop scene uses one equivalent tuple for each orientation.
+    /// Mirrors act on the final screen axes: both flips equal a half-turn,
+    /// and removing a half-turn swaps which one-axis reflection is used.
+    /// No crop geometry changes under this equivalent representation.
+    #[cfg(all(target_os = "linux", feature = "ui"))]
+    pub(crate) fn canonical_checked_pose(mut self) -> Option<Self> {
+        let Transform {
+            turns,
+            flip_x,
+            flip_y,
+        } = self.transform;
+        self.transform = match (turns, flip_x, flip_y) {
+            (4.., _, _) => return None,
+            (_, true, true) => Transform {
+                turns: (turns + 2) % 4,
+                flip_x: false,
+                flip_y: false,
+            },
+            (2..=3, true, false) | (2..=3, false, true) => Transform {
+                turns: turns - 2,
+                flip_x: flip_y,
+                flip_y: flip_x,
+            },
+            _ => self.transform,
+        };
+        Some(self)
+    }
+
     pub fn aspect(self) -> Option<AspectRatio> {
         self.aspect
     }
@@ -563,6 +591,121 @@ fn projected_ratio(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(target_os = "linux", feature = "ui"))]
+    #[test]
+    fn checked_poses_collapse_all_aliases_and_preserve_every_action_and_rectangle() {
+        use TransformAction::{FlipHorizontal as H, FlipVertical as V, RotateClockwise as R};
+        use std::collections::BTreeSet;
+
+        // Literal display pixels and independent row/column operations.
+        // A selection marks an off-centre vertical 1×2 rectangle on 3×4.
+        let pixels: Vec<Vec<u8>> =
+            vec![vec![0, 1, 2], vec![3, 4, 5], vec![6, 7, 8], vec![9, 10, 11]];
+        let apply = |p: &[Vec<u8>], action| -> Vec<Vec<u8>> {
+            match action {
+                R => (0..p[0].len())
+                    .map(|x| p.iter().rev().map(|row| row[x]).collect())
+                    .collect(),
+                H => p
+                    .iter()
+                    .map(|row| row.iter().rev().copied().collect())
+                    .collect(),
+                V => p.iter().rev().cloned().collect(),
+            }
+        };
+        let render = |t: Transform| -> Vec<Vec<u8>> {
+            let mut displayed = pixels.clone();
+            for _ in 0..t.turns {
+                displayed = apply(&displayed, R);
+            }
+            if t.flip_x {
+                displayed = apply(&displayed, H);
+            }
+            if t.flip_y {
+                displayed = apply(&displayed, V);
+            }
+            displayed
+        };
+        let rect = |p: &[Vec<u8>]| -> Crop {
+            let at = |token| {
+                p.iter()
+                    .enumerate()
+                    .find_map(|(y, row)| {
+                        row.iter()
+                            .position(|&v| v == token)
+                            .map(|x| (x as u32, y as u32))
+                    })
+                    .unwrap()
+            };
+            let (ax, ay) = at(4);
+            let (bx, by) = at(7);
+            Crop {
+                x: ax.min(bx),
+                y: ay.min(by),
+                width: ax.abs_diff(bx) + 1,
+                height: ay.abs_diff(by) + 1,
+            }
+        };
+        let base = PhotoCrop::new(ImageBounds::new(3, 4).unwrap())
+            .set_pixel(Field::Width, 1.)
+            .unwrap()
+            .set_pixel(Field::Height, 2.)
+            .unwrap()
+            .set_pixel(Field::Left, 1.)
+            .unwrap()
+            .set_pixel(Field::Top, 1.)
+            .unwrap();
+        assert_eq!(base.crop(), rect(&pixels));
+        let mut seen = BTreeSet::new();
+        for turns in 0..4 {
+            for flip_x in [false, true] {
+                for flip_y in [false, true] {
+                    let transform = Transform {
+                        turns,
+                        flip_x,
+                        flip_y,
+                    };
+                    let expected = render(transform);
+                    let alias = PhotoCrop {
+                        transform,
+                        crop: rect(&expected),
+                        ..base
+                    };
+                    let canonical = alias.canonical_checked_pose().unwrap();
+                    assert_eq!(canonical.crop(), alias.crop());
+                    assert_eq!(render(canonical.transform()), expected);
+                    let pose = canonical.transform();
+                    if !seen.insert((pose.turns, pose.flip_x, pose.flip_y)) {
+                        continue;
+                    }
+                    for action in [R, H, V] {
+                        let expected = apply(&expected, action);
+                        let actual = canonical
+                            .transform_by(action)
+                            .canonical_checked_pose()
+                            .unwrap();
+                        assert_eq!(render(actual.transform()), expected);
+                        assert_eq!(actual.crop(), rect(&expected));
+                        if actual.transform() == Transform::default() {
+                            assert_eq!(actual, base);
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(seen.len(), 8);
+        assert_ne!(apply(&apply(&pixels, R), H), apply(&apply(&pixels, H), R));
+        let invalid = PhotoCrop {
+            transform: Transform {
+                turns: 4,
+                flip_x: false,
+                flip_y: false,
+            },
+            ..base
+        };
+        assert!(invalid.canonical_checked_pose().is_none());
+    }
 
     // Results from v1.5.0 src/photoEdit.ts, not from the Rust model.
     #[rustfmt::skip]

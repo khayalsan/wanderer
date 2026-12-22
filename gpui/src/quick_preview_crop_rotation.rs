@@ -3,7 +3,7 @@
 use super::*;
 use gpui::canvas;
 use std::cell::{Cell, RefCell};
-use wanderer_gpui::photo_crop::Transform;
+use wanderer_gpui::photo_crop::{Transform, TransformAction};
 use wanderer_gpui::quick_preview::{
     CropRotation, CropRotationEpoch, CropRotationPresented, CropRotationStep, CropRotationTicket,
     CropRotationWork, ReviewedRotation,
@@ -232,6 +232,16 @@ pub(super) fn surface(
                     flip_x: false,
                     flip_y: false,
                 } => "Rotated 270° clockwise",
+                Transform {
+                    turns: 1,
+                    flip_x: true,
+                    flip_y: false,
+                }
+                | Transform {
+                    turns: 1,
+                    flip_x: false,
+                    flip_y: true,
+                } => "Rotated and flipped",
                 _ => "Transformed photo",
             },
             Some(state.review.clone()),
@@ -417,34 +427,43 @@ pub(super) fn surface(
     } else {
         footer
     };
-    let footer = if let Some((
-        image,
-        Transform {
-            turns: turns @ 1..=3,
-            flip_x: false,
-            flip_y: false,
-        },
-    )) = inspected
-    {
-        let id = form.id.clone();
-        footer.child(
-            button(
-                cx,
-                ("rotate-crop-again", image.0),
-                if turns == 3 {
-                    "Rotate to original"
-                } else {
-                    "Rotate another 90°"
-                },
-            )
-            .role(gpui::Role::Button)
-            .on_click(cx.listener(
-                move |this, event: &gpui::ClickEvent, window, cx| {
-                    if single_left_click(event) {
-                        this.rotate_crop_more(&id, image, window, cx);
-                    }
-                },
-            )),
+    let footer = if let Some((image, pose)) = inspected {
+        let clockwise = if pose.turns == 3 && !pose.flip_x && !pose.flip_y {
+            "Rotate to original"
+        } else {
+            "Rotate another 90°"
+        };
+        footer.flex_wrap().children(
+            [
+                (
+                    "rotate-crop-again",
+                    clockwise,
+                    TransformAction::RotateClockwise,
+                ),
+                (
+                    "project-crop-horizontal",
+                    "Flip horizontal",
+                    TransformAction::FlipHorizontal,
+                ),
+                (
+                    "project-crop-vertical",
+                    "Flip vertical",
+                    TransformAction::FlipVertical,
+                ),
+            ]
+            .into_iter()
+            .map(|(element, label, action)| {
+                let id = form.id.clone();
+                button(cx, (element, image.0), label)
+                    .role(gpui::Role::Button)
+                    .on_click(
+                        cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                            if single_left_click(event) {
+                                this.transform_crop_more(&id, image, action, window, cx);
+                            }
+                        }),
+                    )
+            }),
         )
     } else {
         footer
@@ -555,10 +574,11 @@ impl Browser {
         self.run_crop_rotation(bound, work, id, preview_id, window, cx);
     }
 
-    fn rotate_crop_more(
+    fn transform_crop_more(
         &mut self,
         expected_id: &Rc<()>,
         image: gpui::ImageId,
+        action: TransformAction,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -585,28 +605,29 @@ impl Browser {
         if scene.image().id != image {
             return;
         }
-        if !paint
-            .current
-            .borrow()
-            .as_ref()
-            .is_some_and(|p| p.current_for(scene, window, cx))
-        {
-            form.message =
-                Some("Wait until the whole rotated photo is visible before rotating again.".into());
-            cx.notify();
-            return;
-        }
         let Some(opener) = preview.crop_opener.as_mut() else {
             return;
         };
         let Some(bound) = opener.bound.as_ref() else {
             return;
         };
-        let rotation = match bound.prepare_next_rotation(scene) {
+        let next = {
+            let painted = paint.current.borrow();
+            let Some(painted) = painted
+                .as_ref()
+                .filter(|p| p.current_for(scene, window, cx))
+            else {
+                form.message = Some("Wait until the whole photo is visible to continue.".into());
+                cx.notify();
+                return;
+            };
+            bound.prepare_next_projection(scene, painted, action, window, cx)
+        };
+        let rotation = match next {
             Ok(step) => step,
             Err(reason) => {
                 // A stale checked predecessor cannot remain an actionable
-                // rotated inspection, even if its old pixels still exist.
+                // transform inspection, even if its old pixels still exist.
                 paint.close();
                 scene.retire();
                 let _ = window.drop_image(scene.image().clone());

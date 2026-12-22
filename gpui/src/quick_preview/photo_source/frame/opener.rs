@@ -20,10 +20,10 @@ use super::{
 use crate::{
     image_preview,
     navigation::Row,
-    photo_crop::{ImageSize, PhotoCrop, Transform},
+    photo_crop::{ImageSize, PhotoCrop, Transform, TransformAction},
     quick_preview::{Data, browse, neighbor_eligible},
 };
-use gpui::{Image, RenderImage, SvgRenderer};
+use gpui::{App, Image, RenderImage, SvgRenderer, Window};
 use std::{
     path::Path,
     sync::{Arc, atomic::AtomicBool},
@@ -104,8 +104,18 @@ impl CheckedCropFrame {
         self.0.prepare_vertical_flip(before)
     }
 
-    pub fn prepare_next_rotation(&self, scene: &CropRotation) -> Result<CropRotationStep, String> {
-        self.0.prepare_next_rotation(scene)
+    pub fn prepare_next_projection(
+        &self,
+        scene: &CropRotation,
+        painted: &CropRotationPresented,
+        action: TransformAction,
+        window: &Window,
+        cx: &App,
+    ) -> Result<CropRotationStep, String> {
+        if !painted.current_for(scene, window, cx) {
+            return Err("The whole transformed photo must be visible to continue.".into());
+        }
+        self.0.prepare_next_projection(scene, action)
     }
 
     pub fn run_rotation(self, work: CropRotationWork) -> (Self, Result<CropRotation, String>) {

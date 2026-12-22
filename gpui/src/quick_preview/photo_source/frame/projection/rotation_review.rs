@@ -64,14 +64,10 @@ impl FrozenRotation {
             height: u32::try_from(source.height.0).map_err(|_| INVALID_CROP)?,
         };
         let crop = requested.crop();
-        // Admit only the exact no-composition transforms exposed by the
-        // checked Crop scene. Continue refusing mirrors with any rotation
-        // or a second mirror axis, even with a matching projected frame.
-        let supported = matches!(
-            (transform.turns, transform.flip_x, transform.flip_y),
-            (0..=3, false, false) | (0, true, false) | (0, false, true)
-        );
-        if !supported
+        // Identity belongs to the original editor. Refuse aliases,
+        // even with a matching projected frame and synthetic paint witness.
+        if transform == Transform::default()
+            || requested.canonical_checked_pose() != Some(requested)
             || requested.aspect().is_some()
             || requested.source_size() != original_size
             || !within_frame_budget(original_size.width, original_size.height)
@@ -378,11 +374,12 @@ mod tests {
         let epoch = PaintEpoch::synthetic();
         let original = decode(f.prepare()).unwrap();
         let draft = rotated();
-        let flip = draft.transform_by(TransformAction::FlipHorizontal);
+        let half = draft.transform_by(TransformAction::RotateClockwise);
+        let flip = half.transform_by(TransformAction::FlipHorizontal);
         let aspect = draft
             .choose_aspect(crate::photo_crop::AspectRatio::preset(1, 1))
             .unwrap();
-        let rotated_vertical = draft.transform_by(TransformAction::FlipVertical);
+        let rotated_vertical = half.transform_by(TransformAction::FlipVertical);
         let two_axes = PhotoCrop::new(crate::photo_crop::ImageBounds::new(2, 3).unwrap())
             .transform_by(TransformAction::FlipVertical)
             .transform_by(TransformAction::FlipHorizontal);

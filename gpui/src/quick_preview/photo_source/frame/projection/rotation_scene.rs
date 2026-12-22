@@ -25,7 +25,7 @@ pub struct CropRotation {
     base: PhotoCrop,
 }
 
-/// The fourth turn is not an identity derivative or a transformed Review.
+/// Exact identity is never a derivative or transformed Review.
 pub enum CropRotationStep {
     Project(CropRotationTicket, CropRotationWork),
     Original,
@@ -212,6 +212,9 @@ impl CropRotationPresented {
             && scene.ticket.accepts(scene)
             && Arc::ptr_eq(&self.witness.stamp, &scene.stamp)
             && Arc::ptr_eq(&self.witness.generation, &scene.ticket.0)
+            && self.witness.painted_draft == scene.draft
+            && self.witness.painted_size == scene.draft.oriented_size()
+            && self.witness.stamp.transform == scene.draft.transform()
             && cx.compositor_name() == "X11"
             && window.is_window_active()
             && self.window == window.window_handle().window_id()
@@ -383,21 +386,31 @@ impl BoundFrame {
         if before.source_size() != size {
             return Err(INVALID_CROP.into());
         }
-        Ok(self.rotation_work(before, before.transform_by(action)))
+        let draft = before
+            .transform_by(action)
+            .canonical_checked_pose()
+            .ok_or(INVALID_CROP)?;
+        Ok(self.rotation_work(before, draft))
     }
 
-    pub(in crate::quick_preview) fn prepare_next_rotation(
+    pub(in crate::quick_preview) fn prepare_next_projection(
         &self,
         scene: &CropRotation,
+        action: TransformAction,
     ) -> Result<CropRotationStep, String> {
         self.revalidate_projection(&scene.ticket.0, &scene.stamp)?;
-        let transform = scene.draft.transform();
-        // Keep mirror and quarter-turn inspection disjoint. There is no
-        // composed transform control or new edit authority in this flow.
-        if transform.flip_x || transform.flip_y || !(1..=3).contains(&transform.turns) {
+        if scene.draft.canonical_checked_pose() != Some(scene.draft)
+            || scene.draft.transform() == Transform::default()
+            || scene.draft.aspect().is_some()
+            || scene.draft.transform() != scene.stamp.transform
+        {
             return Err(INVALID_CROP.into());
         }
-        let draft = scene.draft.transform_by(TransformAction::RotateClockwise);
+        let draft = scene
+            .draft
+            .transform_by(action)
+            .canonical_checked_pose()
+            .ok_or(INVALID_CROP)?;
         if draft.transform() == Transform::default() {
             if draft != scene.base {
                 return Err(INVALID_CROP.into());
@@ -491,7 +504,20 @@ mod tests {
         assert_eq!((crop.x, crop.y, crop.width, crop.height), (65, 19, 23, 31));
         assert_eq!(scene.base, base);
         assert!(original.prepare_horizontal_flip(draft).is_err());
-        assert!(original.prepare_next_rotation(&scene).is_err());
+        assert!(matches!(
+            original
+                .prepare_next_projection(&scene, TransformAction::FlipHorizontal)
+                .unwrap(),
+            CropRotationStep::Original,
+        ));
+        let mut displaced_base = scene.clone();
+        displaced_base.base = base.set_pixel(Field::Left, 13.).unwrap();
+        assert!(
+            original
+                .prepare_next_projection(&displaced_base, TransformAction::FlipHorizontal)
+                .is_err()
+        );
+
         let (cancel, work) = original.prepare_horizontal_flip(base).unwrap();
         cancel.cancel();
         assert!(original.run_rotation(work).is_err());
@@ -499,7 +525,7 @@ mod tests {
     }
 
     #[test]
-    fn vertical_projection_keeps_its_original_without_admitting_combinations() {
+    fn vertical_projection_keeps_its_checked_original_and_returns_exact_identity() {
         let bytes = png(140, 100, &vec![0; 140 * 100 * 4], true, false);
         let fixture = Fixture::new("Synthetic.png", &bytes);
         let original = decode(fixture.prepare()).unwrap();
@@ -532,7 +558,12 @@ mod tests {
         assert_eq!(scene.base, base);
         assert!(original.prepare_vertical_flip(draft).is_err());
         assert!(original.prepare_horizontal_flip(draft).is_err());
-        assert!(original.prepare_next_rotation(&scene).is_err());
+        assert!(matches!(
+            original
+                .prepare_next_projection(&scene, TransformAction::FlipVertical)
+                .unwrap(),
+            CropRotationStep::Original,
+        ));
         let (cancel, work) = original.prepare_vertical_flip(base).unwrap();
         cancel.cancel();
         assert!(original.run_rotation(work).is_err());
@@ -557,12 +588,17 @@ mod tests {
         let mut scene = original.run_rotation(work).unwrap();
         assert!(first_ticket.accepts(&scene));
         assert!(original.prepare_rotation(scene.draft()).is_err());
-        assert!(other_read.prepare_next_rotation(&scene).is_err());
+        assert!(
+            other_read
+                .prepare_next_projection(&scene, TransformAction::RotateClockwise)
+                .is_err()
+        );
         crate::quick_preview::RASTER_READS.with(|reads| reads.set(0));
         for expected in [(65, 90, 23, 31), (19, 65, 31, 23)] {
             let old_id = scene.image().id;
-            let CropRotationStep::Project(ticket, work) =
-                original.prepare_next_rotation(&scene).unwrap()
+            let CropRotationStep::Project(ticket, work) = original
+                .prepare_next_projection(&scene, TransformAction::RotateClockwise)
+                .unwrap()
             else {
                 panic!("quarter-turn skipped a projection");
             };
@@ -574,7 +610,9 @@ mod tests {
             assert_eq!((r.x, r.y, r.width, r.height), expected);
         }
         assert!(matches!(
-            original.prepare_next_rotation(&scene).unwrap(),
+            original
+                .prepare_next_projection(&scene, TransformAction::RotateClockwise)
+                .unwrap(),
             CropRotationStep::Original
         ));
         assert_ne!(scene.image().id, original.frame().id);
@@ -582,20 +620,29 @@ mod tests {
 
         let (_, first_work) = original.prepare_rotation(base).unwrap();
         let first_scene = original.run_rotation(first_work).unwrap();
-        let CropRotationStep::Project(canceled, repeat_work) =
-            original.prepare_next_rotation(&first_scene).unwrap()
+        let CropRotationStep::Project(canceled, repeat_work) = original
+            .prepare_next_projection(&first_scene, TransformAction::RotateClockwise)
+            .unwrap()
         else {
             panic!("expected a repeated worker");
         };
         first_scene.retire();
         canceled.cancel();
         assert!(original.run_rotation(repeat_work).is_err());
-        assert!(original.prepare_next_rotation(&first_scene).is_err());
+        assert!(
+            original
+                .prepare_next_projection(&first_scene, TransformAction::RotateClockwise)
+                .is_err()
+        );
 
         let (cancel, work) = original.prepare_rotation(base).unwrap();
         let scene = original.run_rotation(work).unwrap();
         cancel.cancel();
-        assert!(original.prepare_next_rotation(&scene).is_err());
+        assert!(
+            original
+                .prepare_next_projection(&scene, TransformAction::RotateClockwise)
+                .is_err()
+        );
         assert_eq!(std::fs::read(&fixture.source).unwrap(), bytes);
         assert_eq!(
             std::fs::read_dir(fixture.source.parent().unwrap())
