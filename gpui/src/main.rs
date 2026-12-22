@@ -2489,7 +2489,7 @@ fn build_startup_keys(
     }
     let tab_keys = "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport";
     let row_keys = "Wanderer && !FilePaneToolbar && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport";
-    let preview_base = "Wanderer && !PhotoCrop && !DetailsPhotoControl && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport";
+    let preview_base = "Wanderer && !PhotoCrop && !PhotoCropControl && !DetailsPhotoControl && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport";
     let preview_on_space = prefs.map_or(Some(shortcut_keys::PREVIEW), |prefs| {
         prefs.effective(shortcut_keys::ShortcutAction::Preview)
     }) == Some("space");
@@ -2528,7 +2528,7 @@ fn build_startup_keys(
             Preview,
             ToggleQuickPreview,
             Some(if preview_on_space {
-                "Wanderer && !PhotoCrop && !DetailsPhotoControl && !FilePaneToolbar && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport"
+                "Wanderer && !PhotoCrop && !PhotoCropControl && !DetailsPhotoControl && !FilePaneToolbar && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport"
             } else {
                 preview_base
             }),
@@ -2541,7 +2541,7 @@ fn build_startup_keys(
         fixed!(
             "escape",
             DismissSort,
-            Some("Wanderer && !FilePaneToolbar && !FindInput && !SplitDivider && !DockDivider && !FolderTree"),
+            Some("Wanderer && !FilePaneToolbar && !FindInput && !SplitDivider && !DockDivider && !FolderTree && !PhotoCrop"),
         ),
         user!(
             NewTab,

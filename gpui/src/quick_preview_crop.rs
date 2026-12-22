@@ -1,6 +1,8 @@
 //! Linux-only, exact opener crop. The raster for the modal is the very frame
 //! admitted by Quick Preview. Only a separate, frozen Save can publish.
 use super::*;
+#[path = "quick_preview_crop_pointer.rs"]
+mod pointer;
 use gpui::{Corners, RenderImage};
 use wanderer_gpui::{
     panes::EditPathOrigin,
@@ -31,6 +33,7 @@ pub(super) struct Form {
     _events: Vec<Subscription>,
     stop: Arc<AtomicBool>,
     crop: Option<Crop>,
+    pointer: Option<pointer::Pointer>,
     phase: CropPhase,
     message: Option<String>,
     status: FocusHandle,
@@ -104,7 +107,7 @@ impl Browser {
         let focused = control.is_focused(window);
         button(cx, "open-preview-crop", "Crop…")
             .track_focus(&control)
-            .key_context("PhotoCrop")
+            .key_context("PhotoCropControl")
             .role(gpui::Role::Button)
             .when(focused, |button| {
                 button.bg(rgb(workspace_palette::get(cx).accent_soft))
@@ -223,6 +226,9 @@ impl Browser {
                     };
                     match event {
                         FindEvent::Changed(_) => {
+                            if let Some(pointer) = form.pointer.as_mut() {
+                                pointer.abort();
+                            }
                             form.message = None;
                             cx.notify();
                         }
@@ -235,6 +241,24 @@ impl Browser {
                 }
             }));
         }
+        // Numeric editing remains available on unverified compositors.
+        let pointer = if cx.compositor_name() == "X11" {
+            events.push(cx.observe_window_bounds(window, {
+                let id = id.clone();
+                move |this, _, cx| this.invalidate_crop_draw(&id, cx)
+            }));
+            events.push(cx.observe_window_activation(window, {
+                let id = id.clone();
+                move |this, window, cx| {
+                    if !window.is_window_active() {
+                        this.invalidate_crop_draw(&id, cx);
+                    }
+                }
+            }));
+            Some(pointer::Pointer::default())
+        } else {
+            None
+        };
         let focus = fields[0].read(cx).focus.clone();
         preview.crop = Some(Form {
             id,
@@ -246,6 +270,7 @@ impl Browser {
             _events: events,
             stop: Arc::new(AtomicBool::new(false)),
             crop: None,
+            pointer,
             phase: CropPhase::Edit,
             message: None,
             status: cx.focus_handle(),
@@ -278,9 +303,13 @@ impl Browser {
         let Some(preview) = self.quick_preview.as_mut() else {
             return false;
         };
-        let Some(form) = preview.crop.as_ref() else {
+        let Some(form) = preview.crop.as_mut() else {
             return false;
         };
+        if form.pointer.as_mut().is_some_and(pointer::Pointer::abort) {
+            cx.notify();
+            return true;
+        }
         if matches!(form.phase, CropPhase::Saving(_)) {
             // Keep the outcome visible: cancellation can't undo a link.
             form.stop.store(true, Ordering::Relaxed);
@@ -316,6 +345,9 @@ impl Browser {
         else {
             return;
         };
+        if form.pointer.as_ref().is_some_and(pointer::Pointer::editing) {
+            return;
+        }
         let result = (|| {
             if !current {
                 return Err(STALE.into());
@@ -481,6 +513,16 @@ impl Browser {
         } else {
             form.crop
         };
+        let pending_draw = form
+            .pointer
+            .as_ref()
+            .and_then(|pointer| pointer.pending(window, form.source.id.0));
+        let drawing = if edit {
+            pointer::Drawing::new(form, cx)
+        } else {
+            None
+        };
+        let form_id = form.id.clone();
         let mut body = div()
             .flex_1()
             .min_h_0()
@@ -500,6 +542,7 @@ impl Browser {
                                 && !stroke.modifiers.platform
                                 && !stroke.modifiers.function =>
                         {
+                            this.abort_crop_draw(&form_id, cx);
                             let current = focus.iter().position(|item| item.is_focused(window));
                             let next = match current {
                                 Some(index) if stroke.modifiers.shift => {
@@ -542,7 +585,14 @@ impl Browser {
             .child(div().text_lg().child("Crop photo"));
 
         if edit || review {
-            body = body.child(crop_picture(form.source.clone(), form.grid, picture, cx));
+            body = body.child(crop_picture(
+                form.source.clone(),
+                form.grid,
+                picture,
+                pending_draw,
+                drawing,
+                cx,
+            ));
         }
         if edit {
             let fields = div()
@@ -564,8 +614,14 @@ impl Browser {
                         .text_sm()
                         .text_color(rgb(palette.muted))
                         .child(format!(
-                            "Crop bounds in pixels · photo {} × {}",
-                            form.grid.width, form.grid.height
+                            "{} · photo {} × {} pixels",
+                            if form.pointer.is_some() {
+                                "Drag to select or enter crop bounds"
+                            } else {
+                                "Crop bounds"
+                            },
+                            form.grid.width,
+                            form.grid.height
                         )),
                 )
                 .child(fields)
@@ -693,61 +749,78 @@ fn crop_picture(
     source: Arc<RenderImage>,
     original: ImageSize,
     crop: Option<Crop>,
+    pending_draw: Option<Crop>,
+    drawing: Option<pointer::Drawing>,
     cx: &App,
 ) -> Div {
     let palette = workspace_palette::get(cx);
     let scrim = rgba(palette.scrim);
     let accent = rgb(palette.accent);
-    div()
+    let stage = div()
         .relative()
         .flex_1()
         .min_h_0()
         .overflow_hidden()
-        .bg(rgb(palette.canvas))
-        .child(
-            canvas(
-                move |bounds, _, _| {
-                    picture::fit_image_bounds(&source, bounds)
-                        .map(|target| (source.clone(), target))
-                },
-                move |bounds, measured, window, _| {
-                    let Some((source, target)) = measured else {
-                        return;
-                    };
-                    let _ =
-                        window.paint_image(bounds, target, Corners::all(px(0.)), source, 0, false);
-                    if let Some(crop) = crop {
-                        let scalex = f32::from(target.size.width) / original.width as f32;
-                        let scaley = f32::from(target.size.height) / original.height as f32;
-                        let left = target.left() + px(crop.x as f32 * scalex);
-                        let right = target.left() + px((crop.x + crop.width) as f32 * scalex);
-                        let top = target.top() + px(crop.y as f32 * scaley);
-                        let bottom = target.top() + px((crop.y + crop.height) as f32 * scaley);
-                        for (x1, y1, x2, y2) in [
-                            (target.left(), target.top(), target.right(), top),
-                            (target.left(), bottom, target.right(), target.bottom()),
-                            (target.left(), top, left, bottom),
-                            (right, top, target.right(), bottom),
-                        ] {
-                            if x2 > x1 && y2 > y1 {
-                                window.paint_quad(gpui::fill(
-                                    Bounds::from_corners(point(x1, y1), point(x2, y2)),
-                                    scrim,
-                                ));
-                            }
-                        }
-                        let selected = Bounds::from_corners(point(left, top), point(right, bottom));
-                        window.paint_quad(
-                            gpui::fill(selected, rgba(0))
-                                .border_widths(px(1.))
-                                .border_color(accent),
-                        );
+        .bg(rgb(palette.canvas));
+    let stage = if let Some(hook) = &drawing {
+        hook.stage(stage)
+    } else {
+        stage
+    };
+    stage.child(
+        canvas(
+            move |bounds, _, _| {
+                picture::fit_image_bounds(&source, bounds).map(|target| (source.clone(), target))
+            },
+            move |bounds, measured, window, _| {
+                let Some((source, target)) = measured else {
+                    if let Some(hook) = &drawing {
+                        hook.paint(window, bounds, None);
                     }
-                },
-            )
-            .absolute()
-            .inset_0(),
+                    return;
+                };
+                let image_id = source.id.0;
+                let painted = window
+                    .paint_image(bounds, target, Corners::all(px(0.)), source, 0, false)
+                    .is_ok();
+                let draw_stays_visible = drawing.as_ref().is_some_and(|hook| {
+                    hook.paint(window, bounds, painted.then_some((target, image_id)))
+                });
+                if !painted {
+                    return;
+                }
+                if let Some(crop) = pending_draw.filter(|_| draw_stays_visible).or(crop) {
+                    let scalex = f32::from(target.size.width) / original.width as f32;
+                    let scaley = f32::from(target.size.height) / original.height as f32;
+                    let left = target.left() + px(crop.x as f32 * scalex);
+                    let right = target.left() + px((crop.x + crop.width) as f32 * scalex);
+                    let top = target.top() + px(crop.y as f32 * scaley);
+                    let bottom = target.top() + px((crop.y + crop.height) as f32 * scaley);
+                    for (x1, y1, x2, y2) in [
+                        (target.left(), target.top(), target.right(), top),
+                        (target.left(), bottom, target.right(), target.bottom()),
+                        (target.left(), top, left, bottom),
+                        (right, top, target.right(), bottom),
+                    ] {
+                        if x2 > x1 && y2 > y1 {
+                            window.paint_quad(gpui::fill(
+                                Bounds::from_corners(point(x1, y1), point(x2, y2)),
+                                scrim,
+                            ));
+                        }
+                    }
+                    let selected = Bounds::from_corners(point(left, top), point(right, bottom));
+                    window.paint_quad(
+                        gpui::fill(selected, rgba(0))
+                            .border_widths(px(1.))
+                            .border_color(accent),
+                    );
+                }
+            },
         )
+        .absolute()
+        .inset_0(),
+    )
 }
 
 #[cfg(test)]
