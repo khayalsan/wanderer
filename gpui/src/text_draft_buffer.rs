@@ -4,6 +4,7 @@
 use std::{collections::VecDeque, ops::Range, sync::Arc};
 
 mod geometry;
+pub mod ime;
 pub use geometry::{LineMap, LineSpan, LineViewport, ViewportError};
 
 pub const MAX_DRAFT_BYTES: usize = 64 * 1024;
@@ -89,6 +90,7 @@ pub struct TextDraft {
     prefix: usize,
     initial: String,
     generation: Arc<()>,
+    selection_generation: Arc<()>,
     current: Snapshot,
     undo: VecDeque<Snapshot>,
     redo: VecDeque<Snapshot>,
@@ -113,6 +115,7 @@ impl TextDraft {
             prefix: if exact.starts_with(BOM) { BOM.len() } else { 0 },
             initial: exact.clone(),
             generation: Arc::new(()),
+            selection_generation: Arc::new(()),
             current: Snapshot {
                 exact,
                 selection: Selection::collapsed(0),
@@ -148,21 +151,28 @@ impl TextDraft {
         &self.text()[self.selection().range()]
     }
 
+    fn set_selection(&mut self, selection: Selection) {
+        if self.current.selection != selection {
+            self.current.selection = selection;
+            self.selection_generation = Arc::new(());
+        }
+    }
+
     /// Reject out-of-range or partial scalar/CRLF endpoints without mutation.
     pub fn select(&mut self, anchor: usize, caret: usize) -> Result<(), DraftError> {
         if !boundary(self.text(), anchor) || !boundary(self.text(), caret) {
             return Err(DraftError::InvalidRange);
         }
-        self.current.selection = Selection { anchor, caret };
+        self.set_selection(Selection { anchor, caret });
         self.preferred_scalar_column = None;
         Ok(())
     }
 
     pub fn select_all(&mut self) {
-        self.current.selection = Selection {
+        self.set_selection(Selection {
             anchor: 0,
             caret: self.text().len(),
-        };
+        });
         self.preferred_scalar_column = None;
     }
 
@@ -201,14 +211,14 @@ impl TextDraft {
                 (target, Some(column))
             }
         };
-        self.current.selection = if extend {
+        self.set_selection(if extend {
             Selection {
                 anchor: selection.anchor,
                 caret: target,
             }
         } else {
             Selection::collapsed(target)
-        };
+        });
         self.preferred_scalar_column = preferred;
     }
 
@@ -251,7 +261,7 @@ impl TextDraft {
             .ok_or(DraftError::TooLarge)?;
         let point = range.start + replacement.len();
         if &body[range.clone()] == replacement {
-            self.current.selection = Selection::collapsed(point);
+            self.set_selection(Selection::collapsed(point));
             self.preferred_scalar_column = None;
             return Ok(());
         }
@@ -305,21 +315,7 @@ impl TextDraft {
     /// Strict conversion for a future GPUI UTF-16 adapter. Surrogate
     /// interiors, CRLF interiors and out-of-range requests are rejected.
     pub fn utf16_to_byte(&self, offset: usize) -> Result<usize, DraftError> {
-        let mut units = 0;
-        for (byte, scalar) in self.text().char_indices() {
-            if units == offset {
-                return boundary(self.text(), byte)
-                    .then_some(byte)
-                    .ok_or(DraftError::InvalidRange);
-            }
-            units += scalar.len_utf16();
-            if units > offset {
-                return Err(DraftError::InvalidRange);
-            }
-        }
-        (units == offset)
-            .then_some(self.text().len())
-            .ok_or(DraftError::InvalidRange)
+        strict_utf16_to_byte(self.text(), offset)
     }
 
     pub fn byte_to_utf16(&self, byte: usize) -> Result<usize, DraftError> {
@@ -327,6 +323,24 @@ impl TextDraft {
             .then(|| self.text()[..byte].encode_utf16().count())
             .ok_or(DraftError::InvalidRange)
     }
+}
+
+fn strict_utf16_to_byte(text: &str, offset: usize) -> Result<usize, DraftError> {
+    let mut units = 0;
+    for (byte, scalar) in text.char_indices() {
+        if units == offset {
+            return boundary(text, byte)
+                .then_some(byte)
+                .ok_or(DraftError::InvalidRange);
+        }
+        units += scalar.len_utf16();
+        if units > offset {
+            return Err(DraftError::InvalidRange);
+        }
+    }
+    (units == offset)
+        .then_some(text.len())
+        .ok_or(DraftError::InvalidRange)
 }
 
 fn push_history(history: &mut VecDeque<Snapshot>, snapshot: Snapshot) {

@@ -145,6 +145,7 @@ mod operation_linux_io;
 pub mod pane_zoom;
 pub mod panes;
 pub mod path_suggestions;
+pub mod photo_crop;
 mod profile;
 #[cfg(target_os = "linux")]
 pub mod checked_text_draft;
