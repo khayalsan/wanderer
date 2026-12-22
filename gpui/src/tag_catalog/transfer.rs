@@ -1,5 +1,8 @@
 //! Strict review for an explicitly supplied 1.5 tag transfer. No storage,
 //! application of changes, native identity proof, or access to any path.
+#[cfg(target_os = "linux")]
+pub mod linux;
+
 use super::{Catalog, MAX_V1_UNITS, Platform, within_utf16};
 use serde::{
     Deserialize, Deserializer, Serialize,
