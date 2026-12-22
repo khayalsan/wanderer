@@ -3,6 +3,7 @@
 //! Offsets refer to the editable body, excluding an initial preserved BOM.
 use std::{collections::VecDeque, ops::Range, sync::Arc};
 
+pub mod exit;
 mod geometry;
 pub mod ime;
 pub use geometry::{LineMap, LineSpan, LineViewport, ViewportError};

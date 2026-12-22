@@ -329,3 +329,13 @@ mod tests {
         assert!(measure(root.path(), &cancel).is_err());
     }
 }
+
+#[cfg(target_os = "linux")]
+#[path = "folder_usage_pane_linux.rs"]
+mod pane_linux;
+
+#[cfg(target_os = "linux")]
+pub use pane_linux::{
+    ChildMeasurement, GroupFailure, GroupLimit, GroupMeasurement, PartialReasons, Unavailable,
+    measure_pane,
+};
