@@ -156,6 +156,7 @@ pub mod photo_png;
 mod profile;
 #[cfg(target_os = "linux")]
 pub mod checked_text_draft;
+pub mod crumb_suffix;
 pub mod quick_preview;
 pub mod reorder;
 pub mod session;
