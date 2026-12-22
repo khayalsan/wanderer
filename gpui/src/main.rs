@@ -7,6 +7,8 @@ mod batch_rename_view;
 mod browser_fence_test;
 #[cfg(all(test, target_os = "linux"))]
 mod browser_draft_test;
+#[cfg(all(test, target_os = "linux"))]
+mod browser_tags_test;
 #[cfg(target_os = "linux")]
 mod viewport_fence;
 #[cfg(target_os = "linux")]
@@ -259,6 +261,8 @@ struct Browser {
     native_fence: Option<browser_fence_test::Probe>,
     #[cfg(all(test, target_os = "linux"))]
     native_draft: Option<browser_draft_test::Fixture>,
+    #[cfg(all(test, target_os = "linux"))]
+    native_tags: Option<browser_tags_test::Fixture>,
     #[cfg(target_os = "linux")]
     measured_tracker: Option<measured_sort_view::Tracker>,
     #[cfg(target_os = "linux")]
@@ -384,6 +388,8 @@ impl Browser {
             native_fence: None,
             #[cfg(all(test, target_os = "linux"))]
             native_draft: None,
+            #[cfg(all(test, target_os = "linux"))]
+            native_tags: None,
             #[cfg(target_os = "linux")]
             measured_tracker: measured_sort_view::Tracker::x11(window, cx),
             #[cfg(target_os = "linux")]
@@ -615,7 +621,7 @@ impl Browser {
     }
     fn open_selection(&mut self, cx: &mut Context<Self>) {
         #[cfg(all(test, target_os = "linux"))]
-        if self.native_fence.is_some() || self.native_draft.is_some() {
+        if self.native_fence.is_some() || self.native_draft.is_some() || self.native_tags.is_some() {
             println!("BROWSER blocked attempted file activation");
             return;
         }
@@ -2304,9 +2310,16 @@ impl Render for Browser {
         self.sync_file_toolbar(window, cx);
         let frame = self.file_frame(window);
         let details_visible = self.details_dock_rendered(&frame);
-        self.sync_folder_usage(details_visible, cx);
+        let ordinary_details_visible = details_visible;
+        #[cfg(all(test, target_os = "linux"))]
+        let ordinary_details_visible = {
+            self.sync_tags_fixture(window);
+            ordinary_details_visible
+                && !self.native_tags.as_ref().is_some_and(browser_tags_test::Fixture::owns_input)
+        };
+        self.sync_folder_usage(ordinary_details_visible, cx);
         #[cfg(any(target_os = "linux", target_os = "windows"))]
-        self.sync_details_photo(details_visible, window, cx);
+        self.sync_details_photo(ordinary_details_visible, window, cx);
         if self
             .dock_resize
             .as_ref()
@@ -2365,11 +2378,19 @@ impl Render for Browser {
                     self.sidebar_view(rect.width, window, cx)
                 }
             });
-        let left = self.files(PaneId::Primary, frame, window, cx);
-        let right = self
-            .state
-            .other_id()
-            .map(|pane| self.files(pane, frame, window, cx));
+        #[cfg(not(all(test, target_os = "linux")))]
+        let (left, right) = {
+            let left = self.files(PaneId::Primary, frame, window, cx);
+            let right = self.state.other_id().map(|pane| self.files(pane, frame, window, cx));
+            (left, right)
+        };
+        #[cfg(all(test, target_os = "linux"))]
+        let (left, right) = {
+            let peer = self.state.other_id();
+            let mut file_surface = |pane| self.tags_fixture_center(pane, frame, window, cx)
+                .unwrap_or_else(|| self.files(pane, frame, window, cx));
+            (file_surface(PaneId::Primary), peer.map(file_surface))
+        };
         let has_right = right.is_some();
         let tabs = self.tab_strip(window, cx);
         let tab = self.state.active().tab();
@@ -2467,7 +2488,7 @@ impl Render for Browser {
             .or_else(|| frame.panel(Panel::Dock(Dock::Details)));
         let details_empty = chosen.is_none() && visual_count == 0;
         let details_view = || {
-            self.workspace_panel(cx, palette.inspector)
+            let panel = self.workspace_panel(cx, palette.inspector)
                 .relative()
                 .size_full()
                 .overflow_hidden()
@@ -2478,8 +2499,12 @@ impl Render for Browser {
                     self.settings.panel_layout().is_islands(),
                     palette,
                 ))
-                .child(self.dock_header(Dock::Details, cx))
-                .children({
+                .child(self.dock_header(Dock::Details, cx));
+            #[cfg(all(test, target_os = "linux"))]
+            if let Some(details) = self.tags_fixture_details() {
+                return panel.child(details);
+            }
+            panel.children({
                     #[cfg(any(target_os = "linux", target_os = "windows"))]
                     { self.details_photo_control(cx) }
                     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
@@ -2608,7 +2633,8 @@ impl Render for Browser {
         let root = root
             .children(self.native_fence.as_ref().map(browser_fence_test::Probe::capture))
             .on_key_down(cx.listener(browser_fence_test::Probe::probe_key))
-            .on_key_down(cx.listener(Browser::draft_fixture_key));
+            .on_key_down(cx.listener(Browser::draft_fixture_key))
+            .on_key_down(cx.listener(Browser::tags_fixture_key));
         root.relative()
             .size_full()
             .flex()
@@ -2628,7 +2654,8 @@ impl Render for Browser {
                     && !linux_open_with_open
                     && {
                         #[cfg(all(test, target_os = "linux"))]
-                        { !self.native_draft.as_ref().is_some_and(browser_draft_test::Fixture::owns_input) }
+                        { !self.native_draft.as_ref().is_some_and(browser_draft_test::Fixture::owns_input)
+                            && !self.native_tags.as_ref().is_some_and(browser_tags_test::Fixture::owns_input) }
                         #[cfg(not(all(test, target_os = "linux")))]
                         { true }
                     }
