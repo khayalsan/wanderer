@@ -85,6 +85,9 @@ mod operation_windows_handles;
 mod windows_batch_child;
 #[cfg(target_os = "windows")]
 pub mod windows_batch_review;
+#[cfg(target_os = "windows")]
+#[path = "../../src-tauri/src/file_clipboard_windows_read.rs"]
+pub mod windows_clipboard_inspection;
 
 pub mod appearance;
 #[cfg(target_os = "linux")]
