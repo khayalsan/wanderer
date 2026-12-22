@@ -24,6 +24,8 @@ pub use photo_source::frame::opener::{
 };
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub mod details_photo;
+#[cfg(all(target_os = "linux", feature = "ui"))]
+pub mod thumbnail;
 
 pub enum Data {
     Text { value: String, truncated: bool },
