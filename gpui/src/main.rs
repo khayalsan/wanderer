@@ -45,6 +45,8 @@ mod named_workspace_view;
 mod no_match_recovery;
 #[cfg(target_os = "linux")]
 mod new_folder_view;
+#[cfg(target_os = "linux")]
+mod zip_create_view;
 mod path_edit_view;
 mod quick_preview_view;
 mod row_menu;
@@ -298,6 +300,8 @@ struct Browser {
     _marquee_guards: [Subscription; 3],
     #[cfg(target_os = "linux")]
     new_folder: Option<new_folder_view::NewFolderDialog>,
+    #[cfg(target_os = "linux")]
+    zip_create: Option<zip_create_view::ZipCreateDialog>,
     quick_preview: Option<quick_preview_view::QuickPreview>,
     preview_anchor: quick_preview_view::PreviewAnchor,
     preview_focus: FocusHandle,
@@ -437,6 +441,8 @@ impl Browser {
             _marquee_guards: marquee_view::window_guards(window, cx),
             #[cfg(target_os = "linux")]
             new_folder: None,
+            #[cfg(target_os = "linux")]
+            zip_create: None,
             quick_preview: None,
             preview_anchor: Default::default(),
             preview_focus: cx.focus_handle(),
@@ -2392,7 +2398,7 @@ impl Render for Browser {
         let row_context_overlay = self.row_context_overlay(window, cx);
         let path_edit_overlay = self.path_edit_overlay(window, cx);
         #[cfg(target_os = "linux")]
-        let new_folder_open = self.new_folder.is_some();
+        let new_folder_open = self.new_folder.is_some() || self.zip_create.is_some();
         #[cfg(not(target_os = "linux"))]
         let new_folder_open = false;
         let file_action_overlay = self.file_action_overlay(window, cx);
@@ -2932,6 +2938,11 @@ impl Render for Browser {
                     this.close_appimage_dialog(window, cx);
                     return;
                 }
+                #[cfg(target_os = "linux")]
+                if this.zip_create.is_some() {
+                    this.dismiss_zip_create(window, cx);
+                    return;
+                }
                 if this.compare_dialog.is_some() {
                     this.escape_compare(window, cx);
                     return;
@@ -3178,7 +3189,7 @@ impl Render for Browser {
             .children({
                 #[cfg(target_os = "linux")]
                 {
-                    self.new_folder_overlay(window, cx)
+                    self.new_folder_overlay(window, cx).or_else(|| self.zip_create_overlay(window, cx))
                 }
                 #[cfg(not(target_os = "linux"))]
                 {

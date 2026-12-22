@@ -51,6 +51,8 @@ enum Command {
     CopyOrMove,
     #[cfg(target_os = "linux")]
     Duplicate,
+    #[cfg(target_os = "linux")]
+    CreateZip,
     RemovePin,
     Refresh,
     EditPath,
@@ -72,6 +74,8 @@ impl Command {
             Self::CopyOrMove => "Copy / Move…",
             #[cfg(target_os = "linux")]
             Self::Duplicate => "Duplicate…",
+            #[cfg(target_os = "linux")]
+            Self::CreateZip => "Create ZIP…",
             Self::RemovePin => "Remove pin",
             Self::Refresh => "Refresh folder",
             Self::EditPath => "Edit path…",
@@ -116,13 +120,14 @@ impl Subject {
                 Command::Preview,
                 Command::CopyOrMove,
                 Command::Duplicate,
+                Command::CreateZip,
             ],
             #[cfg(target_os = "linux")]
             Self::FileRow {
                 kind: Kind::File,
                 can_open_document: false,
                 can_duplicate: true,
-            } => &[Command::Preview, Command::CopyOrMove, Command::Duplicate],
+            } => &[Command::Preview, Command::CopyOrMove, Command::Duplicate, Command::CreateZip],
             #[cfg(target_os = "linux")]
             Self::FileRow {
                 kind: Kind::File,
@@ -133,10 +138,12 @@ impl Subject {
                 Command::OpenWith,
                 Command::Preview,
                 Command::CopyOrMove,
+                Command::CreateZip,
             ],
-            Self::FileRow {
-                kind: Kind::File, ..
-            } => &[Command::Preview, Command::CopyOrMove],
+            #[cfg(target_os = "linux")]
+            Self::FileRow { kind: Kind::File, .. } => &[Command::Preview, Command::CopyOrMove, Command::CreateZip],
+            #[cfg(not(target_os = "linux"))]
+            Self::FileRow { kind: Kind::File, .. } => &[Command::Preview, Command::CopyOrMove],
             Self::FileRow {
                 kind: Kind::Link, ..
             } => &[],
@@ -290,6 +297,7 @@ impl Browser {
                 {
                     self.appimage_dialog.is_some()
                         || self.new_folder.is_some()
+                        || self.zip_create.is_some()
                         || self.linux_open_with.is_some()
                 }
                 #[cfg(not(target_os = "linux"))]
@@ -776,6 +784,10 @@ impl Browser {
                     self.open_duplicate_dialog(offer, window, cx);
                 }
             }
+            #[cfg(target_os = "linux")]
+            Command::CreateZip if tab_menu_focused => self.open_zip_create(window, cx),
+            #[cfg(target_os = "linux")]
+            Command::CreateZip => {},
             Command::RemovePin => self.remove_sidebar_pin(&menu.row, cx),
             Command::Refresh => self.go_in(menu.origin.key().0, menu.row, Intent::Refresh, cx),
             Command::EditPath => self.open_path_edit(window, cx),

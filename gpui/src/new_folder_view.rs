@@ -29,6 +29,7 @@ pub(super) struct NewFolderDialog {
 impl Browser {
     pub(super) fn open_new_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.new_folder.is_some()
+            || self.zip_create.is_some()
             || self.path_edit.is_some()
             || self.search_dialog.is_some()
             || self.settings.is_open()

@@ -197,7 +197,9 @@ mod zip_directory;
 mod zip_extract_checked;
 #[cfg(target_os = "linux")]
 pub mod zip_extract_member;
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(target_os = "linux")]
+pub mod zip_create_single;
+#[cfg(target_os = "linux")]
 #[allow(dead_code)]
 #[path = "../../src-tauri/src/zip_writer.rs"]
 mod zip_writer;

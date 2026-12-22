@@ -37,7 +37,7 @@ impl Browser {
             return;
         }
         #[cfg(target_os = "linux")]
-        if self.appimage_dialog.is_some() {
+        if self.appimage_dialog.is_some() || self.zip_create.is_some() {
             return;
         }
         let Some(scope) = self.state.active_folder_origin() else {
