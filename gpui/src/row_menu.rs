@@ -234,6 +234,10 @@ pub(super) struct RowMenu {
 
 impl Browser {
     pub(super) fn workspace_modal_open(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.crumb_picker.open() {
+            return true;
+        }
         self.workspace_dialog.is_some() || self.other_workspace_modal_open()
     }
 

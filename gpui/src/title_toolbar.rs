@@ -233,7 +233,7 @@ fn placement(host: f32, occupied: f32, compact: f32, labelled: f32) -> Placement
 
 pub(super) struct NavItem {
     label: SharedString,
-    control: Stateful<Div>,
+    pub(super) control: Stateful<Div>,
     current: Option<(gpui::ElementId, SharedString)>,
     fixed_icon: bool,
     leading_icon: bool,

@@ -17,6 +17,8 @@ mod desktop_open_view;
 #[cfg(target_os = "linux")]
 mod desktop_open_with_view;
 mod desktop_terminal_view;
+#[cfg(target_os = "linux")]
+mod crumb_picker;
 mod dock_view;
 mod file_action_dialog;
 mod file_activity_view;
@@ -279,6 +281,8 @@ struct Browser {
     search_dialog: Option<search_dialog::SearchDialog>,
     path_edit: Option<path_edit_view::PathEditor>,
     row_menu: Option<row_menu::RowMenu>,
+    #[cfg(target_os = "linux")]
+    crumb_picker: crumb_picker::Picker,
     last_plain_row_click: Option<row_selection_view::PlainRowClick>,
     marquee: Option<marquee_view::Marquee>,
     _marquee_guards: [Subscription; 3],
@@ -406,6 +410,8 @@ impl Browser {
             search_dialog: None,
             path_edit: None,
             row_menu: None,
+            #[cfg(target_os = "linux")]
+            crumb_picker: crumb_picker::Picker::new(window, cx),
             last_plain_row_click: None,
             marquee: None,
             _marquee_guards: marquee_view::window_guards(window, cx),
@@ -2416,6 +2422,8 @@ impl Render for Browser {
             (file_surface(PaneId::Primary), peer.map(file_surface))
         };
         let has_right = right.is_some();
+        #[cfg(target_os = "linux")]
+        let previous_crumb_anchor = self.crumb_picker.begin_frame();
         let tabs = self.tab_strip(window, cx);
         let tab = self.state.active().tab();
         let current = tab.location.clone();
@@ -2429,12 +2437,18 @@ impl Render for Browser {
             .map(|(index, (folder, (label, path)))| {
                 let id = ("crumb", index);
                 if path == &folder.path {
-                    title_toolbar::nav_label(
+                    let item = title_toolbar::nav_label(
                         id,
                         label.clone(),
                         format!("Current folder: {}", folder.display_path),
                         true,
-                    )
+                    );
+                    #[cfg(target_os = "linux")]
+                    let item = match crumb_scope.clone() {
+                        Some(origin) => self.bind_current_crumb(item, origin, folder, cx),
+                        None => item,
+                    };
+                    item
                 } else if let Some(origin) = crumb_scope.clone() {
                     let path = path.clone();
                     title_toolbar::nav_ancestor(cx, id, label.clone(), |control| {
@@ -2698,6 +2712,15 @@ impl Render for Browser {
         let rail_frozen = self.desktop_rail_frozen();
         let measured = self.desktop_rail.current(&rail_key, rail_frozen);
         let placement = measured.placement;
+        #[cfg(target_os = "linux")]
+        let crumb_overlay = self.reconcile_crumb_picker(
+            previous_crumb_anchor, rail_key.clone(), &measured,
+            !self.desktop_rail.needs_measurement(&rail_key), window, cx,
+        );
+        #[cfg(target_os = "linux")]
+        let crumb_input = self.crumb_picker.owns_input(window);
+        #[cfg(not(target_os = "linux"))]
+        let crumb_input = false;
         let compact_crumbs = measured.suffix.is_some();
         let nav_middle = measured.suffix.map_or_else(
             || div().flex_1(),
@@ -2715,7 +2738,9 @@ impl Render for Browser {
             .children(self.measured_tracker.as_ref().map(measured_sort_view::Tracker::capture))
             .on_key_down(cx.listener(Browser::measured_key_down))
             .on_key_up(cx.listener(Browser::measured_key_up))
-            .on_modifiers_changed(cx.listener(Browser::measured_modifiers));
+            .on_modifiers_changed(cx.listener(Browser::measured_modifiers))
+            .on_key_down(cx.listener(Browser::crumb_picker_key_down))
+            .on_key_up(cx.listener(Browser::crumb_picker_key_up));
         #[cfg(all(test, target_os = "linux"))]
         let root = root
             .children(self.native_fence.as_ref().map(browser_fence_test::Probe::capture))
@@ -2736,6 +2761,7 @@ impl Render for Browser {
                     && self.path_edit.is_none()
                     && !new_folder_open
                     && self.row_menu.is_none()
+                    && !crumb_input
                     && self.type_picker.is_none()
                     && self.search_dialog.is_none()
                     && !linux_open_with_open
@@ -3011,6 +3037,12 @@ impl Render for Browser {
                 {
                     None::<Div>
                 }
+            })
+            .children({
+                #[cfg(target_os = "linux")]
+                { crumb_overlay }
+                #[cfg(not(target_os = "linux"))]
+                { None::<Div> }
             })
             .children(row_context_overlay)
             .children(search_overlay)
