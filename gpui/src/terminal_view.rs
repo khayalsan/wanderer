@@ -17,6 +17,10 @@ use wanderer_gpui::terminal_linux_pty::TerminalState;
 const OWNER: &str = "gpui-window";
 const LINE_HEIGHT: f32 = 17.;
 const GRIP_HEIGHT: f32 = 8.;
+const GRIP_WIDTH: f32 = 34.;
+const GRIP_MARK: f32 = 3.;
+const GRIP_MARK_ACTIVE: f32 = 4.;
+const GRIP_HOVER: &str = "terminal-resize-grip";
 const HEADER_HEIGHT: f32 = 34.;
 const STATUS_HEIGHT: f32 = 16.;
 const SCREEN_PADDING: f32 = 8.;
@@ -503,12 +507,19 @@ impl Browser {
             .justify_center()
             .items_center()
             .cursor(gpui::CursorStyle::ResizeUpDown)
-            .hover(|grip| grip.bg(rgb(palette.file_hover)))
-            .child(div().w(px(32.)).h(px(2.)).rounded_full().bg(rgb(if active {
-                palette.accent
-            } else {
-                palette.line
-            })))
+            .group(GRIP_HOVER)
+            .child(
+                div()
+                    .w(px(GRIP_WIDTH))
+                    .h(px(if active { GRIP_MARK_ACTIVE } else { GRIP_MARK }))
+                    .rounded_full()
+                    .bg(rgb(if active {
+                        palette.accent
+                    } else {
+                        palette.control_border
+                    }))
+                    .group_hover(GRIP_HOVER, |pill| pill.bg(rgb(palette.accent))),
+            )
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
@@ -700,26 +711,33 @@ impl Browser {
                     self.workspace_panel(cx, palette.canvas)
                         .flex_1()
                         .overflow_hidden()
-                        .border_color(rgb(if focused {
-                            palette.accent
-                        } else {
-                            palette.line
-                        }))
                         .child(
                             div()
                                 .h(px(HEADER_HEIGHT))
                                 .flex_shrink_0()
-                                .px_2()
+                                .px_3()
                                 .gap_2()
                                 .flex()
                                 .items_center()
-                                .border_b_1()
-                                .border_color(rgb(palette.line))
-                                .child(div().flex_shrink_0().child(if ended {
-                                    "Bash · ended"
+                                .bg(rgb(if focused {
+                                    palette.control_hover
                                 } else {
-                                    "Bash"
+                                    palette.toolbar
                                 }))
+                                .border_b_1()
+                                .border_color(rgb(if focused {
+                                    palette.control_border
+                                } else {
+                                    palette.line
+                                }))
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .id("embedded-terminal-title")
+                                        .role(gpui::Role::Heading)
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .child(if ended { "Bash · ended" } else { "Bash" }),
+                                )
                                 .child(
                                     div()
                                         .flex_1()
