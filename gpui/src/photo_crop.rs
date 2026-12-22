@@ -140,6 +140,11 @@ impl PhotoCrop {
         Self::new(self.original)
     }
 
+    /// Dimensions of the caller's original, already visually oriented pixel grid.
+    pub fn source_size(self) -> ImageSize {
+        self.original.0
+    }
+
     pub fn crop(self) -> Crop {
         self.crop
     }

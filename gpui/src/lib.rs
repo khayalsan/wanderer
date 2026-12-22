@@ -142,10 +142,12 @@ mod operation_journal;
 #[allow(dead_code)]
 #[path = "../../src-tauri/src/operation_linux_io.rs"]
 mod operation_linux_io;
+pub mod marquee;
 pub mod pane_zoom;
 pub mod panes;
 pub mod path_suggestions;
 pub mod photo_crop;
+pub mod photo_pixels;
 mod profile;
 #[cfg(target_os = "linux")]
 pub mod checked_text_draft;

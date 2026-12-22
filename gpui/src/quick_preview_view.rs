@@ -6,7 +6,14 @@ mod extract;
 #[path = "quick_preview_picture.rs"]
 mod picture;
 use std::{cell::RefCell, sync::Arc};
-use wanderer_gpui::quick_preview::{self, Data};
+use wanderer_gpui::{
+    panes::VisualSelectionOrigin,
+    quick_preview::{self, Data},
+};
+
+#[path = "quick_preview_neighbors.rs"]
+mod neighbors;
+use neighbors::{Direction, eligible_neighbors, neighbor_key};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Scope {
@@ -50,9 +57,31 @@ enum Phase {
     Failed(String),
 }
 
+struct Browse {
+    origin: VisualSelectionOrigin,
+    current: Row,
+}
+
+enum ReadRequest {
+    Existing(PathBuf),
+    Plain(Row),
+}
+
+impl ReadRequest {
+    fn load(self) -> Result<Data, String> {
+        match self {
+            Self::Existing(path) => quick_preview::read(&path),
+            Self::Plain(row) => quick_preview::read_neighbor(&row),
+        }
+    }
+}
+
 pub(super) struct QuickPreview {
     id: u64,
     scope: Scope,
+    browse: Option<Browse>,
+    pending: Option<ReadRequest>,
+    opener: Option<FocusHandle>,
     name: String,
     phase: Phase,
     origin: Option<IconBounds>,
@@ -139,24 +168,34 @@ impl Browser {
         else {
             return;
         };
-        let name = row.name.clone();
+        let row = row.clone();
         let origin = self
             .preview_anchor
             .0
             .borrow()
             .as_ref()
             .and_then(|(painted, bounds)| (*painted == scope).then_some(*bounds));
-        self.preview_epoch = self
-            .preview_epoch
-            .checked_add(1)
-            .expect("preview IDs exhausted");
-        let id = self.preview_epoch;
-        let path = scope.path.clone();
+        let browse = quick_preview::neighbor_eligible(&row)
+            .then(|| self.state.visual_selection_origin(scope.pane))
+            .flatten()
+            .map(|origin| Browse {
+                origin,
+                current: row.clone(),
+            });
+        let request = if browse.is_some() {
+            ReadRequest::Plain(row.clone())
+        } else {
+            ReadRequest::Existing(scope.path.clone())
+        };
+        let id = self.next_preview_id();
         self.sort_menu = None;
         self.quick_preview = Some(QuickPreview {
             id,
             scope,
-            name,
+            browse,
+            pending: Some(request),
+            opener: window.focused(cx),
+            name: row.name,
             phase: Phase::Loading,
             origin,
             started: Instant::now(),
@@ -170,37 +209,114 @@ impl Browser {
             refresh_after_extract: None,
         });
         self.preview_focus.focus(window, cx);
+        self.read_latest_preview(cx);
+        cx.notify();
+    }
+
+    fn next_preview_id(&mut self) -> u64 {
+        self.preview_epoch = self
+            .preview_epoch
+            .checked_add(1)
+            .expect("preview IDs exhausted");
+        self.preview_epoch
+    }
+
+    // The chosen workspace row stays the opener. A step changes only the
+    // modal cursor, never the pane selection or action authority.
+    fn preview_is_current(&self, preview: &QuickPreview) -> bool {
+        self.preview_scope().as_ref() == Some(&preview.scope)
+            && preview
+                .browse
+                .as_ref()
+                .is_none_or(|browse| self.state.is_visual_selection_current(&browse.origin))
+    }
+
+    fn step_preview(&mut self, expected: u64, direction: Direction, cx: &mut Context<Self>) {
+        let Some(preview) = self
+            .quick_preview
+            .as_ref()
+            .filter(|p| p.id == expected && self.preview_is_current(p))
+        else {
+            return;
+        };
+        let Some(browse) = &preview.browse else {
+            return;
+        };
+        let next = eligible_neighbors(
+            self.state.active().tab().visible_rows(),
+            &browse.current.path,
+        )
+        .get(direction)
+        .cloned();
+        let Some(next) = next else {
+            return;
+        };
+        let id = self.next_preview_id();
+        let preview = self.quick_preview.as_mut().expect("preview remained open");
+        preview.id = id;
+        preview.name = next.name.clone();
+        preview
+            .browse
+            .as_mut()
+            .expect("checked browse cursor")
+            .current = next.clone();
+        preview.pending = Some(ReadRequest::Plain(next));
+        preview.phase = Phase::Loading;
+        preview.text_scroll = ScrollHandle::new();
+        self.read_latest_preview(cx);
+        cx.notify();
+    }
+
+    // Keep at most one native read in flight per browser and one pending
+    // newest cursor. A held key must not queue unbounded reads or restore
+    // results from an older cursor, even when revisiting the same path.
+    fn read_latest_preview(&mut self, cx: &mut Context<Self>) {
+        if self.preview_reader_busy
+            || !self
+                .quick_preview
+                .as_ref()
+                .is_some_and(|p| self.preview_is_current(p))
+        {
+            return;
+        }
+        let preview = self.quick_preview.as_mut().expect("checked preview");
+        let Some(request) = preview.pending.take() else {
+            return;
+        };
+        let id = preview.id;
+        self.preview_reader_busy = true;
         let task = cx
             .background_executor()
-            .spawn(async move { quick_preview::read(&path) });
+            .spawn(async move { request.load() });
         cx.spawn(async move |browser, cx| {
             let result = task.await;
-            let _ = browser.update(cx, |browser, cx| {
-                let current = browser.preview_scope();
-                let Some(preview) = browser
-                    .quick_preview
-                    .as_mut()
-                    .filter(|p| p.id == id && current.as_ref() == Some(&p.scope))
-                else {
-                    return;
-                };
-                preview.phase = match result {
-                    Ok(Data::Text { value, truncated }) => Phase::Text {
-                        value: value.into(),
-                        truncated,
-                    },
-                    Ok(Data::Raster { bytes, png }) => {
-                        Phase::Raster(picture::Raster::new(bytes, png))
+            let _ =
+                browser.update(cx, |browser, cx| {
+                    browser.preview_reader_busy = false;
+                    if browser.quick_preview.as_ref().is_some_and(|preview| {
+                        preview.id == id && browser.preview_is_current(preview)
+                    }) {
+                        let preview = browser.quick_preview.as_mut().expect("checked preview");
+                        preview.phase = match result {
+                            Ok(Data::Text { value, truncated }) => Phase::Text {
+                                value: value.into(),
+                                truncated,
+                            },
+                            Ok(Data::Raster { bytes, png }) => {
+                                Phase::Raster(picture::Raster::new(bytes, png))
+                            }
+                            Ok(Data::Archive(entries)) if preview.browse.is_none() => {
+                                Phase::Archive(Arc::new(entries))
+                            }
+                            Ok(_) => Phase::Unsupported,
+                            Err(message) => Phase::Failed(message),
+                        };
+                        cx.notify();
                     }
-                    Ok(Data::Archive(entries)) => Phase::Archive(Arc::new(entries)),
-                    Ok(Data::Unsupported) => Phase::Unsupported,
-                    Err(message) => Phase::Failed(message),
-                };
-                cx.notify();
-            });
+                    browser.read_latest_preview(cx);
+                });
         })
         .detach();
-        cx.notify();
     }
 
     pub(super) fn close_quick_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -209,7 +325,13 @@ impl Browser {
             return;
         }
         if let Some(_preview) = self.quick_preview.take() {
-            self.focus.focus(window, cx);
+            let origin_is_current = self.preview_is_current(&_preview);
+            _preview
+                .opener
+                .as_ref()
+                .filter(|opener| origin_is_current && opener.is_rendered(window))
+                .unwrap_or(&self.focus)
+                .focus(window, cx);
             #[cfg(target_os = "linux")]
             if let Some(origin) = _preview.refresh_after_extract
                 && self.state.is_edit_path_current(&origin)
@@ -229,7 +351,7 @@ impl Browser {
         let Some(preview) = self.quick_preview.as_ref() else {
             return false;
         };
-        if self.preview_scope().as_ref() != Some(&preview.scope) {
+        if !self.preview_is_current(preview) {
             return false;
         }
         let Phase::Text { value, .. } = &preview.phase else {
@@ -264,6 +386,14 @@ impl Browser {
             return;
         }
         let stroke = &event.keystroke;
+        if let Some(direction) = neighbor_key(stroke)
+            && let Some(preview) = self.quick_preview.as_ref().filter(|p| p.browse.is_some())
+        {
+            let id = preview.id;
+            self.step_preview(id, direction, cx);
+            cx.stop_propagation();
+            return;
+        }
         if stroke.key == "c"
             && stroke.modifiers.control
             && !stroke.modifiers.alt
@@ -319,10 +449,25 @@ impl Browser {
             {
                 return false;
             }
-            self.preview_scope().as_ref() != Some(&preview.scope)
+            !self.preview_is_current(preview)
         }) {
             self.close_quick_preview(window, cx);
         }
+        let browse_buttons = self.quick_preview.as_ref().and_then(|preview| {
+            let browse = preview.browse.as_ref()?;
+            if !self.preview_is_current(preview) {
+                return None;
+            }
+            let available = eligible_neighbors(
+                self.state.active().tab().visible_rows(),
+                &browse.current.path,
+            );
+            Some((
+                preview.id,
+                available.get(Direction::Previous).is_some(),
+                available.get(Direction::Next).is_some(),
+            ))
+        });
         let reduced = self.reduce_motion(cx);
         let preview = self.quick_preview.as_mut()?;
         if let Phase::Raster(picture) = &mut preview.phase {
@@ -553,6 +698,24 @@ impl Browser {
                                         .flex_1()
                                         .truncate()
                                         .child(preview.name.clone()),
+                                )
+                                .when_some(
+                                    browse_buttons.filter(|_| pane_width >= 325.),
+                                    |header, (id, previous, next)| {
+                                        header
+                                            .child(neighbors::step_button(
+                                                cx,
+                                                id,
+                                                Direction::Previous,
+                                                previous,
+                                            ))
+                                            .child(neighbors::step_button(
+                                                cx,
+                                                id,
+                                                Direction::Next,
+                                                next,
+                                            ))
+                                    },
                                 )
                                 .when_some(copy_label, |header, label| {
                                     header.child(

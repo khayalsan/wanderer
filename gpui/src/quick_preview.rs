@@ -2,6 +2,9 @@
 use crate::{filesystem, image_preview};
 use std::{fs::File, io::Read, path::Path};
 
+mod browse;
+pub use browse::{neighbor_eligible, read_neighbor};
+
 pub enum Data {
     Text { value: String, truncated: bool },
     Raster { bytes: Vec<u8>, png: bool },
@@ -81,35 +84,42 @@ pub fn read(path: &Path) -> Result<Data, String> {
     {
         return read_archive(path);
     }
+    if !plain_type(path) {
+        return Ok(Data::Unsupported);
+    }
+    with_file(path, |file| read_plain(path, file))
+}
+
+fn plain_type(path: &Path) -> bool {
+    image_preview::format(path).is_some() || filesystem::text_preview_supported(path)
+}
+
+fn read_plain(path: &Path, file: File) -> Result<Data, String> {
     if let Some(format) = image_preview::format(path) {
-        return with_file(path, |file| {
-            let mut bytes = Vec::new();
-            file.take(image_preview::MAX_BYTES + 1)
-                .read_to_end(&mut bytes)
-                .map_err(|_| "This image could not be read")?;
-            if bytes.len() as u64 > image_preview::MAX_BYTES {
-                return Err("This image is too large to preview".into());
-            }
-            let checked = image_preview::inspect(bytes, format)?;
-            Ok(Data::Raster {
-                bytes: checked.bytes,
-                png: checked.mime == "image/png",
-            })
+        let mut bytes = Vec::new();
+        file.take(image_preview::MAX_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "This image could not be read")?;
+        if bytes.len() as u64 > image_preview::MAX_BYTES {
+            return Err("This image is too large to preview".into());
+        }
+        let checked = image_preview::inspect(bytes, format)?;
+        return Ok(Data::Raster {
+            bytes: checked.bytes,
+            png: checked.mime == "image/png",
         });
     }
     if !filesystem::text_preview_supported(path) {
         return Ok(Data::Unsupported);
     }
-    with_file(path, |file| {
-        let result = filesystem::preview_from(path, || Ok(file))?;
-        match result.text {
-            Some(value) => Ok(Data::Text {
-                value,
-                truncated: result.status == "truncated",
-            }),
-            None => Ok(Data::Unsupported),
-        }
-    })
+    let result = filesystem::preview_from(path, || Ok(file))?;
+    match result.text {
+        Some(value) => Ok(Data::Text {
+            value,
+            truncated: result.status == "truncated",
+        }),
+        None => Ok(Data::Unsupported),
+    }
 }
 
 #[cfg(target_os = "linux")]
