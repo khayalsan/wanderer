@@ -44,13 +44,14 @@ static DRAG_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn active() -> bool { DRAG_ACTIVE.load(Ordering::Acquire) }
 
-struct DragInProgress;
+struct DragInProgress { _activity: crate::safe_removal::Activity<'static> }
 impl DragInProgress {
     fn claim() -> Result<Self, String> {
+        let activity = crate::safe_removal::activity()?;
         if DRAG_ACTIVE.swap(true, Ordering::AcqRel) {
             Err("Finish the current drag first".into())
         } else {
-            Ok(Self)
+            Ok(Self { _activity: activity })
         }
     }
 }

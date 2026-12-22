@@ -55,6 +55,7 @@ struct DragOffer {
 struct Selection {
     root: File,
     items: Vec<Item>,
+    _activity: crate::safe_removal::Activity<'static>,
 }
 
 struct Item {
@@ -245,6 +246,7 @@ fn begin(widget: &impl IsA<gtk::Widget>, generation: u64, selection: Result<Sele
 
 impl Selection {
     fn prepare(paths: Vec<String>) -> Result<Self, String> {
+        let activity = crate::safe_removal::activity()?;
         if paths.is_empty() { return Err("Select files or folders to drag".into()); }
 
         let root = open_home(Path::new("/"))?;
@@ -280,7 +282,7 @@ impl Selection {
                 descriptor, relative, path, device: metadata.dev(), inode: metadata.ino(), directory: metadata.is_dir(), uri,
             });
         }
-        Ok(Self { root, items })
+        Ok(Self { root, items, _activity: activity })
     }
 
     fn is_current(&self) -> bool {

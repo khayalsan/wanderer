@@ -728,6 +728,7 @@ impl Target {
 pub(crate) async fn execute_file_batch(window: Window, plan_id: String) -> Result<BatchResult, String> {
     supported(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
+        let _activity = crate::safe_removal::activity()?;
         let state = window.state::<BatchState>();
         let mut batches = state.0.try_lock().map_err(|_| "A file batch is already running")?;
         if batches.pending.as_ref().is_none_or(|plan| plan.id != plan_id || plan.issued.elapsed() > REVIEW_TTL) {
@@ -879,6 +880,7 @@ fn undo_item(log: &mut Journal, receipt: &crate::operation_journal::Receipt,
 pub(crate) async fn undo_file_batch(window: Window, undo_id: String) -> Result<BatchResult, String> {
     supported(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
+        let _activity = crate::safe_removal::activity()?;
         let state = window.state::<BatchState>();
         let mut batches = state.0.try_lock().map_err(|_| "A file batch is already running")?;
         if batches.last.as_ref().is_none_or(|undo| undo.id != undo_id) {

@@ -232,20 +232,21 @@ pub(crate) async fn copy_external_drop(
     conflict: Option<ConflictChoice>,
 ) -> Result<Vec<DropCopyResult>, String> {
     if window.label() != "main" { return Err("This drop belongs to the main window".into()); }
+    let activity = crate::safe_removal::activity()?;
     if inbox.copying.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
         return Err("Another copy is in progress".into());
     }
     // App state lives until a started import finishes, even if the command
     // future is discarded. Moving this guard into the worker owns that slot.
-    struct CopySlot(tauri::AppHandle);
+    struct CopySlot { app: tauri::AppHandle, _activity: crate::safe_removal::Activity<'static> }
     impl Drop for CopySlot {
         fn drop(&mut self) {
-            if let Some(inbox) = self.0.try_state::<DropInbox>() {
+            if let Some(inbox) = self.app.try_state::<DropInbox>() {
                 inbox.copying.store(false, Ordering::Release);
             }
         }
     }
-    let slot = CopySlot(window.app_handle().clone());
+    let slot = CopySlot { app: window.app_handle().clone(), _activity: activity };
     let receipt = {
         let mut pending = inbox.pending.lock().map_err(|_| "Drop is unavailable")?;
         if pending.as_ref().is_none_or(|receipt| receipt.ticket != ticket) {

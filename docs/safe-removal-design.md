@@ -28,7 +28,11 @@ Exclude shares/UNC/remote letters, root/system volumes, unclassified targets, an
 2. Refuse while a relevant terminal, unfinished editor operation, or preview/background read is using the target if it can’t safely quiesce. Do not kill a terminal, discard work, silently close tabs, or cancel transfers. Prevent new app work on the reserved scope. Let the OS veto external busy handles; don’t override it.
 3. On veto or denial, leave tabs/layout/history unchanged, release the reservation, and explain what to close or where to use the OS UI. On explicit success, refresh inventory and mark tabs for the removed identity unavailable; don’t silently open a new device at the reused path. If the result is ambiguous or partly complete, don’t say “safe to unplug.” Show what can be confirmed and hand off to the OS. No remount, hardware rollback, or automatic second attempt.
 
-Integration landmarks: `src-tauri/src/drive_places.rs` is passive inventory; `src/DrivePlaces.tsx` displays it. `cross_drive_progress.rs`, native drop/drag handlers, `file_batches.rs`, terminal modules, and `src/App.tsx` track separate work; none is the shared interlock.
+## Foundation in source
+
+`src-tauri/src/safe_removal.rs` defines an internal activity lease, an exclusive reservation, and a single-use native review that rejects incomplete topology, changed identity, and active work. It has no device adapter or IPC entry point. File mutation commands, batch/Undo, cross-volume work, native drag/import, archive work, editor saves, and the embedded terminal now hold activity leases through their actual work or session cleanup. An IPC waiter ending does not release a lease that a worker still owns.
+
+Do not enable direct removal from this foundation alone. Both platform adapters still need to collect and independently prove the native observations above; `drive_places.rs` remains only passive browse inventory. Audit long-running previews/readers, pending native reviews with held file descriptors, and unsaved UI work before exposing a reservation. Prove native post-request identity reconciliation separately. External processes and other Wanderer instances require the OS busy veto. Until then **Safe removal help** remains the only removal UI.
 
 ## Acceptance before enabling an action
 

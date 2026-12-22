@@ -83,6 +83,7 @@ struct Session {
     job_assigned: bool,
     process: Option<Handle>,
     thread: Option<Handle>,
+    _activity: crate::safe_removal::Activity<'static>,
 }
 
 impl Session {
@@ -421,6 +422,7 @@ pub fn terminal_start(
 ) -> Result<Started, String> {
     let shell = WindowsShell::parse(shell.as_deref())?;
     let mut command = shell.command(prompt_token.as_deref())?;
+    let activity = crate::safe_removal::activity()?;
     let mut guard = state.session.lock().map_err(|_| "Terminal is unavailable")?;
     if guard.is_some() || state.closing.load(Ordering::Acquire) { return Err("Close the current terminal first".into()); }
     let home = filesystem::home()?;
@@ -447,7 +449,7 @@ pub fn terminal_start(
     let reader = thread::Builder::new().name("wanderer-conpty-output".into())
         .spawn(move || reader(output_read, output_reader)).map_err(|_| "ConPTY output reader could not start")?;
     let id = state.next.fetch_add(1, Ordering::Relaxed) + 1;
-    let mut session = Session { id, owner: window.label().into(), pseudo: Some(pseudo), console_input: Some(input_read), console_output: Some(output_write), input_pipe: Some(input_write), input_closed: Arc::new(AtomicBool::new(false)), sender: None, writer: None, reader: Some(reader), closer: None, output, job: None, job_assigned: false, process: None, thread: None };
+    let mut session = Session { id, owner: window.label().into(), pseudo: Some(pseudo), console_input: Some(input_read), console_output: Some(output_write), input_pipe: Some(input_write), input_closed: Arc::new(AtomicBool::new(false)), sender: None, writer: None, reader: Some(reader), closer: None, output, job: None, job_assigned: false, process: None, thread: None, _activity: activity };
     let attributes = Attributes::new(session.pseudo.as_ref().unwrap().0)?;
     session.job = Some(new_job()?);
     let mut startup = STARTUPINFOEXW::default();
