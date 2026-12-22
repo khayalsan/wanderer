@@ -19,7 +19,7 @@ mod search_dialog;
 mod search_view;
 mod session_view;
 mod settings_view;
-mod shortcut_keys;
+mod shortcut_edit_view;
 mod sidebar_view;
 mod tab_strip;
 #[cfg(target_os = "linux")]
@@ -52,6 +52,7 @@ use wanderer_gpui::{
     navigation::{self, Kind, Row},
     pane_zoom::{Zoom, anchored_scroll},
     panes::{PaneId, Panes},
+    shortcut_keys, shortcut_preferences,
     split_layout::{ACROSS_MIN_WIDTH, Axis, DIVIDER, SplitGeometry, SplitLayout},
     workspace::Intent,
 };
@@ -2364,156 +2365,202 @@ impl Render for Browser {
     }
 }
 
+/// Open one complete startup map. Never append replacement bindings to an
+/// already active map: that would leave the old effective key active too.
+fn build_startup_keys(
+    cx: &App,
+    prefs: Option<&shortcut_preferences::Preferences>,
+) -> Option<Vec<KeyBinding>> {
+    macro_rules! fixed {
+        ($keys:expr, $action:expr, $context:expr $(,)?) => {
+            Some(KeyBinding::new($keys, $action, $context))
+        };
+    }
+    macro_rules! user {
+        ($id:ident, $action:expr, $context:expr $(,)?) => {{
+            let id = shortcut_keys::ShortcutAction::$id;
+            let default = id.default_key();
+            match prefs.map_or(Some(default), |prefs| prefs.effective(id)) {
+                Some(key) if key == default => fixed!(default, $action, $context),
+                Some(key) => {
+                    let predicate = match $context {
+                        Some(context) => Some(Rc::new(
+                            gpui::KeyBindingContextPredicate::parse(context).ok()?,
+                        )),
+                        None => None,
+                    };
+                    Some(
+                        KeyBinding::load(key, Box::new($action), predicate, false, None, cx)
+                            .ok()?,
+                    )
+                }
+                None => None,
+            }
+        }};
+    }
+    let tab_keys = "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport";
+    Some([
+        user!(NextTab, NextTab, Some(tab_keys)),
+        user!(PreviousTab, PreviousTab, Some(tab_keys)),
+        user!(EditPath, EditPath, Some(tab_keys)),
+        user!(Settings, OpenSettings, Some("Wanderer && !FindInput && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport")),
+        fixed!(
+            shortcut_keys::DIVIDER,
+            FocusDivider,
+            Some("Wanderer && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport"),
+        ),
+        fixed!("left", DividerBack, Some("SplitDivider")),
+        fixed!("left", DividerBack, Some("DockDivider")),
+        fixed!("up", DividerBack, Some("SplitDivider")),
+        fixed!("up", DividerBack, Some("DockDivider")),
+        fixed!("right", DividerForward, Some("SplitDivider")),
+        fixed!("right", DividerForward, Some("DockDivider")),
+        fixed!("down", DividerForward, Some("SplitDivider")),
+        fixed!("down", DividerForward, Some("DockDivider")),
+        fixed!("home", DividerStart, Some("SplitDivider")),
+        fixed!("home", DividerStart, Some("DockDivider")),
+        fixed!("end", DividerEnd, Some("SplitDivider")),
+        fixed!("end", DividerEnd, Some("DockDivider")),
+        fixed!("escape", DividerCancel, Some("SplitDivider")),
+        fixed!("escape", DividerCancel, Some("DockDivider")),
+        user!(
+            Preview,
+            ToggleQuickPreview,
+            Some("Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport"),
+        ),
+        user!(
+            Find,
+            FindInFolder,
+            Some("Wanderer && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport"),
+        ),
+        fixed!(
+            "escape",
+            DismissSort,
+            Some("Wanderer && !FindInput && !SplitDivider && !DockDivider && !FolderTree"),
+        ),
+        user!(
+            NewTab,
+            NewTab,
+            Some(
+                "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
+            ),
+        ),
+        user!(
+            CloseTab,
+            CloseTab,
+            Some(
+                "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
+            ),
+        ),
+        user!(
+            Back,
+            Back,
+            Some(
+                "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
+            ),
+        ),
+        user!(
+            Forward,
+            Forward,
+            Some(
+                "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
+            ),
+        ),
+        user!(
+            Parent,
+            Up,
+            Some(
+                "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
+            ),
+        ),
+        user!(
+            Refresh,
+            Refresh,
+            Some(
+                "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
+            ),
+        ),
+        fixed!(
+            "enter",
+            OpenFolder,
+            Some(
+                "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
+            ),
+        ),
+        fixed!(
+            "up",
+            SelectUp,
+            Some(
+                "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
+            ),
+        ),
+        fixed!(
+            "down",
+            SelectDown,
+            Some(
+                "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
+            ),
+        ),
+        user!(
+            List,
+            ListView,
+            Some(
+                "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
+            ),
+        ),
+        user!(
+            Grid,
+            GridView,
+            Some(
+                "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
+            ),
+        ),
+        fixed!(
+            "left",
+            SelectLeft,
+            Some(
+                "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
+            ),
+        ),
+        fixed!(
+            "right",
+            SelectRight,
+            Some(
+                "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
+            ),
+        ),
+        user!(
+            ToggleSplit,
+            ToggleSplit,
+            Some(
+                "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
+            ),
+        ),
+        fixed!(
+            shortcut_keys::PANE,
+            SwitchPane,
+            Some(
+                "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
+            ),
+        ),
+    ].into_iter().flatten().collect())
+}
+
+/// Called once before the first workspace window. Failure to build a custom
+/// key installs clean defaults rather than a partially overridden map.
+fn bind_startup_shortcuts(cx: &mut App, prefs: Option<&shortcut_preferences::Preferences>) -> bool {
+    find_input::bind(cx);
+    let keys = build_startup_keys(cx, prefs);
+    let applied = keys.is_some();
+    cx.bind_keys(keys.unwrap_or_else(|| {
+        build_startup_keys(cx, None).expect("known static workspace shortcuts")
+    }));
+    applied
+}
+
 fn main() {
     let start = std::env::args_os().nth(1).map(PathBuf::from);
     gpui_platform::application().run(move |cx: &mut App| {
-        find_input::bind(cx);
-        let tab_keys = "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport";
-        cx.bind_keys([
-            KeyBinding::new(shortcut_keys::NEXT_TAB, NextTab, Some(tab_keys)),
-            KeyBinding::new(shortcut_keys::PREVIOUS_TAB, PreviousTab, Some(tab_keys)),
-            KeyBinding::new(shortcut_keys::EDIT_PATH, EditPath, Some(tab_keys)),
-            KeyBinding::new(shortcut_keys::SETTINGS, OpenSettings, Some("Wanderer && !FindInput && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport")),
-            KeyBinding::new(
-                shortcut_keys::DIVIDER,
-                FocusDivider,
-                Some("Wanderer && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport"),
-            ),
-            KeyBinding::new("left", DividerBack, Some("SplitDivider")),
-            KeyBinding::new("left", DividerBack, Some("DockDivider")),
-            KeyBinding::new("up", DividerBack, Some("SplitDivider")),
-            KeyBinding::new("up", DividerBack, Some("DockDivider")),
-            KeyBinding::new("right", DividerForward, Some("SplitDivider")),
-            KeyBinding::new("right", DividerForward, Some("DockDivider")),
-            KeyBinding::new("down", DividerForward, Some("SplitDivider")),
-            KeyBinding::new("down", DividerForward, Some("DockDivider")),
-            KeyBinding::new("home", DividerStart, Some("SplitDivider")),
-            KeyBinding::new("home", DividerStart, Some("DockDivider")),
-            KeyBinding::new("end", DividerEnd, Some("SplitDivider")),
-            KeyBinding::new("end", DividerEnd, Some("DockDivider")),
-            KeyBinding::new("escape", DividerCancel, Some("SplitDivider")),
-            KeyBinding::new("escape", DividerCancel, Some("DockDivider")),
-            KeyBinding::new(
-                shortcut_keys::PREVIEW,
-                ToggleQuickPreview,
-                Some("Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport"),
-            ),
-            KeyBinding::new(
-                shortcut_keys::FIND,
-                FindInFolder,
-                Some("Wanderer && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport"),
-            ),
-            KeyBinding::new(
-                "escape",
-                DismissSort,
-                Some("Wanderer && !FindInput && !SplitDivider && !DockDivider && !FolderTree"),
-            ),
-            KeyBinding::new(
-                shortcut_keys::NEW_TAB,
-                NewTab,
-                Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
-                ),
-            ),
-            KeyBinding::new(
-                shortcut_keys::CLOSE_TAB,
-                CloseTab,
-                Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
-                ),
-            ),
-            KeyBinding::new(
-                shortcut_keys::BACK,
-                Back,
-                Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
-                ),
-            ),
-            KeyBinding::new(
-                shortcut_keys::FORWARD,
-                Forward,
-                Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
-                ),
-            ),
-            KeyBinding::new(
-                shortcut_keys::UP,
-                Up,
-                Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
-                ),
-            ),
-            KeyBinding::new(
-                shortcut_keys::REFRESH,
-                Refresh,
-                Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
-                ),
-            ),
-            KeyBinding::new(
-                "enter",
-                OpenFolder,
-                Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
-                ),
-            ),
-            KeyBinding::new(
-                "up",
-                SelectUp,
-                Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
-                ),
-            ),
-            KeyBinding::new(
-                "down",
-                SelectDown,
-                Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
-                ),
-            ),
-            KeyBinding::new(
-                shortcut_keys::LIST,
-                ListView,
-                Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
-                ),
-            ),
-            KeyBinding::new(
-                shortcut_keys::GRID,
-                GridView,
-                Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
-                ),
-            ),
-            KeyBinding::new(
-                "left",
-                SelectLeft,
-                Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
-                ),
-            ),
-            KeyBinding::new(
-                "right",
-                SelectRight,
-                Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
-                ),
-            ),
-            KeyBinding::new(
-                shortcut_keys::SPLIT,
-                ToggleSplit,
-                Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
-                ),
-            ),
-            KeyBinding::new(
-                shortcut_keys::PANE,
-                SwitchPane,
-                Some(
-                    "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
-                ),
-            ),
-        ]);
         let boot = cx.background_executor().spawn(async move {
             let home = navigation::home_path();
             let session = if start.is_some() {
@@ -2526,8 +2573,11 @@ fn main() {
             (start, home, session, settings, desktop_terminal)
         });
         cx.spawn(async move |cx| {
-            let (start, home, session, settings, desktop_terminal) = boot.await;
+            let (start, home, session, mut settings, desktop_terminal) = boot.await;
             let _ = cx.update(|cx| {
+                if !bind_startup_shortcuts(cx, Some(settings.shortcuts.active())) {
+                    settings.shortcuts.use_defaults_on_startup();
+                }
                 let bounds = Bounds::centered(None, size(px(1200.), px(770.)), cx);
                 cx.open_window(
                     WindowOptions {
@@ -2539,7 +2589,19 @@ fn main() {
                         app_id: Some("dev.khayal.wanderer.gpui".into()),
                         ..Default::default()
                     },
-                    |window, cx| cx.new(|cx| Browser::new(window, start, home, session, settings_view::Settings::from_loaded(settings), desktop_terminal, cx)),
+                    |window, cx| {
+                        cx.new(|cx| {
+                            Browser::new(
+                                window,
+                                start,
+                                home,
+                                session,
+                                settings_view::Settings::from_loaded(settings),
+                                desktop_terminal,
+                                cx,
+                            )
+                        })
+                    },
                 )
                 .detach_and_log_err(cx);
                 cx.activate(true);

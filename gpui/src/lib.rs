@@ -129,6 +129,8 @@ mod profile;
 pub mod quick_preview;
 pub mod reorder;
 pub mod session;
+pub mod shortcut_keys;
+pub mod shortcut_preferences;
 pub mod sidebar;
 pub mod split_layout;
 #[cfg(target_os = "linux")]

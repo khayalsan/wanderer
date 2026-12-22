@@ -10,9 +10,11 @@ pub(super) struct Settings {
     persisted: Option<Preferences>,
     readable: bool,
     dialog: Option<SettingsDialog>,
+    pub(super) shortcuts: shortcut_edit_view::ShortcutSettings,
 }
 
 pub(super) struct LoadedSettings {
+    pub(super) shortcuts: shortcut_edit_view::LoadedShortcuts,
     store: Option<Store>,
     persisted: Option<Preferences>,
     readable: bool,
@@ -25,6 +27,7 @@ struct SettingsDialog {
     page: SettingsPage,
     themes: Vec<FocusHandle>,
     theme_scroll: gpui::ScrollHandle,
+    shortcuts: shortcut_edit_view::ShortcutPage,
     logos: [FocusHandle; LogoColor::ALL.len()],
     motion: FocusHandle,
     saving: bool,
@@ -52,6 +55,7 @@ impl Settings {
             _ => (None, false),
         };
         LoadedSettings {
+            shortcuts: shortcut_edit_view::LoadedShortcuts::load(home),
             store,
             persisted,
             readable,
@@ -60,6 +64,7 @@ impl Settings {
 
     pub(super) fn from_loaded(
         LoadedSettings {
+            shortcuts,
             store,
             persisted,
             readable,
@@ -70,6 +75,7 @@ impl Settings {
             persisted,
             readable,
             dialog: None,
+            shortcuts: shortcut_edit_view::ShortcutSettings::new(shortcuts),
         }
     }
 
@@ -97,6 +103,26 @@ impl Settings {
         self.persisted
             .as_ref()
             .is_some_and(|prefs| prefs.reduce_motion)
+    }
+
+    pub(super) fn shortcut_page(&self) -> Option<&shortcut_edit_view::ShortcutPage> {
+        Some(
+            &self
+                .dialog
+                .as_ref()
+                .filter(|d| d.page == SettingsPage::Shortcuts)?
+                .shortcuts,
+        )
+    }
+
+    pub(super) fn shortcut_page_mut(&mut self) -> Option<&mut shortcut_edit_view::ShortcutPage> {
+        Some(
+            &mut self
+                .dialog
+                .as_mut()
+                .filter(|d| d.page == SettingsPage::Shortcuts)?
+                .shortcuts,
+        )
     }
 
     pub(super) fn is_open(&self) -> bool {
@@ -189,6 +215,7 @@ impl Browser {
             page: SettingsPage::Appearance,
             themes: selectable_themes().map(|_| cx.focus_handle()).collect(),
             theme_scroll: gpui::ScrollHandle::new(),
+            shortcuts: shortcut_edit_view::ShortcutPage::new(cx),
             logos: std::array::from_fn(|_| cx.focus_handle()),
             motion: cx.focus_handle(),
             saving: false,
@@ -200,7 +227,8 @@ impl Browser {
     }
 
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings.dialog.as_ref().is_some_and(|d| d.saving) {
+        if self.settings.shortcuts.saving || self.settings.dialog.as_ref().is_some_and(|d| d.saving)
+        {
             return;
         }
         if self.settings.dialog.take().is_some() {
@@ -262,6 +290,9 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.settings.shortcuts.saving {
+            return;
+        }
         if let Some(dialog) = self.settings.dialog.as_mut().filter(|d| !d.saving) {
             if dialog.page == page {
                 dialog.page = SettingsPage::Appearance;
@@ -436,50 +467,6 @@ impl Browser {
             })
     }
 
-    fn shortcut_guide(frame: Palette) -> Div {
-        div().flex().flex_col().min_h_0().child(
-            div()
-                .id("shortcut-settings-scroll")
-                .min_h_0()
-                .overflow_y_scroll()
-                .p_4()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .text_color(rgb(frame.muted))
-                        .text_xs()
-                        .pb_2()
-                        .child("Current shortcuts"),
-                )
-                .children(shortcut_keys::SHOWN.iter().map(|(action, shortcut)| {
-                    div()
-                        .min_h(px(34.))
-                        .gap_2()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .justify_between()
-                        .border_b_1()
-                        .border_color(rgb(frame.line))
-                        .child(div().py_1().child(*action))
-                        .child(div().flex().items_center().gap_1().children(
-                            shortcut.split('-').map(|key| {
-                                div()
-                                    .rounded_md()
-                                    .bg(rgb(frame.canvas))
-                                    .border_1()
-                                    .border_color(rgb(frame.line))
-                                    .px_2()
-                                    .py_1()
-                                    .text_xs()
-                                    .child(shortcut_keys::key_label(key))
-                            }),
-                        ))
-                })),
-        )
-    }
-
     pub(super) fn settings_overlay(&self, window: &Window, cx: &Context<Self>) -> Option<Div> {
         let dialog = self.settings.dialog.as_ref()?;
         let width = (f32::from(window.viewport_size().width) - 24.).clamp(196., 570.);
@@ -502,7 +489,9 @@ impl Browser {
                 focus_chain.push(dialog.motion.clone());
             }
             SettingsPage::Themes => focus_chain.extend(dialog.themes.iter().cloned()),
-            SettingsPage::Shortcuts => {}
+            SettingsPage::Shortcuts => {
+                focus_chain.extend(dialog.shortcuts.focus_targets(&self.settings.shortcuts))
+            }
         }
         let choices = LogoColor::ALL
             .into_iter()
@@ -545,8 +534,16 @@ impl Browser {
         Some(div().absolute().inset_0().occlude().bg(rgba(frame.scrim))
             .key_context("AppearanceSettings").flex().items_center().justify_center()
             .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
+                if this.route_shortcut_recording_key(event, window, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 match event.keystroke.key.as_str() {
-                    "escape" => this.close_settings(window, cx),
+                    "escape" => {
+                        if !this.stop_shortcut_recording(window, cx) {
+                            this.close_settings(window, cx);
+                        }
+                    },
                     "tab" => {
                         let count = focus_chain.len();
                         let i = focus_chain.iter().position(|handle| handle.is_focused(window)).unwrap_or(0);
@@ -557,6 +554,10 @@ impl Browser {
                                 dialog.theme_scroll.scroll_to_item(choice / columns);
                                 cx.notify();
                             }
+                        }
+                        if let Some(page) = this.settings.shortcut_page() {
+                            page.scroll_to(&focus_chain[next]);
+                            cx.notify();
                         }
                         focus_chain[next].focus(window, cx);
                     }
@@ -579,7 +580,7 @@ impl Browser {
                     .child(settings_button("close-settings", "Close", frame).track_focus(&dialog.close).role(gpui::Role::Button)
                         .focus(|style| style.bg(rgb(frame.control_hover)))
                         .on_click(cx.listener(|this, _, window, cx| this.close_settings(window, cx)))))
-                .when(dialog.page == SettingsPage::Shortcuts, |panel| panel.child(Self::shortcut_guide(frame)))
+                .when(dialog.page == SettingsPage::Shortcuts, |panel| panel.child(self.shortcut_guide(&dialog.shortcuts, frame, cx)))
                 .when(dialog.page == SettingsPage::Themes, |panel| panel.child(self.theme_picker(dialog, width, columns, dark, enabled, cx)))
                 .when(dialog.page == SettingsPage::Appearance, |panel| panel.child(div().id("appearance-settings-scroll").min_h_0().overflow_y_scroll().p_4()
                     .flex().flex_col().gap_2()
