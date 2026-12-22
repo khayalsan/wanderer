@@ -1,13 +1,13 @@
-//! X11-only draw and interior move. This owns only a pending editor rectangle and
+//! X11-only draw, interior move and resize grips. This owns only a pending editor rectangle and
 //! never creates a name, review receipt or file. Numeric fields are committed
 //! atomically from a real left release on the same fully painted image.
 use super::*;
 use gpui::{
-    DispatchPhase, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, Size, WeakEntity,
+    CursorStyle, DispatchPhase, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, Size, WeakEntity,
 };
 use std::cell::Cell;
-use wanderer_gpui::photo_crop::{Delta, Point as ImagePoint, Viewport};
+use wanderer_gpui::photo_crop::{Delta, Handle, Point as ImagePoint, Viewport};
 
 #[derive(Clone, Copy, PartialEq)]
 struct Fit {
@@ -118,6 +118,7 @@ impl Painted {
 enum Gesture {
     Draw,
     Move,
+    Resize(Handle),
 }
 
 /// Use the same projected rectangle for paint, cursors and the press hit
@@ -141,9 +142,83 @@ pub(super) fn movable(grid: ImageSize, crop: Crop) -> bool {
     crop.width < grid.width || crop.height < grid.height
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Grip {
+    pub(super) handle: Handle,
+    pub(super) hit: Bounds<Pixels>,
+}
+
+impl Grip {
+    pub(super) fn mark(self) -> Bounds<Pixels> {
+        let center = self.hit.center();
+        Bounds::new(center - point(px(2.5), px(2.5)), size(px(5.), px(5.)))
+    }
+
+    pub(super) fn cursor(self) -> CursorStyle {
+        match self.handle {
+            Handle::NorthWest | Handle::SouthEast => CursorStyle::ResizeUpLeftDownRight,
+            Handle::NorthEast | Handle::SouthWest => CursorStyle::ResizeUpRightDownLeft,
+            Handle::North | Handle::South => CursorStyle::ResizeUpDown,
+            Handle::East | Handle::West => CursorStyle::ResizeLeftRight,
+        }
+    }
+}
+
+/// Eight disjoint inward hit boxes, or no handles. Use actual projected
+/// lengths and screen scale, not source pixel dimensions, so a tiny crop
+/// remains unambiguously numeric/movable. Keep drag-to-draw on the untouched
+/// full image. Callers only show/use these on the fully visible fit.
+pub(super) fn grips(
+    photo: Bounds<Pixels>,
+    grid: ImageSize,
+    crop: Crop,
+    scale: f32,
+) -> Option<[Grip; 8]> {
+    let hit = px(12.);
+    let gap = px(4.);
+    if !movable(grid, crop) || !scale.is_finite() || 12. * scale < 8. || 4. * scale < 2. {
+        return None;
+    }
+    let rect = projected(photo, grid, crop);
+    if !encloses(photo, rect) {
+        return None;
+    }
+    let columns = [rect.left(), rect.center().x - hit / 2., rect.right() - hit];
+    let rows = [rect.top(), rect.center().y - hit / 2., rect.bottom() - hit];
+    for axis in [columns, rows] {
+        if !(axis[0] + hit + gap <= axis[1] && axis[1] + hit + gap <= axis[2]) {
+            return None;
+        }
+    }
+    let at = |handle, x: usize, y: usize| Grip {
+        handle,
+        hit: Bounds::new(point(columns[x], rows[y]), size(hit, hit)),
+    };
+    use Handle::*;
+    let all = [
+        at(NorthWest, 0, 0),
+        at(North, 1, 0),
+        at(NorthEast, 2, 0),
+        at(East, 2, 1),
+        at(SouthEast, 2, 2),
+        at(South, 1, 2),
+        at(SouthWest, 0, 2),
+        at(West, 0, 1),
+    ];
+    // Reject even a rounding/scale anomaly that would clip one of the set.
+    all.iter()
+        .all(|grip| encloses(rect, grip.hit))
+        .then_some(all)
+}
+
 fn gesture(fit: Fit, draft: PhotoCrop, press: Point<Pixels>) -> Gesture {
     let original = draft.source_size();
     let crop = draft.crop();
+    if let Some(grip) = grips(fit.photo, original, crop, fit.scale)
+        .and_then(|all| all.into_iter().find(|grip| grip.hit.contains(&press)))
+    {
+        return Gesture::Resize(grip.handle);
+    }
     let selected = projected(fit.photo, original, crop);
     if movable(original, crop)
         && selected.left() < press.x
@@ -159,6 +234,45 @@ fn gesture(fit: Fit, draft: PhotoCrop, press: Point<Pixels>) -> Gesture {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct OutsideCrop;
+
+/// Integer whole-edge geometry. Do not reuse the clamping/ratio behavior
+/// of the general geometry helper: this interaction refuses an invalid
+/// edge instead of snapping to an edge or switching the opposite anchor.
+fn resize_exact(
+    grid: ImageSize,
+    crop: Crop,
+    handle: Handle,
+    delta: Delta,
+) -> Result<Option<Crop>, OutsideCrop> {
+    use Handle::*;
+    let mut l = i64::from(crop.x);
+    let mut r = l + i64::from(crop.width);
+    let mut t = i64::from(crop.y);
+    let mut b = t + i64::from(crop.height);
+    if matches!(handle, NorthWest | West | SouthWest) {
+        l += delta.x;
+    }
+    if matches!(handle, NorthEast | East | SouthEast) {
+        r += delta.x;
+    }
+    if matches!(handle, NorthWest | North | NorthEast) {
+        t += delta.y;
+    }
+    if matches!(handle, SouthWest | South | SouthEast) {
+        b += delta.y;
+    }
+    if l < 0 || t < 0 || r > i64::from(grid.width) || b > i64::from(grid.height) || r <= l || b <= t
+    {
+        return Err(OutsideCrop);
+    }
+    let resized = Crop {
+        x: l as u32,
+        y: t as u32,
+        width: (r - l) as u32,
+        height: (b - t) as u32,
+    };
+    Ok((resized != crop).then_some(resized))
+}
 #[derive(Clone, Copy)]
 struct Drag {
     snap: Fit,
@@ -183,6 +297,9 @@ impl Drag {
                 .base
                 .draw(self.anchor, delta, false)
                 .map(PhotoCrop::crop)),
+            Gesture::Resize(handle) => {
+                resize_exact(self.base.source_size(), self.base.crop(), handle, delta)
+            }
             Gesture::Move => {
                 let crop = self.base.crop();
                 let grid = self.base.source_size();
@@ -584,6 +701,134 @@ mod tests {
                 y: 127,
                 ..crop
             }))
+        );
+    }
+
+    #[test]
+    fn grips_exist_only_as_a_whole_disjoint_inward_set() {
+        let photo = Bounds::new(point(px(11.5), px(7.25)), size(px(100.), px(140.)));
+        let grid = ImageSize {
+            width: 100,
+            height: 140,
+        };
+        let crop = Crop {
+            x: 20,
+            y: 24,
+            width: 60,
+            height: 80,
+        };
+        let all = grips(photo, grid, crop, 1.25).unwrap();
+        assert_eq!(all.len(), 8);
+        let fit = Fit {
+            photo,
+            viewport: size(px(130.), px(155.)),
+            scale: 1.25,
+            image_id: 4,
+        };
+        let base = super::draft(grid, crop).unwrap();
+        for (i, grip) in all.iter().enumerate() {
+            assert!(encloses(projected(photo, grid, crop), grip.hit));
+            assert_eq!(
+                gesture(fit, base, grip.hit.center()),
+                Gesture::Resize(grip.handle)
+            );
+            assert_eq!(
+                all.iter()
+                    .filter(|other| other.hit.contains(&grip.hit.center()))
+                    .count(),
+                1
+            );
+            for other in all.iter().skip(i + 1) {
+                assert!(
+                    grip.hit.right() < other.hit.left()
+                        || other.hit.right() < grip.hit.left()
+                        || grip.hit.bottom() < other.hit.top()
+                        || other.hit.bottom() < grip.hit.top()
+                );
+            }
+        }
+        assert!(grips(photo, grid, Crop { width: 43, ..crop }, 1.25).is_none());
+        assert!(grips(photo, grid, Crop { height: 19, ..crop }, 1.25).is_none());
+        assert!(
+            grips(
+                photo,
+                grid,
+                Crop {
+                    x: 0,
+                    y: 0,
+                    width: 100,
+                    height: 140
+                },
+                1.
+            )
+            .is_none()
+        );
+        assert!(grips(photo, grid, crop, 0.5).is_none());
+        let small = super::draft(grid, Crop { height: 19, ..crop }).unwrap();
+        assert_eq!(gesture(fit, small, point(px(41.), px(39.))), Gesture::Move);
+    }
+
+    #[test]
+    fn all_eight_moves_keep_the_opposite_edges_and_reject_invalid_geometry() {
+        use Handle::*;
+        let grid = ImageSize {
+            width: 100,
+            height: 140,
+        };
+        let crop = Crop {
+            x: 20,
+            y: 30,
+            width: 60,
+            height: 80,
+        };
+        let delta = Delta { x: 5, y: 7 };
+        for (handle, (x, y, right, bottom)) in [
+            (NorthWest, (25, 37, 80, 110)),
+            (North, (20, 37, 80, 110)),
+            (NorthEast, (20, 37, 85, 110)),
+            (East, (20, 30, 85, 110)),
+            (SouthEast, (20, 30, 85, 117)),
+            (South, (20, 30, 80, 117)),
+            (SouthWest, (25, 30, 80, 117)),
+            (West, (25, 30, 80, 110)),
+        ] {
+            assert_eq!(
+                resize_exact(grid, crop, handle, delta),
+                Ok(Some(Crop {
+                    x,
+                    y,
+                    width: right - x,
+                    height: bottom - y
+                }))
+            );
+        }
+        assert_eq!(
+            resize_exact(grid, crop, West, Delta { x: -20, y: 0 }),
+            Ok(Some(Crop {
+                x: 0,
+                width: 80,
+                ..crop
+            }))
+        );
+        assert_eq!(
+            resize_exact(grid, crop, West, Delta { x: 0, y: 50 }),
+            Ok(None)
+        );
+        assert_eq!(
+            resize_exact(grid, crop, West, Delta { x: -21, y: 0 }),
+            Err(OutsideCrop)
+        );
+        assert_eq!(
+            resize_exact(grid, crop, West, Delta { x: 60, y: 0 }),
+            Err(OutsideCrop)
+        );
+        assert_eq!(
+            resize_exact(grid, crop, East, Delta { x: 21, y: 0 }),
+            Err(OutsideCrop)
+        );
+        assert_eq!(
+            resize_exact(grid, crop, South, Delta { x: 0, y: 31 }),
+            Err(OutsideCrop)
         );
     }
 }

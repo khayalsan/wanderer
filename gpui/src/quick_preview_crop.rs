@@ -621,7 +621,7 @@ impl Browser {
                         .child(format!(
                             "{} · photo {} × {} pixels",
                             if form.pointer.is_some() {
-                                "Drag to select, drag inside to move, or enter crop bounds"
+                                "Drag to select, move inside, resize at handles, or enter bounds"
                             } else {
                                 "Crop bounds"
                             },
@@ -795,11 +795,24 @@ fn crop_picture(
                                 )
                             })
                         });
-                    (source.clone(), target, grip)
+                    let resize = crop
+                        .filter(|_| idle_pointer)
+                        .and_then(|crop| {
+                            pointer::grips(target, original, crop, window.scale_factor())
+                        })
+                        .map(|all| {
+                            all.map(|grip| {
+                                (
+                                    grip.cursor(),
+                                    window.insert_hitbox(grip.hit, gpui::HitboxBehavior::Normal),
+                                )
+                            })
+                        });
+                    (source.clone(), target, grip, resize)
                 })
             },
             move |bounds, measured, window, _| {
-                let Some((source, target, grip)) = measured else {
+                let Some((source, target, grip, resize)) = measured else {
                     if let Some(hook) = &drawing {
                         hook.paint(window, bounds, None);
                     }
@@ -815,10 +828,17 @@ fn crop_picture(
                 if !painted {
                     return;
                 }
-                if let Some(grip) = grip
-                    && drawing.as_ref().is_some_and(pointer::Drawing::has_fit)
-                {
-                    window.set_cursor_style(gpui::CursorStyle::OpenHand, &grip);
+                let mouse_enabled = drawing.as_ref().is_some_and(pointer::Drawing::has_fit);
+                if mouse_enabled {
+                    if let Some(grip) = grip {
+                        window.set_cursor_style(gpui::CursorStyle::OpenHand, &grip);
+                    }
+                    if let Some(all) = resize {
+                        for (cursor, hitbox) in all {
+                            // The last matching cursor wins over OpenHand.
+                            window.set_cursor_style(cursor, &hitbox);
+                        }
+                    }
                 }
                 if let Some(crop) = pending_draw.filter(|_| draw_stays_visible).or(crop) {
                     let selected = pointer::projected(target, original, crop);
@@ -846,6 +866,18 @@ fn crop_picture(
                             .border_widths(px(1.))
                             .border_color(accent),
                     );
+                    if mouse_enabled
+                        && let Some(grips) =
+                            pointer::grips(target, original, crop, window.scale_factor())
+                    {
+                        for grip in grips {
+                            window.paint_quad(
+                                gpui::fill(grip.mark(), accent)
+                                    .border_widths(px(1.))
+                                    .border_color(rgb(palette.canvas)),
+                            );
+                        }
+                    }
                 }
             },
         )

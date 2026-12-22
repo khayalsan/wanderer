@@ -15,6 +15,10 @@ path = "src/main.rs"
 required-features = ["ui"]
 
 [[example]]
+name = "draft_exit_fixture"
+required-features = ["ui"]
+
+[[example]]
 name = "multiline_draft_fixture"
 required-features = ["ui"]
 
