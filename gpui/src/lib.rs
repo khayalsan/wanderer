@@ -119,6 +119,7 @@ pub mod file_activity;
 pub mod folder_compare;
 pub mod folder_tree;
 pub mod folder_usage;
+pub mod folder_types;
 pub mod folder_view;
 #[cfg(target_os = "linux")]
 mod gio_document_linux;
