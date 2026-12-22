@@ -3,6 +3,10 @@ use crate::{filesystem, image_preview};
 use std::{fs::File, io::Read, path::Path};
 
 mod browse;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+mod pdf_snapshot;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+pub use pdf_snapshot::{PdfSnapshot, read_pdf_snapshot};
 #[cfg(target_os = "linux")]
 #[allow(
     dead_code,
