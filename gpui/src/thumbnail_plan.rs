@@ -3,7 +3,7 @@
 use crate::navigation::{Kind, Location, Row};
 use std::ops::Range;
 
-const MAX_THUMBNAILS: usize = 48;
+pub(crate) const MAX_THUMBNAILS: usize = 48;
 const MAX_SOURCE_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Ranges are in virtual lines: one file per List line, or one Grid row.
