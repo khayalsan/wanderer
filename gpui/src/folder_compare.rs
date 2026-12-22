@@ -1,5 +1,5 @@
 //! Read-only comparison of two already-listed folders. Never opens file contents.
-use crate::navigation::{Kind, Row};
+use crate::navigation::{Kind, Location, Row};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -84,7 +84,27 @@ fn classify(left: &[&Row], right: &[&Row]) -> ResultKind {
     }
 }
 
-pub fn compare<'a>(left: &'a [Row], right: &'a [Row]) -> Vec<Pair> {
+/// Only uses the two captured navigation snapshots. Hidden names can be
+/// included symmetrically, but those rows never become action targets.
+pub fn compare_locations(
+    left: &Location,
+    right: &Location,
+    #[cfg(target_os = "linux")] include_hidden: bool,
+) -> Vec<Pair> {
+    #[cfg(target_os = "linux")]
+    if include_hidden {
+        return compare(
+            left.rows.iter().chain(&left.hidden_rows),
+            right.rows.iter().chain(&right.hidden_rows),
+        );
+    }
+    compare(&left.rows, &right.rows)
+}
+
+fn compare<'a>(
+    left: impl IntoIterator<Item = &'a Row>,
+    right: impl IntoIterator<Item = &'a Row>,
+) -> Vec<Pair> {
     let mut names: BTreeMap<&str, (Vec<&Row>, Vec<&Row>)> = BTreeMap::new();
     for entry in left {
         names.entry(&entry.name).or_default().0.push(entry);
@@ -122,6 +142,56 @@ mod tests {
             modified,
             path: name.into(),
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn hidden_scope_compares_both_checked_slices_or_neither() {
+        let location = |path: &str, hidden_rows| Location {
+            name: path.into(),
+            display_path: path.into(),
+            path: path.into(),
+            parent: None,
+            crumbs: vec![],
+            rows: vec![row("shared", Kind::File, Some(1), Some(1))],
+            hidden_rows,
+        };
+        let left = location(
+            "/left",
+            vec![
+                row(".settings", Kind::File, Some(3), Some(5)),
+                row(".left-only", Kind::File, Some(2), Some(5)),
+                row(".link", Kind::Link, None, None),
+            ],
+        );
+        let right = location(
+            "/right",
+            vec![
+                row(".settings", Kind::File, Some(3), Some(7)),
+                row(".right-only", Kind::File, Some(2), Some(5)),
+                row(".link", Kind::Link, None, None),
+            ],
+        );
+        let without = compare_locations(&left, &right, false);
+        assert_eq!(without.len(), 1);
+        assert_eq!(without[0].name, "shared");
+        let with = compare_locations(&left, &right, true);
+        assert_eq!(
+            with.iter()
+                .map(|r| (r.name.as_str(), r.kind))
+                .collect::<Vec<_>>(),
+            [
+                (".left-only", ResultKind::LeftOnly),
+                (".link", ResultKind::NotCompared),
+                (".right-only", ResultKind::RightOnly),
+                (".settings", ResultKind::Different),
+                ("shared", ResultKind::SameMetadata),
+            ]
+        );
+        assert_eq!(left.rows.len(), 1);
+        assert_eq!(left.hidden_rows.len(), 3);
+        assert_eq!(right.rows.len(), 1);
+        assert_eq!(right.hidden_rows.len(), 3);
     }
 
     #[test]

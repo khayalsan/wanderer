@@ -112,6 +112,8 @@ pub(super) struct CompareDialog {
     id: u64,
     left: String,
     right: String,
+    #[cfg(target_os = "linux")]
+    include_hidden: bool,
     rows: Option<Vec<Pair>>,
     totals: [usize; 7],
     filter: FilterChoice,
@@ -151,6 +153,13 @@ impl Browser {
         let Some((left, right)) = self.compare_folders() else {
             return;
         };
+        #[cfg(target_os = "linux")]
+        let include_hidden = self.state.primary().tab().show_hidden()
+            && self
+                .state
+                .other_id()
+                .and_then(|id| self.state.get(id))
+                .is_some_and(|pane| pane.tab().show_hidden());
         let label = |path: &std::path::Path| {
             self.home
                 .as_ref()
@@ -169,6 +178,8 @@ impl Browser {
             id,
             left: label(&left.path),
             right: label(&right.path),
+            #[cfg(target_os = "linux")]
+            include_hidden,
             rows: None,
             totals: [0; 7],
             filter: FilterChoice::Differences,
@@ -179,7 +190,12 @@ impl Browser {
         self.sort_menu = None;
         self.compare_focus.focus(window, cx);
         let job = cx.background_executor().spawn(async move {
-            let rows = folder_compare::compare(&left.rows, &right.rows);
+            let rows = folder_compare::compare_locations(
+                &left,
+                &right,
+                #[cfg(target_os = "linux")]
+                include_hidden,
+            );
             let mut totals = [0; 7];
             for row in &rows {
                 for (i, filter) in FILTERS.into_iter().enumerate() {
@@ -738,6 +754,17 @@ impl Browser {
             )
         };
 
+        #[cfg(target_os = "linux")]
+        let hidden_caption = if dialog.include_hidden {
+            "Hidden names included."
+        } else {
+            "Hidden names excluded. Turn on Show Hidden in both panes to include them."
+        };
+        let scope = div().px_4().py_2().flex_shrink_0().text_xs().text_color(rgb(palette.muted))
+            .child(div().child("Direct children only. Matches use size and modified time, not file contents."));
+        #[cfg(target_os = "linux")]
+        let scope = scope.child(div().child(hidden_caption));
+
         Some(div().absolute().inset_0().occlude().key_context("CompareFolders")
             .on_key_down(cx.listener(Self::compare_pager_tab))
             .bg(rgba(palette.scrim)).flex().items_center().justify_center()
@@ -748,7 +775,7 @@ impl Browser {
                 .child(div().px_4().pt_3().flex_shrink_0().flex().gap_3()
                     .child(column(format!("Left: {}", dialog.left)))
                     .child(column(format!("Right: {}", dialog.right))))
-                .child(div().px_4().py_2().flex_shrink_0().text_xs().text_color(rgb(palette.muted)).child("Direct children only. Matches use size and modified time, not file contents."))
+                .child(scope)
                 .child(div().px_4().pb_2().flex_shrink_0().flex().items_center().gap_3()
                     .child(self.compare_filter_picker(dialog, window, cx))
                      .when(dialog.totals[FilterChoice::Kind(ResultKind::NotCompared).index()] > 0, |controls| controls.child(
