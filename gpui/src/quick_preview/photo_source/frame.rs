@@ -288,7 +288,13 @@ mod tests {
     };
     use std::{borrow::Cow, fs, io::Cursor, path::PathBuf};
 
-    fn png(width: u32, height: u32, pixels: &[u8], orientation: bool, compressed: bool) -> Vec<u8> {
+    pub(super) fn png(
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+        orientation: bool,
+        compressed: bool,
+    ) -> Vec<u8> {
         let mut out = Vec::new();
         let mut info = png::Info::with_size(width, height);
         info.color_type = png::ColorType::Rgba;
@@ -312,14 +318,14 @@ mod tests {
         out
     }
 
-    struct Fixture {
+    pub(super) struct Fixture {
         _root: tempfile::TempDir,
         home: PathBuf,
-        source: PathBuf,
+        pub(super) source: PathBuf,
     }
 
     impl Fixture {
-        fn new(leaf: &str, bytes: &[u8]) -> Self {
+        pub(super) fn new(leaf: &str, bytes: &[u8]) -> Self {
             let root = tempfile::tempdir().unwrap();
             let home = root.path().join("Home");
             let folder = home.join("Photos");
@@ -333,7 +339,7 @@ mod tests {
             }
         }
 
-        fn prepare(&self) -> PreparedSource {
+        pub(super) fn prepare(&self) -> PreparedSource {
             PreparedSource::bind(
                 &self.home,
                 &self.source,
@@ -343,7 +349,7 @@ mod tests {
         }
     }
 
-    fn decode(prepared: PreparedSource) -> Result<BoundFrame, String> {
+    pub(super) fn decode(prepared: PreparedSource) -> Result<BoundFrame, String> {
         prepared.decode_frame(SvgRenderer::new(Arc::new(())), &AtomicBool::new(false))
     }
 
@@ -378,7 +384,7 @@ mod tests {
         result
     }
 
-    fn decode_proposal(proposal: &CropProposal) -> Vec<u8> {
+    pub(super) fn decode_proposal(proposal: &CropProposal) -> Vec<u8> {
         let mut reader = png::Decoder::new(Cursor::new(&proposal.png))
             .read_info()
             .unwrap();

@@ -1,6 +1,7 @@
 //! Dormant full-grid viewport derivation. A projection is display-only and
 //! cannot become a BoundFrame, CropProposal, or destination receipt.
 use super::*;
+mod rotation_review;
 
 use crate::{
     photo_crop::{ImageBounds, Transform, TransformAction},

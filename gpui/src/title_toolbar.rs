@@ -1,5 +1,7 @@
 //! Native title controls reuse the production 1.5 outline glyphs.
 use super::*;
+use wanderer_gpui::crumb_suffix::{self, CrumbSuffix, CurrentCrumb};
+use wanderer_gpui::panes::ActiveFolderOrigin;
 
 pub(super) fn indexed_search_label() -> &'static str {
     if cfg!(target_os = "linux") {
@@ -163,6 +165,7 @@ fn placement(host: f32, occupied: f32, compact: f32, labelled: f32) -> Placement
 pub(super) struct NavItem {
     label: SharedString,
     control: Stateful<Div>,
+    current: Option<(gpui::ElementId, SharedString)>,
 }
 
 pub(super) fn nav_item(
@@ -173,20 +176,31 @@ pub(super) fn nav_item(
 ) -> NavItem {
     let label = label.into();
     let control = build(button(cx, id, label.clone()));
-    NavItem { label, control }
+    NavItem {
+        label,
+        control,
+        current: None,
+    }
 }
 
 pub(super) fn nav_label(
     id: impl Into<gpui::ElementId>,
     label: impl Into<SharedString>,
     accessible: impl Into<SharedString>,
+    is_current: bool,
 ) -> NavItem {
     let label = label.into();
-    let control = super::button_body(id, label.clone())
+    let id = id.into();
+    let accessible = accessible.into();
+    let control = super::button_body(id.clone(), label.clone())
         .role(gpui::Role::Label)
-        .aria_label(accessible)
+        .aria_label(accessible.clone())
         .cursor_default();
-    NavItem { label, control }
+    NavItem {
+        label,
+        control,
+        current: is_current.then_some((id, accessible)),
+    }
 }
 
 impl NavItem {
@@ -198,19 +212,90 @@ impl NavItem {
     }
 }
 
+/// Only used for actual overflow. The legacy rail keeps the original children,
+/// and a compact ancestor reuses its original checked action and element ID.
+pub(super) fn nav_track(crumbs: Vec<NavItem>, suffix: CrumbSuffix) -> Div {
+    let Some((current, ancestors)) = crumbs.split_last() else {
+        return div().flex_1();
+    };
+    if current.current.is_none()
+        || suffix.ancestors.end != ancestors.len()
+        || suffix.ancestors.start > suffix.ancestors.end
+    {
+        return div()
+            .flex_1()
+            .children(crumbs.into_iter().map(|item| item.control(false)));
+    }
+    let start = suffix.ancestors.start;
+    let count = ancestors.len() - start;
+    let mut items = crumbs.into_iter().skip(start);
+    let mut track = div()
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .items_center()
+        .gap_1()
+        .overflow_hidden()
+        .children(items.by_ref().take(count).map(|item| item.control(true)));
+    let current = items.next().expect("validated final crumb");
+    match suffix.current {
+        CurrentCrumb::Full => track = track.child(current.control(true)),
+        CurrentCrumb::Ellipsized { width } => {
+            let (id, accessible) = current.current.expect("validated current crumb");
+            track = track.child(
+                div()
+                    .id(id)
+                    .h(px(30.))
+                    .w(px(width))
+                    .min_w_0()
+                    .max_w_full()
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .cursor_default()
+                    .role(gpui::Role::Label)
+                    .aria_label(accessible)
+                    .child(div().w_full().min_w_0().truncate().child(current.label)),
+            );
+        }
+        CurrentCrumb::Hidden => {}
+    }
+    track
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct MeasuredRail {
+    pub placement: Placement,
+    pub suffix: Option<CrumbSuffix>,
+}
+
 #[derive(Clone, Eq, PartialEq)]
 pub(super) struct RailKey {
     viewport: gpui::Pixels,
     rem: gpui::Pixels,
     scale: u32,
     labels: Vec<SharedString>,
+    crumb_start: usize,
+    crumb_end: usize,
+    crumb_scope: Option<ActiveFolderOrigin>,
 }
 
-pub(super) fn rail_key(window: &Window, leading: &[NavItem], trailing: &[NavItem]) -> RailKey {
+pub(super) fn rail_key(
+    window: &Window,
+    leading: &[NavItem],
+    trailing: &[NavItem],
+    crumb_start: usize,
+    scope: Option<ActiveFolderOrigin>,
+) -> RailKey {
     RailKey {
         viewport: window.viewport_size().width,
         rem: window.rem_size(),
         scale: window.scale_factor().to_bits(),
+        crumb_start,
+        crumb_end: leading.len(),
+        crumb_scope: scope.filter(|_| {
+            leading.len() > crumb_start && leading.last().is_some_and(|item| item.current.is_some())
+        }),
         labels: leading
             .iter()
             .chain(trailing)
@@ -221,23 +306,36 @@ pub(super) fn rail_key(window: &Window, leading: &[NavItem], trailing: &[NavItem
 
 #[derive(Default)]
 pub(super) struct DesktopRail {
-    measured: Option<(RailKey, Placement)>,
+    measured: Option<(RailKey, MeasuredRail)>,
     requested: Option<RailKey>,
 }
 
 impl DesktopRail {
-    pub(super) fn current(&self, key: &RailKey, frozen: bool) -> Placement {
-        self.measured
-            .as_ref()
-            .filter(|(previous, _)| {
-                previous == key
-                    || (frozen
-                        && key.viewport >= previous.viewport
-                        && key.rem == previous.rem
-                        && key.scale == previous.scale
-                        && key.labels == previous.labels)
-            })
-            .map_or(Placement::Title, |(_, place)| *place)
+    pub(super) fn current(&self, key: &RailKey, frozen: bool) -> MeasuredRail {
+        let Some((previous, plan)) = self.measured.as_ref() else {
+            return MeasuredRail::default();
+        };
+        // Preserve legacy placement when only a same-label folder changes.
+        // Compact crumbs additionally require the exact same folder scope.
+        let same_geometry = (key.viewport == previous.viewport
+            || (frozen && key.viewport >= previous.viewport))
+            && key.rem == previous.rem
+            && key.scale == previous.scale
+            && key.labels == previous.labels;
+        if !same_geometry {
+            return MeasuredRail::default();
+        }
+        let same_crumbs = key.crumb_start == previous.crumb_start
+            && key.crumb_end == previous.crumb_end
+            && key.crumb_scope == previous.crumb_scope;
+        MeasuredRail {
+            placement: plan.placement,
+            suffix: if same_crumbs {
+                plan.suffix.clone()
+            } else {
+                None
+            },
+        }
     }
 
     pub(super) fn request(&mut self, key: &RailKey) {
@@ -257,7 +355,7 @@ pub(super) fn measure_rail(key: RailKey, cx: &Context<Browser>) -> impl IntoElem
         |_, _, _| (),
         move |bounds, (), window, _| {
             let host = f32::from(bounds.size.width);
-            let decision = measured_placement(host, &key, window);
+            let decision = measured_rail(host, &key, window);
             let browser = browser.clone();
             let key = key.clone();
             window.on_next_frame(move |window, cx| {
@@ -269,7 +367,11 @@ pub(super) fn measure_rail(key: RailKey, cx: &Context<Browser>) -> impl IntoElem
                         || key.rem != window.rem_size()
                         || key.scale != window.scale_factor().to_bits()
                         || this.desktop_rail.requested.as_ref() != Some(&key)
-                        || this.desktop_rail.measured.as_ref() == Some(&(key.clone(), decision))
+                        || this
+                            .desktop_rail
+                            .measured
+                            .as_ref()
+                            .is_some_and(|(k, plan)| k == &key && plan == &decision)
                     {
                         return;
                     }
@@ -283,7 +385,7 @@ pub(super) fn measure_rail(key: RailKey, cx: &Context<Browser>) -> impl IntoElem
     .inset_0()
 }
 
-fn measured_placement(host: f32, key: &RailKey, window: &Window) -> Placement {
+fn measured_rail(host: f32, key: &RailKey, window: &Window) -> MeasuredRail {
     // Path labels are bounded; on a very deep path keep the existing rail.
     if key.labels.len() > 128
         || key.labels.iter().map(|s| s.len()).sum::<usize>() > 16_384
@@ -292,7 +394,7 @@ fn measured_placement(host: f32, key: &RailKey, window: &Window) -> Placement {
             .iter()
             .any(|label| label.chars().any(char::is_control))
     {
-        return Placement::Title;
+        return MeasuredRail::default();
     }
     let rem = f32::from(window.rem_size());
     let style = window.text_style();
@@ -321,20 +423,64 @@ fn measured_placement(host: f32, key: &RailKey, window: &Window) -> Placement {
     let gap = 0.25 * rem; // Existing GPUI gap_1.
     let insets = 1.5 * rem; // Existing GPUI px_3, both edges.
     let button_padding = rem; // Existing button() px_2, both edges.
-    let labels: f32 = key
+    let labels: Vec<f32> = key
         .labels
         .iter()
         .cloned()
         .map(|label| shape_width(label) + button_padding)
-        .sum();
+        .collect();
     // One zero-min flex spacer is present even in the existing row. Include
     // its gap, the pair's outer gap, and the pair's internal gap.
-    let occupied = labels + insets + key.labels.len() as f32 * gap;
+    let occupied = labels.iter().sum::<f32>() + insets + key.labels.len() as f32 * gap;
     let compact = 2. * COMPACT_EDGE + 2. * gap;
     let full_search =
         shape_width(indexed_search_label().into()) + button_padding + 16. + 0.375 * rem + 2.;
     let labelled = full_search.max(COMPACT_EDGE) + COMPACT_EDGE + 2. * gap;
-    placement(host, occupied, compact, labelled)
+    let placement = placement(host, occupied, compact, labelled);
+    let pair = match placement {
+        Placement::Title => 0.,
+        Placement::NavigationCompact => compact,
+        Placement::NavigationLabelled => labelled,
+    };
+    let suffix = if key.crumb_scope.is_some() && occupied + pair > host {
+        compact_track(
+            host,
+            &labels,
+            key.crumb_start..key.crumb_end,
+            insets,
+            gap,
+            pair,
+            shape_width("…".into()) + button_padding,
+        )
+    } else {
+        None
+    };
+    MeasuredRail { placement, suffix }
+}
+
+fn compact_track(
+    host: f32,
+    labels: &[f32],
+    crumbs: std::ops::Range<usize>,
+    insets: f32,
+    gap: f32,
+    pair: f32,
+    ellipsis: f32,
+) -> Option<CrumbSuffix> {
+    let (current, ancestors) = labels.get(crumbs.clone())?.split_last()?;
+    // One flexible track takes the former spacer's spot. The planner
+    // charges internal crumb gaps, so reserve only non-crumb controls here.
+    // Leave two logical px for border/text rounding at a fractional scale.
+    let bank = labels[..crumbs.start]
+        .iter()
+        .chain(&labels[crumbs.end..])
+        .sum::<f32>()
+        + insets
+        + (labels.len() - crumbs.len()) as f32 * gap
+        + pair
+        + 2.;
+    let suffix = crumb_suffix::plan(host - bank, *current, ancestors, gap, ellipsis)?;
+    (suffix.ancestors.start != 0 || suffix.current != CurrentCrumb::Full).then_some(suffix)
 }
 
 const COMPACT_EDGE: f32 = 34.;
@@ -411,18 +557,56 @@ mod tests {
     }
 
     #[test]
+    fn compact_track_accounts_for_both_banks_once() {
+        // Lead 30, trail 48, insets 24, two outer gaps at 4,
+        // former title pair stays in title, and rounding guard 2.
+        let labels = [30., 200., 42., 64., 48.];
+        let at = |host| compact_track(host, &labels, 1..4, 24., 4., 0., 22.);
+        let fits_parent = at(222.).unwrap();
+        assert_eq!(fits_parent.ancestors, 1..2);
+        assert_eq!(fits_parent.current, CurrentCrumb::Full);
+        assert_eq!(at(221.).unwrap().ancestors, 2..2);
+        assert_eq!(
+            at(167.).unwrap().current,
+            CurrentCrumb::Ellipsized { width: 55. }
+        );
+        assert_eq!(at(120.).unwrap().current, CurrentCrumb::Hidden);
+        assert_eq!(at(111.), None);
+        assert_eq!(at(450.), None);
+        assert_eq!(
+            compact_track(222., &labels, 1..4, 24., 4., 110., 22.)
+                .unwrap()
+                .current,
+            CurrentCrumb::Hidden
+        );
+        assert_eq!(compact_track(222., &labels, 4..6, 24., 4., 0., 22.), None);
+    }
+
+    #[test]
     fn exact_host_and_labels_are_required_before_moving_the_controls() {
         let key = RailKey {
             viewport: px(900.),
             rem: px(16.),
             scale: 1_f32.to_bits(),
             labels: vec!["Home".into(), "Compare".into()],
+            crumb_start: 1,
+            crumb_end: 1,
+            crumb_scope: None,
         };
         let rail = DesktopRail {
-            measured: Some((key.clone(), Placement::NavigationCompact)),
+            measured: Some((
+                key.clone(),
+                MeasuredRail {
+                    placement: Placement::NavigationCompact,
+                    suffix: None,
+                },
+            )),
             requested: None,
         };
-        assert_eq!(rail.current(&key, false), Placement::NavigationCompact);
+        assert_eq!(
+            rail.current(&key, false).placement,
+            Placement::NavigationCompact
+        );
         assert_eq!(
             rail.current(
                 &RailKey {
@@ -430,7 +614,8 @@ mod tests {
                     ..key.clone()
                 },
                 false
-            ),
+            )
+            .placement,
             Placement::Title
         );
         assert_eq!(
@@ -440,7 +625,8 @@ mod tests {
                     ..key.clone()
                 },
                 false
-            ),
+            )
+            .placement,
             Placement::Title
         );
         assert_eq!(
@@ -450,7 +636,8 @@ mod tests {
                     ..key
                 },
                 false
-            ),
+            )
+            .placement,
             Placement::Title
         );
         let wider = RailKey {
@@ -458,16 +645,22 @@ mod tests {
             rem: px(16.),
             scale: 1_f32.to_bits(),
             labels: vec!["Home".into(), "Compare".into()],
+            crumb_start: 1,
+            crumb_end: 1,
+            crumb_scope: None,
         };
         // Growing while a modal is open cannot steal the old rail. A
         // changed/shrunk layout may retreat to Title to avoid clipping.
-        assert_eq!(rail.current(&wider, true), Placement::NavigationCompact);
-        assert_eq!(rail.current(&wider, false), Placement::Title);
+        assert_eq!(
+            rail.current(&wider, true).placement,
+            Placement::NavigationCompact
+        );
+        assert_eq!(rail.current(&wider, false).placement, Placement::Title);
         let narrower = RailKey {
             viewport: px(800.),
             ..wider
         };
-        assert_eq!(rail.current(&narrower, true), Placement::Title);
+        assert_eq!(rail.current(&narrower, true).placement, Placement::Title);
     }
 }
 

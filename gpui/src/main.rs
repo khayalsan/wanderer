@@ -2008,6 +2008,7 @@ impl Render for Browser {
                         id,
                         label.clone(),
                         format!("Current folder: {}", folder.display_path),
+                        true,
                     )
                 } else if let Some(origin) = crumb_scope.clone() {
                     let path = path.clone();
@@ -2024,7 +2025,7 @@ impl Render for Browser {
                             }))
                     })
                 } else {
-                    title_toolbar::nav_label(id, label.clone(), label.clone())
+                    title_toolbar::nav_label(id, label.clone(), label.clone(), false)
                 }
             })
             .collect::<Vec<_>>();
@@ -2182,7 +2183,8 @@ impl Render for Browser {
                 body.child(self.dock_drag_events(cx))
             });
 
-        let (nav_left, nav_right) = self.nav_contents(
+        let crumb_count = crumbs.len();
+        let (mut nav_left, nav_right) = self.nav_contents(
             current.is_some() && !tab.pending,
             chosen.is_some_and(|row| row.kind == Kind::File),
             sidebar_rect.is_some(),
@@ -2191,7 +2193,8 @@ impl Render for Browser {
             crumbs,
             cx,
         );
-        let rail_key = title_toolbar::rail_key(window, &nav_left, &nav_right);
+        let crumb_start = nav_left.len() - crumb_count;
+        let rail_key = title_toolbar::rail_key(window, &nav_left, &nav_right, crumb_start, crumb_scope);
         self.desktop_rail.request(&rail_key);
         // Don't shift the title's tab track underneath a captured drag.
         // If its measured environment changed, cancel first, never use an
@@ -2200,7 +2203,13 @@ impl Render for Browser {
             self.cancel_tab_drag(cx);
         }
         let rail_frozen = self.desktop_rail_frozen();
-        let placement = self.desktop_rail.current(&rail_key, rail_frozen);
+        let measured = self.desktop_rail.current(&rail_key, rail_frozen);
+        let placement = measured.placement;
+        let compact_crumbs = measured.suffix.is_some();
+        let nav_middle = measured.suffix.map_or_else(
+            || div().flex_1(),
+            |suffix| title_toolbar::nav_track(nav_left.split_off(crumb_start), suffix),
+        );
         let moved = placement != title_toolbar::Placement::Title;
         let measure = !rail_frozen && self.desktop_rail.needs_measurement(&rail_key);
 
@@ -2427,9 +2436,9 @@ impl Render for Browser {
                     .px_3()
                     .bg(title_toolbar::navigation_background(palette))
                     .overflow_hidden()
-                    .children(nav_left.into_iter().map(|item| item.control(moved)))
-                    .child(div().flex_1())
-                    .children(nav_right.into_iter().map(|item| item.control(moved)))
+                    .children(nav_left.into_iter().map(|item| item.control(moved || compact_crumbs)))
+                    .child(nav_middle)
+                    .children(nav_right.into_iter().map(|item| item.control(moved || compact_crumbs)))
                     .when(moved, |nav| nav.child(title_toolbar::desktop_actions(placement, cx)))
                     .when(measure, |nav| nav.child(title_toolbar::measure_rail(rail_key, cx))),
             )

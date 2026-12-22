@@ -158,6 +158,25 @@ mod tests {
     use std::{fs, time::UNIX_EPOCH};
 
     #[test]
+    fn ordinary_review_still_refuses_transforms_without_a_paint_gate() {
+        use super::super::tests::{Fixture, decode, png};
+        use crate::photo_crop::{ImageBounds, TransformAction};
+
+        let f = Fixture::new(
+            "Synthetic.png",
+            &png(1, 2, &[13, 21, 34, 0, 14, 23, 35, 99], false, false),
+        );
+        let checked = CheckedCropFrame(decode(f.prepare()).unwrap());
+        let draft = PhotoCrop::new(ImageBounds::new(1, 2).unwrap())
+            .transform_by(TransformAction::RotateClockwise);
+        assert!(
+            matches!(checked.review_crop(draft, "Copy.png", &AtomicBool::new(false)),
+            Err(err) if err == "This crop must use the displayed photo orientation.")
+        );
+        assert_eq!(fs::read_dir(f.source.parent().unwrap()).unwrap().count(), 1);
+    }
+
+    #[test]
     fn cancelled_or_replaced_after_the_held_read_cannot_commit_an_opener() {
         let root = tempfile::tempdir().unwrap();
         let photo = root.path().join("Synthetic.png");
