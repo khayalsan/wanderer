@@ -89,7 +89,7 @@ impl Browser {
         let Some(preview) = self.quick_preview.as_mut().filter(|preview| {
             preview.id == id
                 && current.as_ref() == Some(&preview.scope)
-                && preview.extract.is_none()
+                && preview.extract.is_none() && preview.extract_all.is_none()
                 && !preview.zip_folders.in_folders()
                 && Rc::ptr_eq(&preview.zip_folders.generation, flat_generation)
         }) else {
@@ -206,7 +206,7 @@ impl Browser {
             .as_mut()
             .filter(|p| {
                 current.as_ref() == Some(&p.scope)
-                    && p.extract.is_none()
+                    && p.extract.is_none() && p.extract_all.is_none()
                     && !p.zip_folders.in_folders()
             })
         else {

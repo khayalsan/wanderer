@@ -3502,7 +3502,7 @@ fn main() {
                         {
                             let weak = browser.downgrade();
                             window.on_window_should_close(cx, move |_, app| {
-                                weak.read_with(app, |browser, _| !browser.tag_labels_writing())
+                                weak.read_with(app, |browser, _| !browser.tag_labels_writing() && !browser.whole_archive_writing())
                                     .unwrap_or(true)
                             });
                         }

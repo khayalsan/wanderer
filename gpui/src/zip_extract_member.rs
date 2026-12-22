@@ -22,6 +22,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub mod whole_archive;
+
 const MAX_ARCHIVE: u64 = 64 * 1024 * 1024;
 const REVIEW_TTL: Duration = Duration::from_secs(5 * 60);
 const ARCHIVE_STALE: &str = "The reviewed ZIP changed. Reopen Extract As to review it again.";

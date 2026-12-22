@@ -7,6 +7,9 @@ mod crop;
 #[path = "quick_preview_extract.rs"]
 mod extract;
 #[cfg(target_os = "linux")]
+#[path = "quick_preview_extract_all.rs"]
+mod extract_all;
+#[cfg(target_os = "linux")]
 #[path = "quick_preview_zip_folders.rs"]
 mod zip_folders;
 #[path = "quick_preview_picture.rs"]
@@ -176,6 +179,8 @@ pub(super) struct QuickPreview {
     zip_folders: zip_folders::View,
     #[cfg(target_os = "linux")]
     extract: Option<extract::Form>,
+    #[cfg(target_os = "linux")]
+    extract_all: Option<extract_all::Form>,
     #[cfg(target_os = "linux")]
     zip_source: Option<OrdinarySelectionOrigin>,
     #[cfg(target_os = "linux")]
@@ -377,6 +382,8 @@ impl Browser {
             #[cfg(target_os = "linux")]
             extract: None,
             #[cfg(target_os = "linux")]
+            extract_all: None,
+            #[cfg(target_os = "linux")]
             zip_source,
             #[cfg(target_os = "linux")]
             refresh_after_extract: None,
@@ -571,7 +578,7 @@ impl Browser {
 
     pub(super) fn close_quick_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(target_os = "linux")]
-        if self.back_from_crop(window, cx) || self.back_from_extract(window, cx) {
+        if self.back_from_crop(window, cx) || self.back_from_extract(window, cx) || self.back_from_extract_all(window, cx) {
             return;
         }
         if let Some(_preview) = self.quick_preview.take() {
@@ -644,7 +651,7 @@ impl Browser {
         if self
             .quick_preview
             .as_ref()
-            .is_some_and(|p| p.extract.is_some())
+            .is_some_and(|p| p.extract.is_some() || p.extract_all.is_some())
         {
             return;
         }
@@ -744,6 +751,10 @@ impl Browser {
                 return false;
             }
             #[cfg(target_os = "linux")]
+            if preview.extract_all.as_ref().is_some_and(extract_all::Form::preserve_status) {
+                return false;
+            }
+            #[cfg(target_os = "linux")]
             if preview.crop_opener.is_some() && !self.crop_opener_is_current(preview) {
                 return true;
             }
@@ -783,6 +794,9 @@ impl Browser {
         if let Some(owner) = &zip_folder_owner {
             owner.begin_key_frame();
         }
+        #[cfg(target_os = "linux")]
+        let whole_extract_control = self.quick_preview.as_ref()
+            .and_then(|preview| self.whole_archive_control(preview, cx));
         let preview = self.quick_preview.as_mut()?;
         if let Phase::Raster(picture) = &mut preview.phase {
             picture.prepare(window, cx);
@@ -881,7 +895,7 @@ impl Browser {
                     cx.entity().downgrade(),
                 );
                 #[cfg(target_os = "linux")]
-                let controls = Self::archive_extract_bar(preview, cx);
+                let controls = Self::archive_extract_bar(preview, cx).children(whole_extract_control);
                 let archive = div()
                     .flex_1()
                     .min_h_0()
@@ -985,6 +999,8 @@ impl Browser {
             Self::photo_crop_form(form, window, cx, position >= 1.)
         } else if let Some(form) = &preview.extract {
             Self::archive_extract_form(form, cx)
+        } else if let Some(form) = &preview.extract_all {
+            Self::whole_archive_form(form, cx)
         } else {
             content
         };
@@ -1049,7 +1065,7 @@ impl Browser {
         let show_close = true;
         #[cfg(target_os = "linux")]
         let header = header.when_some(
-            zip_folder_owner.filter(|_| position >= 1. && pane_width >= 218.),
+            zip_folder_owner.filter(|_| position >= 1. && pane_width >= 218. && preview.extract_all.is_none()),
             |header, owner| {
                 header.child(Self::zip_folder_switch(owner, preview.zip_folders.in_folders(), cx))
             },
@@ -1063,8 +1079,23 @@ impl Browser {
                     ),
             )
         });
+        let backdrop = div();
+        #[cfg(target_os = "linux")]
+        let backdrop = backdrop
+            .on_modifiers_changed(cx.listener(|this, _, _, _| this.revoke_whole_press()))
+            .capture_key_down(cx.listener(|this, _, _, _| this.revoke_whole_press()))
+            .capture_any_mouse_down(cx.listener(|this, event: &gpui::MouseDownEvent, _, _| {
+                if event.button != gpui::MouseButton::Left {
+                    this.revoke_whole_press();
+                }
+            }))
+            .capture_any_mouse_up(cx.listener(|this, event: &gpui::MouseUpEvent, _, _| {
+                if event.button != gpui::MouseButton::Left {
+                    this.revoke_whole_press();
+                }
+            }));
         Some(
-            div()
+            backdrop
                 .absolute()
                 .inset_0()
                 .occlude()

@@ -179,7 +179,7 @@ impl Browser {
         let Phase::Archive(listing) = &preview.phase else {
             return None;
         };
-        if preview.extract.is_some() || !self.preview_is_current(preview) {
+        if preview.extract.is_some() || preview.extract_all.is_some() || !self.preview_is_current(preview) {
             return None;
         }
         let (selection, _) = self.state.ordinary_selection_origin()?;
