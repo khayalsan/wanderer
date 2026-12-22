@@ -49,6 +49,17 @@ pub fn encode_png(
     alpha: AlphaMode,
     is_cancelled: impl FnMut() -> bool,
 ) -> Result<Vec<u8>, PngError> {
+    encode_png_limited(cropped, alpha, MAX_PNG_BYTES, is_cancelled)
+}
+
+// Keep the low-budget caller on the same limited streaming path; the core
+// clamps this request to MAX_PNG_BYTES, so it can never loosen the cap.
+pub(crate) fn encode_png_limited(
+    cropped: &Pixels,
+    alpha: AlphaMode,
+    max_bytes: usize,
+    is_cancelled: impl FnMut() -> bool,
+) -> Result<Vec<u8>, PngError> {
     encode(
         Plane {
             size: cropped.size(),
@@ -56,7 +67,7 @@ pub fn encode_png(
             bytes: cropped.as_bytes(),
         },
         alpha,
-        MAX_PNG_BYTES,
+        max_bytes,
         is_cancelled,
     )
 }
@@ -402,6 +413,22 @@ mod tests {
                 usize::MAX
             ),
             Err(PngError::ByteCountMismatch)
+        );
+    }
+
+    #[test]
+    fn lower_cap_on_validated_pixels_refuses_final_iend() {
+        let rgba = fixture_rgba();
+        let draft = PhotoCrop::new(ImageBounds::new(SIZE.width, SIZE.height).unwrap());
+        let cropped = transform_crop(plane(&rgba, Layout::Rgba8), draft, || false).unwrap();
+        let expected = encode_png(&cropped, AlphaMode::Straight, || false).unwrap();
+        assert_eq!(
+            encode_png_limited(&cropped, AlphaMode::Straight, expected.len() - 1, || false),
+            Err(PngError::OutputTooLarge),
+        );
+        assert_eq!(
+            encode_png_limited(&cropped, AlphaMode::Straight, expected.len(), || false).unwrap(),
+            expected,
         );
     }
 

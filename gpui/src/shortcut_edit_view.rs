@@ -472,7 +472,7 @@ impl Browser {
                         .py_2()
                         .text_xs()
                         .text_color(rgb(frame.muted))
-                        .child("Select all visible items in the file pane: Ctrl+A (fixed)"),
+                        .child("Select all visible items in the file pane: Ctrl+A, or Shift+A with explicit Types active (fixed)."),
                 )
                 .children(ShortcutAction::ALL.iter().copied().enumerate().map(
                     |(index, action)| {

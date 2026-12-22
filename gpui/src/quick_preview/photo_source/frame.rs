@@ -6,6 +6,9 @@
 use super::{PreparedSource, SourceReceipt};
 use crate::{
     image_preview,
+    photo_crop::{ImageSize, PhotoCrop},
+    photo_pixels::{Layout, PixelError, Plane, transform_crop},
+    photo_png::{AlphaMode, PngError, encode_png_limited},
     quick_preview::{
         Data,
         details_photo::{MAX_PIXELS, MAX_SIDE, cheap_png_metadata},
@@ -21,6 +24,10 @@ const UNSUPPORTED: &str = "Crop requires one supported PNG or JPEG frame.";
 const TOO_LARGE: &str = "This photo is too large to crop.";
 const STOPPED: &str = "Photo decoding stopped.";
 const DECODE: &str = "This photo could not be decoded.";
+const CROP_STOPPED: &str = "Photo crop stopped.";
+const INVALID_CROP: &str = "This crop does not match the photo.";
+const CROP_FAILED: &str = "This crop could not be prepared.";
+const MAX_PROPOSAL_BYTES: usize = 20 * 1024 * 1024;
 
 fn checkpoint(cancel: &AtomicBool) -> Result<(), String> {
     if cancel.load(Ordering::Relaxed) {
@@ -36,6 +43,29 @@ fn within_frame_budget(width: u32, height: u32) -> bool {
         && width <= MAX_SIDE
         && height <= MAX_SIDE
         && u64::from(width) * u64::from(height) <= MAX_PIXELS
+}
+
+/// Unpublished, generated PNG bound to its exact original oriented frame.
+/// No output path, byte accessor, or publication authority.
+pub(in crate::quick_preview) struct CropProposal {
+    original: BoundFrame,
+    draft: PhotoCrop,
+    png: Vec<u8>,
+}
+
+impl CropProposal {
+    pub(in crate::quick_preview) fn draft(&self) -> PhotoCrop {
+        self.draft
+    }
+
+    pub(in crate::quick_preview) fn encoded_len(&self) -> usize {
+        self.png.len()
+    }
+
+    /// Observational only; this result does not authorize any file action.
+    pub(in crate::quick_preview) fn revalidate(&self) -> Result<(), String> {
+        self.original.revalidate()
+    }
 }
 
 /// An immutable, direct GPUI frame tied to this one original preview read.
@@ -54,6 +84,83 @@ impl BoundFrame {
     /// Observational source/parent revalidation only, never data I/O.
     pub(in crate::quick_preview) fn revalidate(&self) -> Result<(), String> {
         self.receipt.revalidate()
+    }
+
+    /// Consume the bound frame, not an external pixel or byte payload. The
+    /// crop is a checked geometry value in the original visual grid (after
+    /// embedded orientation). Nothing is saved and contents are not reread.
+    ///
+    /// At most one 16 MB held BGRA plane, one 16 MB transformed BGRA plane,
+    /// and a 20 MiB encoded result are live logically. The encoder also uses
+    /// a swizzle row (<=8192 B), scanlines, chunk/DEFLATE state, and potentially
+    /// overlapping old/new output allocations during growth. This is not a
+    /// process cap; other frame references, GPU and allocator costs are extra.
+    /// The proposal retains only the original and encoded payload, not the
+    /// intermediate crop. No worker scheduling or admission is done here.
+    pub(in crate::quick_preview) fn propose_crop(
+        self,
+        draft: PhotoCrop,
+        cancel: &AtomicBool,
+    ) -> Result<CropProposal, String> {
+        let cancelled = || cancel.load(Ordering::Relaxed);
+        if cancelled() {
+            return Err(CROP_STOPPED.into());
+        }
+        if self.frame.frame_count() != 1 {
+            return Err(INVALID_CROP.into());
+        }
+        let size = self.frame.size(0);
+        let width = u32::try_from(size.width.0).map_err(|_| INVALID_CROP)?;
+        let height = u32::try_from(size.height.0).map_err(|_| INVALID_CROP)?;
+        let source_size = ImageSize { width, height };
+        let crop = draft.crop();
+        if !within_frame_budget(width, height) || !within_frame_budget(crop.width, crop.height) {
+            return Err(TOO_LARGE.into());
+        }
+        if draft.source_size() != source_size {
+            return Err(INVALID_CROP.into());
+        }
+        let bytes = self.frame.as_bytes(0).ok_or(INVALID_CROP)?;
+        // The held receipt checks the source identity and parent, not bytes.
+        self.revalidate()?;
+        let cropped = transform_crop(
+            Plane {
+                size: source_size,
+                layout: Layout::Bgra8,
+                bytes,
+            },
+            draft,
+            cancelled,
+        )
+        .map_err(|error| match error {
+            PixelError::Cancelled => CROP_STOPPED,
+            PixelError::AllocationUnavailable => CROP_FAILED,
+            PixelError::BudgetExceeded => TOO_LARGE,
+            _ => INVALID_CROP,
+        })?;
+        // The fixed GPUI source preserved straight alpha, including RGB
+        // under zero alpha. The encoder adds no copied source metadata.
+        let png = encode_png_limited(&cropped, AlphaMode::Straight, MAX_PROPOSAL_BYTES, cancelled)
+            .map_err(|error| match error {
+                PngError::Cancelled => CROP_STOPPED,
+                PngError::OutputTooLarge => TOO_LARGE,
+                _ => CROP_FAILED,
+            })?;
+        drop(cropped);
+        if cancelled() {
+            return Err(CROP_STOPPED.into());
+        }
+        self.revalidate()?;
+        // Observes cancellation through this checkpoint. Neither this nor
+        // the metadata recheck locks future changes after return.
+        if cancelled() {
+            return Err(CROP_STOPPED.into());
+        }
+        Ok(CropProposal {
+            original: self,
+            draft,
+            png,
+        })
     }
 }
 
@@ -130,8 +237,11 @@ impl PreparedSource {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::workspace_paths_linux as paths;
-    use std::{borrow::Cow, fs, path::PathBuf};
+    use crate::{
+        photo_crop::{Field, ImageBounds, TransformAction},
+        workspace_paths_linux as paths,
+    };
+    use std::{borrow::Cow, fs, io::Cursor, path::PathBuf};
 
     fn png(width: u32, height: u32, pixels: &[u8], orientation: bool, compressed: bool) -> Vec<u8> {
         let mut out = Vec::new();
@@ -192,6 +302,25 @@ mod tests {
         prepared.decode_frame(SvgRenderer::new(Arc::new(())), &AtomicBool::new(false))
     }
 
+    fn decode_proposal(proposal: &CropProposal) -> Vec<u8> {
+        let mut reader = png::Decoder::new(Cursor::new(&proposal.png))
+            .read_info()
+            .unwrap();
+        let info = reader.info();
+        let crop = proposal.draft().crop();
+        assert_eq!((info.width, info.height), (crop.width, crop.height));
+        assert_eq!(info.color_type, png::ColorType::Rgba);
+        assert_eq!(info.bit_depth, png::BitDepth::Eight);
+        assert!(info.exif_metadata.is_none());
+        assert!(info.animation_control.is_none());
+        let mut bytes = vec![0; reader.output_buffer_size().unwrap()];
+        assert_eq!(
+            reader.next_frame(&mut bytes).unwrap().buffer_size(),
+            bytes.len()
+        );
+        bytes
+    }
+
     #[test]
     fn retains_original_oriented_rgba_in_one_exact_bgra_frame() {
         let rgba: [[u8; 4]; 6] = [
@@ -216,7 +345,20 @@ mod tests {
             })
             .collect();
         assert_eq!(frame.as_bytes(0).unwrap(), expected);
-        assert_eq!(bound.revalidate(), Ok(()));
+        let draft = PhotoCrop::new(ImageBounds::new(3, 2).unwrap())
+            .transform_by(TransformAction::FlipVertical)
+            .set_pixel(Field::Width, 2.)
+            .unwrap()
+            .set_pixel(Field::Left, 1.)
+            .unwrap();
+        let proposal = bound.propose_crop(draft, &AtomicBool::new(false)).unwrap();
+        assert_eq!(proposal.draft(), draft);
+        assert_eq!(proposal.revalidate(), Ok(()));
+        assert!((1..=MAX_PROPOSAL_BYTES).contains(&proposal.encoded_len()));
+        assert_eq!(
+            decode_proposal(&proposal),
+            [rgba[3], rgba[1], rgba[2], rgba[0]].concat()
+        );
         assert_eq!(fs::read(&fixture.source).unwrap(), bytes);
         assert_eq!(
             fs::read_dir(fixture.source.parent().unwrap())
@@ -258,7 +400,23 @@ mod tests {
             bottom[0] > 180 && bottom[2] < 100 && bottom[3] == 255,
             "{bottom:?}"
         );
-        assert_eq!(bound.revalidate(), Ok(()));
+        let expected: Vec<_> = [10, 11]
+            .into_iter()
+            .flat_map(|y| bgra[(y * 8 + 4) * 4..(y * 8 + 7) * 4].chunks_exact(4))
+            .flat_map(|px| [px[2], px[1], px[0], px[3]])
+            .collect();
+        let draft = PhotoCrop::new(ImageBounds::new(8, 12).unwrap())
+            .set_pixel(Field::Width, 3.)
+            .unwrap()
+            .set_pixel(Field::Height, 2.)
+            .unwrap()
+            .set_pixel(Field::Left, 4.)
+            .unwrap()
+            .set_pixel(Field::Top, 10.)
+            .unwrap();
+        let proposal = bound.propose_crop(draft, &AtomicBool::new(false)).unwrap();
+        assert_eq!(decode_proposal(&proposal), expected);
+        assert_eq!(proposal.revalidate(), Ok(()));
         assert_eq!(fs::read(&fixture.source).unwrap(), bytes);
     }
 
@@ -301,5 +459,40 @@ mod tests {
         assert!(bound.revalidate().is_err());
         // The old immutable pixels do not change even when its receipt is stale.
         assert_eq!(bound.frame().as_bytes(0), Some(&[30, 20, 10, 255][..]));
+    }
+
+    #[test]
+    fn crop_refuses_wrong_grid_cancel_and_replaced_source() {
+        let bytes = png(1, 1, &[10, 20, 30, 255], false, false);
+        let fixture = Fixture::new("Original.png", &bytes);
+        let draft = PhotoCrop::new(ImageBounds::new(1, 1).unwrap());
+        let wrong_grid = PhotoCrop::new(ImageBounds::new(1, 2).unwrap());
+        let ready = AtomicBool::new(false);
+        let cancelled = AtomicBool::new(true);
+        let bound = decode(fixture.prepare()).unwrap();
+        assert!(matches!(bound.propose_crop(wrong_grid, &ready), Err(err) if err == INVALID_CROP));
+        let bound = decode(fixture.prepare()).unwrap();
+        assert!(matches!(bound.propose_crop(draft, &cancelled), Err(err) if err == CROP_STOPPED));
+
+        let bound = decode(fixture.prepare()).unwrap();
+        let proposed = decode(fixture.prepare())
+            .unwrap()
+            .propose_crop(draft, &ready)
+            .unwrap();
+        fs::rename(
+            &fixture.source,
+            fixture.source.with_file_name("Replaced.png"),
+        )
+        .unwrap();
+        fs::write(&fixture.source, &bytes).unwrap();
+        assert!(bound.propose_crop(draft, &ready).is_err());
+        assert!(proposed.revalidate().is_err());
+        assert_eq!(fs::read(&fixture.source).unwrap(), bytes);
+        assert_eq!(
+            fs::read_dir(fixture.source.parent().unwrap())
+                .unwrap()
+                .count(),
+            2
+        );
     }
 }

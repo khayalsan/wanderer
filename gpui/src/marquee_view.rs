@@ -508,16 +508,20 @@ pub(super) fn window_guards(window: &mut Window, cx: &mut Context<Browser>) -> [
             if id != window.window_handle().window_id() || event.keystroke.is_modifier_key() {
                 return;
             }
-            let (cancelled, file_focus) = entity
+            let (cancelled, file_select_all) = entity
                 .update(cx, |this, cx| {
-                    let file_focus = this.focus.is_focused(window) && !this.file_keyboard_blocked();
-                    (this.cancel_marquee(window, cx), file_focus)
+                    let file_select_all = this.focus.is_focused(window)
+                        && !this.file_keyboard_blocked()
+                        && this.file_select_all_chord(
+                            &event.keystroke,
+                            event.input_preference == gpui::InputPreference::CharacterInput,
+                        );
+                    (this.cancel_marquee(window, cx), file_select_all)
                 })
                 .unwrap_or_default();
             if cancelled
                 && ((event.keystroke.key == "escape" && !event.keystroke.modifiers.modified())
-                    || (file_focus
-                        && super::row_selection_view::select_all_chord(&event.keystroke)))
+                    || file_select_all)
             {
                 // Do not turn this cancellation into a different selection
                 // on the underlying pane in the same keystroke.

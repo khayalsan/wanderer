@@ -8,7 +8,7 @@ pub(super) struct PlainRowClick {
     path: PathBuf,
 }
 
-pub(super) fn select_all_chord(stroke: &gpui::Keystroke) -> bool {
+fn select_all_chord(stroke: &gpui::Keystroke) -> bool {
     let mods = stroke.modifiers;
     stroke.key == "a"
         && mods.control
@@ -16,6 +16,25 @@ pub(super) fn select_all_chord(stroke: &gpui::Keystroke) -> bool {
         && !mods.alt
         && !mods.platform
         && !mods.function
+}
+
+/// Shift+A is the 1.5 Types-only alias, not a general text shortcut.
+fn scoped_select_all_chord(
+    stroke: &gpui::Keystroke,
+    matching_types: bool,
+    prefer_character_input: bool,
+) -> bool {
+    let mods = stroke.modifiers;
+    select_all_chord(stroke)
+        || (matching_types
+            && !prefer_character_input
+            && stroke.key == "a"
+            && matches!(stroke.key_char.as_deref(), Some("A" | "a"))
+            && mods.shift
+            && !mods.control
+            && !mods.alt
+            && !mods.platform
+            && !mods.function)
 }
 
 fn plain_modifiers(mods: gpui::Modifiers) -> bool {
@@ -54,16 +73,29 @@ fn next_display_row(
 }
 
 impl Browser {
+    pub(super) fn file_select_all_chord(
+        &self,
+        stroke: &gpui::Keystroke,
+        prefer_character_input: bool,
+    ) -> bool {
+        let tab = self.state.active().tab();
+        scoped_select_all_chord(
+            stroke,
+            tab.folder_types().is_active() && !tab.visible_order().is_empty(),
+            prefer_character_input,
+        )
+    }
+
     pub(super) fn select_all_file_rows_key(
         &mut self,
         event: &gpui::KeyDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Ctrl+A also means text selection and Bash's start of line. Match
-        // the file focus itself, never any child or adjacent modal control.
-        if !select_all_chord(&event.keystroke)
-            || !self.focus.is_focused(window)
+        // Both chords can be input elsewhere. Match file focus itself,
+        // never an input, child control, terminal, or adjacent modal.
+        if !self.focus.is_focused(window)
+            || !self.file_select_all_chord(&event.keystroke, event.prefer_character_input)
             || self.file_keyboard_blocked()
             || self.marquee.is_some()
             || cx.has_active_drag()
@@ -240,7 +272,7 @@ impl Browser {
 
 #[cfg(test)]
 mod display_navigation_tests {
-    use super::{next_display_row, select_all_chord};
+    use super::{next_display_row, scoped_select_all_chord, select_all_chord};
 
     #[test]
     fn only_exact_control_a_is_the_file_pane_chord() {
@@ -253,6 +285,29 @@ mod display_navigation_tests {
         platform_a.modifiers.control = false;
         platform_a.modifiers.platform = true;
         assert!(!select_all_chord(&platform_a));
+    }
+
+    #[test]
+    fn shift_a_requires_a_literal_host_key_and_matching_explicit_types() {
+        let mut shifted = gpui::Keystroke::parse("shift-a").unwrap();
+        shifted.key_char = Some("A".into());
+        assert!(scoped_select_all_chord(&shifted, true, false));
+        assert!(!scoped_select_all_chord(&shifted, false, false));
+        assert!(!scoped_select_all_chord(&shifted, true, true));
+        shifted.key_char = Some("a".into());
+        assert!(scoped_select_all_chord(&shifted, true, false)); // Caps Lock may invert the case.
+        for other in [None, Some("Á"), Some("Ａ"), Some("あ"), Some("Aq")] {
+            shifted.key_char = other.map(str::to_string);
+            assert!(!scoped_select_all_chord(&shifted, true, false));
+        }
+        for extra_modifier in ["ctrl-shift-a", "alt-shift-a", "super-shift-a", "a"] {
+            let mut other = gpui::Keystroke::parse(extra_modifier).unwrap();
+            other.key_char = Some("A".into());
+            assert!(!scoped_select_all_chord(&other, true, false));
+        }
+        let control = gpui::Keystroke::parse("ctrl-a").unwrap();
+        assert!(scoped_select_all_chord(&control, false, false));
+        assert!(scoped_select_all_chord(&control, true, true));
     }
 
     #[test]
