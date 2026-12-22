@@ -5,6 +5,16 @@ use wanderer_gpui::{
     theme_palette::Palette,
 };
 
+fn effective_label(prefs: &Preferences, action: ShortcutAction) -> String {
+    if let Some(chord) = prefs.effective(action) {
+        label(chord)
+    } else if let Some(owner) = prefs.default_owner(action) {
+        format!("Default used by {}", owner.label())
+    } else {
+        "Disabled".into()
+    }
+}
+
 pub(super) struct LoadedShortcuts {
     store: Option<Store>,
     persisted: Option<Preferences>,
@@ -368,11 +378,7 @@ impl Browser {
             });
         if let Some(editor) = page.editor.as_ref() {
             let action = editor.action;
-            let current = prefs
-                .saved
-                .effective(action)
-                .map(label)
-                .unwrap_or_else(|| "Disabled".into());
+            let current = effective_label(&prefs.saved, action);
             let instruction = editor
                 .candidate
                 .as_deref()
@@ -477,11 +483,7 @@ impl Browser {
                 .children(ShortcutAction::ALL.iter().copied().enumerate().map(
                     |(index, action)| {
                         let editable = action.is_editable();
-                        let active = prefs
-                            .saved
-                            .effective(action)
-                            .map(label)
-                            .unwrap_or_else(|| "Disabled".into());
+                        let active = effective_label(&prefs.saved, action);
                         div()
                             .id(("shortcut-row", index))
                             .px_2()

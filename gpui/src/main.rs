@@ -108,6 +108,7 @@ actions!(
         ListView,
         GridView,
         FindInFolder,
+        OpenIndexedSearch,
         ToggleQuickPreview,
         DismissSort,
         DividerBack,
@@ -2584,6 +2585,11 @@ impl Render for Browser {
                 this.close_search_dialog(window, cx);
                 this.start_find(this.state.active_id(), window, cx);
             }))
+            .on_action(cx.listener(|this, _: &OpenIndexedSearch, window, cx| {
+                if !this.file_keyboard_blocked() {
+                    this.open_indexed_search_dialog(window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &NewTab, _, cx| this.new_tab(cx)))
             .on_action(cx.listener(|this, _: &NextTab, _, cx| this.cycle_tabs(false, cx)))
             .on_action(cx.listener(|this, _: &PreviousTab, _, cx| this.cycle_tabs(true, cx)))
@@ -2817,6 +2823,7 @@ fn build_startup_keys(
         fixed!("alt-down", OpenTypePicker, Some(tab_keys)),
         user!(Sidebar, TogglePlaces, Some(dock_toggle_keys)),
         user!(Details, ToggleDetails, Some(dock_toggle_keys)),
+        user!(SystemSearch, OpenIndexedSearch, Some(dock_toggle_keys)),
         user!(NextTab, NextTab, Some(tab_keys)),
         user!(PreviousTab, PreviousTab, Some(tab_keys)),
         user!(EditPath, EditPath, Some(tab_keys)),

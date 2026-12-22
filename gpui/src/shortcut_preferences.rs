@@ -170,10 +170,22 @@ pub struct Preferences {
 }
 
 impl Preferences {
+    /// A preserved custom shortcut can occupy a default added later.
+    pub fn default_owner(&self, action: ShortcutAction) -> Option<ShortcutAction> {
+        if !action.may_yield_default() || self.overrides.contains_key(&action) {
+            return None;
+        }
+        self.overrides
+            .iter()
+            .find(|(_, key)| key.as_deref() == Some(action.default_key()))
+            .map(|(&owner, _)| owner)
+    }
+
     pub fn effective(&self, action: ShortcutAction) -> Option<&str> {
         match self.overrides.get(&action) {
-            None => Some(action.default_key()),
             Some(chord) => chord.as_deref(),
+            None if self.default_owner(action).is_some() => None,
+            None => Some(action.default_key()),
         }
     }
 
@@ -342,6 +354,29 @@ impl Store {
 mod tests {
     use super::*;
     use ShortcutAction::*;
+
+    #[test]
+    fn defaults_added_in_later_catalogs_do_not_steal_saved_overrides() {
+        let mut prefs: Preferences = serde_json::from_str(
+            r#"{"version":1,"overrides":{"newTab":"ctrl-shift-f","find":"ctrl-b","list":"ctrl-i"}}"#,
+        )
+        .unwrap();
+        assert_eq!(prefs.effective(NewTab), Some("ctrl-shift-f"));
+        assert_eq!(prefs.effective(Find), Some("ctrl-b"));
+        assert_eq!(prefs.effective(List), Some("ctrl-i"));
+        assert_eq!(prefs.effective(SystemSearch), None);
+        assert_eq!(prefs.default_owner(SystemSearch), Some(NewTab));
+        assert_eq!(prefs.effective(Sidebar), None);
+        assert_eq!(prefs.effective(Details), None);
+        assert!(prefs.set(SystemSearch, "ctrl-shift-f").is_err());
+        prefs.set(SystemSearch, "ctrl-shift-g").unwrap();
+        assert_eq!(prefs.effective(SystemSearch), Some("ctrl-shift-g"));
+        prefs.reset(NewTab).unwrap();
+        prefs.reset(SystemSearch).unwrap();
+        assert_eq!(prefs.effective(SystemSearch), Some("ctrl-shift-f"));
+        let stored = serde_json::to_string(&prefs).unwrap();
+        assert_eq!(serde_json::from_str::<Preferences>(&stored).unwrap(), prefs);
+    }
 
     #[test]
     fn defaults_are_complete_and_shared_with_guide() {

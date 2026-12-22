@@ -35,6 +35,12 @@ macro_rules! shortcuts {
                 }
             }
 
+            /// Defaults added after the first native shortcut catalog may
+            /// not steal an already-customized chord from a saved profile.
+            pub const fn may_yield_default(self) -> bool {
+                matches!(self, Self::SystemSearch | Self::Sidebar | Self::Details)
+            }
+
             /// F6 and Ctrl+F6 also route focus out of the embedded Terminal.
             /// Keep them fixed until that routing has one consistent design.
             pub const fn is_editable(self) -> bool {
@@ -55,6 +61,7 @@ shortcuts! {
     EDIT_PATH: EditPath("path"), "ctrl-l" => "Edit path",
     REFRESH: Refresh("refresh"), "f5" => "Refresh folder",
     FIND: Find("find"), "ctrl-f" => "Find in folder",
+    SYSTEM_SEARCH: SystemSearch("systemSearch"), "ctrl-shift-f" => "Search system index",
     LIST: List("list"), "ctrl-1" => "List view",
     GRID: Grid("grid"), "ctrl-2" => "Grid view",
     PREVIEW: Preview("preview"), "space" => "Quick Preview",
