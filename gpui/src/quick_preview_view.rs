@@ -193,7 +193,38 @@ impl Browser {
         }
     }
 
+    fn copy_preview_text(&self, cx: &mut Context<Self>) -> bool {
+        let Some(preview) = self.quick_preview.as_ref() else {
+            return false;
+        };
+        if self.preview_scope().as_ref() != Some(&preview.scope) {
+            return false;
+        }
+        let Phase::Text { value, .. } = &preview.phase else {
+            return false;
+        };
+        if value.is_empty() {
+            return false;
+        }
+        // Copy the inert rendered snapshot or the already bounded excerpt.
+        // Don't reread the path or publish file references to the OS.
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(value.to_string()));
+        true
+    }
+
     fn scroll_preview_with_key(&mut self, event: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
+        let stroke = &event.keystroke;
+        if stroke.key == "c"
+            && stroke.modifiers.control
+            && !stroke.modifiers.alt
+            && !stroke.modifiers.shift
+            && !stroke.modifiers.platform
+            && !stroke.modifiers.function
+            && self.copy_preview_text(cx)
+        {
+            cx.stop_propagation();
+            return;
+        }
         if self.image_preview_key(event, cx) {
             return;
         }
@@ -271,6 +302,14 @@ impl Browser {
         let y = lerp(f32::from(origin.y) - 20., (h - height) * 0.5);
         let pane_width = lerp(56., width);
         let pane_height = lerp(40., height);
+        let copy_label = match &preview.phase {
+            Phase::Text { value, truncated } if !value.is_empty() => Some(if *truncated {
+                "Copy excerpt"
+            } else {
+                "Copy text"
+            }),
+            _ => None,
+        };
 
         let content = match &preview.phase {
             Phase::Loading => div()
@@ -420,10 +459,31 @@ impl Browser {
                                 .flex_shrink_0()
                                 .border_b_1()
                                 .border_color(rgb(palette.line))
-                                .child(div().truncate().child(preview.name.clone()))
-                                .child(button(cx, "close-preview", "Close").on_click(cx.listener(
-                                    |this, _, window, cx| this.close_quick_preview(window, cx),
-                                ))),
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .truncate()
+                                        .child(preview.name.clone()),
+                                )
+                                .when_some(copy_label, |header, label| {
+                                    header.child(
+                                        button(cx, "copy-preview-text", label)
+                                            .flex_shrink_0()
+                                            .role(gpui::Role::Button)
+                                            .aria_keyshortcuts("Control+C")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.copy_preview_text(cx);
+                                            })),
+                                    )
+                                })
+                                .child(
+                                    button(cx, "close-preview", "Close")
+                                        .flex_shrink_0()
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.close_quick_preview(window, cx)
+                                        })),
+                                ),
                         )
                         .child(content),
                 ),
