@@ -20,6 +20,8 @@ use std::{
     },
 };
 use wanderer_gpui::indexed_search;
+#[cfg(target_os = "linux")]
+use wanderer_gpui::saved_searches::{BoundRoster, Preset};
 use wanderer_gpui::saved_searches::{Presets, SavedSearchStore, SearchDraft};
 use wanderer_gpui::search::{SearchMode, SearchResult, search_with_mode};
 
@@ -309,6 +311,8 @@ pub enum SearchViewEvent {
         directory: bool,
     },
     RevealIndexed(indexed_search::Hit),
+    #[cfg(target_os = "linux")]
+    RemoveRosterPreset(u64),
 }
 
 enum ViewResult {
@@ -355,6 +359,46 @@ impl RunGate {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct AllPresets {
+    open: bool,
+    revision: u64,
+    roster: Option<BoundRoster<Draft>>,
+    review: Option<Preset<Draft>>,
+}
+
+#[cfg(target_os = "linux")]
+impl AllPresets {
+    fn reset_review(&mut self) {
+        self.revision = self
+            .revision
+            .checked_add(1)
+            .expect("saved search revisions exhausted");
+        self.review = None;
+    }
+
+    fn close(&mut self) {
+        self.reset_review();
+        self.open = false;
+        self.roster = None;
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn plain_preset_click(event: &gpui::ClickEvent, window: &Window) -> bool {
+    window.is_visible()
+        && window.is_window_active()
+        && matches!(event, gpui::ClickEvent::Mouse(click)
+            if click.down.button == gpui::MouseButton::Left
+                && click.up.button == gpui::MouseButton::Left
+                && click.down.click_count == 1
+                && click.up.click_count == 1
+                && !click.down.first_mouse
+                && !click.down.modifiers.modified()
+                && !click.up.modifiers.modified())
+}
+
 pub struct SearchView {
     scope: PathBuf,
     indexed: bool,
@@ -383,6 +427,8 @@ pub struct SearchView {
     preset_name: String,
     removing_preset: Option<String>,
     preset_message: Option<String>,
+    #[cfg(target_os = "linux")]
+    all_presets: AllPresets,
 }
 impl EventEmitter<SearchViewEvent> for SearchView {}
 impl Drop for SearchView {
@@ -428,6 +474,8 @@ impl SearchView {
                             FindEvent::Done => this.save_preset(cx),
                             FindEvent::Dismiss => {
                                 this.presets_open = false;
+                                #[cfg(target_os = "linux")]
+                                this.all_presets.close();
                             }
                             FindEvent::Active => {}
                         }
@@ -461,13 +509,19 @@ impl SearchView {
         subscriptions.push(cx.observe_window_activation(window, |this, window, _| {
             if !window.is_window_active() {
                 this.cancel_result_press();
+                #[cfg(target_os = "linux")]
+                this.all_presets.reset_review();
             }
         }));
         subscriptions.push(cx.observe_window_bounds(window, |this, _, _| {
             this.cancel_result_press();
+            #[cfg(target_os = "linux")]
+            this.all_presets.reset_review();
         }));
         subscriptions.push(cx.observe_window_visibility(window, |this, _, _, _| {
             this.cancel_result_press();
+            #[cfg(target_os = "linux")]
+            this.all_presets.reset_review();
         }));
         Self {
             scope,
@@ -497,6 +551,8 @@ impl SearchView {
             preset_name: String::new(),
             removing_preset: None,
             preset_message: None,
+            #[cfg(target_os = "linux")]
+            all_presets: AllPresets::default(),
         }
     }
 
@@ -517,6 +573,8 @@ impl SearchView {
     }
 
     fn invalidate(&mut self) {
+        #[cfg(target_os = "linux")]
+        self.all_presets.reset_review();
         self.cancel_result_press();
         self.gate.cancel();
         self.searching = false;
@@ -649,6 +707,8 @@ impl SearchView {
         self.return_result_focus_to_query(window, cx);
         self.cancel_result_press();
         self.presets_open = !self.presets_open;
+        #[cfg(target_os = "linux")]
+        self.all_presets.close();
         self.removing_preset = None;
         cx.notify();
         if !self.presets_open || self.presets_loaded || self.presets_busy {
@@ -682,6 +742,10 @@ impl SearchView {
     }
 
     fn save_preset(&mut self, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        if self.all_presets.open {
+            return;
+        }
         if self.presets_busy
             || !self.presets_loaded
             || self.searching
@@ -796,7 +860,274 @@ impl SearchView {
         cx.notify();
     }
 
+    #[cfg(target_os = "linux")]
+    fn open_all_presets(&mut self, cx: &mut Context<Self>) {
+        if self.indexed
+            || !self.presets_open
+            || self.presets_busy
+            || self.removing_preset.is_some()
+            || self.searching
+        {
+            return;
+        }
+        let Some(store) = self.preset_store.clone() else {
+            return;
+        };
+        self.all_presets.close();
+        self.all_presets.open = true;
+        let revision = self.all_presets.revision;
+        self.presets_busy = true;
+        self.preset_message = None;
+        let task = cx
+            .background_executor()
+            .spawn(async move { store.load_bound::<Draft>() });
+        cx.spawn(async move |view, cx| {
+            let result = task.await;
+            let _ = view.update(cx, |view, cx| {
+                view.presets_busy = false;
+                if view.presets_open
+                    && view.all_presets.open
+                    && view.all_presets.revision == revision
+                {
+                    match result {
+                        Ok(roster) => {
+                            view.presets = roster.as_ref().map(|r| r.data().clone());
+                            view.all_presets.roster = roster;
+                            view.presets_loaded = true;
+                            if view.all_presets.roster.is_none() {
+                                view.preset_message = Some("No saved searches.".into());
+                            }
+                        }
+                        Err(_) => {
+                            view.preset_message = Some("Saved searches could not be read.".into())
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn commit_roster_remove(&mut self, revision: u64, cx: &mut Context<Self>) {
+        if self.indexed
+            || self.searching
+            || self.presets_busy
+            || !self.presets_open
+            || !self.all_presets.open
+            || self.all_presets.revision != revision
+        {
+            return;
+        }
+        let (Some(store), Some(roster), Some(target)) = (
+            self.preset_store.clone(),
+            self.all_presets.roster.take(),
+            self.all_presets.review.take(),
+        ) else {
+            return;
+        };
+        self.all_presets.reset_review();
+        self.presets_busy = true;
+        self.preset_message = None;
+        let task = cx
+            .background_executor()
+            .spawn(async move { store.remove_bound(&roster, &target) });
+        cx.spawn(async move |view, cx| {
+            let result = task.await;
+            let _ = view.update(cx, |view, cx| {
+                view.presets_busy = false;
+                match result {
+                    Ok(after) => {
+                        view.presets = Some(after);
+                        view.preset_message = Some(
+                            "Saved search removed. Refresh the list to manage another.".into(),
+                        );
+                    }
+                    Err(_) => {
+                        view.presets = None;
+                        view.presets_loaded = false;
+                        view.preset_message = Some(
+                            "Couldn’t remove the saved search. Refresh the list and review again."
+                                .into(),
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    #[cfg(target_os = "linux")]
+    fn all_preset_panel(&self, cx: &Context<Self>) -> gpui::Div {
+        let palette = crate::workspace_palette::get(cx);
+        let revision = self.all_presets.revision;
+        let rows = self
+            .all_presets
+            .roster
+            .as_ref()
+            .map(|r| r.data().entries())
+            .unwrap_or(&[]);
+        let review = self.all_presets.review.as_ref();
+        let editable = !self.presets_busy && !self.searching && review.is_none();
+        div()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        Self::button(cx, "presets-current-folder", "This folder").on_click(
+                            cx.listener(|this, _, _, cx| {
+                                if !this.presets_busy {
+                                    this.all_presets.close();
+                                    cx.notify();
+                                }
+                            }),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(palette.muted))
+                            .child("All folders"),
+                    )
+                    .when(editable && self.all_presets.roster.is_none(), |bar| {
+                        bar.child(
+                            Self::button(cx, "presets-refresh-roster", "Refresh list")
+                                .on_click(cx.listener(|this, _, _, cx| this.open_all_presets(cx))),
+                        )
+                    }),
+            )
+            .when(self.presets_busy, |body| body.child("Working…"))
+            .when_some(review, |body, target| {
+                body.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .child(format!("Remove “{}” from saved searches?", target.name)),
+                        )
+                        .child(div().text_xs().child(target.root.display().to_string()))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(palette.muted))
+                                .child("Files won’t change."),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .child(
+                                    Self::button(cx, "cancel-roster-removal", "Cancel").on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            this.all_presets.reset_review();
+                                            cx.notify();
+                                        }),
+                                    ),
+                                )
+                                .child(
+                                    Self::button(
+                                        cx,
+                                        format!("confirm-roster-{revision}"),
+                                        "Remove saved search",
+                                    )
+                                    .text_color(rgb(palette.warning()))
+                                    .on_click(cx.listener(
+                                        move |this, event, window, cx| {
+                                            if plain_preset_click(event, window)
+                                                && this.all_presets.revision == revision
+                                                && this.all_presets.review.is_some()
+                                            {
+                                                cx.emit(SearchViewEvent::RemoveRosterPreset(
+                                                    revision,
+                                                ));
+                                            }
+                                        },
+                                    )),
+                                ),
+                        ),
+                )
+            })
+            .when(editable && self.all_presets.roster.is_some(), |body| {
+                body.child(
+                    div()
+                        .id("all-preset-list")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .children(rows.iter().enumerate().map(|(i, entry)| {
+                            let target = entry.clone();
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_3()
+                                .border_b_1()
+                                .border_color(rgb(palette.line))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(div().truncate().child(entry.name.clone()))
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_xs()
+                                                .text_color(rgb(palette.muted))
+                                                .child(entry.root.display().to_string()),
+                                        ),
+                                )
+                                .child(
+                                    Self::button(
+                                        cx,
+                                        format!("review-roster-{revision}-{i}"),
+                                        "Remove…",
+                                    )
+                                    .aria_label(format!(
+                                        "Remove {} from {}",
+                                        entry.name,
+                                        entry.root.display()
+                                    ))
+                                    .on_click(cx.listener(
+                                        move |this, event, window, cx| {
+                                            if !plain_preset_click(event, window)
+                                                || this.presets_busy
+                                                || this.searching
+                                                || !this.presets_open
+                                                || !this.all_presets.open
+                                                || this.all_presets.revision != revision
+                                                || this.all_presets.review.is_some()
+                                            {
+                                                return;
+                                            }
+                                            this.all_presets.reset_review();
+                                            this.all_presets.review = Some(target.clone());
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                        })),
+                )
+            })
+    }
+
     fn preset_panel(&self, cx: &Context<Self>) -> gpui::Div {
+        #[cfg(target_os = "linux")]
+        if self.all_presets.open {
+            return self.all_preset_panel(cx);
+        }
         let palette = crate::workspace_palette::get(cx);
         let editing = self.removing_preset.is_some();
         let ready = self.presets_loaded && !self.presets_busy && !editing;
@@ -805,38 +1136,13 @@ impl SearchView {
             .iter()
             .flat_map(|data| data.in_folder(&self.scope))
             .collect();
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .flex_1()
-            .min_h_0()
-            .when(self.submitted.is_some() && ready, |body| {
-                body.child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .items_center()
-                        .min_h_0()
-                        .child(div().flex_1().min_w_0().child(self.field(
-                            cx,
-                            5,
-                            "Saved search name",
-                        )))
-                        .child(
-                            Self::button(cx, "save-search-preset", "Save last search")
-                                .on_click(cx.listener(|this, _, _, cx| this.save_preset(cx))),
-                        ),
-                )
-            })
-            .when(self.submitted.is_none() && ready, |body| {
-                body.child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(palette.muted))
-                        .child("Run a search before saving it."),
-                )
-            })
+        let body = div().flex().flex_col();
+        #[cfg(target_os = "linux")]
+        let body = body.when(ready && !self.searching, |body| {
+            body.child(Self::button(cx, "open-all-search-presets", "All folders")
+                .on_click(cx.listener(|this, _, _, cx| this.open_all_presets(cx))))
+        });
+        body
             .when(self.presets_busy, |body| {
                 body.child(if self.presets_loaded {
                     "Updating saved searches…"

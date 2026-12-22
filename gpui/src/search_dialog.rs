@@ -78,6 +78,20 @@ impl Browser {
                 }
                 match event {
                     SearchViewEvent::Close => browser.close_search_dialog(window, cx),
+                    #[cfg(target_os = "linux")]
+                    SearchViewEvent::RemoveRosterPreset(revision) => {
+                        if !indexed
+                            && window.is_visible()
+                            && window.is_window_active()
+                            && browser.state.is_active_folder_current(&context)
+                            && browser
+                                .search_dialog
+                                .as_ref()
+                                .is_some_and(|dialog| !dialog.revealing)
+                        {
+                            entity.update(cx, |view, cx| view.commit_roster_remove(*revision, cx));
+                        }
+                    }
                     SearchViewEvent::RevealIndexed(hit) if indexed => {
                         browser.reveal_indexed_result(&context, hit.clone(), window, cx);
                     }

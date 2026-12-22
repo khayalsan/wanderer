@@ -68,6 +68,11 @@ impl<T: SearchDraft> Presets<T> {
         self.entries.iter().filter(move |entry| entry.root == root)
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn entries(&self) -> &[Preset<T>] {
+        &self.entries
+    }
+
     pub fn remove(&mut self, root: &Path, name: &str) -> bool {
         let before = self.entries.len();
         self.entries
@@ -124,6 +129,70 @@ impl SavedSearchStore {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[derive(Clone)]
+pub struct BoundRoster<T> {
+    data: Presets<T>,
+    receipt: profile::ReadReceipt,
+}
+
+#[cfg(target_os = "linux")]
+impl<T> BoundRoster<T> {
+    pub fn data(&self) -> &Presets<T> {
+        &self.data
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl SavedSearchStore {
+    pub fn load_bound<T: SearchDraft + DeserializeOwned>(
+        &self,
+    ) -> io::Result<Option<BoundRoster<T>>> {
+        profile::ReadReceipt::read(&self.0)?
+            .map(|receipt| {
+                Ok(BoundRoster {
+                    data: receipt.decode(Presets::<T>::valid)?,
+                    receipt,
+                })
+            })
+            .transpose()
+    }
+
+    /// Edits exactly one record from the explicitly displayed profile roster.
+    /// A preset root is compared as inert text; it is never resolved/opened.
+    pub fn remove_bound<T: SearchDraft + Clone + PartialEq + Serialize + DeserializeOwned>(
+        &self,
+        before: &BoundRoster<T>,
+        target: &Preset<T>,
+    ) -> io::Result<Presets<T>> {
+        let mut next = before.data.clone();
+        let Some(index) = next.entries.iter().position(|candidate| {
+            candidate.root.as_os_str() == target.root.as_os_str()
+                && candidate.name == target.name
+                && candidate.draft == target.draft
+        }) else {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "Saved search not in the reviewed roster",
+            ));
+        };
+        next.entries.remove(index);
+        if !before.receipt.still_current(&self.0)? {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "Saved searches changed",
+            ));
+        }
+        profile::save_bound(
+            &self.0,
+            || before.receipt.still_current(&self.0),
+            &next,
+            Presets::<T>::valid,
+        )?;
+        Ok(next)
+    }
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
@@ -147,6 +216,71 @@ mod tests {
             data.in_folder(Path::new("/other")).next().unwrap().name,
             "Reports"
         );
+    }
+
+    fn bound_fixture() -> (tempfile::TempDir, SavedSearchStore, Presets<String>) {
+        let fixture = tempfile::tempdir().unwrap();
+        let store = SavedSearchStore(fixture.path().join("saved-searches.json"));
+        let mut records = Presets::default();
+        for root in ["Current", "Unavailable"] {
+            records
+                .add(fixture.path().join(root), "Reports", "fixture".to_owned())
+                .unwrap();
+        }
+        store.save(None, &records).unwrap();
+        (fixture, store, records)
+    }
+
+    #[test]
+    fn bound_removal_leaves_same_named_preset_and_never_opens_the_target_root() {
+        let (fixture, store, records) = bound_fixture();
+        let roster = store.load_bound::<String>().unwrap().unwrap();
+        let target = &roster.data().entries()[1];
+        assert_eq!(target.root, fixture.path().join("Unavailable"));
+        assert!(!target.root.exists());
+        let mut altered = target.clone();
+        altered.root = fixture.path().join("Unavailable/.");
+        assert_eq!(
+            store.remove_bound(&roster, &altered).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        let removed = store.remove_bound(&roster, target).unwrap();
+        assert_eq!(removed.entries(), &records.entries()[..1]);
+        assert_eq!(store.load::<String>().unwrap().unwrap(), removed);
+        assert!(!target.root.exists());
+        assert!(store.remove_bound(&roster, target).is_err());
+    }
+
+    #[test]
+    fn bound_removal_refuses_a_byte_identical_replacement() {
+        let (fixture, store, records) = bound_fixture();
+        let roster = store.load_bound::<String>().unwrap().unwrap();
+        let before = std::fs::read(&store.0).unwrap();
+        store.save(Some(&records), &records).unwrap();
+        assert_eq!(std::fs::read(&store.0).unwrap(), before);
+        assert_eq!(
+            store
+                .remove_bound(&roster, &records.entries()[1])
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::AlreadyExists,
+        );
+        assert_eq!(std::fs::read(&store.0).unwrap(), before);
+        assert!(!fixture.path().join("Unavailable").exists());
+    }
+
+    #[test]
+    fn bound_removal_never_follows_a_replaced_settings_lock() {
+        let (fixture, store, records) = bound_fixture();
+        let roster = store.load_bound::<String>().unwrap().unwrap();
+        let lock = store.0.with_extension("lock");
+        std::fs::remove_file(&lock).unwrap();
+        let witness = fixture.path().join("unrelated");
+        std::fs::write(&witness, b"unrelated data").unwrap();
+        std::os::unix::fs::symlink(&witness, &lock).unwrap();
+        assert!(store.remove_bound(&roster, &records.entries()[1]).is_err());
+        assert_eq!(std::fs::read(witness).unwrap(), b"unrelated data");
+        assert_eq!(store.load::<String>().unwrap().unwrap(), records);
     }
 
     #[test]
