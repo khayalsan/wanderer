@@ -160,6 +160,35 @@ fn selectable_themes() -> impl Iterator<Item = ThemeChoice> {
         .filter(|choice| choice.is_available())
 }
 
+const THEME_GAP: f32 = 6.;
+const THEME_INSETS: f32 = 34.; // panel borders and grid's two 16 px insets
+
+fn theme_grid(panel_width: f32) -> (usize, f32) {
+    let columns = match panel_width {
+        width if width >= 536. => 4,
+        width if width >= 406. => 3,
+        width if width >= 270. => 2,
+        _ => 1,
+    };
+    let width = (panel_width - THEME_INSETS - THEME_GAP * (columns - 1) as f32) / columns as f32;
+    (columns, width)
+}
+
+fn theme_grid_step(choice: usize, columns: usize, count: usize, key: &str) -> Option<usize> {
+    let column = choice % columns;
+    match key {
+        "left" if column > 0 => Some(choice - 1),
+        "right" if column + 1 < columns && choice + 1 < count => Some(choice + 1),
+        "up" => choice.checked_sub(columns),
+        "down" if (choice / columns + 1) * columns < count => {
+            Some((choice + columns).min(count - 1))
+        }
+        "home" => Some(0),
+        "end" => count.checked_sub(1),
+        _ => None,
+    }
+}
+
 fn settings_button(id: &'static str, label: &'static str, frame: Palette) -> Stateful<Div> {
     div()
         .id(id)
@@ -339,31 +368,51 @@ impl Browser {
         }
     }
 
-    fn theme_swatch(choice: ThemeChoice, palette: Palette) -> Div {
+    fn theme_swatch(choice: ThemeChoice, palette: Palette, frame: Palette, selected: bool) -> Div {
         let triple = |palette: Palette| {
             div()
+                .relative()
                 .flex()
                 .items_center()
-                .size_full()
+                .justify_center()
+                .h_full()
+                .min_w_0()
+                .flex_1()
                 .bg(rgb(palette.canvas))
-                .child(div().w_full().h_full().flex_1().bg(rgb(palette.sidebar)))
                 .child(
                     div()
-                        .w(px(24.))
-                        .h(px(9.))
-                        .flex_shrink_0()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .bottom_0()
+                        .w_1_4()
+                        .bg(rgb(palette.sidebar)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .right_0()
+                        .top_0()
+                        .bottom_0()
+                        .w_1_4()
+                        .bg(rgb(palette.inspector)),
+                )
+                .child(
+                    div()
+                        .w_1_3()
+                        .h(px(13.))
                         .rounded_sm()
                         .bg(rgb(palette.accent)),
                 )
-                .child(div().w_full().h_full().flex_1().bg(rgb(palette.inspector)))
         };
 
         div()
+            .relative()
             .w_full()
-            .h(px(19.))
+            .h(px(27.))
             .border_1()
             .border_color(rgb(palette.line))
-            .rounded_sm()
+            .rounded_md()
             .overflow_hidden()
             .flex()
             .items_center()
@@ -380,20 +429,37 @@ impl Browser {
                 },
                 |swatch| swatch.child(triple(palette)),
             )
+            .when(selected, |swatch| {
+                swatch.child(
+                    div()
+                        .absolute()
+                        .right(px(3.))
+                        .top(px(3.))
+                        .size(px(18.))
+                        .rounded_full()
+                        .bg(rgb(frame.accent))
+                        .text_color(rgb(frame.canvas))
+                        .text_xs()
+                        .line_height(px(16.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child("✓"),
+                )
+            })
     }
 
     fn theme_picker(
         &self,
         dialog: &SettingsDialog,
-        width: f32,
         columns: usize,
+        choice_width: f32,
         dark: bool,
         enabled: bool,
         cx: &Context<Self>,
     ) -> Div {
         let chosen = self.settings.theme();
         let frame = self.settings.palette(dark);
-        let choice_width = (width - 36. - 8. * (columns - 1) as f32) / columns as f32;
         let choices: Vec<_> = selectable_themes().enumerate().collect();
 
         div()
@@ -407,7 +473,7 @@ impl Browser {
                     .px_4()
                     .pt_3()
                     .pb_2()
-                    .child("Theme")
+                    .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("Theme"))
                     .child(
                         div()
                             .text_xs()
@@ -425,20 +491,19 @@ impl Browser {
                     .pb_3()
                     .flex()
                     .flex_col()
-                    .gap_2()
+                    .gap(px(THEME_GAP))
                     .children(choices.chunks(columns).map(|row| {
-                        div()
-                            .flex()
-                            .gap_2()
-                            .flex_shrink_0()
-                            .children(row.iter().copied().map(|(index, choice)| {
+                        div().flex().gap(px(THEME_GAP)).flex_shrink_0().children(
+                            row.iter().copied().map(|(index, choice)| {
                                 let selected = choice == chosen;
                                 let colors = choice.preset(dark).expect("available theme");
                                 div()
                                     .id(("theme-choice", index))
                                     .w(px(choice_width))
-                                    .min_h(px(55.))
-                                    .p_1()
+                                    .min_h(px(58.))
+                                    .min_w_0()
+                                    .px_1p5()
+                                    .py_1p5()
                                     .track_focus(&dialog.themes[index])
                                     .role(gpui::Role::Button)
                                     .aria_label(choice.label())
@@ -448,33 +513,50 @@ impl Browser {
                                     .bg(rgb(if selected {
                                         frame.accent_soft
                                     } else {
-                                        frame.control
+                                        frame.inspector
                                     }))
-                                    .border_color(rgb(if selected {
-                                        frame.accent
+                                    .border_color(if selected {
+                                        rgb(frame.accent).into()
                                     } else {
-                                        frame.line
-                                    }))
-                                    .text_color(rgb(if selected {
-                                        frame.accent_ink
-                                    } else {
-                                        frame.ink
-                                    }))
+                                        rgba(0)
+                                    })
+                                    .text_color(rgb(if selected { frame.ink } else { frame.muted }))
                                     .flex()
                                     .flex_col()
                                     .gap_1()
-                                    .focus(|style| style.border_color(rgb(frame.focus)))
-                                    .child(Self::theme_swatch(choice, colors))
-                                    .child(div().text_xs().child(choice.label()))
+                                    .focus_visible(|style| {
+                                        if selected {
+                                            style.border_color(rgb(frame.accent))
+                                        } else {
+                                            style.bg(rgb(frame.control_hover))
+                                        }
+                                    })
+                                    .child(Self::theme_swatch(choice, colors, frame, selected))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .line_height(px(15.))
+                                            .when(selected, |label| {
+                                                label.font_weight(gpui::FontWeight::SEMIBOLD)
+                                            })
+                                            .child(choice.label()),
+                                    )
                                     .when(enabled, |button| {
                                         button
                                             .cursor_pointer()
-                                            .hover(|style| style.bg(rgb(frame.control_hover)))
+                                            .when(!selected, |button| {
+                                                button.hover(|style| {
+                                                    style
+                                                        .bg(rgb(frame.control_hover))
+                                                        .text_color(rgb(frame.ink))
+                                                })
+                                            })
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.change_settings(Change::Theme(choice), cx);
                                             }))
                                     })
-                            }))
+                            }),
+                        )
                     })),
             )
             .when(dialog.saving, |picker| {
@@ -499,8 +581,11 @@ impl Browser {
 
     pub(super) fn settings_overlay(&self, window: &Window, cx: &Context<Self>) -> Option<Div> {
         let dialog = self.settings.dialog.as_ref()?;
-        let width = (f32::from(window.viewport_size().width) - 24.).clamp(196., 570.);
-        let height = (f32::from(window.viewport_size().height) - 24.).clamp(200., 465.);
+        let gallery = dialog.page == SettingsPage::Themes;
+        let width = (f32::from(window.viewport_size().width) - 24.)
+            .clamp(196., if gallery { 606. } else { 570. });
+        let height = (f32::from(window.viewport_size().height) - 24.)
+            .clamp(200., if gallery { 535. } else { 465. });
         let enabled = self.settings.readable && !dialog.saving;
         let active = self.settings.logo();
         let motion = self.settings.reduce_motion();
@@ -514,7 +599,7 @@ impl Browser {
             dialog.theme_switch.clone(),
         ];
         let header_focus_count = focus_chain.len();
-        let columns = if width < 340. { 2 } else { 3 };
+        let (columns, theme_card_width) = theme_grid(width);
         match dialog.page {
             SettingsPage::Appearance => {
                 focus_chain.extend(dialog.logos.iter().cloned());
@@ -607,6 +692,19 @@ impl Browser {
                         }
                         focus_chain[next].focus(window, cx);
                     }
+                    key @ ("up" | "down" | "left" | "right" | "home" | "end") => {
+                        let Some(dialog) = this.settings.dialog.as_ref().filter(|d| d.page == SettingsPage::Themes) else { return; };
+                        let Some(choice) = dialog.themes.iter().position(|handle| handle.is_focused(window)) else { return; };
+                        let modifiers = event.keystroke.modifiers;
+                        if modifiers.control || modifiers.alt || modifiers.platform || modifiers.function {
+                            return;
+                        }
+                        if let Some(next) = theme_grid_step(choice, columns, dialog.themes.len(), key) {
+                            dialog.theme_scroll.scroll_to_item(next / columns);
+                            dialog.themes[next].focus(window, cx);
+                            cx.notify();
+                        }
+                    }
                     _ => return,
                 }
                 cx.stop_propagation();
@@ -627,7 +725,7 @@ impl Browser {
                         .focus(|style| style.bg(rgb(frame.control_hover)))
                         .on_click(cx.listener(|this, _, window, cx| this.close_settings(window, cx)))))
                 .when(dialog.page == SettingsPage::Shortcuts, |panel| panel.child(self.shortcut_guide(&dialog.shortcuts, frame, cx)))
-                .when(dialog.page == SettingsPage::Themes, |panel| panel.child(self.theme_picker(dialog, width, columns, dark, enabled, cx)))
+                .when(dialog.page == SettingsPage::Themes, |panel| panel.child(self.theme_picker(dialog, columns, theme_card_width, dark, enabled, cx)))
                 .when(dialog.page == SettingsPage::Appearance, |panel| panel.child(div().id("appearance-settings-scroll").track_scroll(&dialog.appearance_scroll).min_h_0().overflow_y_scroll().p_4()
                     .flex().flex_col().gap_2()
                     .child("App logo")
@@ -659,5 +757,40 @@ impl Browser {
                         .child(div().text_xs().text_color(rgb(frame.muted)).child("Stops tab and sidebar settling and Quick Preview animations.")))
                     .when(dialog.saving, |body| body.child(div().text_color(rgb(frame.muted)).child("Saving settings…")))
                     .when_some(dialog.status, |body, message| body.child(div().text_color(rgb(frame.muted)).child(message)))))))
+    }
+}
+
+#[cfg(test)]
+mod gallery_tests {
+    use super::*;
+
+    #[test]
+    fn four_columns_appear_only_when_cards_can_stay_readable() {
+        for (width, columns) in [
+            (606., 4),
+            (536., 4),
+            (535., 3),
+            (407., 3),
+            (300., 2),
+            (269., 1),
+            (196., 1),
+        ] {
+            let (actual, card) = theme_grid(width);
+            assert_eq!(actual, columns);
+            assert!(card >= 110.);
+            let occupied = card * columns as f32 + THEME_GAP * (columns - 1) as f32 + THEME_INSETS;
+            assert!((occupied - width).abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn keyboard_grid_uses_visible_columns_without_wrapping_or_entering_incomplete_cell() {
+        assert_eq!(theme_grid_step(1, 4, 19, "down"), Some(5));
+        assert_eq!(theme_grid_step(1, 2, 19, "down"), Some(3));
+        assert_eq!(theme_grid_step(3, 4, 19, "right"), None);
+        assert_eq!(theme_grid_step(15, 4, 19, "down"), Some(18));
+        assert_eq!(theme_grid_step(18, 4, 19, "right"), None);
+        assert_eq!(theme_grid_step(18, 4, 19, "down"), None);
+        assert_eq!(theme_grid_step(18, 4, 19, "home"), Some(0));
     }
 }
