@@ -1,14 +1,127 @@
 //! Bounded, display-only PTY output for line-oriented shells. This is not a
-//! VT emulator: no colors, alternate screen, mode switches, grapheme/wide-cell
-//! layout, mouse protocols, or terminal replies. OSC/DCS/APC/PM/SOS payloads
-//! are dropped, never interpreted as application actions.
+//! VT emulator: only an allowlisted ANSI foreground subset, no alternate
+//! screen, mode switches, grapheme/wide-cell layout, or terminal replies.
+//! OSC/DCS/APC/PM/SOS payloads remain inert.
 
-use std::collections::VecDeque;
+use std::{collections::VecDeque, ops::Range};
 
 const MAX_ROWS: usize = 120;
 const MAX_COLS: usize = 320;
 const HISTORY_ROWS: usize = 256;
 const CSI_FIELDS: usize = 8;
+
+// Old colored spans may decay to plain ink under adversarial output, but
+// display text and its copyable projection never lose a character to styling.
+const MAX_COLOR_RUNS: usize = 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Foreground(u8);
+
+impl Foreground {
+    pub(crate) fn index(self) -> usize {
+        usize::from(self.0)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ColorRun {
+    pub bytes: Range<usize>,
+    pub foreground: Foreground,
+}
+
+#[derive(Default)]
+pub(crate) struct PaintedText {
+    plain: String,
+    colors: VecDeque<ColorRun>,
+}
+
+impl PaintedText {
+    pub(crate) fn plain(&self) -> &str {
+        &self.plain
+    }
+
+    pub(crate) fn colors(&self) -> impl Iterator<Item = &ColorRun> {
+        self.colors.iter()
+    }
+
+    fn push(&mut self, ch: char, foreground: Option<Foreground>) {
+        let start = self.plain.len();
+        self.plain.push(ch);
+        let Some(foreground) = foreground else {
+            return;
+        };
+        let end = self.plain.len();
+        if let Some(last) = self.colors.back_mut()
+            && last.foreground == foreground
+            && last.bytes.end == start
+        {
+            last.bytes.end = end;
+            return;
+        }
+        if self.colors.len() == MAX_COLOR_RUNS {
+            self.colors.pop_front();
+        }
+        self.colors.push_back(ColorRun {
+            bytes: start..end,
+            foreground,
+        });
+    }
+
+    /// Extract one authoritative paint/copy snapshot. Rebase byte ranges
+    /// after row/column clipping while leaving plain text free of styling.
+    pub(crate) fn visible(&self, from_latest: usize, rows: usize, columns: usize) -> Self {
+        let mut output = Self::default();
+        if rows == 0 || columns == 0 {
+            return output;
+        }
+        let len = self.plain.lines().count();
+        let end = len.saturating_sub(from_latest.min(len.saturating_sub(rows)));
+        let start = end.saturating_sub(rows);
+        let mut offset = 0;
+        let mut colors = self.colors.iter().peekable();
+        for (index, line) in self.plain.lines().take(end).enumerate() {
+            let base = offset;
+            offset += line.len() + 1;
+            if index < start {
+                continue;
+            }
+            if index != start {
+                output.push('\n', None);
+            }
+            for (at, ch) in line
+                .char_indices()
+                .filter(|(_, ch)| !ch.is_control())
+                .take(columns)
+            {
+                let source = base + at;
+                while colors.peek().is_some_and(|run| run.bytes.end <= source) {
+                    colors.next();
+                }
+                let foreground = colors
+                    .peek()
+                    .filter(|run| run.bytes.contains(&source))
+                    .map(|run| run.foreground);
+                output.push(ch, foreground);
+            }
+        }
+        output
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Cell {
+    ch: char,
+    foreground: Option<Foreground>,
+}
+
+impl Default for Cell {
+    fn default() -> Self {
+        Self {
+            ch: ' ',
+            foreground: None,
+        }
+    }
+}
 
 #[derive(Default)]
 enum State {
@@ -41,14 +154,15 @@ impl Csi {
 }
 
 pub(crate) struct TerminalDisplay {
-    history: VecDeque<Vec<char>>,
-    screen: VecDeque<Vec<char>>,
+    history: VecDeque<Vec<Cell>>,
+    screen: VecDeque<Vec<Cell>>,
     rows: usize,
     cols: usize,
     row: usize,
     col: usize,
     wrap: bool,
     state: State,
+    foreground: Option<Foreground>,
     utf8: [u8; 4],
     utf8_len: usize,
     utf8_total: usize,
@@ -67,6 +181,7 @@ impl TerminalDisplay {
             col: 0,
             wrap: false,
             state: State::Ground,
+            foreground: None,
             utf8: [0; 4],
             utf8_len: 0,
             utf8_total: 0,
@@ -102,6 +217,7 @@ impl TerminalDisplay {
     // interpreting payload bytes as visible terminal text.
     pub(crate) fn note_gap(&mut self) {
         self.utf8_len = 0;
+        self.foreground = None;
         if !matches!(self.state, State::ControlString { .. }) {
             self.state = State::Ground;
         }
@@ -115,41 +231,45 @@ impl TerminalDisplay {
         }
     }
 
-    pub(crate) fn text(&self) -> String {
-        self.collect_text(true)
+    #[cfg(test)]
+    fn text(&self) -> String {
+        self.painted_text(true).plain
     }
 
-    pub(crate) fn screen_text(&self) -> String {
-        self.collect_text(false)
+    #[cfg(test)]
+    fn screen_text(&self) -> String {
+        self.painted_text(false).plain
     }
 
-    fn collect_text(&self, with_history: bool) -> String {
+    pub(crate) fn painted_text(&self, with_history: bool) -> PaintedText {
         let end = self
             .screen
             .iter()
-            .rposition(|line| line.iter().any(|ch| *ch != ' '))
+            .rposition(|line| line.iter().any(|cell| cell.ch != ' '))
             .map_or(0, |last| last + 1);
-        let mut text = String::new();
-        for (i, line) in self
+        let mut output = PaintedText::default();
+        for (index, line) in self
             .history
             .iter()
             .filter(|_| with_history)
             .chain(self.screen.iter().take(end))
             .enumerate()
         {
-            if i != 0 {
-                text.push('\n');
+            if index != 0 {
+                output.push('\n', None);
             }
             let trimmed = line
                 .iter()
-                .rposition(|ch| *ch != ' ')
+                .rposition(|cell| cell.ch != ' ')
                 .map_or(0, |last| last + 1);
-            text.extend(&line[..trimmed]);
+            for cell in &line[..trimmed] {
+                output.push(cell.ch, cell.foreground);
+            }
         }
-        text
+        output
     }
 
-    fn remember(&mut self, line: Vec<char>) {
+    fn remember(&mut self, line: Vec<Cell>) {
         if self.history.len() == HISTORY_ROWS {
             self.history.pop_front();
         }
@@ -182,9 +302,12 @@ impl TerminalDisplay {
         }
         let line = &mut self.screen[self.row];
         if line.len() <= self.col {
-            line.resize(self.col + 1, ' ');
+            line.resize(self.col + 1, Cell::default());
         }
-        line[self.col] = ch;
+        line[self.col] = Cell {
+            ch,
+            foreground: self.foreground,
+        };
         if self.col + 1 == self.cols {
             self.wrap = true;
         } else {
@@ -310,9 +433,29 @@ impl TerminalDisplay {
         }
     }
 
+    fn sgr(&mut self, csi: &Csi) {
+        // Apply an entirely supported list atomically. In particular, never
+        // read the numeric components of RGB/indexed colors (38;...) as a
+        // separate standard foreground or reset.
+        let mut foreground = self.foreground;
+        for &parameter in &csi.values[..=csi.field] {
+            foreground = match parameter {
+                0 | 39 => None,
+                30..=37 => Some(Foreground((parameter - 30) as u8)),
+                90..=97 => Some(Foreground((parameter - 90 + 8) as u8)),
+                _ => return,
+            };
+        }
+        self.foreground = foreground;
+    }
+
     fn csi(&mut self, csi: Csi, final_byte: u8) {
+        if final_byte == b'm' {
+            self.sgr(&csi);
+            return;
+        }
         let n = csi.number(0, 1);
-        // Ignore queries and presentation modes. In particular, receiving CSI
+        // Ignore queries and other presentation modes. In particular, receiving CSI
         // never emits bytes back to the PTY or reaches clipboard/window APIs.
         match final_byte {
             b'A' | b'B' | b'C' | b'D' | b'E' | b'F' | b'G' | b'H' | b'f' | b'd' | b'J' | b'K'
@@ -377,7 +520,7 @@ impl TerminalDisplay {
         let line = &mut self.screen[self.row];
         let end = end.min(line.len());
         if start < end {
-            line[start..end].fill(' ');
+            line[start..end].fill(Cell::default());
         }
     }
 }
@@ -453,5 +596,98 @@ mod tests {
         d.note_gap();
         d.feed(b"payload\x07ok");
         assert_eq!(d.text(), "old\nnew\nok");
+    }
+
+    fn runs(frame: &PaintedText) -> Vec<(&str, usize)> {
+        frame
+            .colors()
+            .map(|run| (&frame.plain()[run.bytes.clone()], run.foreground.index()))
+            .collect()
+    }
+
+    #[test]
+    fn allowlisted_foregrounds_are_paint_only_and_fragment_safe() {
+        let mut d = TerminalDisplay::new(4, 40);
+        for byte in "plain\t\x1b[31mé\x1b[0;92m緑\x1b[39m!\x1b[95mX\x1b[mY\r\n\x1b[34mblue".bytes()
+        {
+            d.feed(&[byte]);
+        }
+        let drawn = d.painted_text(false);
+        assert_eq!(drawn.plain(), "plain   é緑!XY\nblue");
+        assert_eq!(
+            runs(&drawn),
+            vec![("é", 1), ("緑", 10), ("X", 13), ("blue", 4)]
+        );
+        assert_eq!(runs(&drawn.visible(0, 1, 2)), vec![("bl", 4)]);
+        assert_eq!(drawn.visible(1, 1, 9).plain(), "plain   é");
+        assert_eq!(runs(&drawn.visible(1, 1, 9)), vec![("é", 1)]);
+    }
+
+    #[test]
+    fn no_subparameter_of_unsupported_sgr_or_control_strings_becomes_a_color() {
+        let mut d = TerminalDisplay::new(2, 32);
+        d.feed(b"\x1b[32mgreen\x1b[38;5;31mA\x1b[38:2:95:33:0mB\x1b[0;41;31mC");
+        d.feed(b"\x1b[1;31mD\x1b[1;2;3;4;5;6;7;8;91mE\x1b]title\x1b[31m\x07F\x1b[6nG");
+        d.feed(b"\x1b[39mdefault");
+        let drawn = d.painted_text(false);
+        assert_eq!(drawn.plain(), "greenABCDEFGdefault");
+        assert_eq!(runs(&drawn), vec![("greenABCDEFG", 2)]);
+    }
+
+    #[test]
+    fn foreground_does_not_inhibit_wrap_and_tracks_overwrite_erase_and_gaps() {
+        let mut d = TerminalDisplay::new(3, 4);
+        d.feed(b"\x1b[31mabcd\x1b[93me");
+        assert_eq!(d.screen_text(), "abcd\ne");
+        d.feed(b"\x1b[1;2H\x1b[0mB\x1b[X");
+        d.resize(3, 3);
+        assert_eq!(d.screen_text(), "aB\ne");
+        assert_eq!(runs(&d.painted_text(false)), vec![("a", 1), ("e", 11)]);
+        d.feed(b"\x1b]title");
+        d.note_gap();
+        d.feed(b"\x1b[91m\x07end");
+        assert_eq!(d.screen_text(), "aB\nend");
+        assert_eq!(runs(&d.painted_text(false)), vec![("a", 1)]);
+    }
+
+    #[test]
+    fn run_budget_preserves_all_text_and_keeps_recent_styles() {
+        let mut d = TerminalDisplay::new(5, 320);
+        for i in 0..1500 {
+            d.feed(if i % 2 == 0 {
+                b"\x1b[31mX"
+            } else {
+                b"\x1b[32mY"
+            });
+        }
+        let drawn = d.painted_text(true);
+        assert_eq!(drawn.plain().chars().filter(|ch| *ch != '\n').count(), 1500);
+        assert_eq!(drawn.colors().count(), MAX_COLOR_RUNS);
+        assert!(drawn.colors().next().unwrap().bytes.start > 0);
+        assert_eq!(
+            runs(&drawn.visible(0, 1, 3)),
+            vec![("X", 1), ("Y", 2), ("X", 1)]
+        );
+    }
+
+    #[test]
+    fn visible_copy_keeps_previous_clipping_and_plain_text_contract() {
+        let mut d = TerminalDisplay::new(4, 30);
+        d.feed(b"previous\r\nline-1\r\n\x1b[31mline-2\x1b[0m\r\nline-3\r\nline-4\x1b]52;c;not-output\x07");
+        let live = d.painted_text(false);
+        let history = d.painted_text(true);
+        assert_eq!(live.visible(0, 2, 7).plain(), "line-3\nline-4");
+        let scrolled = history.visible(2, 2, 7);
+        assert_eq!(scrolled.plain(), "line-1\nline-2");
+        assert_eq!(runs(&scrolled), vec![("line-2", 1)]);
+        assert_eq!(history.visible(1000, 2, 7).plain(), "previou\nline-1");
+        assert_eq!(history.visible(0, 0, 7).plain(), "");
+        let mut corrupt = PaintedText::default();
+        corrupt.push('A', None);
+        corrupt.push('\u{7f}', Some(Foreground(6)));
+        corrupt.push('é', Some(Foreground(6)));
+        let cleaned = corrupt.visible(0, 1, 2);
+        assert_eq!(cleaned.plain(), "Aé");
+        assert_eq!(runs(&cleaned), vec![("é", 6)]);
     }
 }

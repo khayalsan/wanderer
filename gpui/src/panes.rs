@@ -1,12 +1,16 @@
 //! A pane lifetime is part of every asynchronous read ticket. Tab IDs and
 //! request revisions are deliberately local to each workspace.
 use crate::{
+    folder_view::FolderView,
     navigation::Location,
-    workspace::{Intent, Request, TabId, Workspace},
+    workspace::{Intent, Request, SelectionEdit, TabId, Workspace},
 };
 use std::{
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 static NEXT_WORKSPACE_LIFETIME: AtomicU64 = AtomicU64::new(1);
@@ -37,6 +41,20 @@ pub struct PaneRead {
     lifetime: u64,
     pub pane: PaneId,
     pub ticket: Request,
+}
+
+/// Opaque presentation token from the pane’s displayed listing. Holds
+/// the exact committed projection (not a filesystem handle or write receipt).
+#[derive(Clone)]
+pub struct VisualSelectionOrigin {
+    lifetime: u64,
+    pane: PaneId,
+    tab: TabId,
+    activation: u64,
+    revision: u64,
+    view: FolderView,
+    location: Arc<Location>,
+    order: Arc<[usize]>,
 }
 
 /// The active, committed location at the moment Edit path opened. No
@@ -151,6 +169,56 @@ impl Panes {
         }
         Some(id)
     }
+    /// Captures even an inactive pane’s own view, without activating it.
+    pub fn visual_selection_origin(&self, pane: PaneId) -> Option<VisualSelectionOrigin> {
+        let workspace = self.get(pane)?;
+        let tab = workspace.tab();
+        let location = tab.location.as_ref().filter(|_| !tab.pending)?;
+        Some(VisualSelectionOrigin {
+            lifetime: self.lifetime,
+            pane,
+            tab: tab.id,
+            activation: workspace.activation(),
+            revision: tab.navigation_revision(),
+            view: tab.view,
+            location: location.clone(),
+            order: tab.visible_order(),
+        })
+    }
+
+    /// A stale click cannot mutate a different tab or silently activate a
+    /// pane. Only an exact displayed row in this unchanged view is eligible.
+    pub fn edit_visual_selection(
+        &mut self,
+        origin: &VisualSelectionOrigin,
+        path: &Path,
+        edit: SelectionEdit,
+    ) -> bool {
+        if self.lifetime != origin.lifetime {
+            return false;
+        }
+        let Some(pane) = self.get_mut(origin.pane) else {
+            return false;
+        };
+        if pane.activation() != origin.activation {
+            return false;
+        }
+        let tab = pane.tab_mut();
+        if tab.id != origin.tab
+            || tab.pending
+            || tab.navigation_revision() != origin.revision
+            || tab.view != origin.view
+            || !tab
+                .location
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, &origin.location))
+            || !Arc::ptr_eq(&tab.visible_order(), &origin.order)
+        {
+            return false;
+        }
+        tab.edit_visual_selection(path, edit)
+    }
+
     pub fn edit_path_origin(&self) -> Option<EditPathOrigin> {
         let tab = self.active().tab();
         let location = tab.location.as_ref().filter(|_| !tab.pending)?;
@@ -219,6 +287,207 @@ mod tests {
             .location
             .as_ref()
             .map(|folder| folder.path.as_path())
+    }
+
+    fn listed_fixture() -> Location {
+        use crate::navigation::{Kind, Row};
+        let mut folder = location("/fixture");
+        for (name, kind) in [
+            ("summary.txt", Kind::File),
+            ("reviews", Kind::Folder),
+            ("notes.txt", Kind::File),
+            ("notes.csv", Kind::File),
+        ] {
+            folder.rows.push(Row {
+                name: name.into(),
+                path: folder.path.join(name),
+                kind,
+                size: None,
+                modified: None,
+            });
+        }
+        folder
+    }
+
+    fn open_listed_fixture(panes: &mut Panes, pane: PaneId) {
+        let loc = listed_fixture();
+        let initial = panes.begin(pane, loc.path.clone(), Intent::Open).unwrap();
+        assert!(panes.finish(initial, Ok(loc)));
+    }
+
+    #[test]
+    fn visual_edits_bootstrap_a_visible_singleton_but_never_set_chosen() {
+        let mut panes = Panes::new();
+        let pane = PaneId::Primary;
+        open_listed_fixture(&mut panes, pane);
+        let notes = Path::new("/fixture/notes.txt");
+        let summary = Path::new("/fixture/summary.txt");
+        panes.primary_mut().tab_mut().chosen = Some(notes.to_owned());
+        let tab = panes.primary().tab();
+        assert_eq!(tab.visual_focus(), Some(notes));
+        assert!(tab.visual_selected(notes));
+        assert_eq!(tab.visual_selection_count(), 1);
+        assert_eq!(tab.chosen.as_deref(), Some(notes));
+
+        let shown = panes.visual_selection_origin(pane).unwrap();
+        assert!(!panes.edit_visual_selection(
+            &shown,
+            Path::new("/other/notes.txt"),
+            SelectionEdit::Toggle
+        ));
+        assert_eq!(panes.primary().tab().chosen.as_deref(), Some(notes));
+        assert!(panes.edit_visual_selection(&shown, summary, SelectionEdit::Toggle));
+        let tab = panes.primary().tab();
+        assert_eq!(tab.visual_selection_count(), 2);
+        assert!(tab.visual_selected(notes) && tab.visual_selected(summary));
+        assert_eq!(tab.visual_focus(), Some(summary));
+        assert!(tab.chosen.is_none());
+
+        assert!(panes.edit_visual_selection(&shown, summary, SelectionEdit::Toggle));
+        let tab = panes.primary().tab();
+        assert_eq!(tab.visual_selection_count(), 1);
+        assert!(tab.visual_selected(notes));
+        assert!(!tab.visual_selected(summary));
+        assert_eq!(tab.visual_focus(), Some(summary));
+        assert!(
+            tab.chosen.is_none(),
+            "visual singleton is not a legacy action target"
+        );
+    }
+
+    #[test]
+    fn visual_range_uses_current_sort_and_filter_prunes_without_resurrection() {
+        let mut panes = Panes::new();
+        let pane = PaneId::Primary;
+        open_listed_fixture(&mut panes, pane);
+        let folder = Path::new("/fixture/reviews");
+        let csv = Path::new("/fixture/notes.csv");
+        let txt = Path::new("/fixture/notes.txt");
+        let summary = Path::new("/fixture/summary.txt");
+        let original = panes.visual_selection_origin(pane).unwrap();
+        assert!(panes.edit_visual_selection(&original, summary, SelectionEdit::Replace));
+        assert!(panes.edit_visual_selection(&original, txt, SelectionEdit::Range { add: false }));
+        assert_eq!(panes.primary().tab().visual_selection_count(), 2);
+        assert!(!panes.primary().tab().visual_selected(csv));
+
+        let tab = panes.primary_mut().tab_mut();
+        tab.view.sort_by(crate::folder_view::Sort::Name);
+        tab.refresh_view();
+        assert!(tab.visual_selected(summary) && tab.visual_selected(txt));
+        assert!(!panes.edit_visual_selection(&original, csv, SelectionEdit::Range { add: false }));
+        let sorted = panes.visual_selection_origin(pane).unwrap();
+        assert!(panes.edit_visual_selection(&sorted, folder, SelectionEdit::Toggle));
+        assert!(panes.edit_visual_selection(&sorted, csv, SelectionEdit::Range { add: true }));
+        assert_eq!(panes.primary().tab().visual_selection_count(), 4);
+
+        panes.primary_mut().tab_mut().view.layout = crate::folder_view::Layout::Grid;
+        assert!(!panes.edit_visual_selection(&sorted, folder, SelectionEdit::Toggle));
+        let tab = panes.primary_mut().tab_mut();
+        assert_eq!(tab.visual_selection_count(), 4);
+        tab.view.filter = crate::folder_view::Filter::Files;
+        tab.refresh_view();
+        assert_eq!(tab.visual_selection_count(), 3);
+        assert!(tab.set_query("summary".into()));
+        assert_eq!(tab.visual_selection_count(), 1);
+        assert_eq!(tab.visual_focus(), Some(summary));
+        assert!(tab.set_query(String::new()));
+        tab.view.filter = crate::folder_view::Filter::All;
+        tab.refresh_view();
+        assert_eq!(tab.visual_selection_count(), 1);
+        assert!(!tab.visual_selected(folder) && !tab.visual_selected(csv));
+
+        let clear = panes.visual_selection_origin(pane).unwrap();
+        assert!(panes.edit_visual_selection(&clear, csv, SelectionEdit::Range { add: false }));
+        let tab = panes.primary().tab();
+        assert_eq!(tab.visual_selection_count(), 3);
+        assert!(
+            tab.visual_selected(summary) && tab.visual_selected(txt) && tab.visual_selected(csv)
+        );
+        assert!(!tab.visual_selected(folder));
+    }
+
+    #[test]
+    fn visual_tokens_freeze_during_read_and_refresh_drops_same_path_group() {
+        let mut panes = Panes::new();
+        let pane = PaneId::Primary;
+        let notes = Path::new("/fixture/notes.txt");
+        let summary = Path::new("/fixture/summary.txt");
+        open_listed_fixture(&mut panes, pane);
+        let old = panes.visual_selection_origin(pane).unwrap();
+        assert!(panes.edit_visual_selection(&old, notes, SelectionEdit::Replace));
+        assert!(panes.edit_visual_selection(&old, summary, SelectionEdit::Toggle));
+        let obsolete = panes
+            .begin(pane, "/fixture".into(), Intent::Refresh)
+            .unwrap();
+        let latest = panes
+            .begin(pane, "/fixture".into(), Intent::Refresh)
+            .unwrap();
+        assert!(panes.visual_selection_origin(pane).is_none());
+        assert!(!panes.edit_visual_selection(&old, summary, SelectionEdit::Toggle));
+        assert!(!panes.finish(obsolete, Ok(listed_fixture())));
+        assert_eq!(panes.primary().tab().visual_selection_count(), 2);
+        assert!(panes.finish(latest, Err("not available".into())));
+        assert!(!panes.edit_visual_selection(&old, summary, SelectionEdit::Toggle));
+        assert_eq!(panes.primary().tab().visual_selection_count(), 2);
+
+        let fresh = panes.visual_selection_origin(pane).unwrap();
+        let refresh = panes
+            .begin(pane, "/fixture".into(), Intent::Refresh)
+            .unwrap();
+        assert!(panes.finish(refresh, Ok(listed_fixture())));
+        assert!(!panes.edit_visual_selection(&fresh, notes, SelectionEdit::Toggle));
+        let tab = panes.primary().tab();
+        assert_eq!(tab.visual_selection_count(), 0);
+        assert_eq!(tab.visual_focus(), None);
+        assert!(tab.chosen.is_none());
+    }
+
+    #[test]
+    fn exact_visual_tokens_do_not_follow_inactive_tabs_closed_splits_or_workspace_restore() {
+        let mut panes = Panes::new();
+        let left = PaneId::Primary;
+        let notes = Path::new("/fixture/notes.txt");
+        let summary = Path::new("/fixture/summary.txt");
+        open_listed_fixture(&mut panes, left);
+        let right = panes.open_split();
+        let original_left = panes.visual_selection_origin(left).unwrap();
+        let original_right = panes.visual_selection_origin(right).unwrap();
+        assert!(panes.edit_visual_selection(&original_right, summary, SelectionEdit::Replace));
+        assert_eq!(
+            panes.active_id(),
+            left,
+            "inactive pane edits never activate it"
+        );
+        assert_eq!(panes.primary().tab().visual_selection_count(), 0);
+        assert!(panes.edit_visual_selection(&original_left, notes, SelectionEdit::Replace));
+        assert_eq!(
+            panes.get(right).unwrap().tab().visual_focus(),
+            Some(summary)
+        );
+
+        let initial_tab = panes.primary().tab().id;
+        panes.primary_mut().open_tab();
+        open_listed_fixture(&mut panes, left);
+        assert!(!panes.edit_visual_selection(&original_left, summary, SelectionEdit::Toggle));
+        assert_eq!(panes.primary().tab().visual_selection_count(), 0);
+        panes.primary_mut().activate(initial_tab);
+        assert!(!panes.edit_visual_selection(&original_left, summary, SelectionEdit::Toggle));
+        assert_eq!(panes.primary().tab().visual_focus(), Some(notes));
+
+        panes.close_split();
+        let reopened = panes.open_split();
+        assert_ne!(right, reopened);
+        assert!(!panes.edit_visual_selection(&original_right, summary, SelectionEdit::Toggle));
+        assert_eq!(
+            panes.get(reopened).unwrap().tab().visual_selection_count(),
+            0
+        );
+
+        let mut restored = Panes::new();
+        open_listed_fixture(&mut restored, left);
+        assert!(!restored.edit_visual_selection(&original_left, notes, SelectionEdit::Toggle));
+        assert_eq!(restored.primary().tab().visual_selection_count(), 0);
+        assert_eq!(panes.primary().tab().visual_focus(), Some(notes));
     }
 
     #[test]

@@ -1,4 +1,7 @@
 use super::*;
+#[cfg(target_os = "linux")]
+#[path = "settings_import_view.rs"]
+mod appearance_import;
 use std::sync::OnceLock;
 use wanderer_gpui::{
     appearance::{LogoColor, PanelLayout, Preferences, Store},
@@ -10,6 +13,8 @@ pub(super) struct Settings {
     persisted: Option<Preferences>,
     readable: bool,
     dialog: Option<SettingsDialog>,
+    #[cfg(target_os = "linux")]
+    import_read: Arc<std::sync::atomic::AtomicBool>,
     pub(super) shortcuts: shortcut_edit_view::ShortcutSettings,
 }
 
@@ -32,6 +37,10 @@ struct SettingsDialog {
     layout: FocusHandle,
     automatic_folder_sizes: FocusHandle,
     appearance_scroll: gpui::ScrollHandle,
+    #[cfg(target_os = "linux")]
+    import_opener: FocusHandle,
+    #[cfg(target_os = "linux")]
+    appearance_import: Option<appearance_import::AppearanceImport>,
     motion: FocusHandle,
     saving: bool,
     status: Option<&'static str>,
@@ -80,6 +89,8 @@ impl Settings {
             persisted,
             readable,
             dialog: None,
+            #[cfg(target_os = "linux")]
+            import_read: Default::default(),
             shortcuts: shortcut_edit_view::ShortcutSettings::new(shortcuts),
         }
     }
@@ -266,6 +277,10 @@ impl Browser {
             layout: cx.focus_handle(),
             automatic_folder_sizes: cx.focus_handle(),
             appearance_scroll: gpui::ScrollHandle::new(),
+            #[cfg(target_os = "linux")]
+            import_opener: cx.focus_handle(),
+            #[cfg(target_os = "linux")]
+            appearance_import: None,
             motion: cx.focus_handle(),
             saving: false,
             status: (!self.settings.readable).then_some(
@@ -276,6 +291,10 @@ impl Browser {
     }
 
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        if self.dismiss_appearance_import(window, cx) {
+            return;
+        }
         if self.settings.shortcuts.saving || self.settings.dialog.as_ref().is_some_and(|d| d.saving)
         {
             return;
@@ -287,6 +306,10 @@ impl Browser {
     }
 
     fn change_settings(&mut self, change: Change, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        if self.settings.import().is_some() {
+            return;
+        }
         let Some(dialog) = self
             .settings
             .dialog
@@ -581,6 +604,10 @@ impl Browser {
 
     pub(super) fn settings_overlay(&self, window: &Window, cx: &Context<Self>) -> Option<Div> {
         let dialog = self.settings.dialog.as_ref()?;
+        #[cfg(target_os = "linux")]
+        if dialog.appearance_import.is_some() {
+            return self.appearance_import_overlay(window, self.settings.palette(system_dark(window)), cx);
+        }
         let gallery = dialog.page == SettingsPage::Themes;
         let width = (f32::from(window.viewport_size().width) - 24.)
             .clamp(196., if gallery { 606. } else { 570. });
@@ -606,6 +633,8 @@ impl Browser {
                 focus_chain.push(dialog.layout.clone());
                 focus_chain.push(dialog.automatic_folder_sizes.clone());
                 focus_chain.push(dialog.motion.clone());
+                #[cfg(target_os = "linux")]
+                focus_chain.push(dialog.import_opener.clone());
             }
             SettingsPage::Themes => focus_chain.extend(dialog.themes.iter().cloned()),
             SettingsPage::Shortcuts => {
@@ -650,6 +679,18 @@ impl Browser {
                             }))
                     })
             });
+        #[cfg(target_os = "linux")]
+        let transfer = [
+            div().mt_2().border_t_1().border_color(rgb(frame.line)).pt_2().child("Transfer"),
+            div().flex().gap_2().items_center().flex_wrap()
+                .child(settings_button("open-appearance-transfer", "Import appearance…", frame)
+                    .track_focus(&dialog.import_opener).role(gpui::Role::Button)
+                    .focus(|style| style.bg(rgb(frame.control_hover)))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_appearance_import(window, cx))))
+                .child(div().text_xs().text_color(rgb(frame.muted)).child("Review a compatible 1.5 transfer file.")),
+        ];
+        #[cfg(not(target_os = "linux"))]
+        let transfer = std::iter::empty::<Div>();
         Some(div().absolute().inset_0().occlude().bg(rgba(frame.scrim))
             .key_context("AppearanceSettings").flex().items_center().justify_center()
             .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
@@ -681,6 +722,8 @@ impl Browser {
                                 else if target == &dialog.automatic_folder_sizes { Some(6) }
                                 else if target == &dialog.motion { Some(8) }
                                 else { None };
+                            #[cfg(target_os = "linux")]
+                            let item = item.or_else(|| (target == &dialog.import_opener).then_some(10));
                             if let Some(item) = item {
                                 dialog.appearance_scroll.scroll_to_item(item);
                                 cx.notify();
@@ -704,6 +747,12 @@ impl Browser {
                             dialog.themes[next].focus(window, cx);
                             cx.notify();
                         }
+                    }
+                    #[cfg(target_os = "linux")]
+                    "enter" | "space" if !event.keystroke.modifiers.modified()
+                        && this.settings.dialog.as_ref().is_some_and(|d| d.page == SettingsPage::Appearance && d.import_opener.is_focused(window)) =>
+                    {
+                        this.open_appearance_import(window, cx);
                     }
                     _ => return,
                 }
@@ -755,6 +804,7 @@ impl Browser {
                             .when(motion, |row| row.bg(rgb(frame.accent_soft)))
                             .when(enabled, |row| row.on_click(cx.listener(|this, _, _, cx| this.change_settings(Change::Motion, cx)))))
                         .child(div().text_xs().text_color(rgb(frame.muted)).child("Stops tab and sidebar settling and Quick Preview animations.")))
+                    .children(transfer)
                     .when(dialog.saving, |body| body.child(div().text_color(rgb(frame.muted)).child("Saving settings…")))
                     .when_some(dialog.status, |body, message| body.child(div().text_color(rgb(frame.muted)).child(message)))))))
     }

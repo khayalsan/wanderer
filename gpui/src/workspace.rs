@@ -1,9 +1,14 @@
 use crate::{
     folder_view::FolderView,
     navigation::{Location, Row},
+    visible_selection::VisibleSelection,
 };
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+pub use crate::visible_selection::SelectionEdit;
 
 pub type TabId = u64;
 
@@ -34,6 +39,7 @@ pub struct Tab {
     pub location: Option<Arc<Location>>,
     pub(crate) resume: Option<PathBuf>,
     pub chosen: Option<PathBuf>,
+    visual_selection: Option<VisibleSelection>,
     pub view: FolderView,
     query: String,
     visible: Arc<[usize]>,
@@ -51,6 +57,7 @@ impl Tab {
             location: None,
             resume: None,
             chosen: None,
+            visual_selection: None,
             view: FolderView::default(),
             query: String::new(),
             visible: Arc::from([]),
@@ -74,6 +81,68 @@ impl Tab {
             || Arc::from([]),
             |folder| self.view.project(&folder.rows, &self.query).into(),
         );
+        if let Some(selection) = self.visual_selection.as_mut() {
+            let rows = self
+                .location
+                .as_ref()
+                .map_or(&[][..], |folder| &folder.rows);
+            selection.reconcile(rows, &self.visible);
+        }
+    }
+
+    fn legacy_visible_focus(&self) -> Option<&Path> {
+        self.chosen
+            .as_deref()
+            .filter(|path| self.visible_rows().any(|row| row.path == *path))
+    }
+
+    /// Presentation query only. Until the UI opts in, this reflects the
+    /// visible legacy singleton without changing its operation target.
+    pub fn visual_focus(&self) -> Option<&Path> {
+        self.visual_selection
+            .as_ref()
+            .map_or_else(|| self.legacy_visible_focus(), VisibleSelection::focus)
+    }
+
+    pub fn visual_selection_count(&self) -> usize {
+        self.visual_selection.as_ref().map_or_else(
+            || usize::from(self.legacy_visible_focus().is_some()),
+            VisibleSelection::count,
+        )
+    }
+
+    pub fn visual_selected(&self, path: &Path) -> bool {
+        self.visual_selection.as_ref().map_or_else(
+            || self.chosen.as_deref() == Some(path) && self.legacy_visible_focus() == Some(path),
+            |selection| selection.contains(path),
+        )
+    }
+
+    /// Called only after Panes validates the input's exact view token.
+    pub(crate) fn edit_visual_selection(&mut self, path: &Path, edit: SelectionEdit) -> bool {
+        let Some(folder) = self.location.as_ref().filter(|_| !self.pending) else {
+            return false;
+        };
+        let Some(target) = self
+            .visible
+            .iter()
+            .position(|&i| folder.rows[i].path == path)
+        else {
+            return false;
+        };
+        if self.visual_selection.is_none() {
+            self.visual_selection = Some(VisibleSelection::from_legacy(
+                self.legacy_visible_focus().map(Path::to_path_buf),
+            ));
+        }
+        if let Some(selection) = self.visual_selection.as_mut() {
+            selection.edit(&folder.rows, &self.visible, target, edit);
+        }
+        // A visual edit never creates or reuses a legacy operation target.
+        // The UI must explicitly adopt the new representation before actions
+        // can again derive a target, including after a visual singleton.
+        self.chosen = None;
+        true
     }
     pub fn query(&self) -> &str {
         &self.query
@@ -89,6 +158,16 @@ impl Tab {
     }
 
     pub fn set_location(&mut self, location: Option<Arc<Location>>) {
+        if !self
+            .location
+            .as_ref()
+            .zip(location.as_ref())
+            .is_some_and(|(old, new)| Arc::ptr_eq(old, new))
+        {
+            // Even a same-path refresh can reveal replacement objects.
+            // Unlike the legacy choice, do not carry visual membership across it.
+            self.visual_selection = None;
+        }
         self.location = location;
         self.refresh_view();
     }
@@ -119,6 +198,7 @@ pub struct Workspace {
     pub tabs: Vec<Tab>,
     pub active: TabId,
     next_id: TabId,
+    activation: u64,
 }
 
 impl Workspace {
@@ -127,6 +207,7 @@ impl Workspace {
             tabs: vec![Tab::new(1)],
             active: 1,
             next_id: 2,
+            activation: 0,
         }
     }
     pub(crate) fn rehydrate(snapshot: &crate::session::PaneSnapshot) -> Self {
@@ -139,7 +220,7 @@ impl Workspace {
             tab.resume = saved.path.clone();
             tab.view = saved.view;
         }
-        workspace.active = workspace.tabs[snapshot.active].id;
+        workspace.set_active(workspace.tabs[snapshot.active].id);
         workspace
     }
     pub fn tab(&self) -> &Tab {
@@ -154,16 +235,30 @@ impl Workspace {
             .find(|tab| tab.id == self.active)
             .expect("active tab")
     }
+    fn set_active(&mut self, id: TabId) {
+        if id != self.active {
+            self.active = id;
+            self.activation = self
+                .activation
+                .checked_add(1)
+                .expect("tab activation generations exhausted");
+        }
+    }
+
+    pub(crate) fn activation(&self) -> u64 {
+        self.activation
+    }
+
     pub fn activate(&mut self, id: TabId) {
         if self.tabs.iter().any(|tab| tab.id == id) {
-            self.active = id;
+            self.set_active(id);
         }
     }
     pub fn open_tab(&mut self) {
         let id = self.next_id;
         self.next_id += 1;
         self.tabs.push(Tab::new(id));
-        self.active = id;
+        self.set_active(id);
     }
     pub fn reorder_tab(&mut self, id: TabId, target: usize) {
         if let Some(index) = self.tabs.iter().position(|tab| tab.id == id) {
@@ -178,7 +273,7 @@ impl Workspace {
         if let Some(index) = self.tabs.iter().position(|tab| tab.id == id) {
             self.tabs.remove(index);
             if self.active == id {
-                self.active = self.tabs[index.saturating_sub(1)].id;
+                self.set_active(self.tabs[index.saturating_sub(1)].id);
             }
         }
     }

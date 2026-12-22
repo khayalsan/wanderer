@@ -158,6 +158,7 @@ pub mod terminal_windows_pty;
 pub mod theme_palette;
 #[cfg(target_os = "linux")]
 pub mod trash_core;
+mod visible_selection;
 pub mod workspace;
 #[allow(dead_code)]
 #[path = "../../src-tauri/src/zip_directory.rs"]

@@ -1,6 +1,9 @@
 //! An explicitly opened Bash session in a full-width workspace band. Terminal output is
 //! inert: only a deliberate UI copy can put the rendered text on the Clipboard.
-use super::{terminal_display::TerminalDisplay, *};
+use super::{
+    terminal_display::{PaintedText, TerminalDisplay},
+    *,
+};
 use std::{
     io::Read,
     sync::{
@@ -102,8 +105,8 @@ fn terminal_height(viewport: f32, preference: Option<f32>) -> f32 {
 #[derive(Default)]
 struct Output {
     revision: u64,
-    screen: SharedString,
-    history: SharedString,
+    screen: Arc<PaintedText>,
+    history: Arc<PaintedText>,
     status: Option<String>,
     ended: bool,
 }
@@ -130,7 +133,7 @@ impl Drop for TerminalPane {
 impl TerminalPane {
     fn scroll_history(&mut self, amount: isize, rows: usize) {
         if let Ok(data) = self.output.lock() {
-            let max = data.history.lines().count().saturating_sub(rows);
+            let max = data.history.plain().lines().count().saturating_sub(rows);
             self.from_latest = self.from_latest.saturating_add_signed(amount).min(max);
         }
     }
@@ -140,39 +143,51 @@ impl TerminalPane {
     }
 }
 
-fn recent_lines(text: &str, from_latest: usize, rows: usize) -> String {
-    let count = text.lines().count();
-    let end = count.saturating_sub(from_latest.min(count.saturating_sub(rows)));
-    text.lines()
-        .skip(end.saturating_sub(rows))
-        .take(rows)
-        .collect::<Vec<_>>()
-        .join("\n")
+fn foreground_ink(palette: wanderer_gpui::theme_palette::Palette) -> [u32; 16] {
+    // ANSI hue identities, adapted so "black" is still legible in dark
+    // canvases and "white" is still legible in light ones.
+    const DARK: [u32; 16] = [
+        0xa2aab7, 0xf07c83, 0x86cb91, 0xe8be71, 0x91b5f6, 0xd2a0e9, 0x75c9d2, 0xd8dde8, 0xb9c0cc,
+        0xffaeb5, 0xbbebaa, 0xfee0a0, 0xb5d3ff, 0xf1bbfc, 0xabedf4, 0xffffff,
+    ];
+    const LIGHT: [u32; 16] = [
+        0x28303d, 0x9d2839, 0x28663b, 0x735313, 0x335693, 0x754486, 0x205e65, 0x606879, 0x475165,
+        0xb22947, 0x1c7041, 0x815711, 0x2456a8, 0x892879, 0x006d72, 0x3d495d,
+    ];
+    let colors = if palette.dark { DARK } else { LIGHT };
+    let canvas = luminance(palette.canvas);
+    let endpoint = if contrast(1., canvas) > contrast(0., canvas) {
+        255
+    } else {
+        0
+    };
+    colors.map(|base| {
+        (0..=16)
+            .map(|step| {
+                [16, 8, 0].into_iter().fold(0, |rgb, shift| {
+                    let byte = ((base >> shift) & 255) * (16 - step) + endpoint * step;
+                    rgb | ((byte / 16) << shift)
+                })
+            })
+            .find(|candidate| contrast(luminance(*candidate), canvas) >= 4.5)
+            .unwrap_or(palette.ink)
+    })
 }
 
-fn rendered_output(live: &str, history: &str, from_latest: usize, grid: &Grid) -> SharedString {
-    if grid.rows == 0 || grid.columns == 0 {
-        return SharedString::default();
-    }
-    let visible = if from_latest == 0 {
-        recent_lines(live, 0, grid.rows)
-    } else {
-        recent_lines(history, from_latest, grid.rows)
-    };
-    let mut screen = String::new();
-    for (index, line) in visible.split('\n').enumerate() {
-        if index != 0 {
-            screen.push('\n');
+fn luminance(rgb: u32) -> f32 {
+    let linear = |shift| {
+        let value = ((rgb >> shift) & 255u32) as f32 / 255.;
+        if value <= 0.04045 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
         }
-        // Use the same text for painting and copying. A resize can precede
-        // the PTY's new snapshot, so also crop its old line/column projection.
-        screen.extend(
-            line.chars()
-                .filter(|ch| !ch.is_control())
-                .take(grid.columns),
-        );
-    }
-    screen.into()
+    };
+    0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0)
+}
+
+fn contrast(a: f32, b: f32) -> f32 {
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
 fn copy_keystroke(key: &gpui::Keystroke) -> bool {
@@ -233,14 +248,14 @@ fn run_session(
             display.feed(&bytes);
         }
         if resized || !bytes.is_empty() || dropped || ended || send_error.is_some() {
-            let screen = display.screen_text();
-            let history = display.text();
+            let screen = Arc::new(display.painted_text(false));
+            let history = Arc::new(display.painted_text(true));
             let mut data = output
                 .lock()
                 .map_err(|_| "Terminal display is unavailable")?;
             data.revision += 1;
-            data.screen = screen.into();
-            data.history = history.into();
+            data.screen = screen;
+            data.history = history;
             if send_error.is_some() {
                 data.status = send_error;
             }
@@ -640,11 +655,32 @@ impl Browser {
             .dimensions
             .store(grid.pty_dimensions(), Ordering::Relaxed);
         let rows = grid.rows.max(1);
-        let screen = rendered_output(&live, &history, terminal.from_latest, &grid);
-        // GPUI dispatches against this rendered frame. Do not reread the
-        // PTY queue from a key handler or copy a newer/unseen scrollback.
-        let button_screen = screen.clone();
-        let shortcut_screen = screen.clone();
+        let source = if terminal.from_latest == 0 {
+            &live
+        } else {
+            &history
+        };
+        let screen = source.visible(terminal.from_latest, grid.rows, grid.columns);
+        // GPUI dispatches against this rendered frame. Copy is only its
+        // plain text, never color metadata or a newer/unseen scrollback.
+        let button_screen: SharedString = screen.plain().to_owned().into();
+        let shortcut_screen = button_screen.clone();
+        let has_output = !button_screen.is_empty();
+        let painted_screen = gpui::StyledText::new(button_screen.clone());
+        let painted_screen = if screen.colors().next().is_some() {
+            let colors = foreground_ink(palette);
+            painted_screen.with_highlights(screen.colors().map(|run| {
+                (
+                    run.bytes.clone(),
+                    gpui::HighlightStyle {
+                        color: Some(rgb(colors[run.foreground.index()]).into()),
+                        ..Default::default()
+                    },
+                )
+            }))
+        } else {
+            painted_screen
+        };
         let focused = terminal.focused(window);
         let inset = self.settings.panel_layout().inset();
         let edge = self.terminal_edge;
@@ -697,7 +733,7 @@ impl Browser {
                                         div().text_color(rgb(palette.muted)).child("Scrollback"),
                                     )
                                 })
-                                .when(!screen.is_empty(), |header| {
+                                .when(has_output, |header| {
                                     header.child(
                                         button(cx, "copy-terminal-output", "Copy output")
                                             .h(px(24.))
@@ -829,7 +865,7 @@ impl Browser {
                                         }
                                     },
                                 ))
-                                .child(screen),
+                                .child(painted_screen),
                         )
                         .when_some(message, |panel, message| {
                             panel.child(
@@ -893,13 +929,6 @@ mod tests {
     }
 
     #[test]
-    fn history_windows_stay_in_order_and_clamp_to_the_oldest_page() {
-        let text = "top\nA\nB\nC\nD\nend";
-        assert_eq!(recent_lines(text, 0, 3), "C\nD\nend");
-        assert_eq!(recent_lines(text, 1, 3), "B\nC\nD");
-        assert_eq!(recent_lines(text, 100, 2), "top\nA");
-    }
-    #[test]
     fn copy_chord_is_disjoint_from_foreground_interrupt_and_shell_input() {
         let copy = gpui::Keystroke::parse("ctrl-shift-c").unwrap();
         let interrupt = gpui::Keystroke::parse("ctrl-c").unwrap();
@@ -913,43 +942,23 @@ mod tests {
     }
 
     #[test]
-    fn copied_screen_projection_never_includes_hidden_history_or_raw_controls() {
-        let mut display = TerminalDisplay::new(4, 30);
-        display.feed(b"previous\r\nline-1\r\nline-2\r\nline-3\r\nline-4");
-        display.feed(b"\x1b]52;c;not-output\x07");
-        let live = display.screen_text();
-        let history = display.text();
-        let grid = Grid {
-            rows: 2,
-            columns: 7,
-        };
-        assert_eq!(
-            rendered_output(&live, &history, 0, &grid).as_ref(),
-            "line-3\nline-4"
-        );
-        assert_eq!(
-            rendered_output(&live, &history, 2, &grid).as_ref(),
-            "line-1\nline-2"
-        );
-        assert_eq!(
-            rendered_output(&live, &history, 1000, &grid).as_ref(),
-            "previou\nline-1"
-        );
-        assert_eq!(
-            rendered_output("A\u{007f}B\u{009b}C\nNext", "", 0, &grid).as_ref(),
-            "ABC\nNext",
-        );
-        assert!(
-            rendered_output(
-                &live,
-                &history,
-                0,
-                &Grid {
-                    rows: 0,
-                    columns: 7
+    fn all_native_palettes_keep_ansi_foregrounds_readable() {
+        use wanderer_gpui::theme_palette::ThemeChoice;
+        for theme in ThemeChoice::ALL {
+            for dark in [false, true] {
+                if let Some(palette) = theme.preset(dark) {
+                    let canvas = luminance(palette.canvas);
+                    let colors = foreground_ink(palette);
+                    assert!(
+                        colors
+                            .into_iter()
+                            .all(|color| contrast(luminance(color), canvas) >= 4.5),
+                        "Unreadable color in {}",
+                        theme.label()
+                    );
+                    assert_ne!(colors[1], colors[2], "Red and green must remain distinct");
                 }
-            )
-            .is_empty()
-        );
+            }
+        }
     }
 }
