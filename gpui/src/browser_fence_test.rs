@@ -1,4 +1,5 @@
 //! Ignored native test for the actual Browser. No reorder command, file launch, or normal-build hooks.
+use super::viewport_fence::{Fence, Readiness, ScrollStamp};
 use super::*;
 use gpui::{ClickEvent, KeyDownEvent, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point};
 use std::{cell::RefCell, path::Path};
@@ -28,22 +29,42 @@ struct Painted {
     clip: Bounds<Pixels>,
     origin: Point<Pixels>,
     y: Pixels,
-    scroll_serial: u64,
+    scroll: Option<ScrollStamp>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct Hit(PaneId, u64, PathBuf);
-
-struct Press {
-    id: u64,
-    hit: Option<Hit>,
-    position: Point<Pixels>,
+#[derive(Clone)]
+struct Hit {
+    body: Body,
+    path: PathBuf,
+    scroll: ScrollStamp,
+    clip: Bounds<Pixels>,
+    origin: Point<Pixels>,
 }
 
-struct LeftRelease {
-    down: Press,
-    hit: Option<Hit>,
-    position: Point<Pixels>,
+impl Hit {
+    fn matches(&self, other: &Self) -> bool {
+        let (a, b) = (&self.body, &other.body);
+        self.path == other.path
+            && a.pane == b.pane
+            && a.tab == b.tab
+            && a.layout == b.layout
+            && Arc::ptr_eq(&a.location, &b.location)
+            && Arc::ptr_eq(&a.order, &b.order)
+            && Rc::ptr_eq(&a.scroll.0, &b.scroll.0)
+            && self.scroll == other.scroll
+            && self.clip == other.clip
+            && self.origin == other.origin
+            && a.geometry.columns == b.geometry.columns
+            && a.geometry.tile_width == b.geometry.tile_width
+            && a.geometry.row_height == b.geometry.row_height
+    }
+}
+
+struct RowClick {
+    pane: PaneId,
+    path: PathBuf,
+    down: MouseDownEvent,
+    up: MouseUpEvent,
 }
 
 type PeerBasis = (PaneId, Arc<Location>, Arc<[usize]>, Option<PathBuf>);
@@ -51,13 +72,10 @@ type PeerBasis = (PaneId, Arc<Location>, Arc<[usize]>, Option<PathBuf>);
 #[derive(Default)]
 struct Observation {
     installed: bool,
-    seeded: bool,
-    lost: bool,
-    serial: u64,
-    scroll_serial: u64,
+    fence: Fence<Hit>,
     body: HashMap<PaneId, Painted>,
-    held: HashMap<MouseButton, Press>,
-    left_release: Option<LeftRelease>,
+    previous_body: HashMap<PaneId, Painted>,
+    row_click: Option<RowClick>,
     peer: Option<PeerBasis>,
 }
 
@@ -76,15 +94,31 @@ fn side(pane: PaneId) -> &'static str {
 fn describe(hit: Option<&Hit>) -> String {
     hit.map_or_else(
         || "outside".into(),
-        |Hit(pane, tab, path)| format!("{}:{tab}:{}", side(*pane), name(path)),
+        |hit| {
+            format!(
+                "{}:{}:{}",
+                side(hit.body.pane),
+                hit.body.tab,
+                name(&hit.path)
+            )
+        },
     )
 }
 
 impl Observation {
+    fn scroll_stamp(&self, scroll: &UniformListScrollHandle) -> Option<ScrollStamp> {
+        let handle = scroll.0.borrow();
+        self.fence.stamp(
+            handle.base_handle.offset(),
+            handle.base_handle.max_offset(),
+            handle.deferred_scroll_to_item.is_some(),
+        )
+    }
+
     fn hit(&self, position: Point<Pixels>) -> Option<Hit> {
         let mut matches = self.body.values().filter(|paint| {
-            paint.scroll_serial == self.scroll_serial
-                && paint.y == paint.body.scroll.0.borrow().base_handle.offset().y
+            paint.scroll.is_some()
+                && paint.scroll == self.scroll_stamp(&paint.body.scroll)
                 && paint.clip.contains(&position)
         });
         let paint = matches.next()?;
@@ -107,7 +141,13 @@ impl Observation {
             .checked_add(col as usize)?;
         let &slot = body.order.get(index)?;
         let row = body.location.rows.get(slot)?; // Display-only slots are never targets.
-        Some(Hit(body.pane, body.tab, row.path.clone()))
+        Some(Hit {
+            body: body.clone(),
+            path: row.path.clone(),
+            scroll: paint.scroll?,
+            clip: paint.clip,
+            origin: paint.origin,
+        })
     }
 }
 
@@ -122,13 +162,14 @@ impl Body {
             obs.installed,
             "Browser observer must paint before real rows"
         );
-        let scroll_serial = obs.scroll_serial;
-        if obs.body.get(&self.pane).is_none_or(|old| {
+        let scroll_serial = obs.fence.scroll_epoch();
+        let scroll = obs.scroll_stamp(&self.scroll);
+        if obs.previous_body.get(&self.pane).is_none_or(|old| {
             !Arc::ptr_eq(&old.body.location, &self.location)
                 || !Arc::ptr_eq(&old.body.order, &self.order)
                 || old.body.layout != self.layout
                 || old.y != y
-                || old.scroll_serial != scroll_serial
+                || old.scroll != scroll
         }) {
             println!(
                 "BROWSER_PAINT pane={} path={} tab={} layout={:?} scroll={scroll_serial} y={} seeded={} held={}",
@@ -137,8 +178,8 @@ impl Body {
                 self.tab,
                 self.layout,
                 f32::from(y),
-                obs.seeded,
-                obs.held.len()
+                !matches!(obs.fence.readiness(), Readiness::Unseeded | Readiness::Lost),
+                obs.fence.held_count()
             );
         }
         obs.body.insert(
@@ -148,7 +189,7 @@ impl Body {
                 clip: bounds.intersect(&window.content_mask().bounds),
                 origin: bounds.origin,
                 y,
-                scroll_serial,
+                scroll,
             },
         );
     }
@@ -173,9 +214,16 @@ impl Probe {
                         let mut obs = probe.borrow_mut();
                         if !obs.installed {
                             obs.installed = true;
-                            obs.seeded = true; // This empty observer paints before any file-row handlers.
+                            obs.fence.seed_before_input();
                             println!("BROWSER_OBSERVER first root paint");
                         }
+                        let Observation {
+                            body,
+                            previous_body,
+                            ..
+                        } = &mut *obs;
+                        std::mem::swap(body, previous_body);
+                        body.clear();
                     }
                     let down = probe.clone();
                     window.on_mouse_event(move |event: &MouseDownEvent, phase, _, _| {
@@ -183,46 +231,49 @@ impl Probe {
                             return;
                         }
                         let mut obs = down.borrow_mut();
-                        obs.serial += 1;
-                        obs.left_release = None;
                         let hit = obs.hit(event.position);
-                        let id = obs.serial;
+                        let id = obs.fence.down(event, hit.clone());
                         println!(
                             "BROWSER_DOWN {id} {:?} {}",
                             event.button,
                             describe(hit.as_ref())
                         );
-                        let previous = obs.held.insert(
-                            event.button,
-                            Press {
-                                id,
-                                hit,
-                                position: event.position,
-                            },
-                        );
-                        obs.lost |= previous.is_some();
                     });
                     let up = probe.clone();
                     window.on_mouse_event(move |event: &MouseUpEvent, phase, _, _| {
-                        if phase != DispatchPhase::Capture {
-                            return;
-                        }
                         let mut obs = up.borrow_mut();
-                        let hit = obs.hit(event.position);
-                        let down = obs.held.remove(&event.button);
-                        println!(
-                            "BROWSER_UP {:?} from={:?} {} still_held={}",
-                            event.button,
-                            down.as_ref().map(|d| d.id),
-                            describe(hit.as_ref()),
-                            obs.held.len()
-                        );
-                        if event.button == MouseButton::Left {
-                            obs.left_release = down.map(|down| LeftRelease {
-                                down,
-                                hit,
-                                position: event.position,
-                            });
+                        match phase {
+                            DispatchPhase::Capture => {
+                                obs.row_click = None;
+                                let hit = obs.hit(event.position);
+                                let from = obs.fence.up(event, hit.clone());
+                                println!(
+                                    "BROWSER_UP {:?} from={from:?} {} still_held={}",
+                                    event.button,
+                                    describe(hit.as_ref()),
+                                    obs.fence.held_count()
+                                );
+                            }
+                            DispatchPhase::Bubble => {
+                                if let Some(click) = obs.row_click.take() {
+                                    let exact = obs
+                                        .fence
+                                        .take_left(event, &click.down, &click.up)
+                                        .is_some_and(|(down, up)| {
+                                            up.as_ref().is_some_and(|up| {
+                                                down.as_ref().is_some_and(|down| down.matches(up))
+                                                    && up.body.pane == click.pane
+                                                    && up.path == click.path
+                                            })
+                                        });
+                                    println!(
+                                        "BROWSER_ROW {}:{} exact_left={exact}",
+                                        side(click.pane),
+                                        name(&click.path),
+                                    );
+                                }
+                                obs.fence.finish_release();
+                            }
                         }
                     });
                     let wheel = probe.clone();
@@ -232,12 +283,8 @@ impl Probe {
                         }
                         let mut obs = wheel.borrow_mut();
                         let hit = obs.hit(event.position);
-                        obs.scroll_serial += 1;
-                        println!(
-                            "BROWSER_WHEEL {} {}",
-                            obs.scroll_serial,
-                            describe(hit.as_ref())
-                        );
+                        let epoch = obs.fence.wheel();
+                        println!("BROWSER_WHEEL {epoch} {}", describe(hit.as_ref()));
                     });
                 },
             )
@@ -247,25 +294,23 @@ impl Probe {
     }
 
     pub(super) fn row(&self, pane: PaneId, path: &Path, event: &ClickEvent) {
-        let obs = self.0.borrow();
-        let exact = match (event, &obs.left_release) {
-            (ClickEvent::Mouse(click), Some(release))
-                if click.down.button == MouseButton::Left
-                    && click.up.button == MouseButton::Left
-                    && click.down.position == release.down.position
-                    && click.up.position == release.position =>
-            {
-                release.hit.as_ref().is_some_and(|hit| {
-                    release.down.hit.as_ref() == Some(hit) && hit.0 == pane && hit.2 == path
-                })
-            }
-            _ => false,
-        };
-        println!(
-            "BROWSER_ROW {}:{} exact_left={exact}",
-            side(pane),
-            name(path)
-        );
+        let mut obs = self.0.borrow_mut();
+        if let ClickEvent::Mouse(click) = event
+            && click.down.button == MouseButton::Left
+            && click.up.button == MouseButton::Left
+            && obs.row_click.is_none()
+        {
+            obs.row_click = Some(RowClick {
+                pane,
+                path: path.to_owned(),
+                down: click.down.clone(),
+                up: click.up.clone(),
+            });
+        } else {
+            // GPUI can deliver a cloned click on a different button's actual release.
+            println!("BROWSER_ROW {}:{} exact_left=false", side(pane), name(path));
+            obs.fence.finish_release();
+        }
     }
 
     fn status(&self, browser: &Browser, window: &Window) {
@@ -308,13 +353,14 @@ impl Probe {
                     .scroll
                     .get(&(active, tab.id))
                     .is_some_and(|scroll| Rc::ptr_eq(&scroll.0, &body.scroll.0))
-                && body.scroll.0.borrow().deferred_scroll_to_item.is_none()
-                && paint.scroll_serial == obs.scroll_serial
-                && paint.y == body.scroll.0.borrow().base_handle.offset().y
+                && paint.scroll.is_some()
+                && paint.scroll == obs.scroll_stamp(&body.scroll)
         });
-        let verdict = if !obs.seeded || obs.lost || !window.is_window_active() {
+        let verdict = if matches!(obs.fence.readiness(), Readiness::Unseeded | Readiness::Lost)
+            || !window.is_window_active()
+        {
             "lost"
-        } else if !obs.held.is_empty() {
+        } else if obs.fence.readiness() == Readiness::Held {
             "held"
         } else if !aligned {
             "unpainted"
@@ -427,8 +473,8 @@ fn actual_browser_x11_fence() {
                             && let Some(probe) = browser.native_fence.as_ref()
                         {
                             let mut obs = probe.0.borrow_mut();
-                            obs.lost |= !obs.held.is_empty();
-                            obs.left_release = None;
+                            obs.fence.blur();
+                            obs.row_click = None;
                         }
                     })
                     .detach();

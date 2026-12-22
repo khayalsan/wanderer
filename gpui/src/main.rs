@@ -5,6 +5,8 @@ mod appimage_view;
 mod batch_rename_view;
 #[cfg(all(test, target_os = "linux"))]
 mod browser_fence_test;
+#[cfg(all(test, target_os = "linux"))]
+mod viewport_fence;
 mod desktop_open_view;
 #[cfg(target_os = "linux")]
 mod desktop_open_with_view;
@@ -2207,7 +2209,7 @@ impl Render for Browser {
                     )
                 } else if let Some(origin) = crumb_scope.clone() {
                     let path = path.clone();
-                    title_toolbar::nav_item(cx, id, label.clone(), |control| {
+                    title_toolbar::nav_ancestor(cx, id, label.clone(), |control| {
                         control
                             .role(gpui::Role::Button)
                             .aria_label(format!("Open ancestor {label}"))

@@ -3,6 +3,9 @@ use super::*;
 use wanderer_gpui::crumb_suffix::{self, CrumbSuffix, CurrentCrumb};
 use wanderer_gpui::panes::ActiveFolderOrigin;
 
+const CRUMB_MARK_WIDTH: f32 = 10.;
+const CURRENT_WEIGHT: gpui::FontWeight = gpui::FontWeight::SEMIBOLD;
+
 pub(super) fn indexed_search_label() -> &'static str {
     if cfg!(target_os = "linux") {
         "Search indexed files"
@@ -173,6 +176,7 @@ pub(super) struct NavItem {
     control: Stateful<Div>,
     current: Option<(gpui::ElementId, SharedString)>,
     fixed_icon: bool,
+    ancestor_mark: bool,
 }
 
 pub(super) fn nav_item(
@@ -188,7 +192,26 @@ pub(super) fn nav_item(
         control,
         current: None,
         fixed_icon: false,
+        ancestor_mark: false,
     }
+}
+
+pub(super) fn nav_ancestor(
+    cx: &App,
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    build: impl FnOnce(Stateful<Div>) -> Stateful<Div>,
+) -> NavItem {
+    let mut item = nav_item(cx, id, label, build);
+    let muted = workspace_palette::get(cx).muted;
+    item.control = item.control.gap_1().child(
+        Glyph::Forward
+            .icon(muted)
+            .size(px(CRUMB_MARK_WIDTH))
+            .opacity(0.72),
+    );
+    item.ancestor_mark = true;
+    item
 }
 
 pub(super) fn nav_label(
@@ -203,12 +226,14 @@ pub(super) fn nav_label(
     let control = super::button_body(id.clone(), label.clone())
         .role(gpui::Role::Label)
         .aria_label(accessible.clone())
-        .cursor_default();
+        .cursor_default()
+        .when(is_current, |label| label.font_weight(CURRENT_WEIGHT));
     NavItem {
         label,
         control,
         current: is_current.then_some((id, accessible)),
         fixed_icon: false,
+        ancestor_mark: false,
     }
 }
 
@@ -270,6 +295,7 @@ fn history_item(
         control,
         current: None,
         fixed_icon: true,
+        ancestor_mark: false,
     }
 }
 
@@ -325,6 +351,7 @@ pub(super) fn nav_track(crumbs: Vec<NavItem>, suffix: CrumbSuffix) -> Div {
                     .cursor_default()
                     .role(gpui::Role::Label)
                     .aria_label(accessible)
+                    .font_weight(CURRENT_WEIGHT)
                     .child(div().w_full().min_w_0().truncate().child(current.label)),
             );
         }
@@ -343,13 +370,15 @@ pub(super) struct MeasuredRail {
 enum Footprint {
     FixedIcon,
     Text(SharedString),
+    Ancestor(SharedString),
+    Current(SharedString),
 }
 
 impl Footprint {
     fn text(&self) -> Option<&SharedString> {
         match self {
             Self::FixedIcon => None,
-            Self::Text(label) => Some(label),
+            Self::Text(label) | Self::Ancestor(label) | Self::Current(label) => Some(label),
         }
     }
 }
@@ -387,6 +416,10 @@ pub(super) fn rail_key(
             .map(|item| {
                 if item.fixed_icon {
                     Footprint::FixedIcon
+                } else if item.current.is_some() {
+                    Footprint::Current(item.label.clone())
+                } else if item.ancestor_mark {
+                    Footprint::Ancestor(item.label.clone())
                 } else {
                     Footprint::Text(item.label.clone())
                 }
@@ -496,10 +529,14 @@ fn measured_rail(host: f32, key: &RailKey, window: &Window) -> MeasuredRail {
     }
     let rem = f32::from(window.rem_size());
     let style = window.text_style();
-    let shape_width = |label: SharedString| {
+    let shape_width = |label: SharedString, emphasis: bool| {
+        let mut font = style.font();
+        if emphasis {
+            font.weight = CURRENT_WEIGHT;
+        }
         let run = gpui::TextRun {
             len: label.len(),
-            font: style.font(),
+            font,
             color: style.color,
             background_color: None,
             underline: None,
@@ -524,10 +561,13 @@ fn measured_rail(host: f32, key: &RailKey, window: &Window) -> MeasuredRail {
     let labels: Vec<f32> = key
         .labels
         .iter()
-        .map(|item| {
-            item.text().map_or(COMPACT_EDGE, |label| {
-                shape_width(label.clone()) + button_padding
-            })
+        .map(|item| match item {
+            Footprint::FixedIcon => COMPACT_EDGE,
+            Footprint::Text(label) => shape_width(label.clone(), false) + button_padding,
+            Footprint::Ancestor(label) => {
+                shape_width(label.clone(), false) + button_padding + gap + CRUMB_MARK_WIDTH
+            }
+            Footprint::Current(label) => shape_width(label.clone(), true) + button_padding,
         })
         .collect();
     // One zero-min flex spacer is present even in the existing row. Include
@@ -535,7 +575,7 @@ fn measured_rail(host: f32, key: &RailKey, window: &Window) -> MeasuredRail {
     let occupied = labels.iter().sum::<f32>() + insets + key.labels.len() as f32 * gap;
     let compact = 2. * COMPACT_EDGE + 2. * gap;
     let full_search =
-        shape_width(indexed_search_label().into()) + button_padding + 16. + 0.375 * rem + 2.;
+        shape_width(indexed_search_label().into(), false) + button_padding + 16. + 0.375 * rem + 2.;
     let labelled = full_search.max(COMPACT_EDGE) + COMPACT_EDGE + 2. * gap;
     let placement = placement(host, occupied, compact, labelled);
     let pair = match placement {
@@ -551,7 +591,7 @@ fn measured_rail(host: f32, key: &RailKey, window: &Window) -> MeasuredRail {
             insets,
             gap,
             pair,
-            shape_width("…".into()) + button_padding,
+            shape_width("…".into(), true) + button_padding,
         )
     } else {
         None
