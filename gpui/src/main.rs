@@ -2483,8 +2483,9 @@ impl Render for Browser {
             });
 
         let crumb_count = crumbs.len();
+        let path_ready = current.is_some() && !tab.pending;
         let (mut nav_left, nav_right) = self.nav_contents(
-            current.is_some() && !tab.pending,
+            path_ready,
             chosen.is_some_and(|row| row.kind == Kind::File),
             [sidebar_rect.is_some(), details_visible],
             has_right,
@@ -2492,8 +2493,9 @@ impl Render for Browser {
             crumbs,
             cx,
         );
-        let crumb_start = nav_left.len() - crumb_count;
-        let rail_key = title_toolbar::rail_key(window, &nav_left, &nav_right, crumb_start, crumb_scope);
+        let crumb_end = nav_left.len() - usize::from(path_ready);
+        let crumb_start = crumb_end - crumb_count;
+        let rail_key = title_toolbar::rail_key(window, &nav_left, &nav_right, crumb_start..crumb_end, crumb_scope);
         self.desktop_rail.request(&rail_key);
         // Don't shift the title's tab track underneath a captured drag.
         // If its measured environment changed, cancel first, never use an
@@ -2507,7 +2509,10 @@ impl Render for Browser {
         let compact_crumbs = measured.suffix.is_some();
         let nav_middle = measured.suffix.map_or_else(
             || div().flex_1(),
-            |suffix| title_toolbar::nav_track(nav_left.split_off(crumb_start), suffix),
+            |suffix| {
+                let path = if path_ready { nav_left.pop() } else { None };
+                title_toolbar::nav_track(nav_left.split_off(crumb_start), path, suffix)
+            },
         );
         let moved = placement != title_toolbar::Placement::Title;
         let measure = !rail_frozen && self.desktop_rail.needs_measurement(&rail_key);

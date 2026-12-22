@@ -358,9 +358,13 @@ impl NavItem {
 
 /// Only used for actual overflow. The legacy rail keeps the original children,
 /// and a compact ancestor reuses its original checked action and element ID.
-pub(super) fn nav_track(crumbs: Vec<NavItem>, suffix: CrumbSuffix) -> Div {
+pub(super) fn nav_track(
+    crumbs: Vec<NavItem>,
+    path: Option<NavItem>,
+    suffix: CrumbSuffix,
+) -> Div {
     let Some((current, ancestors)) = crumbs.split_last() else {
-        return div().flex_1();
+        return div().flex_1().children(path.map(|item| item.control(true)));
     };
     if current.current.is_none()
         || suffix.ancestors.end != ancestors.len()
@@ -368,7 +372,8 @@ pub(super) fn nav_track(crumbs: Vec<NavItem>, suffix: CrumbSuffix) -> Div {
     {
         return div()
             .flex_1()
-            .children(crumbs.into_iter().map(|item| item.control(false)));
+            .children(crumbs.into_iter().map(|item| item.control(false)))
+            .children(path.map(|item| item.control(true)));
     }
     let start = suffix.ancestors.start;
     let count = ancestors.len() - start;
@@ -405,7 +410,7 @@ pub(super) fn nav_track(crumbs: Vec<NavItem>, suffix: CrumbSuffix) -> Div {
         }
         CurrentCrumb::Hidden => {}
     }
-    track
+    track.children(path.map(|item| item.control(true)))
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -446,17 +451,20 @@ pub(super) fn rail_key(
     window: &Window,
     leading: &[NavItem],
     trailing: &[NavItem],
-    crumb_start: usize,
+    crumbs: std::ops::Range<usize>,
     scope: Option<ActiveFolderOrigin>,
 ) -> RailKey {
     RailKey {
         viewport: window.viewport_size().width,
         rem: window.rem_size(),
         scale: window.scale_factor().to_bits(),
-        crumb_start,
-        crumb_end: leading.len(),
+        crumb_start: crumbs.start,
+        crumb_end: crumbs.end,
         crumb_scope: scope.filter(|_| {
-            leading.len() > crumb_start && leading.last().is_some_and(|item| item.current.is_some())
+            leading
+                .get(crumbs)
+                .and_then(|track| track.last())
+                .is_some_and(|item| item.current.is_some())
         }),
         labels: leading
             .iter()
@@ -930,6 +938,7 @@ impl Browser {
                 )
             }),
         );
+        left.extend(crumbs);
         if path_ready {
             left.push(nav_item(cx, "edit-path", "Path", |control| {
                 control
@@ -939,7 +948,6 @@ impl Browser {
                     .on_click(cx.listener(|this, _, window, cx| this.open_path_edit(window, cx)))
             }));
         }
-        left.extend(crumbs);
         let mut right = Vec::new();
         if self.can_batch_rename() {
             right.push(nav_item(
