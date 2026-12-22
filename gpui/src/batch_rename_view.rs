@@ -1,7 +1,12 @@
 use super::*;
+#[cfg(target_os = "linux")]
+use std::path::Path;
 use wanderer_gpui::batch_rename::{MAX_FILES, Names, Rules, Status};
 #[cfg(target_os = "linux")]
-use wanderer_gpui::checked_batch_rename::{self, Outcome, ResultKind, ReviewedBatch};
+use wanderer_gpui::{
+    checked_batch_rename::{self, BatchWithRetry, Outcome, ResultKind, RetryOffer, ReviewedBatch},
+    panes::ActiveFolderOrigin,
+};
 
 #[cfg(target_os = "linux")]
 enum ReviewPhase {
@@ -13,12 +18,36 @@ enum ReviewPhase {
 }
 
 #[cfg(target_os = "linux")]
+enum RetryStage {
+    None,
+    Offer(RetryOffer),
+    Checking,
+    Reviewed(ReviewedBatch),
+    Applying,
+}
+
+#[cfg(target_os = "linux")]
 struct CheckedReview {
     path: PathBuf,
     phase: ReviewPhase,
     message: Option<String>,
     controls: [FocusHandle; 2],
     lifetime: Rc<()>,
+    origin: ActiveFolderOrigin,
+    window_live: Rc<std::cell::Cell<bool>>,
+    _window: Vec<Subscription>,
+    retry: RetryStage,
+    deferred_refresh: bool,
+    refresh_peer: Option<VisualSelectionOrigin>,
+}
+
+#[cfg(target_os = "linux")]
+impl CheckedReview {
+    fn owns_retry(&self, panes: &Panes, window: &Window) -> bool {
+        self.window_live.get()
+            && window.is_window_active()
+            && panes.is_active_folder_current(&self.origin)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -122,6 +151,18 @@ impl BatchRenameView {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn plain_retry_click(event: &gpui::ClickEvent) -> bool {
+    matches!(event, gpui::ClickEvent::Mouse(click)
+        if click.down.button == gpui::MouseButton::Left
+            && click.up.button == gpui::MouseButton::Left
+            && click.down.click_count == 1
+            && click.up.click_count == 1
+            && !click.down.first_mouse
+            && !click.down.modifiers.modified()
+            && !click.up.modifiers.modified())
+}
+
 fn action(
     cx: &App,
     id: impl Into<gpui::ElementId>,
@@ -171,6 +212,22 @@ impl Browser {
         let folder_label = folder.name.clone();
         #[cfg(target_os = "linux")]
         let checked_path = folder.path.clone();
+        #[cfg(target_os = "linux")]
+        let Some(checked_origin) = self.state.active_folder_origin() else {
+            return;
+        };
+        #[cfg(target_os = "linux")]
+        let refresh_peer = self.state.other_id().and_then(|other| {
+            let peer = if self.state.active_id() == PaneId::Primary {
+                other
+            } else {
+                PaneId::Primary
+            };
+            let tab = self.state.get(peer)?.tab();
+            (!tab.pending && tab.location.as_ref()?.path == checked_path)
+                .then(|| self.state.visual_selection_origin(peer))
+                .flatten()
+        });
         let names = Names::from_folder(folder.rows.iter().map(|row| row.name.as_str()));
         let mut eligible = tab.visible_rows().filter(|row| {
             row.kind == Kind::File
@@ -214,6 +271,25 @@ impl Browser {
             .collect();
         self.sort_menu = None;
         let row_focus = sources.iter().map(|_| cx.focus_handle()).collect();
+        #[cfg(target_os = "linux")]
+        let window_live = Rc::new(std::cell::Cell::new(window.is_window_active()));
+        #[cfg(target_os = "linux")]
+        let subscriptions = {
+            let active = window_live.clone();
+            let visible = window_live.clone();
+            vec![
+                cx.observe_window_activation(window, move |_, window, cx| {
+                    if !window.is_window_active() {
+                        active.set(false);
+                        cx.notify();
+                    }
+                }),
+                cx.observe_window_visibility(window, move |_, _, _, cx| {
+                    visible.set(false);
+                    cx.notify();
+                }),
+            ]
+        };
         self.batch_rename = Some(BatchRenameView {
             folder: folder_label,
             names,
@@ -233,6 +309,12 @@ impl Browser {
                 message: None,
                 controls: std::array::from_fn(|_| cx.focus_handle()),
                 lifetime: Rc::new(()),
+                origin: checked_origin,
+                window_live,
+                _window: subscriptions,
+                retry: RetryStage::None,
+                deferred_refresh: false,
+                refresh_peer,
             },
         });
         self.batch_rename_focus.focus(window, cx);
@@ -289,6 +371,10 @@ impl Browser {
     #[cfg(target_os = "linux")]
     fn apply_checked_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let activity_home = self.home.clone();
+        let capture_retry = self
+            .batch_rename
+            .as_ref()
+            .is_some_and(|view| view.checked.owns_retry(&self.state, window));
         let Some(view) = self
             .batch_rename
             .as_mut()
@@ -305,35 +391,27 @@ impl Browser {
         let life = view.checked.lifetime.clone();
         let saved_folder = folder.clone();
         let job = cx.background_executor().spawn(async move {
-            let result = review.apply();
-            let recorded = if let Ok(outcome) = &result {
-                activity_home
-                    .as_deref()
-                    .and_then(|home| {
-                        wanderer_gpui::file_activity::ActivityStore::for_user(Some(home)).map(
-                            |store| {
-                                store
-                                    .append(
-                                        wanderer_gpui::file_activity::Receipt::from_batch_rename(
-                                            home,
-                                            &saved_folder,
-                                            outcome,
-                                        ),
-                                    )
-                                    .is_ok()
-                            },
-                        )
-                    })
-                    .unwrap_or(false)
+            let result = if capture_retry {
+                review.apply_with_retry()
             } else {
-                true
+                review.apply().map(|outcome| BatchWithRetry {
+                    outcome,
+                    retry: None,
+                })
             };
+            let recorded = result.as_ref().map_or(true, |value| {
+                Self::record_batch_result(activity_home.as_deref(), &saved_folder, &value.outcome)
+            });
             (result, recorded)
         });
         self.batch_rename_focus.focus(window, cx);
         cx.spawn_in(window, async move |browser, cx| {
             let (outcome, recorded) = job.await;
             let _ = browser.update_in(cx, |this, window, cx| {
+                let still_owned = this
+                    .batch_rename
+                    .as_ref()
+                    .is_some_and(|view| view.checked.owns_retry(&this.state, window));
                 let Some(view) = this.batch_rename.as_mut().filter(|v| {
                     Rc::ptr_eq(&v.checked.lifetime, &life)
                         && matches!(v.checked.phase, ReviewPhase::Applying)
@@ -342,7 +420,18 @@ impl Browser {
                 };
                 let refresh = outcome.is_ok();
                 view.checked.phase = match outcome {
-                    Ok(result) => ReviewPhase::Finished(result),
+                    Ok(result) => {
+                        if still_owned
+                            && recorded
+                            && let Some(retry) = result.retry
+                        {
+                            view.checked.retry = RetryStage::Offer(retry);
+                            // The owner cannot browse while this modal owns input.
+                            // Keep the owning snapshot until Close or a fresh Retry.
+                            view.checked.deferred_refresh = true;
+                        }
+                        ReviewPhase::Finished(result.outcome)
+                    }
                     Err(message) => {
                         view.checked.message = Some(message);
                         ReviewPhase::Draft
@@ -354,21 +443,150 @@ impl Browser {
                             .into(),
                     );
                 }
-                view.close_focus.focus(window, cx);
-                if refresh {
-                    for pane in [Some(PaneId::Primary), this.state.other_id()]
-                        .into_iter()
-                        .flatten()
-                    {
-                        let active = this.state.get(pane).map(|p| p.tab());
-                        if active.is_some_and(|tab| {
-                            !tab.pending
-                                && tab.location.as_ref().is_some_and(|dir| dir.path == folder)
-                        }) {
-                            this.go_in(pane, folder.clone(), Intent::Refresh, cx);
-                        }
+                if view.checked.deferred_refresh {
+                    this.batch_rename_focus.focus(window, cx);
+                } else {
+                    view.close_focus.focus(window, cx);
+                    if refresh {
+                        this.refresh_batch_folder(&folder, cx);
                     }
                 }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    #[cfg(target_os = "linux")]
+    fn record_batch_result(home: Option<&Path>, folder: &Path, outcome: &Outcome) -> bool {
+        home.and_then(|home| {
+            let store = wanderer_gpui::file_activity::ActivityStore::for_user(Some(home))?;
+            Some(
+                store
+                    .append(wanderer_gpui::file_activity::Receipt::from_batch_rename(
+                        home, folder, outcome,
+                    ))
+                    .is_ok(),
+            )
+        })
+        .unwrap_or(false)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn refresh_batch_folder(&mut self, folder: &Path, cx: &mut Context<Self>) {
+        for pane in [Some(PaneId::Primary), self.state.other_id()]
+            .into_iter()
+            .flatten()
+        {
+            let tab = self.state.get(pane).map(|value| value.tab());
+            if tab.is_some_and(|value| {
+                !value.pending
+                    && value
+                        .location
+                        .as_ref()
+                        .is_some_and(|dir| dir.path == folder)
+            }) {
+                self.go_in(pane, folder.to_owned(), Intent::Refresh, cx);
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn start_live_batch_retry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.batch_rename.as_mut().filter(|view| {
+            view.checked.owns_retry(&self.state, window)
+                && matches!(&view.checked.retry, RetryStage::Offer(_))
+        }) else {
+            return;
+        };
+        let RetryStage::Offer(offer) =
+            std::mem::replace(&mut view.checked.retry, RetryStage::Checking)
+        else {
+            return;
+        };
+        let life = view.checked.lifetime.clone();
+        view.checked.message = None;
+        self.batch_rename_focus.focus(window, cx);
+        let job = cx
+            .background_executor()
+            .spawn(async move { offer.prepare() });
+        cx.spawn_in(window, async move |browser, cx| {
+            let result = job.await;
+            let _ = browser.update_in(cx, |this, window, cx| {
+                let Some(view) = this.batch_rename.as_mut().filter(|view| {
+                    Rc::ptr_eq(&view.checked.lifetime, &life)
+                        && matches!(&view.checked.retry, RetryStage::Checking)
+                }) else {
+                    return;
+                };
+                if view.checked.owns_retry(&this.state, window) {
+                    match result {
+                        Ok(plan) => view.checked.retry = RetryStage::Reviewed(plan),
+                        Err(reason) => {
+                            view.checked.retry = RetryStage::None;
+                            view.checked.message = Some(reason);
+                        }
+                    }
+                } else {
+                    view.checked.retry = RetryStage::None;
+                    view.checked.message = Some(
+                        "This Retry review expired. Close the batch to refresh the folder.".into(),
+                    );
+                }
+                this.batch_rename_focus.focus(window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    #[cfg(target_os = "linux")]
+    fn apply_live_batch_retry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let activity_home = self.home.clone();
+        let Some(view) = self.batch_rename.as_mut().filter(|view| {
+            view.checked.owns_retry(&self.state, window)
+                && matches!(&view.checked.retry, RetryStage::Reviewed(_))
+        }) else {
+            return;
+        };
+        let RetryStage::Reviewed(plan) =
+            std::mem::replace(&mut view.checked.retry, RetryStage::Applying)
+        else {
+            return;
+        };
+        let life = view.checked.lifetime.clone();
+        let folder = view.checked.path.clone();
+        let job = cx.background_executor().spawn(async move {
+            let result = plan.apply();
+            let recorded = result.as_ref().map_or(true, |outcome| {
+                Self::record_batch_result(activity_home.as_deref(), &folder, outcome)
+            });
+            (result, recorded)
+        });
+        self.batch_rename_focus.focus(window, cx);
+        cx.spawn_in(window, async move |browser, cx| {
+            let (result, recorded) = job.await;
+            let _ = browser.update_in(cx, |this, window, cx| {
+                let Some(view) = this.batch_rename.as_mut().filter(|view| {
+                    Rc::ptr_eq(&view.checked.lifetime, &life)
+                        && matches!(&view.checked.retry, RetryStage::Applying)
+                }) else {
+                    return;
+                };
+                view.checked.retry = RetryStage::None;
+                match result {
+                    Ok(outcome) => view.checked.phase = ReviewPhase::Finished(outcome),
+                    Err(reason) => view.checked.message = Some(reason),
+                }
+                if !recorded {
+                    view.checked.message = Some(
+                        "The retry finished, but its summary could not be added to File Activity."
+                            .into(),
+                    );
+                }
+                this.batch_rename_focus.focus(window, cx);
                 cx.notify();
             });
         })
@@ -390,14 +608,36 @@ impl Browser {
 
     fn close_batch_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(target_os = "linux")]
-        if self
-            .batch_rename
-            .as_ref()
-            .is_some_and(|view| matches!(view.checked.phase, ReviewPhase::Applying))
-        {
+        if self.batch_rename.as_ref().is_some_and(|view| {
+            matches!(view.checked.phase, ReviewPhase::Applying)
+                || matches!(view.checked.retry, RetryStage::Applying)
+        }) {
             return;
         }
-        if self.batch_rename.take().is_some() {
+        if let Some(_view) = self.batch_rename.take() {
+            #[cfg(target_os = "linux")]
+            {
+                let CheckedReview {
+                    origin,
+                    path,
+                    retry,
+                    deferred_refresh,
+                    refresh_peer,
+                    ..
+                } = _view.checked;
+                // The one-shot offer or checked plan does not survive Close.
+                drop(retry);
+                if deferred_refresh && self.state.is_active_folder_current(&origin) {
+                    let pane = self.state.active_id();
+                    let peer = refresh_peer
+                        .filter(|receipt| self.state.is_visual_selection_current(receipt))
+                        .map(|receipt| receipt.pane());
+                    self.go_in(pane, path.clone(), Intent::Refresh, cx);
+                    if let Some(peer) = peer {
+                        self.go_in(peer, path, Intent::Refresh, cx);
+                    }
+                }
+            }
             self.focus.focus(window, cx);
             cx.notify();
         }
@@ -512,7 +752,12 @@ impl Browser {
     }
 
     #[cfg(target_os = "linux")]
-    fn checked_rename_header(view: &BatchRenameView, cx: &Context<Self>) -> Div {
+    fn checked_rename_header(
+        &self,
+        view: &BatchRenameView,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
         let palette = crate::workspace_palette::get(cx);
         let mut controls = div().flex().items_center().gap_2();
         match &view.checked.phase {
@@ -549,6 +794,40 @@ impl Browser {
                                 |this, _, window, cx| this.apply_checked_review(window, cx),
                             )),
                         );
+            }
+            ReviewPhase::Finished(_) if view.checked.owns_retry(&self.state, window) => {
+                controls = match &view.checked.retry {
+                    RetryStage::Offer(offer) => controls.child(
+                        action(
+                            cx,
+                            "review-live-batch-retry",
+                            format!("Review retry ({})", offer.count()),
+                        )
+                        .on_click(cx.listener(
+                            |this, event: &gpui::ClickEvent, window, cx| {
+                                if plain_retry_click(event) {
+                                    this.start_live_batch_retry(window, cx)
+                                }
+                            },
+                        )),
+                    ),
+                    RetryStage::Reviewed(plan) => controls.child(
+                        action(
+                            cx,
+                            "apply-live-batch-retry",
+                            format!("Apply retry ({})", plan.count()),
+                        )
+                        .bg(rgb(palette.accent_soft))
+                        .on_click(cx.listener(
+                            |this, event: &gpui::ClickEvent, window, cx| {
+                                if plain_retry_click(event) {
+                                    this.apply_live_batch_retry(window, cx)
+                                }
+                            },
+                        )),
+                    ),
+                    _ => controls,
+                };
             }
             _ => {}
         }
@@ -724,12 +1003,37 @@ impl Browser {
                 false,
                 None,
             ),
-            ReviewPhase::Finished(result) => (
-                "Batch rename result",
-                "Check the results before starting another batch.",
-                true,
-                Some(Self::checked_rename_result(cx, result)),
-            ),
+            ReviewPhase::Finished(result) => match &view.checked.retry {
+                RetryStage::Applying => (
+                    "Applying retry",
+                    "Renaming the reviewed files…",
+                    false,
+                    Some(div()),
+                ),
+                RetryStage::Checking => (
+                    "Checking retry",
+                    "Checking the original files and exact names…",
+                    true,
+                    Some(div()),
+                ),
+                RetryStage::Reviewed(plan) => (
+                    "Review retry",
+                    "Only these unchanged files will be renamed. No names will be replaced.",
+                    true,
+                    Some(
+                        div().flex().flex_col().gap_2().children(
+                            plan.reviewed_pairs()
+                                .map(|(before, after)| div().child(format!("{before} → {after}"))),
+                        ),
+                    ),
+                ),
+                _ => (
+                    "Batch rename result",
+                    "Check the results before starting another batch.",
+                    true,
+                    Some(Self::checked_rename_result(cx, result)),
+                ),
+            },
         };
         #[cfg(not(target_os = "linux"))]
         let (heading, hint, allow_close, completed) = (
@@ -760,7 +1064,7 @@ impl Browser {
                     .child(div().text_lg().child(heading))
                     .child({
                         #[cfg(target_os = "linux")]
-                        { Self::checked_rename_header(view, cx) }
+                        { self.checked_rename_header(view, window, cx) }
                         #[cfg(not(target_os = "linux"))]
                         { div() }
                     })

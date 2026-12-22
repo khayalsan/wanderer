@@ -7,7 +7,11 @@ use crate::{
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
+    ffi::CString,
     fs::File,
+    io::Error,
+    mem::MaybeUninit,
+    os::fd::AsRawFd,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -15,6 +19,7 @@ use std::{
 
 const REVIEW_TTL: Duration = Duration::from_secs(300);
 const MAX_PATH_BYTES: usize = 2048;
+const MAX_RETRY_ROWS: usize = 16;
 static ID: AtomicU64 = AtomicU64::new(1);
 
 struct Item {
@@ -34,6 +39,107 @@ pub struct ReviewedBatch {
 }
 
 pub use crate::batch_rename::{Outcome, ResultKind, ResultRow};
+
+/// Separate in-memory result of the explicitly opted-in batch path. The
+/// display outcome and persistent journal cannot reconstruct a retry offer.
+pub struct BatchWithRetry {
+    pub outcome: Outcome,
+    pub retry: Option<RetryOffer>,
+}
+
+/// Owns the original checked descriptors, not just paths or metadata. It
+/// never saves itself, clones, writes, repairs, or starts the next Apply.
+pub struct RetryOffer {
+    home: PathBuf,
+    folder: LocalFolder,
+    folder_identity: Identity,
+    rows: Vec<Item>,
+    issued: Instant,
+}
+
+enum EntryState {
+    Vacant,
+    Occupied,
+}
+
+fn probe_exact_leaf(folder: &LocalFolder, name: &str) -> Result<EntryState, String> {
+    io::checked_name(name)?;
+    let name = CString::new(name).map_err(|_| "Invalid destination name.")?;
+    let mut stat = MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: descriptor, name and right-sized output storage remain live
+    // for this metadata-only call; do not follow or automount the last leaf.
+    let rc = unsafe {
+        libc::fstatat(
+            folder.directory().as_raw_fd(),
+            name.as_ptr(),
+            stat.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW | libc::AT_NO_AUTOMOUNT,
+        )
+    };
+    if rc == 0 {
+        Ok(EntryState::Occupied)
+    } else if Error::last_os_error().raw_os_error() == Some(libc::ENOENT) {
+        Ok(EntryState::Vacant)
+    } else {
+        Err("The exact destination could not be checked.".into())
+    }
+}
+
+fn check_held_folder(folder: &LocalFolder, expected: &Identity) -> Result<(), String> {
+    folder.verify_drive_mapping()?;
+    if &io::folder_id(folder)? == expected {
+        Ok(())
+    } else {
+        Err("The reviewed folder changed.".into())
+    }
+}
+
+fn check_held_item(folder: &LocalFolder, item: &Item) -> Result<(), String> {
+    let path = folder.identity().join(&item.before);
+    let original = io::inspect(&item.held, &path, folder.volume_root(), false)?;
+    let (_, live) = inspect_source(folder, &item.before)?;
+    if original == item.revision && live == item.revision {
+        Ok(())
+    } else {
+        Err("The reviewed file changed.".into())
+    }
+}
+
+impl RetryOffer {
+    pub fn count(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// One explicit re-review of the still-exact files and currently vacant
+    /// names. On any difference the entire offer is spent, not rebased.
+    pub fn prepare(self) -> Result<ReviewedBatch, String> {
+        if self.issued.elapsed() >= REVIEW_TTL {
+            return Err("This Retry offer expired.".into());
+        }
+        check_held_folder(&self.folder, &self.folder_identity)?;
+        for item in &self.rows {
+            check_held_item(&self.folder, item)?;
+            if !matches!(
+                probe_exact_leaf(&self.folder, &item.after)?,
+                EntryState::Vacant
+            ) {
+                return Err("The reviewed name is still taken.".into());
+            }
+            check_held_item(&self.folder, item)?;
+        }
+        check_held_folder(&self.folder, &self.folder_identity)?;
+        if self.issued.elapsed() >= REVIEW_TTL {
+            return Err("This Retry offer expired.".into());
+        }
+        Ok(ReviewedBatch {
+            home: self.home,
+            folder: self.folder,
+            folder_identity: self.folder_identity,
+            rows: self.rows,
+            reviewed: Instant::now(),
+        })
+    }
+}
 
 fn inspect_source(folder: &LocalFolder, name: &str) -> Result<(File, Revision), String> {
     let mut remaining = io::MAX_SUBTREE_ENTRIES;
@@ -114,9 +220,30 @@ impl ReviewedBatch {
         self.rows.len()
     }
 
+    /// Literal display labels from the exact held plan, not a stored result.
+    pub fn reviewed_pairs(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.rows
+            .iter()
+            .map(|item| (item.before.as_str(), item.after.as_str()))
+    }
+
     /// Revalidate the whole batch before opening a receipt. Once the journal
     /// begins, all subsequent outcomes distinguish clean refusal and uncertainty.
     pub fn apply(self) -> Result<Outcome, String> {
+        self.apply_inner(false, |_| {}).map(|result| result.outcome)
+    }
+
+    /// Same checked worker, with optional live evidence only for a literal
+    /// occupied destination independently found before an item intent.
+    pub fn apply_with_retry(self) -> Result<BatchWithRetry, String> {
+        self.apply_inner(true, |_| {})
+    }
+
+    fn apply_inner(
+        self,
+        capture_retry: bool,
+        mut before_item: impl FnMut(usize),
+    ) -> Result<BatchWithRetry, String> {
         if self.reviewed.elapsed() > REVIEW_TTL {
             return Err("This review expired. Review the names again.".into());
         }
@@ -153,15 +280,41 @@ impl ReviewedBatch {
             rows: Vec::with_capacity(self.rows.len()),
             warning: None,
         };
-        for (index, item) in self.rows.iter().enumerate() {
+        let mut retry_indices = Vec::new();
+        let mut retry_limit = false;
+        let mut intent_index = 0;
+        for (ordinal, item) in self.rows.iter().enumerate() {
+            let mut before_intent_collision = false;
             let kind = if outcome.warning.is_some() {
                 ResultKind::NotAttempted
             } else {
-                match self.apply_one(item, index as u32, &mut log) {
-                    Ok(kind) => kind,
-                    Err((warning, kind)) => {
-                        outcome.warning = Some(warning);
-                        kind
+                before_item(ordinal);
+                let pre_intent = if capture_retry {
+                    self.retry_probe(item)
+                } else {
+                    Ok(EntryState::Vacant)
+                };
+                match pre_intent {
+                    Ok(EntryState::Occupied) => {
+                        before_intent_collision = true;
+                        ResultKind::Refused(
+                            "That name is already taken. Nothing was replaced.".into(),
+                        )
+                    }
+                    Err(reason) => ResultKind::Refused(reason),
+                    Ok(EntryState::Vacant) => {
+                        let result = self.apply_one(item, intent_index, &mut log);
+                        // Only completed intent frames consume journal indices.
+                        match result {
+                            Ok(kind) => {
+                                intent_index += 1;
+                                kind
+                            }
+                            Err((warning, kind)) => {
+                                outcome.warning = Some(warning);
+                                kind
+                            }
+                        }
                     }
                 }
             };
@@ -170,13 +323,50 @@ impl ReviewedBatch {
                 after: item.after.clone(),
                 kind,
             });
+            if before_intent_collision && !retry_limit {
+                if retry_indices.len() == MAX_RETRY_ROWS {
+                    retry_limit = true;
+                    retry_indices.clear();
+                } else {
+                    retry_indices.push(ordinal);
+                }
+            }
         }
         if outcome.warning.is_none() {
             if let Err(warning) = log.append(Event::Finish) {
                 outcome.warning = Some(warning);
             }
         }
-        Ok(outcome)
+        let retry =
+            (outcome.warning.is_none() && !retry_limit && !retry_indices.is_empty()).then(|| {
+                RetryOffer {
+                    home: self.home,
+                    folder: self.folder,
+                    folder_identity: self.folder_identity,
+                    rows: self
+                        .rows
+                        .into_iter()
+                        .enumerate()
+                        .filter_map(|(ordinal, item)| {
+                            retry_indices
+                                .binary_search(&ordinal)
+                                .is_ok()
+                                .then_some(item)
+                        })
+                        .collect(),
+                    issued: Instant::now(),
+                }
+            });
+        Ok(BatchWithRetry { outcome, retry })
+    }
+
+    fn retry_probe(&self, item: &Item) -> Result<EntryState, String> {
+        check_held_folder(&self.folder, &self.folder_identity)?;
+        check_held_item(&self.folder, item)?;
+        let state = probe_exact_leaf(&self.folder, &item.after)?;
+        check_held_item(&self.folder, item)?;
+        check_held_folder(&self.folder, &self.folder_identity)?;
+        Ok(state)
     }
 
     fn apply_one(
@@ -340,6 +530,208 @@ mod tests {
             assert!(review(home.path(), &folder, rows).is_err());
         }
         assert_eq!(fs::read(folder.join("first.txt")).unwrap(), b"one");
+    }
+
+    fn make_late_occupant(path: &Path) {
+        use std::io::Write;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .unwrap();
+        file.write_all(b"inert late occupant").unwrap();
+    }
+
+    fn journals(home: &Path) -> Vec<PathBuf> {
+        fs::read_dir(home.join(".wanderer-batch-receipts"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect()
+    }
+
+    #[test]
+    fn exact_late_retry_is_read_only_until_new_reviewed_apply() {
+        let (home, folder) = fixture();
+        let source = folder.join("first.txt");
+        let occupied = folder.join("first-new.txt");
+        let candidate = review(home.path(), &folder, draft()).unwrap();
+        let original = fs::metadata(&source).unwrap();
+        let result = candidate
+            .apply_inner(true, |ordinal| {
+                if ordinal == 0 {
+                    make_late_occupant(&occupied);
+                }
+            })
+            .unwrap();
+        assert!(result.outcome.warning.is_none());
+        assert!(matches!(
+            result.outcome.rows[0].kind,
+            ResultKind::Refused(_)
+        ));
+        assert_eq!(result.outcome.rows[1].kind, ResultKind::Renamed);
+        assert_eq!(fs::read(&source).unwrap(), b"one");
+        assert_eq!(fs::read(&occupied).unwrap(), b"inert late occupant");
+        assert_eq!(fs::read(folder.join("second-new.txt")).unwrap(), b"two");
+        let paths = journals(home.path());
+        assert_eq!(paths.len(), 1);
+        let receipt = fs::read(&paths[0]).unwrap();
+        let frames: Vec<serde_json::Value> = std::str::from_utf8(&receipt)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(
+            frames
+                .iter()
+                .map(|x| x["operation"]["event"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["begin", "intent", "moved", "finish"]
+        );
+        assert_eq!(frames[1]["operation"]["index"], 0);
+        assert_eq!(frames[2]["operation"]["index"], 0);
+        assert_eq!(
+            frames[1]["operation"]["item"]["source_display"],
+            folder.join("second.txt").to_str().unwrap()
+        );
+
+        // Separate fixture actor withdraws only its ordinary occupied leaf;
+        // opening Retry checks but does not rename or append any journal.
+        fs::remove_file(&occupied).unwrap();
+        let retry = result.retry.unwrap();
+        assert_eq!(retry.count(), 1);
+        let reviewed = retry.prepare().unwrap();
+        assert_eq!(reviewed.count(), 1);
+        assert_eq!(
+            reviewed.reviewed_pairs().collect::<Vec<_>>(),
+            [("first.txt", "first-new.txt")]
+        );
+        assert!(source.is_file());
+        assert!(!occupied.exists());
+        assert_eq!(journals(home.path()), paths);
+        assert_eq!(fs::read(&paths[0]).unwrap(), receipt);
+
+        let applied = reviewed.apply().unwrap();
+        assert!(applied.warning.is_none());
+        assert_eq!(applied.rows[0].kind, ResultKind::Renamed);
+        assert_eq!(applied.rows.len(), 1);
+        assert_eq!(fs::read(&occupied).unwrap(), b"one");
+        assert!(!source.exists());
+        use std::os::unix::fs::MetadataExt;
+        let moved = fs::metadata(&occupied).unwrap();
+        assert_eq!((original.dev(), original.ino()), (moved.dev(), moved.ino()));
+        assert_eq!(journals(home.path()).len(), 2);
+    }
+
+    #[test]
+    fn expired_replaced_or_still_occupied_retry_does_not_make_a_review() {
+        for refusal in ["expired", "replaced", "occupied"] {
+            let (home, folder) = fixture();
+            let occupied = folder.join("first-new.txt");
+            let result = review(home.path(), &folder, draft())
+                .unwrap()
+                .apply_inner(true, |idx| {
+                    if idx == 0 {
+                        make_late_occupant(&occupied)
+                    }
+                })
+                .unwrap();
+            let mut offer = result.retry.unwrap();
+            let receipts = journals(home.path());
+            assert_eq!(receipts.len(), 1);
+            let baseline = fs::read(&receipts[0]).unwrap();
+            if refusal != "occupied" {
+                fs::remove_file(&occupied).unwrap();
+            }
+            if refusal == "expired" {
+                offer.issued -= REVIEW_TTL;
+            }
+            if refusal == "replaced" {
+                fs::rename(folder.join("first.txt"), folder.join("old-held.txt")).unwrap();
+                fs::write(folder.join("first.txt"), b"one").unwrap();
+            }
+            assert!(
+                offer.prepare().is_err(),
+                "unexpected Retry review for {refusal}"
+            );
+            assert!(folder.join("first.txt").is_file());
+            assert_eq!(fs::read(folder.join("second-new.txt")).unwrap(), b"two");
+            assert_eq!(journals(home.path()), receipts);
+            assert_eq!(fs::read(&receipts[0]).unwrap(), baseline);
+        }
+    }
+
+    #[test]
+    fn already_failed_after_intent_or_ordinary_apply_cannot_grant_retry() {
+        let (home, folder) = fixture();
+        let occupied = folder.join("first-new.txt");
+        let result = review(home.path(), &folder, draft())
+            .unwrap()
+            .apply_inner(false, |ordinal| {
+                if ordinal == 0 {
+                    make_late_occupant(&occupied);
+                }
+            })
+            .unwrap();
+        assert!(result.retry.is_none());
+        assert!(matches!(
+            result.outcome.rows[0].kind,
+            ResultKind::Refused(_)
+        ));
+        assert_eq!(result.outcome.rows[1].kind, ResultKind::Renamed);
+        let receipt = fs::read_to_string(&journals(home.path())[0]).unwrap();
+        assert!(receipt.contains(r#""event":"failed""#));
+        assert!(
+            receipt
+                .lines()
+                .last()
+                .unwrap()
+                .contains(r#""event":"finish""#)
+        );
+        assert_eq!(fs::read(&occupied).unwrap(), b"inert late occupant");
+    }
+
+    #[test]
+    fn retry_cap_discards_the_entire_offer_instead_of_silently_truncating_it() {
+        let (home, folder) = fixture();
+        let names = (0..MAX_RETRY_ROWS + 1)
+            .map(|ordinal| {
+                (
+                    format!("input-{ordinal}.txt"),
+                    format!("output-{ordinal}.txt"),
+                )
+            })
+            .collect::<Vec<_>>();
+        for (before, _) in &names {
+            fs::write(folder.join(before), b"synthetic original").unwrap();
+        }
+        let result = review(home.path(), &folder, names.clone())
+            .unwrap()
+            .apply_inner(true, |ordinal| {
+                make_late_occupant(&folder.join(&names[ordinal].1))
+            })
+            .unwrap();
+        assert!(result.outcome.warning.is_none());
+        assert!(result.retry.is_none());
+        for (row, (before, after)) in result.outcome.rows.iter().zip(&names) {
+            assert!(matches!(row.kind, ResultKind::Refused(_)));
+            assert_eq!(
+                fs::read(folder.join(before)).unwrap(),
+                b"synthetic original"
+            );
+            assert_eq!(
+                fs::read(folder.join(after)).unwrap(),
+                b"inert late occupant"
+            );
+        }
+        let receipt = fs::read_to_string(&journals(home.path())[0]).unwrap();
+        assert_eq!(receipt.lines().count(), 2);
+        assert!(
+            receipt
+                .lines()
+                .last()
+                .unwrap()
+                .contains(r#""event":"finish""#)
+        );
     }
 
     #[test]
