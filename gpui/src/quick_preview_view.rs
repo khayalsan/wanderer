@@ -1,5 +1,8 @@
 use super::*;
 use gpui::ScrollHandle;
+#[cfg(target_os = "linux")]
+#[path = "quick_preview_extract.rs"]
+mod extract;
 #[path = "quick_preview_picture.rs"]
 mod picture;
 use std::{cell::RefCell, sync::Arc};
@@ -42,7 +45,7 @@ enum Phase {
         truncated: bool,
     },
     Raster(picture::Raster),
-    Archive(Arc<Vec<wanderer_gpui::quick_preview::ArchiveEntry>>),
+    Archive(Arc<quick_preview::ArchiveListing>),
     Unsupported,
     Failed(String),
 }
@@ -56,6 +59,12 @@ pub(super) struct QuickPreview {
     started: Instant,
     text_scroll: ScrollHandle,
     archive_scroll: UniformListScrollHandle,
+    #[cfg(target_os = "linux")]
+    archive_selected: Option<usize>,
+    #[cfg(target_os = "linux")]
+    extract: Option<extract::Form>,
+    #[cfg(target_os = "linux")]
+    refresh_after_extract: Option<wanderer_gpui::panes::EditPathOrigin>,
 }
 
 fn key_scroll(key: &str, current: f32, limit: f32, viewport: f32, row: f32) -> Option<f32> {
@@ -151,6 +160,12 @@ impl Browser {
             started: Instant::now(),
             text_scroll: ScrollHandle::new(),
             archive_scroll: UniformListScrollHandle::new(),
+            #[cfg(target_os = "linux")]
+            archive_selected: None,
+            #[cfg(target_os = "linux")]
+            extract: None,
+            #[cfg(target_os = "linux")]
+            refresh_after_extract: None,
         });
         self.preview_focus.focus(window, cx);
         let task = cx
@@ -187,8 +202,23 @@ impl Browser {
     }
 
     pub(super) fn close_quick_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.quick_preview.take().is_some() {
+        #[cfg(target_os = "linux")]
+        if self.back_from_extract(window, cx) {
+            return;
+        }
+        if let Some(_preview) = self.quick_preview.take() {
             self.focus.focus(window, cx);
+            #[cfg(target_os = "linux")]
+            if let Some(origin) = _preview.refresh_after_extract
+                && self.state.is_edit_path_current(&origin)
+            {
+                self.go_in(
+                    origin.key().0,
+                    origin.base().to_path_buf(),
+                    Intent::Refresh,
+                    cx,
+                );
+            }
             cx.notify();
         }
     }
@@ -212,7 +242,25 @@ impl Browser {
         true
     }
 
-    fn scroll_preview_with_key(&mut self, event: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
+    fn scroll_preview_with_key(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        #[cfg(target_os = "linux")]
+        if self
+            .quick_preview
+            .as_ref()
+            .is_some_and(|p| p.extract.is_some())
+        {
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if self.extract_archive_key(event, _window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         let stroke = &event.keystroke;
         if stroke.key == "c"
             && stroke.modifiers.control
@@ -260,11 +308,17 @@ impl Browser {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let palette = crate::workspace_palette::get(cx);
-        if self
-            .quick_preview
-            .as_ref()
-            .is_some_and(|preview| self.preview_scope().as_ref() != Some(&preview.scope))
-        {
+        if self.quick_preview.as_ref().is_some_and(|preview| {
+            #[cfg(target_os = "linux")]
+            if preview
+                .extract
+                .as_ref()
+                .is_some_and(extract::Form::preserve_status)
+            {
+                return false;
+            }
+            self.preview_scope().as_ref() != Some(&preview.scope)
+        }) {
             self.close_quick_preview(window, cx);
         }
         let reduced = self.reduce_motion(cx);
@@ -351,9 +405,17 @@ impl Browser {
                         .child(value.clone()),
                 ),
             Phase::Archive(entries) => {
-                let count = entries.len();
+                let count = entries.entries.len();
                 let members = entries.clone();
-                div()
+                #[cfg(target_os = "linux")]
+                let (selected, preview_id, browser) = (
+                    preview.archive_selected,
+                    preview.id,
+                    cx.entity().downgrade(),
+                );
+                #[cfg(target_os = "linux")]
+                let controls = Self::archive_extract_bar(preview, cx);
+                let archive = div()
                     .flex_1()
                     .min_h_0()
                     .flex()
@@ -379,8 +441,8 @@ impl Browser {
                             uniform_list("zip-preview-members", count, move |range, _, cx| {
                                 range
                                     .map(|index| {
-                                        let item = &members[index];
-                                        div()
+                                        let item = &members.entries[index];
+                                        let row = div()
                                             .w_full()
                                             .h(px(34.))
                                             .px_4()
@@ -415,7 +477,21 @@ impl Browser {
                                                     } else {
                                                         file_size(Some(item.size))
                                                     }),
-                                            )
+                                            );
+                                        #[cfg(target_os = "linux")]
+                                        if !item.directory {
+                                            return Self::archive_member_row(
+                                                row,
+                                                preview_id,
+                                                index,
+                                                selected,
+                                                palette.ink,
+                                                palette.accent_soft,
+                                                palette.file_hover,
+                                                browser.clone(),
+                                            );
+                                        }
+                                        row
                                     })
                                     .collect::<Vec<_>>()
                             })
@@ -424,9 +500,18 @@ impl Browser {
                             .w_full()
                             .track_scroll(&preview.archive_scroll),
                         )
-                    })
+                    });
+                #[cfg(target_os = "linux")]
+                let archive = archive.child(controls);
+                archive
             }
             Phase::Raster(picture) => picture.render(cx),
+        };
+        #[cfg(target_os = "linux")]
+        let content = if let Some(form) = &preview.extract {
+            Self::archive_extract_form(form, cx)
+        } else {
+            content
         };
         Some(
             div()
@@ -435,9 +520,9 @@ impl Browser {
                 .occlude()
                 .key_context("QuickPreview")
                 .track_focus(&self.preview_focus)
-                .on_key_down(
-                    cx.listener(|this, event, _, cx| this.scroll_preview_with_key(event, cx)),
-                )
+                .on_key_down(cx.listener(|this, event, window, cx| {
+                    this.scroll_preview_with_key(event, window, cx)
+                }))
                 .bg(rgba(palette.scrim).opacity(t))
                 .child(
                     panel(cx, palette.inspector)

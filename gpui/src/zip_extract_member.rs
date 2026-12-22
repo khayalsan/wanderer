@@ -284,6 +284,15 @@ impl ReviewedMember {
         &self.receipt
     }
 
+    /// The preview and the review must refer to the same checked archive
+    /// object, even if a replacement has identical member names and sizes.
+    pub fn matches_preview(&self, stamp: &crate::quick_preview::ArchiveStamp) -> bool {
+        self.archive_stamp
+            .rebind(&self.archive, &self.receipt.archive)
+            .is_ok()
+            && crate::quick_preview::zip_stamp(&self.archive).ok().as_ref() == Some(stamp)
+    }
+
     /// Consume the exact review. All writes before publication are to a
     /// held anonymous file, removed by dropping the fd on failure.
     pub fn extract(mut self) -> Result<Publication, String> {

@@ -234,6 +234,8 @@ struct Browser {
     preview_anchor: quick_preview_view::PreviewAnchor,
     preview_focus: FocusHandle,
     preview_epoch: u64,
+    #[cfg(target_os = "linux")]
+    preview_zip_review: std::sync::Arc<std::sync::atomic::AtomicBool>,
     file_action_dialog: Option<file_action_dialog::FileActionDialog>,
     file_activity: Option<file_activity_view::FileActivity>,
     file_activity_focus: FocusHandle,
@@ -320,6 +322,8 @@ impl Browser {
             preview_anchor: Default::default(),
             preview_focus: cx.focus_handle(),
             preview_epoch: 0,
+            #[cfg(target_os = "linux")]
+            preview_zip_review: Default::default(),
             file_action_dialog: None,
             file_activity: None,
             file_activity_focus: cx.focus_handle(),

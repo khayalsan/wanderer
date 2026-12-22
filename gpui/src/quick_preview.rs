@@ -5,7 +5,7 @@ use std::{fs::File, io::Read, path::Path};
 pub enum Data {
     Text { value: String, truncated: bool },
     Raster { bytes: Vec<u8>, png: bool },
-    Archive(Vec<ArchiveEntry>),
+    Archive(ArchiveListing),
     Unsupported,
 }
 
@@ -15,15 +15,21 @@ pub struct ArchiveEntry {
     pub size: u64,
 }
 
-#[derive(PartialEq, Eq)]
-struct ArchiveStamp {
+pub struct ArchiveListing {
+    pub entries: Vec<ArchiveEntry>,
+    #[cfg(target_os = "linux")]
+    pub stamp: ArchiveStamp,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct ArchiveStamp {
     length: u64,
     modified: std::time::SystemTime,
     #[cfg(target_os = "linux")]
-    changed: (i64, i64),
+    changed: (i64, i64, u64, u64),
 }
 
-fn zip_stamp(file: &File) -> Result<ArchiveStamp, String> {
+pub(crate) fn zip_stamp(file: &File) -> Result<ArchiveStamp, String> {
     #[cfg(target_os = "linux")]
     use std::os::unix::fs::MetadataExt;
     let info = file.metadata().map_err(|_| "The archive is unavailable")?;
@@ -34,7 +40,7 @@ fn zip_stamp(file: &File) -> Result<ArchiveStamp, String> {
         length: info.len(),
         modified,
         #[cfg(target_os = "linux")]
-        changed: (info.ctime(), info.ctime_nsec()),
+        changed: (info.ctime(), info.ctime_nsec(), info.dev(), info.ino()),
     })
 }
 
@@ -59,7 +65,11 @@ fn read_archive(path: &Path) -> Result<Data, String> {
                 size: member.size,
             })
             .collect();
-        Ok(Data::Archive(entries))
+        Ok(Data::Archive(ArchiveListing {
+            entries,
+            #[cfg(target_os = "linux")]
+            stamp: before,
+        }))
     })
 }
 
@@ -211,7 +221,7 @@ mod tests {
             0u8, 0u8, 0u8,
         ];
         fs::write(&zip, bytes).unwrap();
-        let Data::Archive(files) = read(&zip).unwrap() else {
+        let Data::Archive(ArchiveListing { entries: files, .. }) = read(&zip).unwrap() else {
             panic!("ZIP metadata")
         };
         assert_eq!(files.len(), 1);
