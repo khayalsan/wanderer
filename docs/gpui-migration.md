@@ -343,3 +343,5 @@ The preview focuses on browsing: tabs, independently navigable split panes, hist
 - The dormant Linux Tags setup now checks room for the one fixed lock within the existing profile scan budget before it can publish. A profile that has run out of room is left unchanged, and a race after the final check remains unverified rather than triggering cleanup or a retry. Tags is not enabled in Settings.
 
 - The Linux New folder button uses the existing 1.5-style folder outline when the pane has room. The label, keyboard route and folder confirmation stay the same, and narrow panes keep the previous button. Native Linux/X11 tested the icon, keyboard and pointer access, split folder scope and cancellation without creating a folder.
+
+- Details shows Modified and Location for one ordinary selected item from the active folder listing. It uses the already-read modification date and containing-folder label without refreshing the resource or adding a new control. Native Linux/X11 tested same-named files across split folders and empty or grouped selections.

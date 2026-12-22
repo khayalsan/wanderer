@@ -2573,6 +2573,69 @@ impl Render for Browser {
                         None::<Stateful<Div>>
                     }
                 })
+                .when_some(
+                    current.as_deref().zip(chosen).filter(|(folder, row)| {
+                        let name = std::ffi::OsStr::new(&row.name);
+                        row.kind != Kind::Link
+                            && row.path.parent().map(|path| path.as_os_str())
+                                == Some(folder.path.as_os_str())
+                            && row.path.file_name() == Some(name)
+                            && folder.path.join(name).as_os_str() == row.path.as_os_str()
+                    }),
+                    |panel, (folder, row)| {
+                        // Only the current listing snapshot supplies these facts.
+                        // The panel never refreshes metadata or follows a path.
+                        let fact = |label: &'static str, value: String, description: Option<String>| {
+                            div()
+                                .flex()
+                                .min_w_0()
+                                .flex_shrink_0()
+                                .gap_1()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_color(rgb(palette.muted))
+                                        .child(label),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .id(if description.is_some() {
+                                            "details-location-value"
+                                        } else {
+                                            "details-modified-value"
+                                        })
+                                        .role(gpui::Role::Label)
+                                        .when_some(description, |value, description| {
+                                            value.aria_description(description)
+                                        })
+                                        .child(value),
+                                )
+                        };
+                        panel.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                // A shallow dock keeps its existing controls;
+                                // metadata uses only the remaining height.
+                                .flex_1()
+                                .min_h_0()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .gap_1()
+                                .text_xs()
+                                .child(fact("Modified", modified_label(row.modified), None))
+                                .child(fact(
+                                    "Location",
+                                    folder.name.clone(),
+                                    Some(folder.display_path.clone()),
+                                )),
+                        )
+                    },
+                )
         };
         let details = details_rect.map(|_| details_view());
         let mut lifted_panel = None;
