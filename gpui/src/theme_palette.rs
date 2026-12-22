@@ -1,5 +1,9 @@
 //! Native palette roles, copied from the 1.5 App.css and ThemePresets.css.
 //! These are shared surface/icon tokens, not a recreation of CSS gradients.
+#[path = "custom_theme_palette.rs"]
+mod custom;
+pub use custom::{AdjustedColors, ColorField, CustomColors, CustomPalette, RgbHex};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Palette {
     pub dark: bool,
@@ -31,11 +35,19 @@ pub struct Palette {
     pub focus: u32,
     /// RRGGBBAA (all other fields are RRGGBB).
     pub scrim: u32,
+    warning_override: Option<u32>,
 }
 impl Palette {
     /// Use readable warning text on both low- and high-luminance surfaces.
     pub const fn warning(self) -> u32 {
-        if self.dark { 0xe9bb82 } else { 0x744300 }
+        match self.warning_override {
+            Some(color) => color,
+            None => Self::named_warning(self.dark),
+        }
+    }
+
+    const fn named_warning(dark: bool) -> u32 {
+        if dark { 0xe9bb82 } else { 0x744300 }
     }
 
     /// Built-in media and danger roles share the PDF icon color in
@@ -129,6 +141,7 @@ themes! {
         archive: 0x80658e,
         focus: 0x526fb0,
         scrim: 0x202b3d70,
+        warning_override: None,
     };
     Dark, "dark", "Dark", Palette {
         dark: true,
@@ -159,6 +172,7 @@ themes! {
         archive: 0xc1a6d2,
         focus: 0xafc7fa,
         scrim: 0x050b13a6,
+        warning_override: None,
     };
     Linen, "linen", "Linen", Palette {
         dark: false,
@@ -189,6 +203,7 @@ themes! {
         archive: 0x7b657d,
         focus: 0x86602b,
         scrim: 0x30281975,
+        warning_override: None,
     };
     Lagoon, "lagoon", "Lagoon", Palette {
         dark: true,
@@ -219,6 +234,7 @@ themes! {
         archive: 0xc5b6d9,
         focus: 0xa1ebda,
         scrim: 0x06161ac2,
+        warning_override: None,
     };
     CatppuccinLatte, "catppuccin-latte", "Catppuccin Latte", Palette {
         dark: false,
@@ -249,6 +265,7 @@ themes! {
         archive: 0x7132a9,
         focus: 0x7530c6,
         scrim: 0x25244070,
+        warning_override: None,
     };
     CatppuccinFrappe, "catppuccin-frappe", "Catppuccin Frappé", Palette {
         dark: true,
@@ -279,6 +296,7 @@ themes! {
         archive: 0xca9ee6,
         focus: 0xa4dfd6,
         scrim: 0x131623ac,
+        warning_override: None,
     };
     CatppuccinMacchiato, "catppuccin-macchiato", "Catppuccin Macchiato", Palette {
         dark: true,
@@ -309,6 +327,7 @@ themes! {
         archive: 0xc6a0f6,
         focus: 0xa4c0fc,
         scrim: 0x11121eae,
+        warning_override: None,
     };
     CatppuccinMocha, "catppuccin-mocha", "Catppuccin Mocha", Palette {
         dark: true,
@@ -339,6 +358,7 @@ themes! {
         archive: 0xcba6f7,
         focus: 0xd7baf7,
         scrim: 0x101019bc,
+        warning_override: None,
     };
     Nord, "nord", "Nord", Palette {
         dark: true,
@@ -369,6 +389,7 @@ themes! {
         archive: 0xd0b2cb,
         focus: 0xa6d4e0,
         scrim: 0x181d28b0,
+        warning_override: None,
     };
     Ember, "ember", "Ember", Palette {
         dark: true,
@@ -399,6 +420,7 @@ themes! {
         archive: 0xe1b8ca,
         focus: 0xffd1aa,
         scrim: 0x15100fbc,
+        warning_override: None,
     };
     Obsidian, "obsidian", "Obsidian", OBSIDIAN;
     ObsidianEmerald, "obsidian-emerald", "Obsidian Emerald", Palette {
@@ -466,6 +488,7 @@ themes! {
         archive: 0xff79c6,
         focus: 0xd7b7ff,
         scrim: 0x14141ebc,
+        warning_override: None,
     };
     TokyoNight, "tokyo-night", "Tokyo Night", Palette {
         dark: true,
@@ -496,6 +519,7 @@ themes! {
         archive: 0xbb9af7,
         focus: 0xb3cbff,
         scrim: 0x0e101abd,
+        warning_override: None,
     };
     GruvboxDark, "gruvbox-dark", "Gruvbox Dark", Palette {
         dark: true,
@@ -526,6 +550,7 @@ themes! {
         archive: 0xd3869b,
         focus: 0xffd478,
         scrim: 0x151412b8,
+        warning_override: None,
     };
 }
 
@@ -558,6 +583,7 @@ const OBSIDIAN: Palette = Palette {
     archive: 0xc4acea,
     focus: 0xbdd4ff,
     scrim: 0x000000bf,
+    warning_override: None,
 };
 
 #[cfg(test)]

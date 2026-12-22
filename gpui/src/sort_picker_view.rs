@@ -173,9 +173,14 @@ impl Browser {
                 .aria_expanded(opened.is_some())
                 .when(opened.is_some(), |row| row.bg(rgb(palette.accent_soft)))
                 .when(enabled, |button| {
-                    button.on_click(cx.listener(move |this, _, window, cx| {
-                        this.toggle_sort_picker(pane, click_bounds.get(), window, cx);
-                    }))
+                    self.file_toolbar_tool(
+                        pane,
+                        Tool::Sort,
+                        button.on_click(cx.listener(move |this, _, window, cx| {
+                            this.toggle_sort_picker(pane, click_bounds.get(), window, cx);
+                        })),
+                        cx,
+                    )
                 })
                 .when(!enabled, |button| {
                     button

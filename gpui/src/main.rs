@@ -11,6 +11,7 @@ mod dock_view;
 mod file_action_dialog;
 mod file_activity_view;
 mod file_kind_icons;
+mod file_toolbar_focus;
 mod find_input;
 mod folder_compare_view;
 mod folder_tree_view;
@@ -38,6 +39,7 @@ mod title_toolbar;
 mod type_picker_view;
 mod workspace_palette;
 
+use file_toolbar_focus::{FileToolbarFocus, Tool};
 use find_input::{FindEvent, FindInput};
 use gpui::{
     Anchor, AnchoredPositionMode, App, Bounds, Context, DispatchPhase, Div, Entity, FocusHandle,
@@ -230,6 +232,7 @@ struct Browser {
     home: Option<PathBuf>,
     home_error: Option<String>,
     focus: FocusHandle,
+    file_toolbar_focus: FileToolbarFocus,
     state: Panes,
     scroll: HashMap<(PaneId, u64), UniformListScrollHandle>,
     zoom: [PaneZoom; 2],
@@ -325,6 +328,7 @@ impl Browser {
             home,
             home_error,
             focus,
+            file_toolbar_focus: FileToolbarFocus::new(cx),
             state,
             scroll: HashMap::new(),
             zoom: Default::default(),
@@ -1371,7 +1375,7 @@ impl Browser {
         } else {
             b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M2 12q3-4 6-5m3-1q6-1 11 6-2 3-5 4m-3 2q-7 1-12-6m2-8 16 16' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round'/></svg>"
         };
-        button(cx, "hidden-items", "")
+        let button = button(cx, "hidden-items", "")
             .role(gpui::Role::Button)
             .aria_label(label)
             .aria_description("Hidden items are display only")
@@ -1380,8 +1384,6 @@ impl Browser {
             } else {
                 gpui::Toggled::False
             })
-            .tab_stop(true)
-            .focus_visible(|style| style.bg(rgb(palette.control_hover)))
             .when(shown, |button| button.bg(rgb(palette.accent_soft)))
             .child(svg().data(art).size(px(17.)).text_color(rgb(if shown {
                 palette.accent
@@ -1419,7 +1421,8 @@ impl Browser {
                     .or_default()
                     .scroll_to_item(index / stride, ScrollStrategy::Top);
                 cx.notify();
-            }))
+            }));
+        self.file_toolbar_tool(pane, Tool::Hidden, button, cx)
     }
 
     fn files(&mut self, pane: PaneId, frame: FileFrame, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -1554,24 +1557,31 @@ impl Browser {
                         [(Layout::List, "List"), (Layout::Grid, "Grid")]
                             .into_iter()
                             .map(|(layout, label)| {
-                                button(cx, label, label)
+                                let tool = match layout {
+                                    Layout::List => Tool::List,
+                                    Layout::Grid => Tool::Grid,
+                                };
+                                let button = button(cx, label, label)
+                                    .role(gpui::Role::Button)
+                                    .aria_selected(view.layout == layout)
                                     .when(view.layout == layout, |b| b.bg(rgb(palette.accent_soft)))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.change_view(pane, window, cx, |view| {
                                             view.layout = layout
                                         });
-                                    }))
+                                    }));
+                                self.file_toolbar_tool(pane, tool, button, cx)
                             }),
                     )
                     .when(current.is_some() && find.is_none(), |toolbar| {
-                        toolbar.child(
-                            button(cx, "find-folder", "Find")
-                                .aria_label("Find in folder")
-                                .aria_keyshortcuts("Control+F")
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.start_find(pane, window, cx)
-                                })),
-                        )
+                        let button = button(cx, "find-folder", "Find")
+                            .role(gpui::Role::Button)
+                            .aria_label("Find in folder")
+                            .aria_keyshortcuts("Control+F")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.start_find(pane, window, cx)
+                            }));
+                        toolbar.child(self.file_toolbar_tool(pane, Tool::Find, button, cx))
                     })
                     .child(div().flex_1().min_w_0())
                     .when(current.is_some(), |toolbar| {
@@ -1831,6 +1841,7 @@ impl Render for Browser {
         let linux_open_with_open = false;
         self.sync_sort_picker(window, cx);
         self.sync_type_picker(window, cx);
+        self.sync_file_toolbar(window, cx);
         let frame = self.file_frame(window);
         let details_visible = frame.panel(Panel::Dock(Dock::Details)).is_some()
             || self
@@ -2084,6 +2095,7 @@ impl Render for Browser {
                 },
             )
             .track_focus(&self.focus)
+            .on_key_down(cx.listener(Browser::file_toolbar_key))
             .on_action(cx.listener(move |this, _: &OpenSettings, window, cx| {
                 if !new_folder_open {
                     this.open_settings(window, cx);
@@ -2532,7 +2544,11 @@ fn build_startup_keys(
         }};
     }
     let tab_keys = "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport";
-    let row_keys = "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport";
+    let row_keys = "Wanderer && !FilePaneToolbar && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport";
+    let preview_base = "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport";
+    let preview_on_space = prefs.map_or(Some(shortcut_keys::PREVIEW), |prefs| {
+        prefs.effective(shortcut_keys::ShortcutAction::Preview)
+    }) == Some("space");
     Some([
         fixed!("shift-up", ExtendSelectUp, Some(row_keys)),
         fixed!("shift-down", ExtendSelectDown, Some(row_keys)),
@@ -2567,7 +2583,11 @@ fn build_startup_keys(
         user!(
             Preview,
             ToggleQuickPreview,
-            Some("Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport"),
+            Some(if preview_on_space {
+                "Wanderer && !FilePaneToolbar && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport"
+            } else {
+                preview_base
+            }),
         ),
         user!(
             Find,
@@ -2577,7 +2597,7 @@ fn build_startup_keys(
         fixed!(
             "escape",
             DismissSort,
-            Some("Wanderer && !FindInput && !SplitDivider && !DockDivider && !FolderTree"),
+            Some("Wanderer && !FilePaneToolbar && !FindInput && !SplitDivider && !DockDivider && !FolderTree"),
         ),
         user!(
             NewTab,
@@ -2625,21 +2645,21 @@ fn build_startup_keys(
             "enter",
             OpenFolder,
             Some(
-                "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
+                "Wanderer && !FilePaneToolbar && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
             ),
         ),
         fixed!(
             "up",
             SelectUp,
             Some(
-                "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
+                "Wanderer && !FilePaneToolbar && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
             ),
         ),
         fixed!(
             "down",
             SelectDown,
             Some(
-                "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
+                "Wanderer && !FilePaneToolbar && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
             ),
         ),
         user!(

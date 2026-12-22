@@ -185,9 +185,14 @@ impl Browser {
                             .child(if opened.is_some() { "▴" } else { "▾" }),
                     )
                     .when(enabled, |button| {
-                        button.on_click(cx.listener(move |this, _, window, cx| {
-                            this.toggle_type_picker(pane, window, cx);
-                        }))
+                        self.file_toolbar_tool(
+                            pane,
+                            Tool::Types,
+                            button.on_click(cx.listener(move |this, _, window, cx| {
+                                this.toggle_type_picker(pane, window, cx);
+                            })),
+                            cx,
+                        )
                     }),
             )
             .when_some(opened, |root, picker| {
