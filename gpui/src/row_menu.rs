@@ -7,6 +7,32 @@ use wanderer_gpui::panes::EditPathOrigin;
 const WIDTH: f32 = 220.;
 const ROW_HEIGHT: f32 = 34.;
 const PADDING: f32 = 6.;
+const REVEAL_DURATION: Duration = Duration::from_millis(110);
+const REVEAL_OFFSET: f32 = 4.;
+
+#[derive(Debug, PartialEq)]
+struct Reveal {
+    row_offset: f32,
+    opacity: f32,
+    animating: bool,
+}
+
+fn reveal(elapsed: Duration, opens_above: bool, reduced_motion: bool) -> Reveal {
+    if reduced_motion || elapsed >= REVEAL_DURATION {
+        return Reveal {
+            row_offset: 0.,
+            opacity: 1.,
+            animating: false,
+        };
+    }
+    let t = elapsed.as_secs_f32() / REVEAL_DURATION.as_secs_f32();
+    let remaining = (1. - t).powi(3);
+    Reveal {
+        row_offset: REVEAL_OFFSET * remaining * if opens_above { 1. } else { -1. },
+        opacity: 1. - 0.28 * remaining,
+        animating: true,
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Command {
@@ -125,6 +151,7 @@ pub(super) struct RowMenu {
     point: gpui::Point<gpui::Pixels>,
     focus: FocusHandle,
     current: usize,
+    opened: Instant,
 }
 
 impl Browser {
@@ -258,6 +285,7 @@ impl Browser {
             point,
             focus,
             current: 0,
+            opened: Instant::now(),
         });
         cx.notify();
     }
@@ -340,7 +368,16 @@ impl Browser {
             .max(1.);
         let height = actions.len() as f32 * ROW_HEIGHT + 2. * PADDING;
         let left = menu_axis(f32::from(menu.point.x), f32::from(viewport.width), width);
-        let top = menu_axis(f32::from(menu.point.y), f32::from(viewport.height), height);
+        let pointer_top = f32::from(menu.point.y);
+        let top = menu_axis(pointer_top, f32::from(viewport.height), height);
+        let reveal = reveal(
+            menu.opened.elapsed(),
+            top < pointer_top,
+            self.reduce_motion(cx),
+        );
+        if reveal.animating {
+            window.request_animation_frame();
+        }
         Some(
             div()
                 .absolute()
@@ -372,6 +409,7 @@ impl Browser {
                         .w(px(width))
                         .p(px(PADDING))
                         .shadow_lg()
+                        .opacity(reveal.opacity)
                         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_mouse_down(gpui::MouseButton::Right, |_, _, cx| cx.stop_propagation())
                         .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, w, cx| {
@@ -404,19 +442,36 @@ impl Browser {
                             cx.stop_propagation();
                         }))
                         .children(actions.iter().copied().enumerate().map(|(i, command)| {
+                            // Only this row's paint moves. Its parent keeps the
+                            // same pointer target, accessibility bounds and click.
+                            const ROW_HOVER: &str = "file-context-option-hover";
                             div()
                                 .id(("file-context-option", i))
+                                .group(ROW_HOVER)
                                 .role(gpui::Role::MenuItem)
+                                .aria_label(command.label())
                                 .aria_selected(menu.current == i)
+                                .relative()
                                 .h(px(ROW_HEIGHT))
-                                .px_2()
-                                .flex()
-                                .items_center()
-                                .rounded_md()
                                 .cursor_pointer()
-                                .when(menu.current == i, |row| row.bg(rgb(palette.accent_soft)))
-                                .hover(|s| s.bg(rgb(palette.control_hover)))
-                                .child(command.label())
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .inset_0()
+                                        .top(px(reveal.row_offset))
+                                        .bottom(px(-reveal.row_offset))
+                                        .px_2()
+                                        .flex()
+                                        .items_center()
+                                        .rounded_md()
+                                        .when(menu.current == i, |row| {
+                                            row.bg(rgb(palette.accent_soft))
+                                        })
+                                        .group_hover(ROW_HOVER, |style| {
+                                            style.bg(rgb(palette.control_hover))
+                                        })
+                                        .child(command.label()),
+                                )
                                 .on_click(cx.listener(move |this, _, w, cx| {
                                     this.commit_row_menu(command, w, cx)
                                 }))
@@ -435,6 +490,29 @@ mod tests {
         assert_eq!(menu_axis(50., 500., 220.), 50.);
         assert_eq!(menu_axis(485., 500., 220.), 265.);
         assert_eq!(menu_axis(0., 200., 196.), 6.);
+    }
+
+    #[test]
+    fn directional_reveal_settles_or_skips_without_crossing_its_anchor() {
+        let initial = Duration::ZERO;
+        let middle = REVEAL_DURATION / 2;
+        let downward = reveal(initial, false, false);
+        let upward = reveal(initial, true, false);
+        assert_eq!(downward.row_offset, -4.);
+        assert_eq!(upward.row_offset, 4.);
+        assert_eq!(downward.opacity, upward.opacity);
+        let after = reveal(middle, false, false);
+        assert!(after.animating && after.row_offset > downward.row_offset);
+        assert!(after.row_offset < 0. && after.opacity > downward.opacity);
+        let settled = Reveal {
+            row_offset: 0.,
+            opacity: 1.,
+            animating: false,
+        };
+        assert_eq!(reveal(REVEAL_DURATION, false, false), settled);
+        assert_eq!(reveal(REVEAL_DURATION, true, false), settled);
+        assert_eq!(reveal(initial, false, true), settled);
+        assert_eq!(reveal(initial, true, true), settled);
     }
 
     #[test]

@@ -3,6 +3,8 @@ use crate::find_input::{FindEvent, FindInput};
 use chrono::Datelike;
 #[path = "search_calendar.rs"]
 mod calendar;
+#[path = "search_type_segments.rs"]
+mod segments;
 use gpui::{Context, Entity, EventEmitter, Render, Subscription, Window, div, prelude::*, px, rgb};
 use serde_json::{Value, json};
 use std::{
@@ -24,13 +26,6 @@ enum Kind {
     Folders,
 }
 impl Kind {
-    fn next(self) -> Self {
-        match self {
-            Self::Any => Self::Files,
-            Self::Files => Self::Folders,
-            Self::Folders => Self::Any,
-        }
-    }
     fn label(self) -> &'static str {
         match self {
             Self::Any => "Any",
@@ -327,6 +322,7 @@ pub struct SearchView {
     inputs: Vec<Entity<FindInput>>,
     _subscriptions: Vec<Subscription>,
     draft: Draft,
+    type_segments: segments::TypeSegments,
     calendar: Option<calendar::Calendar>,
     date_anchor: calendar::DateAnchor,
     date_issue: Option<String>,
@@ -358,6 +354,7 @@ impl SearchView {
         scope: PathBuf,
         indexed: bool,
         profile_home: Option<&std::path::Path>,
+        reduce_motion: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -425,6 +422,7 @@ impl SearchView {
             inputs,
             _subscriptions: subscriptions,
             draft: Draft::default(),
+            type_segments: segments::TypeSegments::new(reduce_motion, cx),
             calendar: None,
             date_anchor: Default::default(),
             date_issue: None,
@@ -461,6 +459,7 @@ impl SearchView {
             self.calendar = None;
             self.invalidate();
             self.draft.mode = mode;
+            self.type_segments.reset();
             if mode == SearchMode::Contents {
                 self.draft.kind = Kind::Files;
             }
@@ -675,6 +674,7 @@ impl SearchView {
         }
         self.inputs[0].update(cx, |input, cx| input.set_label(query_label(draft.mode), cx));
         self.draft = draft;
+        self.type_segments.reset();
         self.calendar = None;
         self.date_issue = None;
         self.presets_open = false;
@@ -955,6 +955,8 @@ impl Render for SearchView {
                 if event.keystroke.key == "escape" && this.calendar.is_none() {
                     cx.emit(SearchViewEvent::Close);
                     cx.stop_propagation();
+                } else if this.search_draft_key(event, window, cx) {
+                    cx.stop_propagation();
                 } else {
                     this.search_calendar_key(event, window, cx);
                 }
@@ -990,6 +992,7 @@ impl Render for SearchView {
                     .flex()
                     .items_center()
                     .gap_2()
+                    .flex_wrap()
                     .when(!self.indexed, |row| row.child(
                         div()
                             .id("search-mode")
@@ -1020,19 +1023,7 @@ impl Render for SearchView {
                                 }),
                             ),
                     ))
-                    .when(!contents, |row| {
-                        row.child(
-                            Self::button(cx,
-                                "search-kind",
-                                format!("Type: {}", self.draft.kind.label()),
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.draft.kind = this.draft.kind.next();
-                                this.invalidate();
-                                cx.notify();
-                            })),
-                        )
-                    })
+                    .when(!contents, |row| row.child(self.type_selector(window, cx)))
                     .when(!self.indexed, |row| row.child(
                         Self::button(cx,
                             "search-hidden",
