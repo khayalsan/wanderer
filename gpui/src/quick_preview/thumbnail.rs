@@ -1,15 +1,22 @@
 //! Dormant Linux thumbnail decoder. An explicit job nominates one ordinary
 //! displayed row; this module does not schedule jobs, cache results or render.
-//! Reuses Details' held file, static raster and ancillary metadata gates.
+//! Uses thumbnail-only metadata-first source admission and Details' static raster gates.
 
 use crate::navigation::Row;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, RgbaImage};
 use std::{
     io::Cursor,
+    path::Path,
     sync::atomic::{AtomicBool, Ordering},
 };
 
-use super::details_photo::{self, MAX_PIXELS, MAX_SIDE};
+use super::{
+    browse as browse_stamp,
+    details_photo::{self, MAX_PIXELS, MAX_SIDE},
+    image_preview,
+};
+
+mod source;
 
 pub const MAX_THUMBNAIL_SIDE: u32 = 96;
 const STOPPED: &str = "Thumbnail decoding stopped.";
@@ -64,19 +71,21 @@ fn supported_path(row: &Row) -> bool {
             })
 }
 
-/// Checks one ordinary local source before and after its complete read,
-/// decode and scale. The encoded input, original dimensions and ancillary
+/// Checks one ordinary direct child of the caller's exact committed folder,
+/// before and after its read, decode and scale. It does not infer the folder
+/// from the row. The encoded input, original dimensions and ancillary
 /// metadata use Details' existing bounds (4 MiB, 2,048 per side, 4 MP).
 ///
 /// The caller still owns viewport/selection generation checks and worker
 /// limits. A listing row is not historical file identity. This checks the
 /// object held from the first checked open through the job; it does not pin
 /// the pathname after return or mint any file-operation authority.
-pub fn load(row: &Row, cancel: &AtomicBool) -> Result<Thumbnail, String> {
-    load_checked(row, cancel, || Ok(()))
+pub fn load(folder: &Path, row: &Row, cancel: &AtomicBool) -> Result<Thumbnail, String> {
+    load_checked(folder, row, cancel, || Ok(()))
 }
 
 fn load_checked(
+    folder: &Path,
     row: &Row,
     cancel: &AtomicBool,
     before_final_identity_check: impl FnOnce() -> Result<(), String>,
@@ -87,8 +96,11 @@ fn load_checked(
         return Err(UNSUPPORTED.into());
     }
 
-    let thumbnail = details_photo::load(row, cancel, |bytes, png| {
-        let oriented = decode(bytes, png, stopped)?;
+    let format = image_preview::format(&row.path).ok_or(UNSUPPORTED)?;
+    let expected = row.size.ok_or(UNSUPPORTED)? as usize;
+    let thumbnail = source::read(folder, row, cancel, |held| {
+        let bytes = details_photo::checked_bytes(held, expected, format, cancel)?;
+        let oriented = decode(bytes, format.0 == "image/png", stopped)?;
         let output = shrink(oriented, stopped)?;
         before_final_identity_check()?;
         checkpoint(stopped)?;
@@ -283,7 +295,7 @@ mod tests {
         ];
         let encoded = png(2, 3, input.as_flattened(), true, false);
         let row = install(&source, &encoded);
-        let frame = load(&row, &AtomicBool::new(false)).unwrap();
+        let frame = load(root.path(), &row, &AtomicBool::new(false)).unwrap();
         assert_eq!(frame.dimensions(), (3, 2));
         assert_eq!(
             frame.rgba(),
@@ -318,7 +330,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let source = root.path().join("Synthetic.JPG");
         let row = install(&source, &bytes);
-        let frame = load(&row, &AtomicBool::new(false)).unwrap();
+        let frame = load(root.path(), &row, &AtomicBool::new(false)).unwrap();
         assert_eq!(frame.dimensions(), (24, 96));
         assert_eq!(frame.rgba().len(), 24 * 96 * 4);
         let top = pixel(&frame, 12, 12);
@@ -366,10 +378,10 @@ mod tests {
         let source = root.path().join("Synthetic.png");
         let row = install(&source, &png(1, 1, &[1, 2, 3, 4], false, false));
         let stop = AtomicBool::new(true);
-        assert_eq!(load(&row, &stop).unwrap_err(), STOPPED);
+        assert_eq!(load(root.path(), &row, &stop).unwrap_err(), STOPPED);
         stop.store(false, Ordering::Relaxed);
         assert_eq!(
-            load_checked(&row, &stop, || {
+            load_checked(root.path(), &row, &stop, || {
                 stop.store(true, Ordering::Relaxed);
                 Ok(())
             })
@@ -386,7 +398,7 @@ mod tests {
         let encoded = png(1, 1, &[4, 5, 6, 7], false, false);
         let row = install(&source, &encoded);
         let time = fs::metadata(&source).unwrap().modified().unwrap();
-        let result = load_checked(&row, &AtomicBool::new(false), || {
+        let result = load_checked(root.path(), &row, &AtomicBool::new(false), || {
             fs::rename(&source, &moved).unwrap();
             let mut replacement = fs::File::create_new(&source).unwrap();
             use std::io::Write as _;
@@ -416,10 +428,10 @@ mod tests {
             name: "Alias.png".into(),
             ..row.clone()
         };
-        assert!(load(&alias, &stop).is_err());
+        assert!(load(root.path(), &alias, &stop).is_err());
         fs::remove_file(&link).unwrap();
         fs::hard_link(&ordinary, &link).unwrap();
-        assert!(load(&row, &stop).is_err());
+        assert!(load(root.path(), &row, &stop).is_err());
         fs::remove_file(link).unwrap();
 
         let noncanonical = Row {
@@ -433,10 +445,14 @@ mod tests {
         }));
         let too_wide = ordinary.with_file_name("Wide.png");
         let row = install(&too_wide, &png(2049, 1, &vec![0; 2049 * 4], false, false));
-        assert!(load(&row, &stop).unwrap_err().contains("too large"));
+        assert!(
+            load(root.path(), &row, &stop)
+                .unwrap_err()
+                .contains("too large")
+        );
         let row = install(&ordinary, &png(1, 1, &[4, 5, 6, 7], false, true));
         assert!(
-            load(&row, &stop)
+            load(root.path(), &row, &stop)
                 .unwrap_err()
                 .contains("metadata unsupported")
         );

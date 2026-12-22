@@ -214,10 +214,11 @@ impl Observation {
             cx.notify();
             return;
         };
+        let folder = seen.body.location.path.clone();
         render.live = Some((seen, slot, cell));
         println!("THUMBNAIL_DECODE armed {slot}");
         let worker = cx.background_executor().spawn(async move {
-            let result = thumbnail::load(&row, job.cancel_token())
+            let result = thumbnail::load(&folder, &row, job.cancel_token())
                 .ok()
                 .and_then(render_image);
             (job, result)

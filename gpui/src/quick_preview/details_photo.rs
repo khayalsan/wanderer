@@ -64,7 +64,7 @@ pub(super) fn cheap_png_metadata(bytes: &[u8], cancel: &AtomicBool) -> Result<()
     Ok(())
 }
 
-fn checked_bytes(
+pub(super) fn checked_bytes(
     mut read: impl Read,
     expected: usize,
     format: image_preview::Format,

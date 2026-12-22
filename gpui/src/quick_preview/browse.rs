@@ -18,9 +18,9 @@ pub(super) const CHANGED: &str =
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 #[derive(Eq, PartialEq)]
-struct Stamp {
-    size: u64,
-    modified: std::time::SystemTime,
+pub(super) struct Stamp {
+    pub(super) size: u64,
+    pub(super) modified: std::time::SystemTime,
     #[cfg(target_os = "linux")]
     object: (u64, u64, String, i64, i64),
     #[cfg(target_os = "windows")]
@@ -28,7 +28,7 @@ struct Stamp {
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
-fn stamp(file: &File) -> Result<Stamp, String> {
+pub(super) fn stamp(file: &File) -> Result<Stamp, String> {
     let info = file.metadata().map_err(|_| CHANGED)?;
     if !info.is_file() {
         return Err(CHANGED.into());
