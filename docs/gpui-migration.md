@@ -331,3 +331,5 @@ The preview focuses on browsing: tabs, independently navigable split panes, hist
 - Places and Pinned mark the active pane’s last successfully opened folder. If the same path is listed twice, both rows are marked; a different folder with the same name is not. Native Linux/X11 checked failed navigation, split-pane switching, hover, and narrow widths without changing saved order or preferences.
 
 - The dormant Linux label prototype can load a checked namespaced snapshot after independent lock, roster, exact byte and identity verification. It leaves unrelated settings and the previous prototype untouched. It does not create or change any profile, enable Settings, or import 1.5 data.
+
+- A private ignored Linux/X11 fixture verified cursor-stop geometry for single decomposed Latin e-acute graphemes in two left-to-right strings. It compared native shaping and visible stop positions against equivalent precomposed controls and checked that hidden, clipped, or stale frames do not produce a usable witness. This does not add editor behavior or general Unicode, IME, clipboard, or saving support.

@@ -587,3 +587,6 @@ impl DraftSurface {
             )
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod grapheme_vault;
