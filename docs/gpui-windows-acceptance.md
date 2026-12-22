@@ -6,25 +6,37 @@ disposable local fixtures, ideally in a clean Windows VM with Defender enabled.
 Do not use production data, add antivirus exclusions, run the app elevated, or
 enable a gated UI based on a cross-build.
 
-## Build and app smoke
+## Quick native app smoke
 
-From **x64 Native Tools Command Prompt for VS**, in the checkout root:
+Allow 15–25 minutes for these checks **after** the build is staged. Use the
+[offline x64 MSVC stage](#offline-msvc-stage-and-explorer-shortcut-smoke) in
+**x64 Native Tools Command Prompt for VS**. Keep its disposable standard Windows
+account and scratch CMD environment. If the installed tools or locked dependency
+cache are missing, stop and record the blocker instead of updating the host.
 
-```cmd
-rustup update stable
-rustc +stable --version
-where cl
-where link
-cargo +stable run --locked --manifest-path gpui/Cargo.toml --features ui
-```
+1. Launch the staged executable with **Fixture A** as shown below. Confirm the
+   app renders and opens that folder. Open **Fixture B** in the other pane and
+   check independent navigation, selection, Ctrl+scroll, List/Grid, Types and
+   Sort. **Search subfolders** must remain scoped to its originating pane.
+2. Choose a different built-in theme and close normally. In the **same** scratch
+   CMD, start the staged executable **without a folder argument**. Verify that
+   the theme and the saved fixture workspace return. Passing a folder argument
+   deliberately skips session restore. The separate Explorer shortcut check is
+   not proof that this scratch profile was restored.
+3. Select one disposable `.txt` in the ordinary file pane. In **Details**,
+   choose **Open with**, cancel once, then open the file without changing its
+   default app. Separately, Quick Preview may copy the displayed text. Verify
+   it in the disposable app's **Find in folder** field if testing text
+   clipboard interoperability; this does not test file clipboard operations.
+4. Optional: use **Copy / move** to explicitly **Copy** one disposable text file
+   from Fixture A to an empty destination name in Fixture B. Confirm the
+   original and its bytes remain intact and the new copy matches. Do not test
+   Move or replace an existing file during this quick smoke.
 
-Rust must be 1.100 or newer. Use two local fixture folders containing ordinary
-text files. Open them in a split: verify independent navigation, selection, List
-and Grid, Ctrl+scroll, sorting, Type and Compare menus. Check both a light and
-dark theme and restart to verify the theme and workspace restore. Try the existing
-Windows **Open With** on a disposable text file; cancel once, then verify the
-intended app receives that file without changing the default association. This is
-separate from default-open and the Linux-only terminal and ZIP extraction UI.
+Record the commit, Windows build, graphics adapter, Rust version, and actual
+pass/fail for each check. The short smoke does not prove installer behavior,
+default Open, file Cut/Copy/Paste, ConPTY, Windows New Folder, or Windows Batch
+Apply. Linux-only previews and actions are not expected on Windows.
 
 ## Current native UI checks
 
@@ -241,6 +253,12 @@ opens Fixture A and Quick Previews the inert text. Close it normally. This run
 uses `%LOCALAPPDATA%\wanderer-gpui` for GPUI settings. Shell Known Folders and
 an already-running Explorer do **not** inherit your CMD's profile overrides;
 the disposable account is required even when using scratch variables.
+
+For session restoration, after a normal close run this in the **same** CMD:
+
+```cmd
+start "" /wait "%GPUI_STAGED_EXE%"
+```
 
 In that test account's Explorer, use **New → Shortcut** inside the scratch
 **Stage** directory only. Create a new `Wanderer GPUI smoke.lnk`. Set its target
