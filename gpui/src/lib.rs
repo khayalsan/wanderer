@@ -118,6 +118,7 @@ pub mod file_action_view;
 pub mod file_activity;
 pub mod folder_compare;
 pub mod folder_tree;
+pub mod folder_typeahead;
 pub mod folder_usage;
 pub mod folder_types;
 pub mod folder_view;
