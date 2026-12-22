@@ -1,7 +1,7 @@
 use super::*;
 use std::sync::OnceLock;
 use wanderer_gpui::{
-    appearance::{LogoColor, Preferences, Store},
+    appearance::{LogoColor, PanelLayout, Preferences, Store},
     theme_palette::{Palette, ThemeChoice},
 };
 
@@ -29,6 +29,7 @@ struct SettingsDialog {
     theme_scroll: gpui::ScrollHandle,
     shortcuts: shortcut_edit_view::ShortcutPage,
     logos: [FocusHandle; LogoColor::ALL.len()],
+    layout: FocusHandle,
     motion: FocusHandle,
     saving: bool,
     status: Option<&'static str>,
@@ -44,6 +45,7 @@ enum SettingsPage {
 enum Change {
     Logo(LogoColor),
     Motion,
+    Layout,
     Theme(ThemeChoice),
 }
 
@@ -97,6 +99,12 @@ impl Settings {
                 .preset(false)
                 .expect("built-in palette")
         })
+    }
+
+    pub(super) fn panel_layout(&self) -> PanelLayout {
+        self.persisted
+            .as_ref()
+            .map_or_else(PanelLayout::default, |prefs| prefs.layout)
     }
 
     fn reduce_motion(&self) -> bool {
@@ -217,6 +225,7 @@ impl Browser {
             theme_scroll: gpui::ScrollHandle::new(),
             shortcuts: shortcut_edit_view::ShortcutPage::new(cx),
             logos: std::array::from_fn(|_| cx.focus_handle()),
+            layout: cx.focus_handle(),
             motion: cx.focus_handle(),
             saving: false,
             status: (!self.settings.readable).then_some(
@@ -254,6 +263,13 @@ impl Browser {
         match change {
             Change::Logo(color) if next.logo != color => next.logo = color,
             Change::Motion => next.reduce_motion = !next.reduce_motion,
+            Change::Layout => {
+                next.layout = if next.layout.is_islands() {
+                    PanelLayout::Joined
+                } else {
+                    PanelLayout::Islands
+                }
+            }
             Change::Theme(theme) if theme.is_available() && next.theme != theme => {
                 next.theme = theme
             }
@@ -474,6 +490,7 @@ impl Browser {
         let enabled = self.settings.readable && !dialog.saving;
         let active = self.settings.logo();
         let motion = self.settings.reduce_motion();
+        let islands = self.settings.panel_layout().is_islands();
         let dark = system_dark(window);
         let frame = self.settings.palette(dark);
         let mut focus_chain = vec![
@@ -486,6 +503,7 @@ impl Browser {
         match dialog.page {
             SettingsPage::Appearance => {
                 focus_chain.extend(dialog.logos.iter().cloned());
+                focus_chain.push(dialog.layout.clone());
                 focus_chain.push(dialog.motion.clone());
             }
             SettingsPage::Themes => focus_chain.extend(dialog.themes.iter().cloned()),
@@ -587,6 +605,14 @@ impl Browser {
                     .child("App logo")
                     .child(div().text_xs().text_color(rgb(frame.muted)).child("Changes the logo in the title bar."))
                     .child(div().flex().flex_wrap().gap_2().children(choices))
+                    .child(div().mt_2().border_t_1().border_color(rgb(frame.line)).pt_2().child("Workspace layout"))
+                    .child(div().flex().gap_2().items_center()
+                        .child(settings_button("workspace-layout", if islands { "Islands" } else { "Joined" }, frame)
+                            .track_focus(&dialog.layout).role(gpui::Role::Button)
+                            .aria_label(if islands { "Workspace layout: Islands. Switch to Joined" } else { "Workspace layout: Joined. Switch to Islands" })
+                            .focus(|style| style.bg(rgb(frame.control_hover)))
+                            .when(enabled, |row| row.on_click(cx.listener(|this, _, _, cx| this.change_settings(Change::Layout, cx)))))
+                        .child(div().text_xs().text_color(rgb(frame.muted)).child(if islands { "Separated panels with rounded edges" } else { "Edge-to-edge panels with straight edges" })))
                     .child(div().mt_2().border_t_1().border_color(rgb(frame.line)).pt_2().child("Motion"))
                     .child(div().flex().gap_2().items_center()
                         .child(settings_button("reduce-motion", if motion { "✓ Reduce motion" } else { "○ Reduce motion" }, frame)

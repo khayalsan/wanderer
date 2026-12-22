@@ -1308,6 +1308,14 @@ fn panel(cx: &App, color: u32) -> Div {
         .rounded_xl()
 }
 
+impl Browser {
+    fn workspace_panel(&self, cx: &App, color: u32) -> Div {
+        panel(cx, color).when(!self.settings.panel_layout().is_islands(), |panel| {
+            panel.rounded_none()
+        })
+    }
+}
+
 fn file_size(size: Option<u64>) -> String {
     match size {
         None => "—".into(),
@@ -1485,7 +1493,7 @@ impl Browser {
             PaneId::Split(lifetime) => ("right-pane", lifetime),
         };
 
-        panel(cx, palette.canvas)
+        self.workspace_panel(cx, palette.canvas)
             .id(id)
             .flex_shrink_0()
             .w(px(pane_width))
@@ -1957,7 +1965,7 @@ impl Render for Browser {
             .map(|(_, rect)| rect)
             .or_else(|| frame.panel(Panel::Dock(Dock::Details)));
         let details_view = || {
-            panel(cx, palette.inspector)
+            self.workspace_panel(cx, palette.inspector)
                 .size_full()
                 .overflow_hidden()
                 .flex_shrink_0()
@@ -2364,7 +2372,13 @@ impl Render for Browser {
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_split(cx))),
                     ),
             )
-            .child(div().flex_1().min_h_0().p_2().child(body))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .p(px(self.settings.panel_layout().inset()))
+                    .child(body),
+            )
             .children({
                 #[cfg(target_os = "linux")]
                 {

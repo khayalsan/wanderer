@@ -316,7 +316,7 @@ impl Browser {
                         )
                     })
             }));
-        panel(cx, palette.sidebar)
+        self.workspace_panel(cx, palette.sidebar)
             .w(px(width))
             .overflow_hidden()
             .flex_shrink_0()

@@ -86,6 +86,24 @@ impl LogoColor {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PanelLayout {
+    #[default]
+    Islands,
+    Joined,
+}
+
+impl PanelLayout {
+    pub fn is_islands(&self) -> bool {
+        *self == Self::Islands
+    }
+
+    pub fn inset(self) -> f32 {
+        if self.is_islands() { 8. } else { 0. }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Preferences {
@@ -94,6 +112,8 @@ pub struct Preferences {
     pub reduce_motion: bool,
     #[serde(default, with = "theme_id")]
     pub theme: ThemeChoice,
+    #[serde(default, skip_serializing_if = "PanelLayout::is_islands")]
+    pub layout: PanelLayout,
 }
 
 mod theme_id {
@@ -119,6 +139,7 @@ impl Default for Preferences {
             logo: LogoColor::Blue,
             reduce_motion: false,
             theme: ThemeChoice::default(),
+            layout: PanelLayout::default(),
         }
     }
 }
@@ -154,6 +175,28 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_appearance_profiles_keep_current_layout_and_joined_is_independent() {
+        let old: Preferences = serde_json::from_str(
+            r#"{"version":1,"logo":"olive","reduce_motion":true,"theme":"dark"}"#,
+        )
+        .unwrap();
+        assert_eq!(old.layout, PanelLayout::Islands);
+        assert_eq!(old.layout.inset(), 8.);
+        let changed = Preferences {
+            layout: PanelLayout::Joined,
+            ..old.clone()
+        };
+        assert_eq!(changed.layout.inset(), 0.);
+        let saved = serde_json::to_value(&changed).unwrap();
+        assert_eq!(saved["layout"], "joined");
+        assert_eq!(
+            serde_json::from_value::<Preferences>(saved).unwrap(),
+            changed
+        );
+        assert!(serde_json::to_value(old).unwrap().get("layout").is_none());
+    }
 
     #[test]
     fn palette_matches_all_reference_colors_and_serde_keys() {

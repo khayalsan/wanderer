@@ -505,11 +505,11 @@ impl Browser {
                 .flex_shrink_0()
                 .flex()
                 .flex_col()
-                .px_2()
-                .pb_2()
+                .px(px(self.settings.panel_layout().inset()))
+                .pb(px(self.settings.panel_layout().inset()))
                 .child(self.terminal_grip(window, cx, terminal))
                 .child(
-                    panel(cx, palette.canvas)
+                    self.workspace_panel(cx, palette.canvas)
                         .flex_1()
                         .overflow_hidden()
                         .border_color(rgb(if focused {

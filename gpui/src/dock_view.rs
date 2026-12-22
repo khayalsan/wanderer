@@ -72,9 +72,14 @@ impl Browser {
         let terminal_height = self.embedded_terminal_height(window);
         #[cfg(not(target_os = "linux"))]
         let terminal_height = 0.;
+        let frame_margin = self.settings.panel_layout().inset() * 2.;
         Rect::workspace(
-            (f32::from(viewport.width) - 16.).max(0.),
-            (f32::from(viewport.height) - TITLE_HEIGHT - NAV_HEIGHT - terminal_height - 16.)
+            (f32::from(viewport.width) - frame_margin).max(0.),
+            (f32::from(viewport.height)
+                - TITLE_HEIGHT
+                - NAV_HEIGHT
+                - terminal_height
+                - frame_margin)
                 .max(0.),
         )
     }

@@ -1,4 +1,4 @@
-use super::{Browser, button, panel};
+use super::{Browser, button};
 use gpui::{
     Bounds, Context, DispatchPhase, Div, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     Pixels, ScrollHandle, SharedString, Window, canvas, div, prelude::*, px, rgb,
@@ -226,7 +226,7 @@ impl Browser {
             .filter(|path| !prefs.pins().contains(path) && prefs.pins().len() < sidebar::MAX_PINS);
         let places = self.sidebar_section(Section::Places, places, &[], editable, window, cx);
         let pins = self.sidebar_section(Section::Pins, pins, &rollback, editable, window, cx);
-        panel(cx, palette.sidebar)
+        self.workspace_panel(cx, palette.sidebar)
             .w(px(width))
             .overflow_hidden()
             .flex_shrink_0()
