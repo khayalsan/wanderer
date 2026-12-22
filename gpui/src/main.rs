@@ -3,6 +3,8 @@
 #[cfg(target_os = "linux")]
 mod appimage_view;
 mod batch_rename_view;
+#[cfg(all(test, target_os = "linux"))]
+mod browser_fence_test;
 mod desktop_open_view;
 #[cfg(target_os = "linux")]
 mod desktop_open_with_view;
@@ -238,6 +240,8 @@ fn axis_position(axis: Axis, point: gpui::Point<gpui::Pixels>) -> f32 {
 }
 
 struct Browser {
+    #[cfg(all(test, target_os = "linux"))]
+    native_fence: Option<browser_fence_test::Probe>,
     home: Option<PathBuf>,
     home_error: Option<String>,
     focus: FocusHandle,
@@ -342,6 +346,8 @@ impl Browser {
         );
         let initial_tab = state.primary().active;
         let mut browser = Self {
+            #[cfg(all(test, target_os = "linux"))]
+            native_fence: None,
             home,
             home_error,
             focus,
@@ -567,6 +573,11 @@ impl Browser {
         }
     }
     fn open_selection(&mut self, cx: &mut Context<Self>) {
+        #[cfg(all(test, target_os = "linux"))]
+        if self.native_fence.is_some() {
+            println!("BROWSER blocked attempted file activation");
+            return;
+        }
         let tab = self.state.active().tab();
         let target = tab
             .actionable_single()
@@ -1254,6 +1265,10 @@ impl Browser {
             )
             .on_click(
                 cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                    #[cfg(all(test, target_os = "linux"))]
+                    if let Some(probe) = &this.native_fence {
+                        probe.row(pane, &path, event);
+                    }
                     if display_only {
                         this.last_plain_row_click = None;
                     } else if let Some(origin) = &click_origin {
@@ -1659,6 +1674,12 @@ impl Browser {
         let preview_selection = marquee
             .as_ref()
             .and_then(|body| body.preview_members(self));
+        #[cfg(all(test, target_os = "linux"))]
+        let native_body = self.native_fence.as_ref().zip(selection_origin.as_ref())
+            .zip(current.as_ref()).map(|((probe, origin), location)| browser_fence_test::Body {
+                probe: probe.weak(), origin: origin.clone(), pane, tab: active_tab, layout: view.layout,
+                location: location.clone(), order: order.clone(), geometry, scroll: scroll.clone(),
+            });
         let file_location = current.clone();
         let label = tab.caption();
         let id = match pane {
@@ -1943,6 +1964,10 @@ impl Browser {
                                     canvas(
                                         |_, _, _| (),
                                         move |bounds, (), window, _| {
+                                            #[cfg(all(test, target_os = "linux"))]
+                                            if let Some(body) = &native_body {
+                                                body.paint(bounds, window);
+                                            }
                                             window.on_mouse_event(
                                                 move |event: &ScrollEvent, phase, _, cx| {
                                                     if phase != DispatchPhase::Capture
@@ -2383,8 +2408,12 @@ impl Render for Browser {
         let moved = placement != title_toolbar::Placement::Title;
         let measure = !rail_frozen && self.desktop_rail.needs_measurement(&rail_key);
 
-        div()
-            .relative()
+        let root = div();
+        #[cfg(all(test, target_os = "linux"))]
+        let root = root
+            .children(self.native_fence.as_ref().map(browser_fence_test::Probe::capture))
+            .on_key_down(cx.listener(browser_fence_test::Probe::probe_key));
+        root.relative()
             .size_full()
             .flex()
             .flex_col()

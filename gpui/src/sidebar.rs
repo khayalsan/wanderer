@@ -113,6 +113,23 @@ impl SidebarPrefs {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn initial_pins(review: &crate::legacy_pins::Review) -> Option<Self> {
+        let pins: Vec<PathBuf> = review.references().iter().map(PathBuf::from).collect();
+        if pins
+            .iter()
+            .zip(review.references())
+            .any(|(path, raw)| path.as_os_str() != std::ffi::OsStr::new(raw))
+        {
+            return None;
+        }
+        let candidate = Self {
+            pins,
+            ..Self::default()
+        };
+        candidate.valid().then_some(candidate)
+    }
+
     fn valid(&self) -> bool {
         fn valid_paths(paths: &[PathBuf], max: usize) -> bool {
             let mut unique = HashSet::new();
@@ -195,6 +212,24 @@ pub struct SidebarStore(PathBuf);
 impl SidebarStore {
     pub fn for_user(home: Option<&Path>) -> Option<Self> {
         Some(Self(profile::directory(home)?.join("sidebar.json")))
+    }
+
+    /// Review the fixed, initially absent native sidebar destination. The
+    /// supplied transfer owns only inert parsed Pins, not a source path.
+    #[cfg(target_os = "linux")]
+    pub fn prepare_initial_pins(
+        &self,
+        review: crate::legacy_pins::Review,
+    ) -> Result<
+        crate::sidebar_import_linux::ReviewedInitialPins,
+        crate::sidebar_import_linux::ImportError,
+    > {
+        crate::sidebar_import_linux::prepare(&self.0, review)
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn fixture_at(path: PathBuf) -> Self {
+        Self(path)
     }
 
     pub fn load(&self) -> io::Result<SidebarPrefs> {

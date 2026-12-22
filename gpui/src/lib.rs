@@ -92,6 +92,8 @@ pub mod windows_clipboard_inspection;
 pub mod appearance;
 #[cfg(target_os = "linux")]
 pub mod appearance_import_linux;
+#[cfg(target_os = "linux")]
+mod initial_profile_linux;
 pub mod legacy_appearance;
 #[cfg(target_os = "linux")]
 pub mod legacy_appearance_linux;
@@ -165,6 +167,8 @@ pub mod session;
 pub mod shortcut_keys;
 pub mod shortcut_preferences;
 pub mod sidebar;
+#[cfg(target_os = "linux")]
+pub mod sidebar_import_linux;
 pub mod split_layout;
 #[cfg(target_os = "linux")]
 #[path = "../../src-tauri/src/terminal_linux_pty.rs"]

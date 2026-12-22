@@ -1,30 +1,13 @@
 //! Linux creation-only appearance import. No startup, picker, or overwrite path.
-//!
-//! The legacy profile doesn't confer any destination authority. Supported
-//! native writers coordinate via the exact existing appearance.lock inode.
-//! Lock-ignoring same-UID processes are outside that trust model.
 
+pub use crate::initial_profile_linux::Publication;
 use crate::{
-    appearance::Preferences, editor_save_as::open_beneath, legacy_appearance::ReviewPlan,
-    operation_linux_io::mount_id, workspace_paths_linux as paths,
+    appearance::Preferences,
+    initial_profile_linux::{Binding, CreationError, Target},
+    legacy_appearance::ReviewPlan,
+    workspace_paths_linux as paths,
 };
-use std::{
-    ffi::CString,
-    fmt,
-    fs::{File, Metadata, OpenOptions, TryLockError},
-    io::{self, Write},
-    os::{
-        fd::{AsRawFd, FromRawFd},
-        unix::fs::{FileExt, MetadataExt},
-    },
-    path::{Component, Path, PathBuf},
-    time::{Duration, Instant},
-};
-
-const SETTINGS: &std::ffi::CStr = c"appearance.json";
-const LOCK: &std::ffi::CStr = c"appearance.lock";
-const REVIEW_TTL: Duration = Duration::from_secs(5 * 60);
-const MAX_PREFERENCES_BYTES: usize = 1024;
+use std::{fmt, path::Path};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ImportError {
@@ -51,19 +34,22 @@ impl fmt::Display for ImportError {
 
 impl std::error::Error for ImportError {}
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Publication {
-    Created,
-    /// The kernel created a name, but current binding or durability could not
-    /// be confirmed. Do not silently retry, undo, or say nothing was written.
-    CreatedNeedsVerification,
+impl From<CreationError> for ImportError {
+    fn from(error: CreationError) -> Self {
+        match error {
+            CreationError::DestinationUnavailable => Self::DestinationUnavailable,
+            CreationError::Occupied => Self::ExistingAppearance,
+            CreationError::Changed => Self::Changed,
+            CreationError::Busy => Self::Busy,
+            CreationError::StageUnavailable => Self::StageUnavailable,
+        }
+    }
 }
 
 /// One checked draft; consume it only on a separate explicit confirmation.
 pub struct ReviewedInitialImport {
-    parent: ProfileParent,
+    binding: Binding,
     review: ReviewPlan,
-    prepared: Instant,
 }
 
 pub(crate) fn prepare(
@@ -84,26 +70,8 @@ fn prepare_under(
     if review.reviewed_base() != &Preferences::default() {
         return Err(ImportError::Changed);
     }
-    if !exact_absolute(destination)
-        || destination.file_name().and_then(|name| name.to_str()) != SETTINGS.to_str().ok()
-    {
-        return Err(ImportError::DestinationUnavailable);
-    }
-    let directory = destination
-        .parent()
-        .filter(|parent| {
-            parent
-                .file_name()
-                .is_some_and(|name| name == "wanderer-gpui")
-        })
-        .ok_or(ImportError::DestinationUnavailable)?;
-    let parent = ProfileParent::open(anchor, directory)?;
-    parent.require_absent()?;
-    Ok(ReviewedInitialImport {
-        parent,
-        review,
-        prepared: Instant::now(),
-    })
+    let binding = Binding::prepare_under(anchor, destination, Target::Appearance)?;
+    Ok(ReviewedInitialImport { binding, review })
 }
 
 impl ReviewedInitialImport {
@@ -114,377 +82,9 @@ impl ReviewedInitialImport {
     /// Attempt one creation. An occupied leaf never gets replaced. A common
     /// lock may remain after explicit Apply, even if publication is refused.
     pub fn apply(self) -> Result<Publication, ImportError> {
-        if self.prepared.elapsed() > REVIEW_TTL {
-            return Err(ImportError::Changed);
-        }
         let candidate = self.review.candidate().ok_or(ImportError::NoChange)?;
         let bytes = serde_json::to_vec(candidate).map_err(|_| ImportError::StageUnavailable)?;
-        if bytes.len() > MAX_PREFERENCES_BYTES {
-            return Err(ImportError::StageUnavailable);
-        }
-
-        self.parent.check_current()?;
-        self.parent.require_absent()?;
-        let lock = CommonLock::acquire(&self.parent)?;
-        self.parent.check_current()?;
-        lock.check(&self.parent)?;
-        self.parent.require_absent()?;
-        let stage = self.parent.stage(&bytes)?;
-        self.parent.check_current()?;
-        lock.check(&self.parent)?;
-        self.parent.require_absent()?;
-
-        self.parent.link_stage(&stage, &lock)?;
-        Ok(self.parent.verify_publication(&stage, &lock, &bytes))
-    }
-}
-
-fn exact_absolute(path: &Path) -> bool {
-    path.to_str()
-        .and_then(|raw| raw.strip_prefix('/'))
-        .is_some_and(|raw| {
-            raw.is_empty()
-                || (raw.len() < 4095
-                    && !raw.chars().any(char::is_control)
-                    && !raw.split('/').any(|part| matches!(part, "" | "." | "..")))
-        })
-}
-
-#[derive(Debug, Eq, PartialEq)]
-struct Identity {
-    dev: u64,
-    ino: u64,
-    mount: String,
-}
-
-impl Identity {
-    fn of(file: &File, metadata: &Metadata) -> Result<Self, ImportError> {
-        Ok(Self {
-            dev: metadata.dev(),
-            ino: metadata.ino(),
-            mount: mount_id(file).map_err(|_| ImportError::DestinationUnavailable)?,
-        })
-    }
-
-    fn same_mount(&self, parent: &Self) -> bool {
-        self.dev == parent.dev && self.mount == parent.mount
-    }
-}
-
-struct ProfileParent {
-    anchor: PathBuf,
-    path: PathBuf,
-    file: File,
-    identity: Identity,
-    uid: u32,
-}
-
-fn checked_directory(
-    file: &File,
-    path: &Path,
-    uid: u32,
-    owner_required: bool,
-) -> Result<Metadata, ImportError> {
-    let info = file
-        .metadata()
-        .map_err(|_| ImportError::DestinationUnavailable)?;
-    if !info.is_dir()
-        || (info.uid() != uid && (owner_required || info.uid() != 0))
-        || info.mode() & 0o022 != 0
-        || !paths::checked_path(file, path)
-            .is_ok_and(|current| current.as_os_str() == path.as_os_str())
-    {
-        return Err(ImportError::DestinationUnavailable);
-    }
-    paths::verify_write_directory(file, path).map_err(|_| ImportError::DestinationUnavailable)?;
-    Ok(info)
-}
-
-impl ProfileParent {
-    fn open(anchor: &Path, path: &Path) -> Result<Self, ImportError> {
-        if !exact_absolute(anchor)
-            || !exact_absolute(path)
-            || path == anchor
-            || !path.starts_with(anchor)
-        {
-            return Err(ImportError::DestinationUnavailable);
-        }
-        let uid = unsafe { libc::geteuid() };
-        let relative = path
-            .strip_prefix(anchor)
-            .map_err(|_| ImportError::DestinationUnavailable)?;
-        let mut cursor = anchor.to_path_buf();
-        let mut file = paths::directory(anchor).map_err(|_| ImportError::DestinationUnavailable)?;
-        checked_directory(&file, &cursor, uid, false)?;
-        for part in relative.components() {
-            let Component::Normal(part) = part else {
-                return Err(ImportError::DestinationUnavailable);
-            };
-            cursor.push(part);
-            file = open_beneath(
-                &file,
-                Path::new(part),
-                libc::O_RDONLY | libc::O_DIRECTORY,
-                0,
-            )
-            .map_err(|_| ImportError::DestinationUnavailable)?;
-            checked_directory(&file, &cursor, uid, cursor == path)?;
-        }
-        let metadata = checked_directory(&file, path, uid, true)?;
-        let identity = Identity::of(&file, &metadata)?;
-        Ok(Self {
-            anchor: anchor.to_path_buf(),
-            path: path.to_path_buf(),
-            file,
-            identity,
-            uid,
-        })
-    }
-
-    fn check_current(&self) -> Result<(), ImportError> {
-        if Self::open(&self.anchor, &self.path)
-            .is_ok_and(|other| self.identity == other.identity && self.uid == other.uid)
-            && paths::checked_path(&self.file, &self.path)
-                .is_ok_and(|bound| bound.as_os_str() == self.path.as_os_str())
-        {
-            Ok(())
-        } else {
-            Err(ImportError::Changed)
-        }
-    }
-
-    fn require_absent(&self) -> Result<(), ImportError> {
-        let mut info = std::mem::MaybeUninit::<libc::stat>::uninit();
-        let code = unsafe {
-            libc::fstatat(
-                self.file.as_raw_fd(),
-                SETTINGS.as_ptr(),
-                info.as_mut_ptr(),
-                libc::AT_SYMLINK_NOFOLLOW,
-            )
-        };
-        if code == 0 {
-            return Err(ImportError::ExistingAppearance);
-        }
-        if io::Error::last_os_error().raw_os_error() == Some(libc::ENOENT) {
-            Ok(())
-        } else {
-            Err(ImportError::DestinationUnavailable)
-        }
-    }
-
-    fn stage(&self, bytes: &[u8]) -> Result<File, ImportError> {
-        let fd = unsafe {
-            libc::openat(
-                self.file.as_raw_fd(),
-                c".".as_ptr(),
-                libc::O_TMPFILE | libc::O_RDWR | libc::O_CLOEXEC,
-                0o600,
-            )
-        };
-        if fd < 0 {
-            return Err(ImportError::StageUnavailable);
-        }
-        let mut stage = unsafe { File::from_raw_fd(fd) };
-        if !self.private_stage(&stage, 0) {
-            return Err(ImportError::StageUnavailable);
-        }
-        stage
-            .write_all(bytes)
-            .and_then(|_| stage.sync_all())
-            .map_err(|_| ImportError::StageUnavailable)?;
-        Ok(stage)
-    }
-
-    fn private_stage(&self, stage: &File, links: u64) -> bool {
-        stage.metadata().is_ok_and(|info| {
-            info.is_file()
-                && info.uid() == self.uid
-                && info.nlink() == links
-                && info.mode() & 0o7777 == 0o600
-                && Identity::of(stage, &info).is_ok_and(|id| id.same_mount(&self.identity))
-        })
-    }
-
-    fn link_stage(&self, stage: &File, lock: &CommonLock) -> Result<(), ImportError> {
-        if !self.private_stage(stage, 0) {
-            return Err(ImportError::StageUnavailable);
-        }
-        let status = unsafe {
-            libc::linkat(
-                stage.as_raw_fd(),
-                c"".as_ptr(),
-                self.file.as_raw_fd(),
-                SETTINGS.as_ptr(),
-                libc::AT_EMPTY_PATH,
-            )
-        };
-        if status == 0 {
-            return Ok(());
-        }
-        let error = io::Error::last_os_error();
-        if !matches!(error.raw_os_error(), Some(libc::ENOENT | libc::EPERM)) {
-            return Err(link_error(error));
-        }
-        // Same already held anonymous inode, not a pathname from the export.
-        // This is the same compatible unprivileged publication as ZIP Extract As.
-        let fd = descriptor(stage)?;
-        self.check_current()?;
-        lock.check(self)?;
-        self.require_absent()?;
-        let status = unsafe {
-            libc::linkat(
-                libc::AT_FDCWD,
-                fd.as_ptr(),
-                self.file.as_raw_fd(),
-                SETTINGS.as_ptr(),
-                libc::AT_SYMLINK_FOLLOW,
-            )
-        };
-        if status == 0 {
-            Ok(())
-        } else {
-            Err(link_error(io::Error::last_os_error()))
-        }
-    }
-
-    fn verify_publication(&self, stage: &File, lock: &CommonLock, bytes: &[u8]) -> Publication {
-        let verified = (|| -> Result<(), ImportError> {
-            self.file
-                .sync_all()
-                .map_err(|_| ImportError::StageUnavailable)?;
-            self.check_current()?;
-            lock.check(self)?;
-            let visible = open_beneath(&self.file, Path::new("appearance.json"), libc::O_PATH, 0)
-                .map_err(|_| ImportError::Changed)?;
-            if !self.private_stage(stage, 1) || !self.private_stage(&visible, 1) {
-                return Err(ImportError::Changed);
-            }
-            let read_metadata = |file: &File| {
-                let metadata = file.metadata().map_err(|_| ImportError::Changed)?;
-                if metadata.len() != bytes.len() as u64 {
-                    return Err(ImportError::Changed);
-                }
-                Identity::of(file, &metadata)
-            };
-            if read_metadata(stage)? != read_metadata(&visible)? {
-                return Err(ImportError::Changed);
-            }
-            let mut observed = vec![0; bytes.len()];
-            stage
-                .read_exact_at(&mut observed, 0)
-                .map_err(|_| ImportError::Changed)?;
-            if observed != bytes {
-                return Err(ImportError::Changed);
-            }
-            Ok(())
-        })();
-        if verified.is_ok() {
-            Publication::Created
-        } else {
-            Publication::CreatedNeedsVerification
-        }
-    }
-}
-
-fn link_error(error: io::Error) -> ImportError {
-    if error.raw_os_error() == Some(libc::EEXIST) {
-        ImportError::ExistingAppearance
-    } else {
-        ImportError::StageUnavailable
-    }
-}
-
-fn descriptor(file: &File) -> Result<CString, ImportError> {
-    CString::new(format!("/proc/self/fd/{}", file.as_raw_fd()))
-        .map_err(|_| ImportError::DestinationUnavailable)
-}
-
-struct CommonLock {
-    file: File,
-    identity: Identity,
-}
-
-impl CommonLock {
-    fn acquire(parent: &ProfileParent) -> Result<Self, ImportError> {
-        let created = unsafe {
-            libc::openat(
-                parent.file.as_raw_fd(),
-                LOCK.as_ptr(),
-                libc::O_CREAT
-                    | libc::O_EXCL
-                    | libc::O_RDWR
-                    | libc::O_CLOEXEC
-                    | libc::O_NOFOLLOW
-                    | libc::O_NONBLOCK,
-                0o600,
-            )
-        };
-        let file = if created >= 0 {
-            unsafe { File::from_raw_fd(created) }
-        } else {
-            let error = io::Error::last_os_error();
-            if error.raw_os_error() != Some(libc::EEXIST) {
-                return Err(ImportError::DestinationUnavailable);
-            }
-            // Bind the exact preexisting common lock without opening a
-            // nonregular item for I/O or truncating any existing bytes.
-            let binding = Self::attached(parent)?;
-            let expected = Self::inspect(&binding, parent)?;
-            let procfd = descriptor(&binding)?;
-            use std::os::unix::ffi::OsStrExt;
-            let reopened = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(std::ffi::OsStr::from_bytes(procfd.as_bytes()))
-                .map_err(|_| ImportError::DestinationUnavailable)?;
-            if Self::inspect(&reopened, parent)? != expected {
-                return Err(ImportError::Changed);
-            }
-            reopened
-        };
-        let identity = Self::inspect(&file, parent)?;
-        file.try_lock().map_err(|error| match error {
-            TryLockError::WouldBlock => ImportError::Busy,
-            TryLockError::Error(_) => ImportError::DestinationUnavailable,
-        })?;
-        let lock = Self { file, identity };
-        lock.check(parent)?;
-        Ok(lock)
-    }
-
-    fn attached(parent: &ProfileParent) -> Result<File, ImportError> {
-        open_beneath(&parent.file, Path::new("appearance.lock"), libc::O_PATH, 0)
-            .map_err(|_| ImportError::DestinationUnavailable)
-    }
-
-    fn inspect(file: &File, parent: &ProfileParent) -> Result<Identity, ImportError> {
-        let info = file
-            .metadata()
-            .map_err(|_| ImportError::DestinationUnavailable)?;
-        if !info.is_file()
-            || info.uid() != parent.uid
-            || info.nlink() != 1
-            || info.mode() & 0o022 != 0
-        {
-            return Err(ImportError::DestinationUnavailable);
-        }
-        let identity = Identity::of(file, &info)?;
-        if !identity.same_mount(&parent.identity) {
-            return Err(ImportError::DestinationUnavailable);
-        }
-        Ok(identity)
-    }
-
-    fn check(&self, parent: &ProfileParent) -> Result<(), ImportError> {
-        let bound = Self::attached(parent).map_err(|_| ImportError::Changed)?;
-        if Self::inspect(&bound, parent).is_ok_and(|id| id == self.identity)
-            && Self::inspect(&self.file, parent).is_ok_and(|id| id == self.identity)
-        {
-            Ok(())
-        } else {
-            Err(ImportError::Changed)
-        }
+        Ok(self.binding.create(&bytes)?)
     }
 }
 
@@ -493,8 +93,10 @@ mod tests {
     use super::*;
     use crate::{appearance::LogoColor, legacy_appearance::decode};
     use std::{
-        fs,
-        os::unix::fs::{PermissionsExt, symlink},
+        fs::{self, OpenOptions},
+        io,
+        os::unix::fs::{MetadataExt, PermissionsExt, symlink},
+        path::PathBuf,
         sync::{Arc, Barrier},
     };
 
@@ -581,7 +183,7 @@ mod tests {
         previous.reduce_motion = true;
         previous.automatic_folder_sizes = true;
         let mut expired = example.draft("teal").unwrap();
-        expired.prepared -= REVIEW_TTL + Duration::from_secs(1);
+        expired.binding.expire_for_test();
         assert_eq!(expired.apply(), Err(ImportError::Changed));
         assert!(!example.lock().exists());
         assert!(matches!(
@@ -731,10 +333,13 @@ mod tests {
         assert_eq!(draft.apply(), Err(ImportError::Changed));
         assert!(!example.file().exists() && !displaced.join("appearance.json").exists());
         let retry = example.draft("teal").unwrap();
-        let lock = CommonLock::acquire(&retry.parent).unwrap();
-        fs::rename(example.lock(), example.dir.join("old.lock")).unwrap();
-        fs::write(example.lock(), b"separate lock").unwrap();
-        assert_eq!(lock.check(&retry.parent), Err(ImportError::Changed));
+        assert_eq!(
+            retry.binding.check_lock_after_test(|| {
+                fs::rename(example.lock(), example.dir.join("old.lock")).unwrap();
+                fs::write(example.lock(), b"separate lock").unwrap();
+            }),
+            Err(CreationError::Changed),
+        );
         assert!(!example.file().exists());
     }
 
@@ -774,14 +379,14 @@ mod tests {
 
         let competing = Fixture::new();
         let draft = competing.draft("teal").unwrap();
-        let common = CommonLock::acquire(&draft.parent).unwrap();
-        let pending = draft.parent.stage(b"reviewed bytes").unwrap();
-        draft.parent.require_absent().unwrap();
         // A normal file appears at the leaf after its final absence check.
-        fs::write(competing.file(), b"competing bytes").unwrap();
         assert_eq!(
-            draft.parent.link_stage(&pending, &common),
-            Err(ImportError::ExistingAppearance)
+            draft.binding.create_at_test_boundaries(
+                b"reviewed bytes",
+                || fs::write(competing.file(), b"competing bytes").unwrap(),
+                || {},
+            ),
+            Err(CreationError::Occupied)
         );
         assert_eq!(fs::read(competing.file()).unwrap(), b"competing bytes");
     }
@@ -790,15 +395,15 @@ mod tests {
     fn post_publication_uncertainty_is_not_reported_as_a_clean_refusal_or_retry() {
         let example = Fixture::new();
         let draft = example.draft("teal").unwrap();
-        let lock = CommonLock::acquire(&draft.parent).unwrap();
         let bytes = serde_json::to_vec(draft.review().candidate().unwrap()).unwrap();
-        let stage = draft.parent.stage(&bytes).unwrap();
-        draft.parent.link_stage(&stage, &lock).unwrap();
         let renamed = example.dir.join("moved.json");
-        fs::rename(example.file(), &renamed).unwrap();
         assert_eq!(
-            draft.parent.verify_publication(&stage, &lock, &bytes),
-            Publication::CreatedNeedsVerification
+            draft.binding.create_at_test_boundaries(
+                &bytes,
+                || {},
+                || fs::rename(example.file(), &renamed).unwrap(),
+            ),
+            Ok(Publication::CreatedNeedsVerification)
         );
         assert!(!example.file().exists());
         assert_eq!(fs::read(renamed).unwrap(), bytes);
