@@ -280,6 +280,7 @@ impl PreparedSource {
 
 #[cfg(test)]
 mod tests {
+    mod native_vault;
     use super::*;
     use crate::{
         photo_crop::{Field, ImageBounds, TransformAction},

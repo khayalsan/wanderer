@@ -176,6 +176,19 @@ pub(super) fn nav_item(
     NavItem { label, control }
 }
 
+pub(super) fn nav_label(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    accessible: impl Into<SharedString>,
+) -> NavItem {
+    let label = label.into();
+    let control = super::button_body(id, label.clone())
+        .role(gpui::Role::Label)
+        .aria_label(accessible)
+        .cursor_default();
+    NavItem { label, control }
+}
+
 impl NavItem {
     pub(super) fn control(self, moved: bool) -> Stateful<Div> {
         // The shape budget is for unwrapped labels; restore the previous

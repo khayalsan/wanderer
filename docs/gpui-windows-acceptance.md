@@ -91,6 +91,27 @@ cargo +stable test --locked --manifest-path gpui/Cargo.toml --lib terminal_windo
   and process exit or job teardown. Separately verify descendant cleanup, reopen
   while an older session closes, and supported Windows versions before adding a pane.
 
+## Dormant Tags identity acceptance
+
+There is no live Tags capture in the GPUI app. Before enabling it, use a
+disposable ordinary directory on an existing supported local volume as a
+standard user. Record the filesystem and operating system, and require the
+actual native identity probe to succeed, not just a matching filesystem name:
+local NTFS with volume and file identity on Windows, or supported ext-family,
+XFS, or Btrfs with filesystem identity, durable object handle, and creation
+time on Linux. Do not elevate, add mounts, or use a real profile.
+
+Capture one ordinary fixture file and directory twice from explicit live
+selection, matching each durable identity. Rename an item within the fixture:
+its old path should be unavailable; a fresh explicit nomination can match the
+same object at the new path without automatically relinking. Put a new file
+with the same bytes at the old name; it must not match. Reject linked sources,
+multiple names for a regular file, and unsupported volumes rather than using
+creation time, file content, or saved paths as substitute identity. Only test
+reparse or cross-mount cases when suitable fixtures already exist. No saved
+path hint should start a lookup or authorize selection, opening, or a write.
+These are pending acceptance checks, not native results.
+
 ## Explicit default Open and clipboard fixtures
 
 Create a disposable real local `.txt` using Notepad with exactly this line:

@@ -1261,12 +1261,10 @@ fn file_icon(cx: &App, kind: Kind, width: f32) -> gpui::Svg {
         .text_color(rgb(color))
 }
 
-fn button(
-    cx: &App,
+fn button_body(
     id: impl Into<gpui::ElementId>,
     label: impl Into<SharedString>,
 ) -> Stateful<Div> {
-    let hover = workspace_palette::get(cx).control_hover;
     div()
         .id(id)
         .h(px(30.))
@@ -1275,9 +1273,18 @@ fn button(
         .items_center()
         .justify_center()
         .rounded_md()
+        .child(label.into())
+}
+
+fn button(
+    cx: &App,
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+) -> Stateful<Div> {
+    let hover = workspace_palette::get(cx).control_hover;
+    button_body(id, label)
         .cursor_pointer()
         .hover(|style| style.bg(rgb(hover)))
-        .child(label.into())
 }
 
 fn panel(cx: &App, color: u32) -> Div {
@@ -1989,17 +1996,36 @@ impl Render for Browser {
         let current = tab.location.clone();
         let chosen = tab.actionable_single();
         let visual_count = tab.visual_selection_count();
+        let crumb_scope = self.state.active_folder_origin();
         let crumbs = current
             .iter()
-            .flat_map(|folder| folder.crumbs.iter())
+            .flat_map(|folder| folder.crumbs.iter().map(move |crumb| (folder, crumb)))
             .enumerate()
-            .map(|(index, (label, path))| {
-                let path = path.clone();
-                title_toolbar::nav_item(cx, ("crumb", index), label.clone(), |control| {
-                    control.on_click(cx.listener(move |this, _, _, cx| {
-                        this.go(path.clone(), Intent::Open, cx)
-                    }))
-                })
+            .map(|(index, (folder, (label, path)))| {
+                let id = ("crumb", index);
+                if path == &folder.path {
+                    title_toolbar::nav_label(
+                        id,
+                        label.clone(),
+                        format!("Current folder: {}", folder.display_path),
+                    )
+                } else if let Some(origin) = crumb_scope.clone() {
+                    let path = path.clone();
+                    title_toolbar::nav_item(cx, id, label.clone(), |control| {
+                        control
+                            .role(gpui::Role::Button)
+                            .aria_label(format!("Open ancestor {label}"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if this.state.is_active_folder_current(&origin)
+                                    && !this.workspace_modal_open()
+                                {
+                                    this.go_in(origin.key().0, path.clone(), Intent::Open, cx);
+                                }
+                            }))
+                    })
+                } else {
+                    title_toolbar::nav_label(id, label.clone(), label.clone())
+                }
             })
             .collect::<Vec<_>>();
         let files_rect = frame.panel(Panel::Files).expect("file workspace");
