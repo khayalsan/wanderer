@@ -1,7 +1,7 @@
 //! Session snapshots contain only checked-folder references and presentation state.
 use crate::{
-    dock_placement::Layout as DockLayout,
-    dock_widths::DockWidths,
+    dock_placement::{Layout as DockLayout, Panel, Rect},
+    dock_widths::{Dock, DockWidths},
     folder_view::FolderView,
     panes::{PaneId, Panes},
     profile,
@@ -91,6 +91,19 @@ pub enum NamedWorkspaceOpenError {
     TooManyTabs,
 }
 
+/// Saved GPUI presentation only; never contains panes, tabs, or a terminal.
+pub struct NamedWorkspaceLayout {
+    pub split: SplitLayout,
+    pub docks: DockWidths,
+    pub placement: Option<DockLayout>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NamedWorkspaceLayoutError {
+    Invalid,
+    DoesNotFit,
+}
+
 impl Snapshot {
     pub fn capture(panes: &Panes, split: SplitLayout, docks: DockWidths) -> Self {
         Self {
@@ -128,6 +141,57 @@ impl Snapshot {
             && self.dock_layout.as_ref().is_none_or(DockLayout::valid)
     }
 
+    fn saved_other_folder(&self) -> Option<&TabSnapshot> {
+        let other = self.other.as_ref()?;
+        other
+            .tabs
+            .get(other.active)
+            .filter(|tab| tab.path.is_some())
+    }
+
+    /// Check the same split occupancy additive Open will result in. Apply
+    /// only after that Open succeeds, in the same foreground event.
+    pub fn named_layout(
+        &self,
+        panes: &Panes,
+        area: Rect,
+    ) -> Result<NamedWorkspaceLayout, NamedWorkspaceLayoutError> {
+        use NamedWorkspaceLayoutError::{DoesNotFit, Invalid};
+        if !self.valid() {
+            return Err(Invalid);
+        }
+        if !area.width.is_finite() || !area.height.is_finite() {
+            return Err(DoesNotFit);
+        }
+        let split = panes.other_id().is_some() || self.saved_other_folder().is_some();
+        let (width, height) = if let Some(layout) = &self.dock_layout {
+            let files = layout
+                .geometry(area, split)
+                .and_then(|geometry| geometry.panel(Panel::Files))
+                .ok_or(DoesNotFit)?;
+            (files.width, files.height)
+        } else {
+            let frame = self.docks.frame(area.width, split);
+            if Dock::ALL
+                .into_iter()
+                .any(|dock| frame.width(dock).is_none())
+            {
+                return Err(DoesNotFit);
+            }
+            (frame.center, area.height)
+        };
+        // A saved arrangement must leave room for the visible docks and
+        // ordinary file controls. An existing resize may still adapt later.
+        if height < 180. || (split && !self.split.fits_both_panes(width, height)) {
+            return Err(DoesNotFit);
+        }
+        Ok(NamedWorkspaceLayout {
+            split: self.split,
+            docks: self.docks,
+            placement: self.dock_layout.clone(),
+        })
+    }
+
     /// Named Open only adds missing folder references to the live workspace.
     /// The split's saved active folder is used only for an empty split slot;
     /// otherwise it can fall back to an inactive primary tab. Appended tabs
@@ -143,11 +207,7 @@ impl Snapshot {
         }
         let current = panes.primary();
         let current_other = panes.other_id().and_then(|pane| panes.get(pane));
-        let saved_other = self
-            .other
-            .as_ref()
-            .map(|other| &other.tabs[other.active])
-            .filter(|tab| tab.path.is_some());
+        let saved_other = self.saved_other_folder();
         let (open_other, fallback) = match (saved_other, current_other) {
             (Some(saved), None) => (Some(saved), None),
             (Some(saved), Some(other)) => {
@@ -568,6 +628,68 @@ mod named_workspace_open_tests {
                 .path,
             absolute("next")
         );
+    }
+
+    #[test]
+    fn named_layout_checks_the_exact_split_before_mutating_any_panes() {
+        let mut panes = Panes::new();
+        navigate(&mut panes, PaneId::Primary, "live");
+        let current = Snapshot::capture(&panes, SplitLayout::default(), DockWidths::default());
+        let split = snapshot(&["new"], Some("saved-other"));
+        let single = snapshot(&["new"], None);
+        let narrow = Rect::workspace(770., 560.);
+        assert!(single.named_layout(&panes, narrow).is_ok());
+        assert!(matches!(
+            split.named_layout(&panes, narrow),
+            Err(NamedWorkspaceLayoutError::DoesNotFit)
+        ));
+        let custom = DockLayout::sides(190., 220.);
+        assert!(
+            single
+                .clone()
+                .with_dock_layout(Some(custom.clone()))
+                .named_layout(&panes, narrow)
+                .is_ok()
+        );
+        assert!(matches!(
+            split
+                .clone()
+                .with_dock_layout(Some(custom))
+                .named_layout(&panes, narrow),
+            Err(NamedWorkspaceLayoutError::DoesNotFit)
+        ));
+        assert_eq!(
+            Snapshot::capture(&panes, SplitLayout::default(), DockWidths::default()),
+            current
+        );
+        let other = panes.open_split();
+        assert!(matches!(
+            single.named_layout(&panes, narrow),
+            Err(NamedWorkspaceLayoutError::DoesNotFit)
+        ));
+        assert_eq!(panes.other_id(), Some(other));
+        assert_eq!(panes.active_id(), PaneId::Primary);
+    }
+
+    #[test]
+    fn named_layout_checks_stacked_height_and_returns_only_preferences() {
+        let panes = Panes::new();
+        let mut saved = snapshot(&["lazy"], Some("other"));
+        saved.split.preferred = Axis::Down;
+        saved.split.set_ratio(Axis::Down, 0.62);
+        saved.docks.set(Dock::Places, 230.);
+        assert!(matches!(
+            saved.named_layout(&panes, Rect::workspace(1000., 275.)),
+            Err(NamedWorkspaceLayoutError::DoesNotFit)
+        ));
+        let preferences = saved
+            .named_layout(&panes, Rect::workspace(1000., 276.))
+            .unwrap();
+        assert_eq!(preferences.split, saved.split);
+        assert_eq!(preferences.docks, saved.docks);
+        assert!(preferences.placement.is_none());
+        assert_eq!(panes.primary().tabs.len(), 1);
+        assert!(panes.other_id().is_none());
     }
 
     #[test]

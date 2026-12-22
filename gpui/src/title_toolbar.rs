@@ -426,9 +426,7 @@ impl Browser {
         }
         right.extend([
             nav_item(cx, "workspaces", "Workspaces", |control| {
-                control.on_click(
-                    cx.listener(|this, _, window, cx| this.open_workspace_dialog(window, cx)),
-                )
+                self.bind_named_workspaces_button(control, cx)
             }),
             nav_item(cx, "file-activity", "Activity", |control| {
                 control.on_click(

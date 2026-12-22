@@ -156,6 +156,10 @@ pub(super) struct RowMenu {
 
 impl Browser {
     pub(super) fn workspace_modal_open(&self) -> bool {
+        self.workspace_dialog.is_some() || self.other_workspace_modal_open()
+    }
+
+    pub(super) fn other_workspace_modal_open(&self) -> bool {
         self.settings.is_open()
             || self.batch_rename.is_some()
             || self.path_edit.is_some()
@@ -163,7 +167,6 @@ impl Browser {
             || self.file_action_dialog.is_some()
             || self.quick_preview.is_some()
             || self.file_activity.is_some()
-            || self.workspace_dialog.is_some()
             || self.compare_dialog.is_some()
             || {
                 #[cfg(target_os = "linux")]

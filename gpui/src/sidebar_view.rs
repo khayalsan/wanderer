@@ -32,6 +32,12 @@ pub struct Sidebar {
     suppress_release: bool,
 }
 
+impl Sidebar {
+    pub(super) fn grabbing(&self) -> bool {
+        self.motion.iter().any(|rows| rows.motion.grabbing())
+    }
+}
+
 struct RowsMotion {
     motion: Motion,
     ids: HashMap<PathBuf, u64>,

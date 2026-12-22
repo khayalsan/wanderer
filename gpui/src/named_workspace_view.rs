@@ -1,7 +1,7 @@
 use super::*;
 use wanderer_gpui::{
     named_workspaces::{NamedWorkspaceStore, NamedWorkspaces},
-    session::{NamedWorkspaceOpenError, Snapshot},
+    session::{NamedWorkspaceLayoutError, NamedWorkspaceOpenError, Snapshot},
 };
 
 #[derive(Clone, Debug, Default)]
@@ -24,17 +24,52 @@ pub(super) struct WorkspaceDialog {
     edit: WorkspaceEdit,
     cancel_focus: FocusHandle,
     remove_focus: FocusHandle,
+    layout_focus: FocusHandle,
+    open_focus: Vec<FocusHandle>,
+    use_saved_layout: bool,
+    #[cfg(target_os = "linux")]
+    terminal_focus: Option<FocusHandle>,
     status: Option<String>,
 }
 
+impl WorkspaceDialog {
+    fn ready_to_open(&self) -> bool {
+        self.loaded && !self.saving && matches!(self.edit, WorkspaceEdit::Save)
+    }
+
+    fn set_saved(&mut self, saved: Option<NamedWorkspaces>, cx: &mut Context<Browser>) {
+        let count = saved.as_ref().map_or(0, |set| set.entries().len());
+        self.open_focus.resize_with(count, || cx.focus_handle());
+        self.saved = saved;
+    }
+}
+
 impl Browser {
+    pub(super) fn bind_named_workspaces_button(
+        &self,
+        trigger: Stateful<Div>,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        #[cfg(target_os = "linux")]
+        let trigger = trigger.on_mouse_down(
+            gpui::MouseButton::Left,
+            cx.listener(|this, _, window, _| {
+                if this
+                    .terminal
+                    .as_ref()
+                    .is_some_and(|terminal| terminal.focused_handle(window).is_some())
+                {
+                    // Keep the live terminal's focus until the click opens the
+                    // dialog; the root hitbox would otherwise take it first.
+                    window.prevent_default();
+                }
+            }),
+        );
+        trigger.on_click(cx.listener(|this, _, window, cx| this.open_workspace_dialog(window, cx)))
+    }
+
     pub(super) fn open_workspace_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.workspace_dialog.is_some()
-            || self.file_action_dialog.is_some()
-            || self.search_dialog.is_some()
-            || self.quick_preview.is_some()
-            || self.file_activity.is_some()
-        {
+        if self.workspace_modal_open() {
             return;
         }
         let Some(store) = NamedWorkspaceStore::for_user(self.home.as_deref()) else {
@@ -87,6 +122,14 @@ impl Browser {
             edit: WorkspaceEdit::Save,
             cancel_focus: cx.focus_handle(),
             remove_focus: cx.focus_handle(),
+            layout_focus: cx.focus_handle(),
+            open_focus: Vec::new(),
+            use_saved_layout: false,
+            #[cfg(target_os = "linux")]
+            terminal_focus: self
+                .terminal
+                .as_ref()
+                .and_then(|terminal| terminal.focused_handle(window)),
             status: None,
         });
         input.read(cx).focus.clone().focus(window, cx);
@@ -103,7 +146,7 @@ impl Browser {
                 };
                 match loaded {
                     Ok(records) => {
-                        dialog.saved = records;
+                        dialog.set_saved(records, cx);
                         dialog.loaded = true;
                     }
                     Err(_) => dialog.status = Some("Saved workspaces could not be read.".into()),
@@ -123,8 +166,18 @@ impl Browser {
         {
             return;
         }
-        if self.workspace_dialog.take().is_some() {
-            self.focus.focus(window, cx);
+        if let Some(_dialog) = self.workspace_dialog.take() {
+            let focus = self.focus.clone();
+            #[cfg(target_os = "linux")]
+            let focus = _dialog
+                .terminal_focus
+                .filter(|handle| {
+                    self.terminal
+                        .as_ref()
+                        .is_some_and(|term| term.owns_focus_handle(handle))
+                })
+                .unwrap_or(focus);
+            focus.focus(window, cx);
             cx.notify();
         }
     }
@@ -247,7 +300,7 @@ impl Browser {
                 };
                 dialog.saving = false;
                 if result.is_ok() {
-                    dialog.saved = Some(next);
+                    dialog.set_saved(Some(next), cx);
                     dialog.status = Some(success.into());
                     dialog.edit = WorkspaceEdit::Save;
                     dialog.name.clear();
@@ -272,16 +325,89 @@ impl Browser {
         cx.notify();
     }
 
-    fn open_named_workspace(&mut self, name: &str, cx: &mut Context<Self>) {
+    fn named_layout_busy(&self) -> bool {
+        self.other_workspace_modal_open()
+            || self.row_menu.is_some()
+            || self.sort_menu.is_some()
+            || self.type_picker.is_some()
+            || self.resize.is_some()
+            || self.dock_resize.is_some()
+            || self.dock_drag.is_some()
+            || self.tab_motion.grabbing()
+            || self.sidebar.grabbing()
+            || self.marquee.is_some()
+            || {
+                #[cfg(target_os = "linux")]
+                {
+                    self.terminal.as_ref().is_some_and(|term| term.resizing())
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    false
+                }
+            }
+    }
+
+    fn toggle_named_layout(&mut self, id: u64, cx: &mut Context<Self>) {
+        if let Some(dialog) = self.workspace_dialog.as_mut().filter(|dialog| {
+            dialog.id == id && dialog.ready_to_open() && !dialog.open_focus.is_empty()
+        }) {
+            dialog.use_saved_layout = !dialog.use_saved_layout;
+            dialog.status = None;
+            cx.notify();
+        }
+    }
+
+    fn named_open_status(&mut self, status: String, cx: &mut Context<Self>) {
+        if let Some(dialog) = &mut self.workspace_dialog {
+            dialog.status = Some(status);
+            cx.notify();
+        }
+    }
+
+    fn open_named_workspace(
+        &mut self,
+        id: u64,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let snapshot = self
             .workspace_dialog
             .as_ref()
-            .filter(|dialog| !dialog.saving && matches!(dialog.edit, WorkspaceEdit::Save))
-            .and_then(|dialog| dialog.saved.as_ref())
-            .and_then(|saved| saved.entries().iter().find(|entry| entry.name() == name))
-            .map(|entry| entry.layout().clone());
-        let Some(snapshot) = snapshot else {
+            .filter(|dialog| dialog.id == id && dialog.ready_to_open())
+            .and_then(|dialog| {
+                let saved = dialog.saved.as_ref()?;
+                let entry = saved.entries().iter().find(|entry| entry.name() == name)?;
+                Some((entry.layout().clone(), dialog.use_saved_layout))
+            });
+        let Some((snapshot, apply_layout)) = snapshot else {
             return;
+        };
+        let layout = if apply_layout {
+            if self.named_layout_busy() {
+                self.named_open_status(
+                    "Finish the current interaction before using the saved layout, or uncheck it."
+                        .into(),
+                    cx,
+                );
+                return;
+            }
+            match snapshot.named_layout(&self.state, self.dock_area(window)) {
+                Ok(layout) => Some(layout),
+                Err(error) => {
+                    let status = match error {
+                        NamedWorkspaceLayoutError::Invalid => "That saved workspace is invalid.",
+                        NamedWorkspaceLayoutError::DoesNotFit => {
+                            "Layout doesn’t fit. Enlarge the window or open without the saved layout."
+                        }
+                    };
+                    self.named_open_status(status.into(), cx);
+                    return;
+                }
+            }
+        } else {
+            None
         };
         let status = match snapshot.open_additively(&mut self.state) {
             Ok(opened) => {
@@ -305,6 +431,12 @@ impl Browser {
                     messages
                         .push("Current other pane kept; use the tab for the saved folder.".into());
                 }
+                if let Some(layout) = layout {
+                    self.split_layout = layout.split;
+                    self.dock_widths = layout.docks;
+                    self.dock_layout = layout.placement;
+                    messages.push("Dock layout applied.".into());
+                }
                 if messages.is_empty() {
                     "No new folders to open.".into()
                 } else {
@@ -319,10 +451,47 @@ impl Browser {
             }
             Err(NamedWorkspaceOpenError::Invalid) => "That saved workspace is invalid.".into(),
         };
-        if let Some(dialog) = &mut self.workspace_dialog {
-            dialog.status = Some(status.into());
+        self.named_open_status(status, cx);
+    }
+
+    fn named_workspace_tab(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let modifiers = event.keystroke.modifiers;
+        if event.keystroke.key != "tab"
+            || modifiers.control
+            || modifiers.alt
+            || modifiers.platform
+            || modifiers.function
+        {
+            return;
         }
-        cx.notify();
+        let Some(dialog) = self
+            .workspace_dialog
+            .as_ref()
+            .filter(|dialog| !dialog.saving)
+        else {
+            return;
+        };
+        let input = dialog.input.read(cx).focus.clone();
+        let focus = if matches!(dialog.edit, WorkspaceEdit::Remove(_)) {
+            vec![dialog.cancel_focus.clone(), dialog.remove_focus.clone()]
+        } else if dialog.ready_to_open() && !dialog.open_focus.is_empty() {
+            let mut focus = vec![input, dialog.layout_focus.clone()];
+            focus.extend(dialog.open_focus.iter().cloned());
+            focus
+        } else {
+            vec![input]
+        };
+        let current = focus.iter().position(|handle| handle.is_focused(window));
+        let next = current.map_or(0, |i| {
+            (i + if modifiers.shift { focus.len() - 1 } else { 1 }) % focus.len()
+        });
+        focus[next].focus(window, cx);
+        cx.stop_propagation();
     }
 
     pub(super) fn workspace_dialog_overlay(
@@ -335,6 +504,7 @@ impl Browser {
         let width = (f32::from(window.viewport_size().width) - 24.).clamp(180., 550.);
         let height = (f32::from(window.viewport_size().height) - 24.).clamp(200., 450.);
         let ready = dialog.loaded && !dialog.saving;
+        let dialog_id = dialog.id;
         let adding = matches!(dialog.edit, WorkspaceEdit::Save);
         let removing = match &dialog.edit {
             WorkspaceEdit::Remove(name) => Some(name.clone()),
@@ -346,19 +516,7 @@ impl Browser {
                 .inset_0()
                 .occlude()
                 .key_context("NamedWorkspace")
-                .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                    let Some(dialog) = this.workspace_dialog.as_ref().filter(|d| !d.saving
-                        && matches!(d.edit, WorkspaceEdit::Remove(_))) else { return; };
-                    if event.keystroke.key == "tab" {
-                        let next = if dialog.cancel_focus.is_focused(window) {
-                            dialog.remove_focus.clone()
-                        } else {
-                            dialog.cancel_focus.clone()
-                        };
-                        next.focus(window, cx);
-                        cx.stop_propagation();
-                    }
-                }))
+                .on_key_down(cx.listener(Browser::named_workspace_tab))
                 .bg(rgba(palette.scrim))
                 .flex()
                 .items_center()
@@ -427,6 +585,26 @@ impl Browser {
                                             this.edit_named_workspace(WorkspaceEdit::Save, window, cx);
                                         }))
                                 ))
+                                .when(dialog.ready_to_open() && !dialog.open_focus.is_empty(), |form| {
+                                    let checked = dialog.use_saved_layout;
+                                    form.child(
+                                        div().id("workspace-use-layout")
+                                            .track_focus(&dialog.layout_focus)
+                                            .role(gpui::Role::CheckBox)
+                                            .aria_toggled(if checked { gpui::Toggled::True } else { gpui::Toggled::False })
+                                            .aria_label("Use saved dock layout when opening")
+                                            .flex().items_center().gap_2().rounded_md().px_1()
+                                            .min_h(px(30.)).cursor_pointer()
+                                            .hover(|style| style.bg(rgb(palette.file_hover)))
+                                            .focus(|style| style.bg(rgb(palette.file_hover)))
+                                            .child(div().size(px(16.)).flex_shrink_0().flex()
+                                                .items_center().justify_center()
+                                                .border_1().rounded_sm().border_color(rgb(palette.muted))
+                                                .when(checked, |box_| box_.bg(rgb(palette.accent_soft)).child("✓")))
+                                            .child(div().min_w_0().child("Use saved dock layout when opening"))
+                                            .on_click(cx.listener(move |this, _, _, cx| this.toggle_named_layout(dialog_id, cx))),
+                                    )
+                                })
                                 .when_some(dialog.status.clone(), |form, status| {
                                     form.child(div().text_color(rgb(palette.muted)).child(status))
                                 })
@@ -494,11 +672,14 @@ impl Browser {
                                                             "Open workspace {name}"
                                                         ))
                                                         .when(ready && adding, |item| {
-                                                            item.on_click(cx.listener(
-                                                                move |this, _, _, cx| {
-                                                                    this.open_named_workspace(&name, cx);
-                                                                },
-                                                            ))
+                                                            item.track_focus(&dialog.open_focus[i])
+                                                                .role(gpui::Role::Button)
+                                                                .focus(|style| style.bg(rgb(palette.file_hover)))
+                                                                .on_click(cx.listener(
+                                                                    move |this, _, window, cx| {
+                                                                        this.open_named_workspace(dialog_id, &name, window, cx);
+                                                                    },
+                                                                ))
                                                         }),
                                                 )
                                         }),

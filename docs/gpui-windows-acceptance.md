@@ -61,6 +61,11 @@ separate from default-open and the Linux-only terminal and ZIP extraction UI.
   Check both on the actual Windows renderer; testing on a second display
   scale is separate evidence. Do not expect the Linux-only Crop action in
   Windows Quick Preview.
+- In both Joined and Islands, drag Places over Details and compare the
+  highlighted target with the committed drop. Repeat near the target
+  boundary, at the original scale and, if available, a second display
+  scale. Record the visual placement without assuming either renderer is
+  wrong; the native Windows drag has not been run here.
 - In Settings → Themes → Custom, preview four identifiable hex colors. Cancel
   once and verify the existing theme; reopen, enter an invalid value, and
   verify Save is unavailable. Save a valid palette, confirm it after restart,

@@ -145,6 +145,21 @@ impl TerminalPane {
     pub(super) fn focused(&self, window: &Window) -> bool {
         self.focus.is_focused(window)
     }
+
+    pub(super) fn resizing(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    pub(super) fn focused_handle(&self, window: &Window) -> Option<FocusHandle> {
+        [&self.focus, &self.grip_focus]
+            .into_iter()
+            .find(|handle| handle.is_focused(window))
+            .cloned()
+    }
+
+    pub(super) fn owns_focus_handle(&self, handle: &FocusHandle) -> bool {
+        &self.focus == handle || &self.grip_focus == handle
+    }
 }
 
 fn foreground_ink(palette: wanderer_gpui::theme_palette::Palette) -> [u32; 16] {

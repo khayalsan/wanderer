@@ -1,6 +1,8 @@
 //! The preferred split survives a temporary narrow-window stack and clamping.
 pub const DIVIDER: f32 = 8.;
 pub const ACROSS_MIN_WIDTH: f32 = 475.;
+const MIN_PANE_WIDTH: f32 = 216.;
+const MIN_PANE_HEIGHT: f32 = 134.;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub enum Axis {
@@ -57,16 +59,25 @@ impl SplitLayout {
         }
     }
 
-    pub fn geometry(self, width: f32, height: f32) -> SplitGeometry {
+    fn axis_and_space(self, width: f32, height: f32) -> (Axis, f32, f32) {
         let axis = if width < ACROSS_MIN_WIDTH {
             Axis::Down
         } else {
             self.preferred
         };
-        let (space, min): (f32, f32) = match axis {
-            Axis::Across => (width, 216.),
-            Axis::Down => (height, 134.),
-        };
+        match axis {
+            Axis::Across => (axis, width, MIN_PANE_WIDTH),
+            Axis::Down => (axis, height, MIN_PANE_HEIGHT),
+        }
+    }
+
+    pub(crate) fn fits_both_panes(self, width: f32, height: f32) -> bool {
+        let (_, space, min) = self.axis_and_space(width, height);
+        space >= min * 2. + DIVIDER
+    }
+
+    pub fn geometry(self, width: f32, height: f32) -> SplitGeometry {
+        let (axis, space, min) = self.axis_and_space(width, height);
         let extent = (space - DIVIDER).max(0.);
         let min = min.min(extent / 2.);
         let first = (extent * self.ratio(axis)).round().clamp(min, extent - min);
