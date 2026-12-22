@@ -74,6 +74,15 @@ pub struct PaneTypesOrigin {
     pane_activation: u64,
 }
 
+/// Short-lived presentation receipt only for starting a Compress review.
+/// It does not grant any filesystem access or apply a generic group action.
+#[derive(Clone)]
+pub struct CompressSelection {
+    origin: PaneTypesOrigin,
+    membership: Arc<()>,
+    count: usize,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MeasuredOrderRejection {
     StaleProjection,
@@ -340,6 +349,62 @@ impl Panes {
         self.active == origin.view.pane
             && self.active_revision == origin.pane_activation
             && self.is_visual_selection_current(&origin.view)
+    }
+
+    /// Cheap capture from the exact active settled projection and all members.
+    /// A mixed or oversized selection cannot be silently reduced to files.
+    pub fn compress_selection(&self) -> Option<CompressSelection> {
+        let tab = self.active().tab();
+        let count = tab.visual_selection_count();
+        let summary = tab.visual_selection_summary()?;
+        if !(2..=8).contains(&count)
+            || summary.files != count
+            || summary.folders != 0
+            || summary.links != 0
+        {
+            return None;
+        }
+        Some(CompressSelection {
+            origin: self.folder_types_origin()?,
+            membership: tab.visual_selection_revision()?,
+            count,
+        })
+    }
+
+    pub fn is_compress_selection_current(&self, receipt: &CompressSelection) -> bool {
+        self.is_folder_types_current(&receipt.origin)
+            && self.active().tab().visual_selection_count() == receipt.count
+            && self.active().tab().visual_selection_revision()
+                .is_some_and(|current| Arc::ptr_eq(&current, &receipt.membership))
+    }
+
+    /// Return the exact visible group in committed display order, never a
+    /// subset. Existing checked archive Review must independently open it.
+    pub fn compress_selection_rows(
+        &self,
+        receipt: &CompressSelection,
+    ) -> Option<Vec<crate::navigation::Row>> {
+        if !self.is_compress_selection_current(receipt) {
+            return None;
+        }
+        let view = &receipt.origin.view;
+        let tab = self.active().tab();
+        let mut selected = Vec::with_capacity(receipt.count);
+        for &index in view.order.iter() {
+            let row = view.location.rows.get(index)?;
+            if !tab.visual_selected(&row.path) {
+                continue;
+            }
+            if row.kind != Kind::File
+                || row.path.parent() != Some(view.location.path.as_path())
+                || selected.len() == receipt.count
+                || selected.iter().any(|earlier: &crate::navigation::Row| earlier.path == row.path)
+            {
+                return None;
+            }
+            selected.push(row.clone());
+        }
+        (selected.len() == receipt.count).then_some(selected)
     }
 
     /// Plans public direct-child names from the active pane's exact view.
@@ -1705,6 +1770,98 @@ mod tests {
             tab.visual_selected(summary) && tab.visual_selected(txt) && tab.visual_selected(csv)
         );
         assert!(!tab.visual_selected(folder));
+    }
+
+    #[test]
+    fn compress_uses_exact_order_and_rejects_membership_or_pane_aba() {
+        let mut panes = Panes::new();
+        let left = PaneId::Primary;
+        open_listed_fixture(&mut panes, left);
+        let right = panes.open_split();
+        let txt = Path::new("/fixture/notes.txt");
+        let csv = Path::new("/fixture/notes.csv");
+        let view = panes.visual_selection_origin(left).unwrap();
+        assert!(panes.edit_visual_selection(&view, txt, SelectionEdit::Replace));
+        assert!(panes.edit_visual_selection(&view, csv, SelectionEdit::Toggle));
+        let receipt = panes.compress_selection().unwrap();
+        let rows = panes.compress_selection_rows(&receipt).unwrap();
+        let expected = panes.active().tab().visible_rows()
+            .filter(|row| row.path == txt || row.path == csv)
+            .map(|row| row.path.as_path()).collect::<Vec<_>>();
+        assert_eq!(rows.iter().map(|row| row.path.as_path()).collect::<Vec<_>>(), expected);
+        assert!(panes.edit_visual_selection(&view, csv, SelectionEdit::Toggle));
+        assert!(panes.edit_visual_selection(&view, csv, SelectionEdit::Toggle));
+        assert!(panes.compress_selection_rows(&receipt).is_none());
+        let receipt = panes.compress_selection().unwrap();
+        assert!(panes.activate(right));
+        assert!(panes.compress_selection().is_none());
+        assert!(panes.activate(left));
+        assert!(panes.compress_selection_rows(&receipt).is_none());
+    }
+
+    #[test]
+    fn compress_never_drops_a_selected_folder_to_make_a_file_only_subset() {
+        let mut panes = Panes::new();
+        let pane = PaneId::Primary;
+        open_listed_fixture(&mut panes, pane);
+        let view = panes.visual_selection_origin(pane).unwrap();
+        for (path, edit) in [
+            ("/fixture/notes.txt", SelectionEdit::Replace),
+            ("/fixture/notes.csv", SelectionEdit::Toggle),
+            ("/fixture/reviews", SelectionEdit::Toggle),
+        ] {
+            assert!(panes.edit_visual_selection(&view, Path::new(path), edit));
+        }
+        assert_eq!(panes.active().tab().visual_selection_count(), 3);
+        assert!(panes.compress_selection().is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn compress_selection_keeps_public_cohort_with_display_only_hidden_sibling() {
+        let mut panes = Panes::new();
+        let pane = PaneId::Primary;
+        let mut fixture = listed_fixture();
+        fixture.hidden_rows.push(crate::navigation::Row {
+            name: ".hidden.txt".into(),
+            path: "/fixture/.hidden.txt".into(),
+            kind: Kind::File,
+            size: Some(4),
+            modified: None,
+        });
+        let open = panes.begin(pane, fixture.path.clone(), Intent::Open).unwrap();
+        assert!(panes.finish(open, Ok(fixture)));
+        assert!(panes.primary_mut().tab_mut().toggle_hidden());
+        let view = panes.visual_selection_origin(pane).unwrap();
+        assert!(panes.primary().tab().display_order().iter().any(|&index| index >= view.location.rows.len()));
+        assert!(panes.edit_visual_selection(&view, Path::new("/fixture/notes.txt"), SelectionEdit::Replace));
+        assert!(panes.edit_visual_selection(&view, Path::new("/fixture/notes.csv"), SelectionEdit::Toggle));
+        let receipt = panes.compress_selection().unwrap();
+        assert_eq!(panes.compress_selection_rows(&receipt).unwrap().len(), 2);
+        assert!(!panes.edit_visual_selection(&view, Path::new("/fixture/.hidden.txt"), SelectionEdit::Toggle));
+    }
+
+    #[test]
+    fn compress_selection_rejects_a_nine_file_cohort() {
+        let mut panes = Panes::new();
+        let pane = PaneId::Primary;
+        let mut fixture = location("/fixture");
+        for i in 0..9 {
+            let name = format!("file-{i}.txt");
+            fixture.rows.push(crate::navigation::Row {
+                path: fixture.path.join(&name),
+                name,
+                kind: Kind::File,
+                size: Some(2),
+                modified: None,
+            });
+        }
+        let open = panes.begin(pane, fixture.path.clone(), Intent::Open).unwrap();
+        assert!(panes.finish(open, Ok(fixture)));
+        let view = panes.visual_selection_origin(pane).unwrap();
+        assert!(panes.select_all_visible(&view));
+        assert_eq!(panes.active().tab().visual_selection_count(), 9);
+        assert!(panes.compress_selection().is_none());
     }
 
     #[test]

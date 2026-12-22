@@ -6,7 +6,9 @@ use crate::sidebar_view::Section;
 use std::path::Path;
 use wanderer_gpui::panes::EditPathOrigin;
 #[cfg(target_os = "linux")]
-use wanderer_gpui::panes::{ActiveFolderOrigin, OrdinarySelectionOrigin, PaneTypesOrigin};
+use wanderer_gpui::panes::{
+    ActiveFolderOrigin, CompressSelection, OrdinarySelectionOrigin, PaneTypesOrigin,
+};
 
 const WIDTH: f32 = 220.;
 const ROW_HEIGHT: f32 = 34.;
@@ -53,6 +55,8 @@ enum Command {
     Duplicate,
     #[cfg(target_os = "linux")]
     CreateZip,
+    #[cfg(target_os = "linux")]
+    CompressSelection,
     RemovePin,
     Refresh,
     EditPath,
@@ -75,7 +79,9 @@ impl Command {
             #[cfg(target_os = "linux")]
             Self::Duplicate => "Duplicate…",
             #[cfg(target_os = "linux")]
-            Self::CreateZip => "Create ZIP…",
+            Self::CreateZip => "Compress…",
+            #[cfg(target_os = "linux")]
+            Self::CompressSelection => "Compress…",
             Self::RemovePin => "Remove pin",
             Self::Refresh => "Refresh folder",
             Self::EditPath => "Edit path…",
@@ -95,6 +101,8 @@ enum Subject {
         can_duplicate: bool,
     },
     Background,
+    #[cfg(target_os = "linux")]
+    CompressSelection,
     Sidebar {
         section: Section,
         can_unpin: bool,
@@ -127,7 +135,12 @@ impl Subject {
                 kind: Kind::File,
                 can_open_document: false,
                 can_duplicate: true,
-            } => &[Command::Preview, Command::CopyOrMove, Command::Duplicate, Command::CreateZip],
+            } => &[
+                Command::Preview,
+                Command::CopyOrMove,
+                Command::Duplicate,
+                Command::CreateZip,
+            ],
             #[cfg(target_os = "linux")]
             Self::FileRow {
                 kind: Kind::File,
@@ -141,12 +154,18 @@ impl Subject {
                 Command::CreateZip,
             ],
             #[cfg(target_os = "linux")]
-            Self::FileRow { kind: Kind::File, .. } => &[Command::Preview, Command::CopyOrMove, Command::CreateZip],
+            Self::FileRow {
+                kind: Kind::File, ..
+            } => &[Command::Preview, Command::CopyOrMove, Command::CreateZip],
             #[cfg(not(target_os = "linux"))]
-            Self::FileRow { kind: Kind::File, .. } => &[Command::Preview, Command::CopyOrMove],
+            Self::FileRow {
+                kind: Kind::File, ..
+            } => &[Command::Preview, Command::CopyOrMove],
             Self::FileRow {
                 kind: Kind::Link, ..
             } => &[],
+            #[cfg(target_os = "linux")]
+            Self::CompressSelection => &[Command::CompressSelection],
             Self::Background => &[
                 #[cfg(target_os = "linux")]
                 Command::NewFolder,
@@ -181,6 +200,8 @@ impl Subject {
         match self {
             Self::FileRow { .. } => "File actions",
             Self::Background => "Folder actions",
+            #[cfg(target_os = "linux")]
+            Self::CompressSelection => "Compress selected files",
             Self::Sidebar {
                 section: Section::Places,
                 ..
@@ -255,6 +276,8 @@ pub(super) struct RowMenu {
     #[cfg(target_os = "linux")]
     duplicate: Option<crate::file_action_dialog::DuplicateOffer>,
     #[cfg(target_os = "linux")]
+    compress: Option<CompressSelection>,
+    #[cfg(target_os = "linux")]
     pin: Option<PinOffer>,
     #[cfg(target_os = "linux")]
     _pin_window_leases: Vec<Subscription>,
@@ -317,6 +340,26 @@ impl Browser {
     ) {
         self.last_plain_row_click = None;
         let pane = view.pane();
+        #[cfg(target_os = "linux")]
+        if !self.workspace_modal_open()
+            && window.is_visible()
+            && window.is_window_active()
+            && pane == self.state.active_id()
+            && self.state.is_visual_selection_current(view)
+            && self.state.active().tab().visual_selected(&path)
+            && let Some(compress) = self.state.compress_selection()
+            && let Some(origin) = self.state.edit_path_origin()
+        {
+            self.open_row_menu(origin, path, Subject::CompressSelection, point, window, cx);
+            if self.state.is_compress_selection_current(&compress) {
+                if let Some(menu) = &mut self.row_menu {
+                    menu.compress = Some(compress);
+                }
+            } else {
+                self.dismiss_row_menu(window, cx);
+            }
+            return;
+        }
         if self.workspace_modal_open()
             || self
                 .state
@@ -456,7 +499,8 @@ impl Browser {
         {
             let pin = menu.pin.take().is_some();
             let duplicate = menu.duplicate.take().is_some();
-            if pin || duplicate {
+            let compress = menu.compress.take().is_some();
+            if pin || duplicate || compress {
                 cx.notify();
             }
         }
@@ -630,7 +674,7 @@ impl Browser {
         #[cfg(target_os = "linux")]
         let mut pin_window_leases = Vec::new();
         #[cfg(target_os = "linux")]
-        if pin.is_some() || duplicate.is_some() {
+        if pin.is_some() || duplicate.is_some() || matches!(subject, Subject::CompressSelection) {
             let instance = focus.clone();
             pin_window_leases.push(cx.observe_window_bounds(window, move |this, _, cx| {
                 this.retire_context_offers(&instance, cx);
@@ -663,6 +707,8 @@ impl Browser {
             opened: Instant::now(),
             #[cfg(target_os = "linux")]
             duplicate,
+            #[cfg(target_os = "linux")]
+            compress: None,
             #[cfg(target_os = "linux")]
             pin,
             #[cfg(target_os = "linux")]
@@ -748,6 +794,20 @@ impl Browser {
                     return;
                 }
             }
+            #[cfg(target_os = "linux")]
+            Subject::CompressSelection => {
+                if !tab_menu_focused
+                    || !window.is_window_active()
+                    || !window.is_visible()
+                    || !self.state.active().tab().visual_selected(&menu.row)
+                    || !menu
+                        .compress
+                        .as_ref()
+                        .is_some_and(|offer| self.state.is_compress_selection_current(offer))
+                {
+                    return;
+                }
+            }
             Subject::Background => {
                 if menu.origin.base() != menu.row {
                     return;
@@ -787,7 +847,13 @@ impl Browser {
             #[cfg(target_os = "linux")]
             Command::CreateZip if tab_menu_focused => self.open_zip_create(window, cx),
             #[cfg(target_os = "linux")]
-            Command::CreateZip => {},
+            Command::CreateZip => {}
+            #[cfg(target_os = "linux")]
+            Command::CompressSelection => {
+                if let Some(offer) = menu.compress {
+                    self.open_compress_selection(offer, window, cx);
+                }
+            }
             Command::RemovePin => self.remove_sidebar_pin(&menu.row, cx),
             Command::Refresh => self.go_in(menu.origin.key().0, menu.row, Intent::Refresh, cx),
             Command::EditPath => self.open_path_edit(window, cx),
@@ -917,6 +983,13 @@ impl Browser {
                                 }
                                 "enter" | "space" => {
                                     let action = actions[menu.current];
+                                    #[cfg(target_os = "linux")]
+                                    if action == Command::CompressSelection
+                                        && (event.is_held || event.keystroke.modifiers.modified())
+                                    {
+                                        cx.stop_propagation();
+                                        return;
+                                    }
                                     this.commit_row_menu(action, &keyboard_instance, w, cx);
                                 }
                                 "escape" => {
@@ -965,7 +1038,13 @@ impl Browser {
                                         })
                                         .child(command.label()),
                                 )
-                                .on_click(cx.listener(move |this, _, w, cx| {
+                                .on_click(cx.listener(move |this, _event, w, cx| {
+                                    #[cfg(target_os = "linux")]
+                                    if command == Command::CompressSelection
+                                        && !crate::zip_create_view::deliberate(_event, w)
+                                    {
+                                        return;
+                                    }
                                     this.commit_row_menu(command, &instance, w, cx)
                                 }))
                         }))

@@ -4,6 +4,7 @@ use crate::navigation::{Kind, Row};
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -46,6 +47,7 @@ impl SelectionSummary {
 
 #[derive(Default)]
 pub(crate) struct VisibleSelection {
+    revision: Arc<()>,
     members: HashSet<PathBuf>,
     focus: Option<PathBuf>,
     anchor: Option<PathBuf>,
@@ -56,6 +58,7 @@ impl VisibleSelection {
     pub(crate) fn from_legacy(path: Option<PathBuf>) -> Self {
         if let Some(path) = path {
             return Self {
+                revision: Arc::new(()),
                 members: HashSet::from([path.clone()]),
                 focus: Some(path.clone()),
                 anchor: Some(path),
@@ -81,6 +84,12 @@ impl VisibleSelection {
         }
         selection.anchor = selection.focus.clone();
         selection
+    }
+
+    /// A retained witness cannot alias a later presentation selection, even
+    /// if the same members are removed and selected again.
+    pub(crate) fn revision(&self) -> Arc<()> {
+        self.revision.clone()
     }
 
     pub(crate) fn focus(&self) -> Option<&Path> {
@@ -117,6 +126,7 @@ impl VisibleSelection {
         target: usize,
         edit: SelectionEdit,
     ) {
+        self.revision = Arc::new(());
         let path = &rows[order[target]].path;
         match edit {
             SelectionEdit::Replace => {
@@ -157,6 +167,7 @@ impl VisibleSelection {
     /// Membership survives reordering but not removal from the current
     /// projection. A later broadened filter does not restore hidden rows.
     pub(crate) fn reconcile(&mut self, rows: &[Row], order: &[usize]) {
+        self.revision = Arc::new(());
         let mut previous = std::mem::take(&mut self.members);
         let mut first = None;
         let mut focus_visible = false;

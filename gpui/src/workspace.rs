@@ -345,6 +345,10 @@ impl Tab {
         )
     }
 
+    pub(crate) fn visual_selection_revision(&self) -> Option<Arc<()>> {
+        self.visual_selection.as_ref().map(VisibleSelection::revision)
+    }
+
     pub fn visual_selection_active(&self) -> bool {
         self.visual_selection.is_some()
     }
