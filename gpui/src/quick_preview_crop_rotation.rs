@@ -22,94 +22,6 @@ pub(super) fn single_left_click(event: &gpui::ClickEvent) -> bool {
             && !mouse.up.modifiers.modified())
 }
 
-fn keyboard_save_chord(stroke: &gpui::Keystroke) -> bool {
-    let m = stroke.modifiers;
-    stroke.key == "s" && m.control && !m.shift && !m.alt && !m.platform && !m.function
-}
-
-/// Keep the down state for the whole form (including before Review). X11
-/// marks auto-repeat presses is_held:false, so that flag cannot prove a
-/// fresh press. A held S can't arm after focus or phase changes; a held
-/// Enter/Space can't ever become Save because the physical key is different.
-#[derive(Default)]
-struct SaveKeys {
-    s_down: Cell<bool>,
-    armed: RefCell<Option<CropRotationEpoch>>,
-}
-
-impl SaveKeys {
-    fn down(&self, permit: Option<CropRotationEpoch>) {
-        if !self.s_down.replace(true) {
-            *self.armed.borrow_mut() = permit;
-        }
-    }
-    fn disarm(&self) {
-        self.armed.borrow_mut().take();
-    }
-    fn up(&self) -> Option<CropRotationEpoch> {
-        self.s_down.set(false);
-        self.armed.borrow_mut().take()
-    }
-}
-
-pub(super) fn track_keys(panel: Div, form: &Form, cx: &Context<Browser>) -> Div {
-    let press_id = form.id.clone();
-    let release_id = form.id.clone();
-    panel
-        .capture_key_down(
-            cx.listener(move |this, event: &gpui::KeyDownEvent, window, _cx| {
-                let Some(form) = this
-                    .quick_preview
-                    .as_ref()
-                    .and_then(|p| p.crop.as_ref())
-                    .filter(|f| Rc::ptr_eq(&f.id, &press_id))
-                else {
-                    return;
-                };
-                let stroke = &event.keystroke;
-                if stroke.key == "tab" {
-                    form.rotation.keys.disarm();
-                } else if stroke.key == "s" {
-                    let permit = match &form.rotation.phase {
-                        Phase::Reviewed { epoch, .. }
-                            if keyboard_save_chord(stroke)
-                                && form.rotation.save.is_focused(window)
-                                && window.is_window_active()
-                                && epoch.current() =>
-                        {
-                            Some(epoch.clone())
-                        }
-                        _ => None,
-                    };
-                    form.rotation.keys.down(permit);
-                }
-            }),
-        )
-        .capture_key_up(
-            cx.listener(move |this, event: &gpui::KeyUpEvent, window, cx| {
-                if event.keystroke.key != "s" {
-                    return;
-                }
-                let Some(form) = this
-                    .quick_preview
-                    .as_ref()
-                    .and_then(|p| p.crop.as_ref())
-                    .filter(|f| Rc::ptr_eq(&f.id, &release_id))
-                else {
-                    return;
-                };
-                let armed = form.rotation.keys.up();
-                if keyboard_save_chord(&event.keystroke)
-                    && form.rotation.save.is_focused(window)
-                    && let Some(epoch) = armed
-                {
-                    cx.stop_propagation();
-                    this.save_rotation(&release_id, &epoch, window, cx);
-                }
-            }),
-        )
-}
-
 struct PaintSlot {
     open: Cell<bool>,
     current: RefCell<Option<CropRotationPresented>>,
@@ -169,8 +81,6 @@ pub(super) struct State {
     rotate: FocusHandle,
     back: FocusHandle,
     review: FocusHandle,
-    save: FocusHandle,
-    keys: SaveKeys,
 }
 
 pub(super) enum Back {
@@ -187,8 +97,6 @@ impl State {
             rotate: cx.focus_handle(),
             back: cx.focus_handle(),
             review: cx.focus_handle(),
-            save: cx.focus_handle(),
-            keys: SaveKeys::default(),
         }
     }
 
@@ -213,7 +121,6 @@ impl State {
     }
 
     pub(super) fn invalidate(&self) {
-        self.keys.disarm();
         match &self.phase {
             Phase::Original | Phase::Finished { .. } => {}
             Phase::Rotating(ticket) => ticket.cancel(),
@@ -298,14 +205,13 @@ pub(super) fn surface(
             "Back to original",
         ),
         Phase::Checking { .. } => ("Checking crop and destination…", None, "Cancel"),
-        Phase::Reviewed { .. } => ("Review rotated copy", Some(state.save.clone()), "Cancel"),
+        Phase::Reviewed { .. } => ("Review rotated copy", None, "Cancel"),
         Phase::Saving { .. } => ("Saving rotated copy…", None, "Stop saving"),
         Phase::Finished { .. } => ("Rotated copy", None, "Done"),
     };
     let back = state.back.clone();
     let key_back = back.clone();
     let key_primary = primary.clone();
-    let review = matches!(state.phase, Phase::Inspect { .. });
     let save_epoch = match &state.phase {
         Phase::Reviewed { epoch, .. } => Some(epoch.clone()),
         _ => None,
@@ -357,9 +263,7 @@ pub(super) fn surface(
                             .as_ref()
                             .is_some_and(|focus| focus.is_focused(window))
                         {
-                            if review {
-                                this.review_rotation(&key_id, window, cx);
-                            }
+                            this.review_rotation(&key_id, window, cx);
                         }
                     }
                     _ => {}
@@ -368,7 +272,6 @@ pub(super) fn surface(
             }),
         )
         .child(div().text_lg().child(title));
-    panel = track_keys(panel, form, cx);
     match &state.phase {
         Phase::Inspect { scene, paint } => {
             panel = panel.child(picture(scene, paint, stable, cx)).child(
@@ -391,7 +294,7 @@ pub(super) fn surface(
                     div()
                         .text_xs()
                         .text_color(rgb(palette.muted))
-                        .child("Keyboard: focus Save copy, then press Ctrl+S."),
+                        .child("Click Save copy to confirm."),
                 );
             }
         }
@@ -437,38 +340,38 @@ pub(super) fn surface(
                 this.back_from_crop(window, cx);
             })),
     );
-    let footer = if let Some(focus) = primary {
-        let enabled = !matches!(&state.phase, Phase::Reviewed { epoch, .. } if !epoch.current());
+    // X11 can report a logical key-up before physical release. Review stays
+    // keyboard-accessible, but it must not turn a key repeat into a write.
+    let footer = if let Some(epoch) = save_epoch {
         footer.child(
-            button(
-                cx,
-                if review {
-                    "review-rotated-crop"
+            button(cx, "save-rotated-crop", "Save copy")
+                .role(gpui::Role::Button)
+                .bg(rgb(palette.accent_soft))
+                .on_click(cx.listener(
+                    move |this, event: &gpui::ClickEvent, window, cx| {
+                        if single_left_click(event) {
+                            this.save_rotation(&mouse_id, &epoch, window, cx);
+                        }
+                    },
+                )),
+        )
+    } else if let Some(focus) = primary {
+        footer.child(
+            button(cx, "review-rotated-crop", "Review copy")
+                .track_focus(&focus)
+                .role(gpui::Role::Button)
+                .bg(rgb(if focus.is_focused(window) {
+                    palette.control_hover
                 } else {
-                    "save-rotated-crop"
-                },
-                if review { "Review copy" } else { "Save copy" },
-            )
-            .track_focus(&focus)
-            .role(gpui::Role::Button)
-            .when(!review, |b| b.aria_keyshortcuts("Control+S"))
-            .bg(rgb(if focus.is_focused(window) {
-                palette.control_hover
-            } else {
-                palette.accent_soft
-            }))
-            .on_click(cx.listener(
-                move |this, event: &gpui::ClickEvent, window, cx| {
-                    if enabled && single_left_click(event) {
-                        if review {
+                    palette.accent_soft
+                }))
+                .on_click(cx.listener(
+                    move |this, event: &gpui::ClickEvent, window, cx| {
+                        if single_left_click(event) {
                             this.review_rotation(&mouse_id, window, cx);
                         }
-                        if let Some(epoch) = &save_epoch {
-                            this.save_rotation(&mouse_id, epoch, window, cx);
-                        }
-                    }
-                },
-            )),
+                    },
+                )),
         )
     } else {
         footer
@@ -798,22 +701,5 @@ mod input_tests {
             assert!(!single_left_click(&click(down, up, clicks)));
         }
         assert!(!single_left_click(&ClickEvent::default()));
-    }
-
-    #[test]
-    fn keyboard_save_uses_distinct_unambiguous_chord() {
-        let parsed = |s| gpui::Keystroke::parse(s).unwrap();
-        assert!(keyboard_save_chord(&parsed("ctrl-s")));
-        for wrong in [
-            "enter",
-            "space",
-            "ctrl-enter",
-            "s",
-            "alt-s",
-            "ctrl-shift-s",
-            "ctrl-alt-s",
-        ] {
-            assert!(!keyboard_save_chord(&parsed(wrong)), "{wrong}");
-        }
     }
 }

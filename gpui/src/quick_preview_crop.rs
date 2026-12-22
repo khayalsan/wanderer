@@ -684,7 +684,6 @@ impl Browser {
                 }),
             )
             .child(div().text_lg().child("Crop photo"));
-        body = rotation::track_keys(body, form, cx);
 
         #[cfg(all(test, feature = "dev-crop-scene"))]
         if form.dev.ready() {
