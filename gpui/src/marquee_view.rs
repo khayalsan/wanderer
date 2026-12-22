@@ -1,6 +1,6 @@
 //! Pointer-only, visual file selection on the already-rendered uniform body.
-//! No edge autoscroll in this first slice: a wheel/offset/layout change
-//! cancels rather than guessing at unpainted geometry or taking over scrolling.
+//! Only Linux's explicitly owned edge tick may change the expected scroll
+//! offset. Manual scrolling and any unrecognized geometry change cancel.
 use super::{Browser, PaneId, VisualSelectionOrigin};
 use gpui::{
     App, Bounds, Context, DispatchPhase, Div, MouseButton, MouseDownEvent, MouseEvent,
@@ -10,14 +10,26 @@ use gpui::{
 use std::{cell::Cell, rc::Rc, sync::Arc};
 use wanderer_gpui::{marquee, pane_zoom::Geometry};
 
+#[cfg(target_os = "linux")]
+mod edge;
+
+#[derive(Clone, Copy)]
+struct Paint {
+    bounds: Bounds<Pixels>,
+    #[cfg(target_os = "linux")]
+    hitbox: gpui::HitboxId,
+}
+
 pub(super) struct Marquee {
     origin: VisualSelectionOrigin,
     order: Arc<[usize]>,
-    initial: marquee::Viewport,
+    expected: marquee::Viewport,
     layout: marquee::Layout,
     gesture: marquee::Gesture,
     baseline: Vec<usize>,
     preview: Option<Preview>,
+    #[cfg(target_os = "linux")]
+    edge: Option<edge::Session>,
 }
 
 struct Preview {
@@ -32,6 +44,8 @@ pub(super) struct Body {
     geometry: Geometry,
     grid: bool,
     scroll: ScrollHandle,
+    #[cfg(target_os = "linux")]
+    scroll_owner: gpui::UniformListScrollHandle,
 }
 
 fn pointer(p: gpui::Point<Pixels>) -> marquee::Point {
@@ -64,14 +78,17 @@ impl Body {
         order: Arc<[usize]>,
         geometry: Geometry,
         grid: bool,
-        scroll: ScrollHandle,
+        list: gpui::UniformListScrollHandle,
     ) -> Self {
+        let scroll = list.0.borrow().base_handle.clone();
         Self {
             origin,
             order,
             geometry,
             grid,
             scroll,
+            #[cfg(target_os = "linux")]
+            scroll_owner: list,
         }
     }
 
@@ -129,17 +146,20 @@ impl Body {
         let press_body = Rc::new(self);
         let paint_body = press_body.clone();
         let pane = press_body.origin.pane();
-        let preview = browser
-            .marquee
-            .as_ref()
-            .filter(|live| {
-                live.origin.pane() == pane && Arc::ptr_eq(&live.order, &press_body.order)
-            })
-            .and_then(|live| {
-                live.preview
-                    .as_ref()
-                    .map(|preview| (live.initial, live.layout, preview.paint))
-            });
+        let live = browser.marquee.as_ref().filter(|live| {
+            live.origin.pane() == pane && Arc::ptr_eq(&live.order, &press_body.order)
+        });
+        let preview = live.and_then(|live| {
+            live.preview
+                .as_ref()
+                .map(|p| (live.expected, live.layout, p.paint))
+        });
+        #[cfg(target_os = "linux")]
+        let edge = live.and_then(|live| {
+            live.edge
+                .as_ref()
+                .map(|armed| (live.expected, live.layout, armed.clone()))
+        });
         let palette = super::workspace_palette::get(cx);
         let entity = cx.entity().downgrade();
         body.on_mouse_down(
@@ -147,21 +167,27 @@ impl Body {
             cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                 // Bubble: actual file tiles/rows (including display-only
                 // hidden entries) stop this event before it reaches the body.
-                let Some(bounds) = viewport.get() else { return };
-                if this.begin_marquee(&press_body, bounds, event, window, cx) {
+                let Some(paint) = viewport.get() else { return };
+                if this.begin_marquee(&press_body, paint, event, window, cx) {
                     cx.stop_propagation();
                 }
             }),
         )
         .child(
             canvas(
-                |_, _, _| (),
-                move |bounds, (), window, _| {
-                    painted_bounds.set(Some(bounds));
+                |bounds, _window, _| Paint {
+                    bounds,
+                    #[cfg(target_os = "linux")]
+                    hitbox: _window
+                        .insert_hitbox(bounds, gpui::HitboxBehavior::Normal)
+                        .id,
+                },
+                move |bounds, paint, window, _| {
+                    painted_bounds.set(Some(paint));
                     let exact_view = paint_body.viewport(bounds);
                     let layout = paint_body.layout(exact_view);
-                    if let Some((initial, old_layout, rect)) = preview
-                        && initial == exact_view
+                    if let Some((expected, old_layout, rect)) = preview
+                        && expected == exact_view
                         && old_layout == layout
                     {
                         let clipped = Bounds::new(
@@ -179,6 +205,13 @@ impl Body {
                             );
                         }
                     }
+                    #[cfg(target_os = "linux")]
+                    if let Some((expected, edge_layout, edge)) = edge
+                        && expected == exact_view
+                        && edge_layout == layout
+                    {
+                        edge.paint(&paint_body, paint, &entity, window, preview.is_some());
+                    }
                     let advance_body = paint_body.clone();
                     capture(
                         &entity,
@@ -194,7 +227,7 @@ impl Body {
                                     cx,
                                 );
                             } else {
-                                this.cancel_marquee_in(pane, cx);
+                                this.cancel_marquee_in(pane, window, cx);
                             }
                         },
                     );
@@ -215,18 +248,26 @@ impl Body {
                                     cx.stop_propagation();
                                 }
                             } else {
-                                this.cancel_marquee_in(pane, cx);
+                                this.cancel_marquee_in(pane, window, cx);
                             }
                         },
                     );
-                    capture(&entity, window, move |this, _: &MouseDownEvent, _, cx| {
-                        this.cancel_marquee_in(pane, cx);
-                    });
-                    capture(&entity, window, move |this, _: &MouseExitEvent, _, cx| {
-                        this.cancel_marquee_in(pane, cx);
-                    });
-                    capture(&entity, window, move |this, _: &ScrollEvent, _, cx| {
-                        this.cancel_marquee_in(pane, cx);
+                    capture(
+                        &entity,
+                        window,
+                        move |this, _: &MouseDownEvent, window, cx| {
+                            this.cancel_marquee_in(pane, window, cx);
+                        },
+                    );
+                    capture(
+                        &entity,
+                        window,
+                        move |this, _: &MouseExitEvent, window, cx| {
+                            this.cancel_marquee_in(pane, window, cx);
+                        },
+                    );
+                    capture(&entity, window, move |this, _: &ScrollEvent, window, cx| {
+                        this.cancel_marquee_in(pane, window, cx);
                     });
                 },
             )
@@ -252,26 +293,34 @@ impl Browser {
     }
 
     fn marquee_is_current(&self, live: &Marquee, window: &Window, cx: &App) -> bool {
+        #[cfg(target_os = "linux")]
+        if live
+            .edge
+            .as_ref()
+            .is_some_and(|edge| !edge.is_current(self, live.origin.pane(), window))
+        {
+            return false;
+        }
         self.marquee_available(live.origin.pane(), window, cx)
             && self.focus.is_focused(window)
             && self.state.is_visual_selection_current(&live.origin)
             && Arc::ptr_eq(&self.state.active().tab().display_order(), &live.order)
     }
 
-    pub fn sync_marquee(&mut self, window: &Window, cx: &mut Context<Self>) {
+    pub fn sync_marquee(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self
             .marquee
             .as_ref()
             .is_some_and(|live| !self.marquee_is_current(live, window, cx))
         {
-            self.cancel_marquee(cx);
+            self.cancel_marquee(window, cx);
         }
     }
 
     fn begin_marquee(
         &mut self,
         body: &Body,
-        bounds: Bounds<Pixels>,
+        paint: Paint,
         event: &MouseDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -289,7 +338,7 @@ impl Browser {
         if !Arc::ptr_eq(&tab.display_order(), &body.order) {
             return false;
         }
-        let viewport = body.viewport(bounds);
+        let viewport = body.viewport(paint.bounds);
         let layout = body.layout(viewport);
         let Ok(gesture) = marquee::Gesture::begin(viewport, layout, pointer(event.position)) else {
             return false;
@@ -319,11 +368,13 @@ impl Browser {
         self.marquee = Some(Marquee {
             origin: body.origin.clone(),
             order: body.order.clone(),
-            initial: viewport,
+            expected: viewport,
             layout,
             gesture,
             baseline,
             preview: None,
+            #[cfg(target_os = "linux")]
+            edge: edge::Session::begin(body, paint, window),
         });
         cx.notify();
         true
@@ -335,76 +386,109 @@ impl Browser {
         bounds: Bounds<Pixels>,
         position: gpui::Point<Pixels>,
         release: bool,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self
+        let Some(live) = self
             .marquee
             .as_ref()
-            .is_some_and(|live| live.origin.pane() == body.origin.pane())
+            .filter(|live| live.origin.pane() == body.origin.pane())
+        else {
+            return false;
+        };
+        let now = body.viewport(bounds);
+        let p = pointer(position);
+        let active = live.preview.is_some() || live.gesture.crossed_threshold(now, p) == Ok(true);
+        if live.expected != now
+            || live.layout != body.layout(now)
+            || !window_contains(window, position)
+            || !self.marquee_is_current(live, window, cx)
         {
+            self.cancel_marquee(window, cx);
             return false;
         }
-        let now = body.viewport(bounds);
-        let layout = body.layout(now);
-        let mut live = self.marquee.take().expect("matching gesture");
-        let mut committed = false;
-        let update = || {
-            if live.initial != now
-                || live.layout != layout
-                || !window_contains(window, position)
-                || !self.marquee_is_current(&live, window, cx)
-            {
-                return None;
-            }
-            let public_count = self.state.active().tab().location.as_ref()?.rows.len();
-            let p = pointer(position);
-            let active = live.preview.is_some() || live.gesture.crossed_threshold(now, p).ok()?;
-            if !active {
-                return (!release).then_some(live);
-            }
-            let frame = live
-                .gesture
-                .frame(now, p, live.order.len(), &live.baseline, |slot| {
-                    live.order[slot] < public_count
-                })
-                .ok()?;
+        if !active {
             if release {
-                committed =
-                    self.state
-                        .replace_from_marquee(&live.origin, &live.order, &frame.slots);
-                return None;
+                self.cancel_marquee(window, cx);
             }
-            let mut sorted = frame.slots;
-            sorted.sort_unstable();
-            live.preview = Some(Preview {
-                paint: frame.paint,
-                slots: sorted.into(),
-            });
-            Some(live)
+            return false;
+        }
+        let public_count = self
+            .state
+            .active()
+            .tab()
+            .location
+            .as_ref()
+            .map_or(0, |loc| loc.rows.len());
+        let Some(frame) = live.frame(now, p, public_count) else {
+            self.cancel_marquee(window, cx);
+            return false;
         };
-        self.marquee = update();
+        if release {
+            let committed =
+                self.state
+                    .replace_from_marquee(&live.origin, &live.order, &frame.slots);
+            self.cancel_marquee(window, cx);
+            return committed;
+        }
+        let live = self.marquee.as_mut().expect("matching gesture");
+        #[cfg(target_os = "linux")]
+        if let Some(edge) = &mut live.edge {
+            edge.observed_primary_move(position);
+        }
+        live.set_preview(frame);
         cx.notify();
-        committed
+        false
     }
 
-    fn cancel_marquee_in(&mut self, pane: PaneId, cx: &mut Context<Self>) {
+    fn cancel_marquee_in(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
         if self
             .marquee
             .as_ref()
             .is_some_and(|live| live.origin.pane() == pane)
         {
-            self.cancel_marquee(cx);
+            self.cancel_marquee(window, cx);
         }
     }
 
-    fn cancel_marquee(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.marquee.take().is_some() {
-            cx.notify();
-            true
-        } else {
-            false
+    fn cancel_marquee(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(_live) = self.marquee.take() else {
+            return false;
+        };
+        #[cfg(target_os = "linux")]
+        if let Some(edge) = _live.edge {
+            edge.release(_window);
         }
+        cx.notify();
+        true
+    }
+}
+
+impl Marquee {
+    fn frame(
+        &self,
+        viewport: marquee::Viewport,
+        position: marquee::Point,
+        public: usize,
+    ) -> Option<marquee::Frame> {
+        self.gesture
+            .frame(
+                viewport,
+                position,
+                self.order.len(),
+                &self.baseline,
+                |slot| self.order[slot] < public,
+            )
+            .ok()
+    }
+
+    fn set_preview(&mut self, frame: marquee::Frame) {
+        let mut sorted = frame.slots;
+        sorted.sort_unstable();
+        self.preview = Some(Preview {
+            paint: frame.paint,
+            slots: sorted.into(),
+        });
     }
 }
 
@@ -414,18 +498,18 @@ pub(super) fn window_guards(window: &mut Window, cx: &mut Context<Browser>) -> [
     [
         cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
-                this.cancel_marquee(cx);
+                this.cancel_marquee(window, cx);
             }
         }),
-        cx.observe_window_bounds(window, |this, _, cx| {
-            this.cancel_marquee(cx);
+        cx.observe_window_bounds(window, |this, window, cx| {
+            this.cancel_marquee(window, cx);
         }),
         cx.intercept_keystrokes(move |event, window, cx| {
             if id != window.window_handle().window_id() || event.keystroke.is_modifier_key() {
                 return;
             }
             let cancelled = entity
-                .update(cx, |this, cx| this.cancel_marquee(cx))
+                .update(cx, |this, cx| this.cancel_marquee(window, cx))
                 .unwrap_or(false);
             if cancelled && event.keystroke.key == "escape" && !event.keystroke.modifiers.modified()
             {

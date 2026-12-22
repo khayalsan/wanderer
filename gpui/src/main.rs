@@ -1541,7 +1541,7 @@ impl Browser {
                     order.clone(),
                     geometry,
                     grid,
-                    base_scroll.clone(),
+                    scroll.clone(),
                 )
             });
         let preview_selection = marquee

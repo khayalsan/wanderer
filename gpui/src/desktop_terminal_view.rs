@@ -81,22 +81,45 @@ impl Browser {
                 .flex_col()
                 .gap_1()
                 .child(
-                    button(
-                        cx,
-                        "desktop-terminal",
-                        if pending {
+                    div()
+                        .id("desktop-terminal")
+                        .h(px(30.))
+                        .px_2()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_md()
+                        .border_1()
+                        .text_xs()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .when(busy, |status| {
+                            // Locked GPUI lacks a disabled property for a Div.
+                            // Expose truthful inert status, not a clickable
+                            // button role for a handoff that cannot run.
+                            status
+                                .role(gpui::Role::Status)
+                                .aria_label("Desktop terminal launch in progress")
+                                .text_color(rgb(palette.muted))
+                                .border_color(rgb(palette.line))
+                                .bg(rgb(palette.preview))
+                        })
+                        .when(!busy, |button| {
+                            button
+                                .role(gpui::Role::Button)
+                                .aria_label("Open a desktop terminal in this folder")
+                                .border_color(rgb(palette.control_border))
+                                .bg(rgb(palette.control))
+                                .cursor_pointer()
+                                .hover(|style| style.bg(rgb(palette.control_hover)))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.open_terminal_here(path.clone(), cx);
+                                }))
+                        })
+                        .child(if pending {
                             "Opening Terminal…"
                         } else {
                             "Open in Terminal"
-                        },
-                    )
-                    .role(gpui::Role::Button)
-                    .aria_label("Open a desktop terminal in this folder")
-                    .when(!busy, |button| {
-                        button.on_click(cx.listener(move |this, _, _, cx| {
-                            this.open_terminal_here(path.clone(), cx);
-                        }))
-                    }),
+                        }),
                 )
                 .when_some(message, |view, message| {
                     view.child(
