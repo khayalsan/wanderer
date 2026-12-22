@@ -278,7 +278,13 @@ pub(super) struct Screen {
 }
 
 fn latin_letter(ch: char) -> bool {
-    matches!(ch, '\u{00c0}'..='\u{00d6}' | '\u{00d8}'..='\u{00f6}' | '\u{00f8}'..='\u{00ff}')
+    // Extend the closed Latin-1 set by exactly the remaining Azerbaijani
+    // precomposed Latin letters. Measured primary-font checks still apply.
+    matches!(
+        ch,
+        '\u{00c0}'..='\u{00d6}' | '\u{00d8}'..='\u{00f6}' | '\u{00f8}'..='\u{00ff}'
+            | 'Ə' | 'ə' | 'Ğ' | 'ğ' | 'İ' | 'ı' | 'Ş' | 'ş'
+    )
 }
 
 fn row_has_single_cell_letters(line: &str) -> bool {
@@ -729,8 +735,11 @@ mod tests {
     }
 
     #[test]
-    fn only_closed_latin_letter_ranges_are_admitted() {
-        for code in 0x80..=0x101 {
+    fn only_closed_latin_and_exact_azerbaijani_letters_are_admitted() {
+        let added = [
+            0x011e, 0x011f, 0x0130, 0x0131, 0x015e, 0x015f, 0x018f, 0x0259,
+        ];
+        for code in 0x80..=0x2ff {
             let Some(ch) = char::from_u32(code) else {
                 continue;
             };
@@ -738,12 +747,18 @@ mod tests {
                 latin_letter(ch),
                 ((0xc0..=0xd6).contains(&code)
                     || (0xd8..=0xf6).contains(&code)
-                    || (0xf8..=0xff).contains(&code))
+                    || (0xf8..=0xff).contains(&code)
+                    || added.contains(&code))
             );
         }
         assert!(row_has_single_cell_letters("LEFT éÉñÞ right"));
+        assert!(row_has_single_cell_letters(
+            "Şəkil və ölçü Əə Ğğ İı Çç Öö Üü Şş"
+        ));
         for unsupported in [
             "e\u{301}",
+            "S\u{327}",
+            "مرحبا",
             "中",
             "אב",
             "👩‍💻",
@@ -792,6 +807,51 @@ mod tests {
         assert_eq!(frame.rows[1].x_at(15), Some(px(38.)));
         frame.shown = Some(1..15);
         assert_eq!(selection.copy_bytes().as_deref(), Some("éÉñÞ\nENDé"));
+    }
+
+    #[test]
+    fn azerbaijani_reverse_range_keeps_exact_byte_endpoints_and_final_cell() {
+        let first = "Şəkil və ölçü";
+        let last = "Ğğ İı Çç Öö Üü";
+        let mut screen = frame(9);
+        screen.clip.size.width = px(140.);
+        screen.text = format!("{first}\n{last}").into();
+        let total = screen.text.len();
+        let mut row_end = px(0.);
+        for (row, (text, start)) in screen
+            .rows
+            .iter_mut()
+            .zip([(first, 0), (last, first.len() + 1)])
+        {
+            row.bytes = start..start + text.len();
+            let bounds: Vec<_> = text
+                .char_indices()
+                .map(|(i, _)| i)
+                .chain([text.len()])
+                .enumerate()
+                .map(|(i, byte)| Boundary {
+                    byte: start + byte,
+                    x: px(8. + i as f32 * 7.5),
+                })
+                .collect();
+            row_end = bounds.last().unwrap().x;
+            row.boundaries = Some(bounds);
+        }
+        assert_eq!(screen.rows[0].x_at(1), None);
+        assert_eq!(screen.rows[1].x_at(total - 1), None);
+        let mut selected = Selection::default();
+        selected.replace_frame(screen);
+        let a = point(row_end, px(32.));
+        let b = point(px(8.), px(14.));
+        selected.begins(a, true);
+        selected.movement(b, false);
+        selected.movement(b, true);
+        assert_eq!(selected.evidence(), Some(0..total));
+        selected.frame.as_mut().unwrap().shown = Some(0..total);
+        assert_eq!(
+            selected.copy_bytes().as_deref(),
+            Some("Şəkil və ölçü\nĞğ İı Çç Öö Üü")
+        );
     }
 
     #[test]
