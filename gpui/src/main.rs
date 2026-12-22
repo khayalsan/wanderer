@@ -29,6 +29,7 @@ mod tab_strip;
 mod terminal_display;
 #[cfg(target_os = "linux")]
 mod terminal_view;
+mod type_picker_view;
 mod workspace_palette;
 
 use find_input::{FindEvent, FindInput};
@@ -92,6 +93,7 @@ actions!(
         ToggleSplit,
         SwitchPane,
         OpenSettings,
+        OpenTypePicker,
         EditPath,
         FileContext,
         NextTab,
@@ -243,6 +245,7 @@ struct Browser {
     batch_rename_focus: FocusHandle,
     sort_menu: Option<PaneId>,
     sort_cursor: Option<Sort>,
+    type_picker: Option<type_picker_view::TypePicker>,
     split_layout: SplitLayout,
     divider_focus: FocusHandle,
     resize: Option<ResizeGesture>,
@@ -327,6 +330,7 @@ impl Browser {
             batch_rename_focus: cx.focus_handle(),
             sort_menu: None,
             sort_cursor: None,
+            type_picker: None,
             split_layout,
             divider_focus: cx.focus_handle(),
             resize: None,
@@ -1495,7 +1499,8 @@ impl Browser {
             .map(|(input, _)| input.clone());
         let scroll = self.scroll.entry((pane, active_tab)).or_default().clone();
         let base_scroll = scroll.0.borrow().base_handle.clone();
-        let wheel_blocked = self.workspace_modal_open() || self.row_menu.is_some();
+        let wheel_blocked =
+            self.workspace_modal_open() || self.row_menu.is_some() || self.type_picker.is_some();
         let browser = cx.entity().downgrade();
         let selected = self.state.active_id() == pane;
         let split = self.state.other_id().is_some();
@@ -1587,28 +1592,9 @@ impl Browser {
                         )
                     })
                     .child(div().flex_1().min_w_0())
-                    .child(
-                        button(
-                            cx,
-                            "kind-filter",
-                            match view.filter {
-                                Filter::All => "All types",
-                                Filter::Files => "Files",
-                                Filter::Folders => "Folders",
-                            },
-                        )
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.change_view(pane, window, cx, |view| {
-                                    view.filter = match view.filter {
-                                        Filter::All => Filter::Files,
-                                        Filter::Files => Filter::Folders,
-                                        Filter::Folders => Filter::All,
-                                    };
-                                });
-                            },
-                        )),
-                    )
+                    .when(current.is_some(), |toolbar| {
+                        toolbar.child(self.type_picker(pane, view.filter, !tab.pending, cx))
+                    })
                     .when(current.is_some(), |toolbar| {
                         toolbar.child(self.sort_picker(pane, view, cx))
                     }),
@@ -1843,6 +1829,7 @@ impl Render for Browser {
         #[cfg(not(target_os = "linux"))]
         let new_folder_open = false;
         let file_action_overlay = self.file_action_overlay(window, cx);
+        self.sync_type_picker(window, cx);
         let frame = self.file_frame(window);
         let details_visible = frame.panel(Panel::Dock(Dock::Details)).is_some()
             || self
@@ -2079,6 +2066,7 @@ impl Render for Browser {
                     && self.path_edit.is_none()
                     && !new_folder_open
                     && self.row_menu.is_none()
+                    && self.type_picker.is_none()
                 {
                     "Wanderer"
                 } else {
@@ -2095,6 +2083,9 @@ impl Render for Browser {
                 if !new_folder_open {
                     this.open_path_edit(window, cx);
                 }
+            }))
+            .on_action(cx.listener(|this, _: &OpenTypePicker, window, cx| {
+                this.toggle_type_picker(this.state.active_id(), window, cx);
             }))
             .on_action(cx.listener(|this, _: &FileContext, window, cx| {
                 this.keyboard_row_context(window, cx)
@@ -2489,6 +2480,7 @@ fn build_startup_keys(
     }
     let tab_keys = "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport";
     Some([
+        fixed!("alt-down", OpenTypePicker, Some(tab_keys)),
         user!(NextTab, NextTab, Some(tab_keys)),
         user!(PreviousTab, PreviousTab, Some(tab_keys)),
         user!(EditPath, EditPath, Some(tab_keys)),
