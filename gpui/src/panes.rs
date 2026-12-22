@@ -205,13 +205,20 @@ impl Panes {
         model
             .tab_mut()
             .set_location(self.primary.tab().location.clone());
+        self.attach_split(model).expect("the split slot is empty")
+    }
+
+    pub(crate) fn attach_split(&mut self, model: Workspace) -> Option<PaneId> {
+        if self.split.is_some() {
+            return None;
+        }
         let id = PaneId::Split(self.next_generation);
         self.next_generation = self
             .next_generation
             .checked_add(1)
             .expect("pane generations exhausted");
         self.split = Some((id, model));
-        id
+        Some(id)
     }
     pub fn close_split(&mut self) -> Option<PaneId> {
         let (id, _) = self.split.take()?;

@@ -52,6 +52,7 @@ pub struct Tab {
     display: Option<Arc<[usize]>>,
     pub error: Option<String>,
     pub pending: bool,
+    pending_target: Option<PathBuf>,
     back: Vec<PathBuf>,
     forward: Vec<PathBuf>,
     revision: u64,
@@ -76,6 +77,7 @@ impl Tab {
             display: None,
             error: None,
             pending: false,
+            pending_target: None,
             back: Vec::new(),
             forward: Vec::new(),
             revision: 0,
@@ -422,6 +424,10 @@ impl Tab {
         self.revision
     }
 
+    pub(crate) fn pending_target(&self) -> Option<&Path> {
+        self.pending_target.as_deref()
+    }
+
     pub fn reopen_path(&self) -> Option<&std::path::Path> {
         self.resume.as_deref()
     }
@@ -493,10 +499,23 @@ impl Workspace {
             self.set_active(id);
         }
     }
-    pub fn open_tab(&mut self) {
+    fn allocate_tab(&mut self) -> Tab {
         let id = self.next_id;
-        self.next_id += 1;
-        self.tabs.push(Tab::new(id));
+        self.next_id = self.next_id.checked_add(1).expect("tab IDs exhausted");
+        Tab::new(id)
+    }
+
+    pub(crate) fn append_resumed_tab(&mut self, path: PathBuf, view: FolderView) {
+        let mut tab = self.allocate_tab();
+        tab.resume = Some(path);
+        tab.view = view;
+        self.tabs.push(tab);
+    }
+
+    pub fn open_tab(&mut self) {
+        let tab = self.allocate_tab();
+        let id = tab.id;
+        self.tabs.push(tab);
         self.set_active(id);
     }
     pub fn reorder_tab(&mut self, id: TabId, target: usize) {
@@ -520,6 +539,7 @@ impl Workspace {
         let tab = self.tab_mut();
         tab.revision += 1;
         tab.pending = true;
+        tab.pending_target = Some(path.clone());
         tab.error = None;
         Request {
             path,
@@ -539,6 +559,7 @@ impl Workspace {
             return false;
         };
         tab.pending = false;
+        tab.pending_target = None;
         let location = match response {
             Ok(value) => value,
             Err(message) => {

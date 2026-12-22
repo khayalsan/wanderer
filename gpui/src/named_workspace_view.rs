@@ -1,7 +1,7 @@
 use super::*;
 use wanderer_gpui::{
     named_workspaces::{NamedWorkspaceStore, NamedWorkspaces},
-    session::Snapshot,
+    session::{NamedWorkspaceOpenError, Snapshot},
 };
 
 #[derive(Clone, Debug, Default)]
@@ -272,43 +272,55 @@ impl Browser {
         cx.notify();
     }
 
-    fn restore_named_workspace(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_named_workspace(&mut self, name: &str, cx: &mut Context<Self>) {
         let snapshot = self
             .workspace_dialog
             .as_ref()
-            .filter(|dialog| !dialog.saving)
+            .filter(|dialog| !dialog.saving && matches!(dialog.edit, WorkspaceEdit::Save))
             .and_then(|dialog| dialog.saved.as_ref())
             .and_then(|saved| saved.entries().iter().find(|entry| entry.name() == name))
             .map(|entry| entry.layout().clone());
         let Some(snapshot) = snapshot else {
             return;
         };
-        let (panes, split_layout, dock_widths) = snapshot.restore();
-        self.cancel_resize();
-        self.cancel_dock_resize();
-        self.cancel_dock_drag(cx);
-        self.cancel_sidebar_drag(cx);
-        self.cancel_tab_drag(cx);
-        self.sort_menu = None;
-        self.state = panes;
-        self.split_layout = split_layout;
-        self.dock_widths = dock_widths;
-        self.dock_layout = snapshot.dock_layout();
-        self.scroll.clear();
-        self.find.clear();
-        self.zoom = Default::default();
-        self.tab_motion = Default::default();
-        self.tab_reveal = Some(self.state.primary().active);
-        self.suppress_tab_release = false;
-        self.preview_anchor.clear();
-        let opened_tree = self.tree.open;
-        self.tree = folder_tree_view::TreeState::new(cx);
-        self.tree.open = opened_tree;
-        self.close_workspace_dialog(window, cx);
-        let right = self.state.other_id();
-        self.open_restored_tab(PaneId::Primary, cx);
-        if let Some(pane) = right {
-            self.open_restored_tab(pane, cx);
+        let status = match snapshot.open_additively(&mut self.state) {
+            Ok(opened) => {
+                let mut messages = Vec::new();
+                match opened.tabs_added {
+                    0 => {}
+                    1 => messages.push("1 tab added.".to_owned()),
+                    count => messages.push(format!("{count} tabs added.")),
+                }
+                if opened.tabs_added > 0 {
+                    self.tab_motion.removed_or_inserted(
+                        &self.tab_slots(),
+                        Instant::now(),
+                        self.reduce_motion(cx),
+                    );
+                }
+                if let Some(pane) = opened.opened_other {
+                    self.open_restored_tab(pane, cx);
+                    messages.push("Other pane added.".into());
+                } else if opened.kept_current_other {
+                    messages
+                        .push("Current other pane kept; use the tab for the saved folder.".into());
+                }
+                if messages.is_empty() {
+                    "No new folders to open.".into()
+                } else {
+                    messages.join(" ")
+                }
+            }
+            Err(NamedWorkspaceOpenError::Pending) => {
+                "A folder is still opening. Try again once it finishes.".into()
+            }
+            Err(NamedWorkspaceOpenError::TooManyTabs) => {
+                "Close some tabs before opening this workspace. No tabs were added.".into()
+            }
+            Err(NamedWorkspaceOpenError::Invalid) => "That saved workspace is invalid.".into(),
+        };
+        if let Some(dialog) = &mut self.workspace_dialog {
+            dialog.status = Some(status.into());
         }
         cx.notify();
     }
@@ -483,10 +495,8 @@ impl Browser {
                                                         ))
                                                         .when(ready && adding, |item| {
                                                             item.on_click(cx.listener(
-                                                                move |this, _, window, cx| {
-                                                                    this.restore_named_workspace(
-                                                                        &name, window, cx,
-                                                                    );
+                                                                move |this, _, _, cx| {
+                                                                    this.open_named_workspace(&name, cx);
                                                                 },
                                                             ))
                                                         }),

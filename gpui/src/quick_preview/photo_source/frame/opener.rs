@@ -1,13 +1,17 @@
 //! Read-only bridge from a checked ordinary photo opener. A normal preview
 //! keeps its existing fallback, and only the exact decoder result can carry
-//! crop provenance. No editing or publication API is exported here.
+//! crop provenance. The public workflow moves that sealed frame through an
+//! explicit no-write review and a one-use, sibling-only Save.
+pub use super::publish::CropSaveOutcome;
 use super::{
-    super::read_preview_with_receipt, Admission, BoundFrame, SourceReceipt, checkpoint,
-    decode_image,
+    super::read_preview_with_receipt,
+    Admission, BoundFrame, SourceReceipt, checkpoint, decode_image,
+    publish::{ReviewedCrop, leaf_name},
 };
 use crate::{
     image_preview,
     navigation::Row,
+    photo_crop::{ImageSize, PhotoCrop, Transform},
     quick_preview::{Data, browse, neighbor_eligible},
 };
 use gpui::{Image, RenderImage, SvgRenderer};
@@ -16,13 +20,66 @@ use std::{
     sync::{Arc, atomic::AtomicBool},
 };
 
-/// The library keeps receipt construction and future crop operations sealed.
-/// The app can only borrow the exact frame for painting.
+/// The library keeps receipt construction and crop pixels sealed. Preview
+/// paints this exact Arc; the review consumes this only from the opener.
 pub struct CheckedCropFrame(BoundFrame);
 
 impl CheckedCropFrame {
     pub fn image(&self) -> &Arc<RenderImage> {
         self.0.frame()
+    }
+
+    /// No writes: checked geometry in the same visual grid, one generated
+    /// proposal, and one safe literal sibling name. No transformed UI yet.
+    pub fn review_crop(
+        self,
+        draft: PhotoCrop,
+        name: &str,
+        cancel: &AtomicBool,
+    ) -> Result<ReviewedPhotoCrop, String> {
+        validate_crop_name(name)?;
+        if draft.transform() != Transform::default() {
+            return Err("This crop must use the displayed photo orientation.".into());
+        }
+        let crop = draft.crop();
+        let proposal = self.0.propose_crop(draft, cancel)?;
+        checkpoint(cancel)?;
+        let reviewed = proposal.review_destination(name)?;
+        checkpoint(cancel)?;
+        Ok(ReviewedPhotoCrop {
+            reviewed,
+            size: ImageSize {
+                width: crop.width,
+                height: crop.height,
+            },
+        })
+    }
+}
+
+/// Use the same literal filename check before consuming the editor's frame.
+/// No path, filesystem access or file reservation is involved.
+pub fn validate_crop_name(name: &str) -> Result<(), String> {
+    leaf_name(name).map(drop)
+}
+
+/// Exact sealed result plus the reviewed destination: cannot retarget, replace
+/// bytes, clone a Save receipt, or apply twice.
+pub struct ReviewedPhotoCrop {
+    reviewed: ReviewedCrop,
+    size: ImageSize,
+}
+
+impl ReviewedPhotoCrop {
+    pub fn destination(&self) -> &Path {
+        self.reviewed.destination()
+    }
+
+    pub fn size(&self) -> ImageSize {
+        self.size
+    }
+
+    pub fn save(self, cancel: &AtomicBool) -> Result<CropSaveOutcome, String> {
+        self.reviewed.apply(cancel)
     }
 }
 

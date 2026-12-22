@@ -10,6 +10,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashSet,
     io,
     path::{Path, PathBuf},
 };
@@ -76,6 +77,20 @@ pub struct Snapshot {
     dock_layout: Option<DockLayout>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NamedWorkspaceOpen {
+    pub tabs_added: usize,
+    pub opened_other: Option<PaneId>,
+    pub kept_current_other: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NamedWorkspaceOpenError {
+    Invalid,
+    Pending,
+    TooManyTabs,
+}
+
 impl Snapshot {
     pub fn capture(panes: &Panes, split: SplitLayout, docks: DockWidths) -> Self {
         Self {
@@ -111,6 +126,102 @@ impl Snapshot {
                 .all(|axis| (0. ..=1.).contains(&self.split.ratio(axis)))
             && self.docks.valid()
             && self.dock_layout.as_ref().is_none_or(DockLayout::valid)
+    }
+
+    /// Named Open only adds missing folder references to the live workspace.
+    /// The split's saved active folder is used only for an empty split slot;
+    /// otherwise it can fall back to an inactive primary tab. Appended tabs
+    /// have no listing or file authority until ordinary checked navigation.
+    pub fn open_additively(
+        &self,
+        panes: &mut Panes,
+    ) -> Result<NamedWorkspaceOpen, NamedWorkspaceOpenError> {
+        use NamedWorkspaceOpenError::{Invalid, Pending, TooManyTabs};
+
+        if !self.valid() {
+            return Err(Invalid);
+        }
+        let current = panes.primary();
+        let current_other = panes.other_id().and_then(|pane| panes.get(pane));
+        let saved_other = self
+            .other
+            .as_ref()
+            .map(|other| &other.tabs[other.active])
+            .filter(|tab| tab.path.is_some());
+        let (open_other, fallback) = match (saved_other, current_other) {
+            (Some(saved), None) => (Some(saved), None),
+            (Some(saved), Some(other)) => {
+                let tab = other.tab();
+                let target = saved.path.as_deref();
+                let committed = tab.location.as_ref().map(|folder| folder.path.as_path());
+                if tab.pending {
+                    let pending = tab.pending_target().ok_or(Pending)?;
+                    if Some(pending) != target && committed == target {
+                        // This pane is leaving the saved path. Wait to see
+                        // whether it stays put, rather than guessing.
+                        return Err(Pending);
+                    }
+                    (None, (Some(pending) != target).then_some(saved))
+                } else {
+                    let visible = committed.or(tab.reopen_path());
+                    (None, (visible != target).then_some(saved))
+                }
+            }
+            (None, _) => (None, None),
+        };
+        let mut existing: HashSet<&Path> = current
+            .tabs
+            .iter()
+            .flat_map(|tab| {
+                [
+                    tab.location.as_ref().map(|folder| folder.path.as_path()),
+                    tab.reopen_path(),
+                    tab.pending_target(),
+                ]
+                .into_iter()
+                .flatten()
+            })
+            .collect();
+        let to_add: Vec<_> = self
+            .primary
+            .tabs
+            .iter()
+            .chain(fallback)
+            .filter_map(|tab| {
+                let path = tab.path.as_deref()?;
+                existing.insert(path).then_some((path.to_owned(), tab.view))
+            })
+            .collect();
+        if !to_add.is_empty()
+            && current
+                .tabs
+                .iter()
+                .any(|tab| tab.pending && tab.pending_target().is_none())
+        {
+            return Err(Pending);
+        }
+        if (!to_add.is_empty() || open_other.is_some())
+            && current.tabs.len() + to_add.len() > MAX_TABS
+        {
+            return Err(TooManyTabs);
+        }
+
+        let tabs_added = to_add.len();
+        for (path, view) in to_add {
+            panes.primary_mut().append_resumed_tab(path, view);
+        }
+        let opened_other = open_other.map(|tab| {
+            let model = Workspace::rehydrate(&PaneSnapshot {
+                tabs: vec![tab.clone()],
+                active: 0,
+            });
+            panes.attach_split(model).expect("the split slot is empty")
+        });
+        Ok(NamedWorkspaceOpen {
+            tabs_added,
+            opened_other,
+            kept_current_other: fallback.is_some(),
+        })
     }
 
     pub fn restore(&self) -> (Panes, SplitLayout, DockWidths) {
@@ -244,5 +355,256 @@ mod tests {
         std::fs::remove_file(&store.0).unwrap();
         store.save(None, &good).unwrap();
         assert!(store.save(None, &good).is_err());
+    }
+}
+
+#[cfg(test)]
+mod named_workspace_open_tests {
+    use super::*;
+    use crate::{
+        folder_view::{Layout, Sort},
+        navigation::{Kind, Location, Row},
+        workspace::Intent,
+    };
+    use std::sync::Arc;
+
+    fn absolute(path: &str) -> PathBuf {
+        #[cfg(target_os = "windows")]
+        return PathBuf::from(r"C:\Fixture").join(path);
+        #[cfg(not(target_os = "windows"))]
+        return PathBuf::from("/fixture").join(path);
+    }
+
+    fn location(path: &str) -> Location {
+        let path = absolute(path);
+        Location {
+            name: path.file_name().unwrap().to_string_lossy().into_owned(),
+            display_path: path.to_string_lossy().into_owned(),
+            parent: path.parent().map(Path::to_path_buf),
+            crumbs: Vec::new(),
+            #[cfg(target_os = "linux")]
+            hidden_rows: Vec::new(),
+            rows: ["keep.txt", "omit.txt"]
+                .into_iter()
+                .map(|name| Row {
+                    name: name.into(),
+                    path: path.join(name),
+                    kind: Kind::File,
+                    size: None,
+                    modified: None,
+                })
+                .collect(),
+            path,
+        }
+    }
+
+    fn navigate(panes: &mut Panes, pane: PaneId, folder: &str) {
+        let request = panes.begin(pane, absolute(folder), Intent::Open).unwrap();
+        assert!(panes.finish(request, Ok(location(folder))));
+    }
+
+    fn snapshot(primary: &[&str], other: Option<&str>) -> Snapshot {
+        let pane = |paths: &[&str]| PaneSnapshot {
+            active: paths.len() - 1,
+            tabs: paths
+                .iter()
+                .map(|path| TabSnapshot {
+                    path: Some(absolute(path)),
+                    view: FolderView {
+                        layout: Layout::Grid,
+                        sort: Sort::Modified,
+                        ..Default::default()
+                    },
+                })
+                .collect(),
+        };
+        Snapshot {
+            primary: pane(primary),
+            other: other.map(|path| pane(&[path])),
+            other_active: other.is_some(),
+            ..Snapshot::capture(&Panes::new(), SplitLayout::default(), DockWidths::default())
+        }
+    }
+
+    #[test]
+    fn named_open_appends_one_lazy_tab_without_resetting_live_state_or_tickets() {
+        let mut panes = Panes::new();
+        navigate(&mut panes, PaneId::Primary, "previous");
+        navigate(&mut panes, PaneId::Primary, "current");
+        let current = panes.primary().active;
+        panes
+            .primary_mut()
+            .append_resumed_tab(absolute("lazy"), FolderView::default());
+        panes.primary_mut().open_tab();
+        let pending = panes
+            .begin(PaneId::Primary, absolute("loading"), Intent::Open)
+            .unwrap();
+        panes.primary_mut().activate(current);
+        let selected = absolute("current").join("keep.txt");
+        let tab = panes.primary_mut().tab_mut();
+        tab.set_query("keep".into());
+        tab.chosen = Some(selected.clone());
+        let live_view = tab.view;
+        let live_listing = tab.location.clone().unwrap();
+        let lifetime = panes.lifetime();
+
+        let saved = snapshot(&["current", "lazy", "loading", "new", "new"], None);
+        let result = saved.open_additively(&mut panes).unwrap();
+        assert_eq!(result.tabs_added, 1);
+        assert_eq!(result.opened_other, None);
+        assert_eq!(panes.lifetime(), lifetime);
+        assert_eq!(panes.primary().active, current);
+        let tab = panes.primary().tab();
+        assert!(Arc::ptr_eq(tab.location.as_ref().unwrap(), &live_listing));
+        assert_eq!(tab.view, live_view);
+        assert_eq!(tab.chosen.as_ref(), Some(&selected));
+        assert_eq!(tab.query(), "keep");
+        assert_eq!(tab.back(), Some(absolute("previous")));
+        let appended = panes.primary().tabs.last().unwrap();
+        assert_ne!(appended.id, current);
+        assert_eq!(appended.reopen_path(), Some(absolute("new").as_path()));
+        assert_eq!(appended.view.layout, Layout::Grid);
+        assert!(appended.location.is_none() && !appended.pending && appended.chosen.is_none());
+        assert!(panes.finish(pending, Ok(location("loading"))));
+        assert_eq!(saved.open_additively(&mut panes).unwrap().tabs_added, 0);
+    }
+
+    #[test]
+    fn named_open_uses_fresh_unfocused_other_and_keeps_it_if_opened_again() {
+        let mut panes = Panes::new();
+        navigate(&mut panes, PaneId::Primary, "live");
+        let saved = snapshot(&["live"], Some("other"));
+        let result = saved.open_additively(&mut panes).unwrap();
+        assert_eq!(result.tabs_added, 0);
+        let other = result.opened_other.unwrap();
+        let tab = panes.get(other).unwrap().tab();
+        assert_eq!(panes.active_id(), PaneId::Primary);
+        assert!(tab.location.is_none() && !tab.pending && tab.back().is_none());
+        assert_eq!(tab.reopen_path(), Some(absolute("other").as_path()));
+        let pending = panes.begin(other, absolute("other"), Intent::Open).unwrap();
+        assert_eq!(
+            saved.open_additively(&mut panes).unwrap(),
+            NamedWorkspaceOpen {
+                tabs_added: 0,
+                opened_other: None,
+                kept_current_other: false
+            }
+        );
+        assert!(panes.finish(pending, Ok(location("other"))));
+        assert!(panes.get(other).unwrap().tab().back().is_none());
+        assert!(panes.activate(other));
+        let occupied = panes.get(other).unwrap().tab().location.clone().unwrap();
+
+        let saved = snapshot(&["live"], Some("fallback"));
+        let result = saved.open_additively(&mut panes).unwrap();
+        assert_eq!(result.tabs_added, 1);
+        assert!(result.kept_current_other);
+        assert_eq!(result.opened_other, None);
+        assert_eq!(panes.active_id(), other);
+        assert!(Arc::ptr_eq(
+            panes.get(other).unwrap().tab().location.as_ref().unwrap(),
+            &occupied
+        ));
+        assert_eq!(
+            panes.primary().tabs.last().unwrap().reopen_path(),
+            Some(absolute("fallback").as_path())
+        );
+        assert_eq!(saved.open_additively(&mut panes).unwrap().tabs_added, 0);
+    }
+
+    #[test]
+    fn named_open_deduplicates_only_the_current_inflight_target() {
+        let mut panes = Panes::new();
+        let old = panes
+            .begin(PaneId::Primary, absolute("superseded"), Intent::Open)
+            .unwrap();
+        let new = panes
+            .begin(PaneId::Primary, absolute("opening"), Intent::Open)
+            .unwrap();
+        assert!(!panes.finish(old, Ok(location("superseded"))));
+        let saved = snapshot(&["opening", "superseded"], None);
+        assert_eq!(saved.open_additively(&mut panes).unwrap().tabs_added, 1);
+        assert_eq!(
+            panes.primary().tabs[1].reopen_path(),
+            Some(absolute("superseded").as_path())
+        );
+        assert!(panes.finish(new, Err("fixture failure".into())));
+        assert_eq!(saved.open_additively(&mut panes).unwrap().tabs_added, 1);
+        assert_eq!(
+            panes.primary().tabs[2].reopen_path(),
+            Some(absolute("opening").as_path())
+        );
+    }
+
+    #[test]
+    fn named_open_defers_a_split_leaving_the_exact_saved_folder() {
+        let mut panes = Panes::new();
+        navigate(&mut panes, PaneId::Primary, "live");
+        let other = panes.open_split();
+        navigate(&mut panes, other, "leaving");
+        let leave = panes.begin(other, absolute("next"), Intent::Open).unwrap();
+        let saved = snapshot(&["new"], Some("leaving"));
+        let before = Snapshot::capture(&panes, SplitLayout::default(), DockWidths::default());
+        assert_eq!(
+            saved.open_additively(&mut panes),
+            Err(NamedWorkspaceOpenError::Pending)
+        );
+        assert_eq!(
+            Snapshot::capture(&panes, SplitLayout::default(), DockWidths::default()),
+            before
+        );
+        assert!(panes.finish(leave, Ok(location("next"))));
+        let result = saved.open_additively(&mut panes).unwrap();
+        assert_eq!(result.tabs_added, 2);
+        assert!(result.kept_current_other);
+        assert_eq!(
+            panes
+                .get(other)
+                .unwrap()
+                .tab()
+                .location
+                .as_ref()
+                .unwrap()
+                .path,
+            absolute("next")
+        );
+    }
+
+    #[test]
+    fn named_open_capacity_is_checked_before_any_change() {
+        let mut panes = Panes::new();
+        navigate(&mut panes, PaneId::Primary, "live");
+        for i in 1..MAX_TABS - 1 {
+            panes
+                .primary_mut()
+                .append_resumed_tab(absolute(&format!("tab-{i}")), FolderView::default());
+        }
+        let active = panes.primary().active;
+        let before = Snapshot::capture(&panes, SplitLayout::default(), DockWidths::default());
+        assert_eq!(panes.primary().tabs.len(), MAX_TABS - 1);
+        assert_eq!(
+            snapshot(&["new-one", "new-two"], Some("other")).open_additively(&mut panes),
+            Err(NamedWorkspaceOpenError::TooManyTabs)
+        );
+        assert_eq!(
+            Snapshot::capture(&panes, SplitLayout::default(), DockWidths::default()),
+            before
+        );
+        let fitting = snapshot(&["new-one", "live", "new-one"], Some("other"));
+        assert_eq!(fitting.open_additively(&mut panes).unwrap().tabs_added, 1);
+        assert_eq!(panes.primary().tabs.len(), MAX_TABS);
+        assert!(panes.other_id().is_some());
+        assert_eq!(panes.primary().active, active);
+        assert_eq!(fitting.open_additively(&mut panes).unwrap().tabs_added, 0);
+        assert!(Snapshot::capture(&panes, SplitLayout::default(), DockWidths::default()).valid());
+
+        panes.close_split();
+        panes.primary_mut().open_tab();
+        assert_eq!(panes.primary().tabs.len(), MAX_TABS + 1);
+        assert_eq!(
+            snapshot(&["live"], Some("other")).open_additively(&mut panes),
+            Err(NamedWorkspaceOpenError::TooManyTabs)
+        );
+        assert!(panes.other_id().is_none());
     }
 }

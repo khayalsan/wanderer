@@ -1,6 +1,9 @@
 use super::*;
 use gpui::ScrollHandle;
 #[cfg(target_os = "linux")]
+#[path = "quick_preview_crop.rs"]
+mod crop;
+#[cfg(target_os = "linux")]
 #[path = "quick_preview_extract.rs"]
 mod extract;
 #[path = "quick_preview_picture.rs"]
@@ -112,9 +115,8 @@ struct CropOpener {
     origin: OrdinarySelectionOrigin,
     row: Row,
     cancel: Arc<AtomicBool>,
-    // Keep the sealed capability private to the exact ordinary opener.
-    // No action or UI consumes it in this migration slice.
-    _bound: Option<CheckedCropFrame>,
+    bound: Option<CheckedCropFrame>,
+    control: FocusHandle,
 }
 
 #[cfg(target_os = "linux")]
@@ -134,6 +136,8 @@ pub(super) struct QuickPreview {
     phase: Phase,
     #[cfg(target_os = "linux")]
     crop_opener: Option<CropOpener>,
+    #[cfg(target_os = "linux")]
+    crop: Option<crop::Form>,
     origin: Option<IconBounds>,
     started: Instant,
     text_scroll: ScrollHandle,
@@ -144,6 +148,8 @@ pub(super) struct QuickPreview {
     extract: Option<extract::Form>,
     #[cfg(target_os = "linux")]
     refresh_after_extract: Option<wanderer_gpui::panes::EditPathOrigin>,
+    #[cfg(target_os = "linux")]
+    refresh_after_crop: Option<wanderer_gpui::panes::EditPathOrigin>,
 }
 
 fn ordinary_phase(data: Data, browsing: bool) -> Phase {
@@ -281,7 +287,8 @@ impl Browser {
                     origin,
                     row: row.clone(),
                     cancel,
-                    _bound: None,
+                    bound: None,
+                    control: cx.focus_handle(),
                 }),
             )
         } else {
@@ -298,6 +305,8 @@ impl Browser {
             phase: Phase::Loading,
             #[cfg(target_os = "linux")]
             crop_opener,
+            #[cfg(target_os = "linux")]
+            crop: None,
             origin,
             started: Instant::now(),
             text_scroll: ScrollHandle::new(),
@@ -308,6 +317,8 @@ impl Browser {
             extract: None,
             #[cfg(target_os = "linux")]
             refresh_after_extract: None,
+            #[cfg(target_os = "linux")]
+            refresh_after_crop: None,
         });
         self.preview_focus.focus(window, cx);
         self.read_latest_preview(cx);
@@ -359,6 +370,10 @@ impl Browser {
         else {
             return;
         };
+        #[cfg(target_os = "linux")]
+        if preview.crop.is_some() {
+            return;
+        }
         let Some(browse) = &preview.browse else {
             return;
         };
@@ -475,7 +490,7 @@ impl Browser {
                             Ok(ReadResult::Opener(OpenerPhoto::Checked(checked))) => {
                                 let frame = Arc::clone(checked.image());
                                 if let Some(opener) = preview.crop_opener.as_mut() {
-                                    opener._bound = Some(checked);
+                                    opener.bound = Some(checked);
                                 }
                                 Phase::Raster(picture::Raster::from_direct(frame))
                             }
@@ -491,7 +506,7 @@ impl Browser {
 
     pub(super) fn close_quick_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(target_os = "linux")]
-        if self.back_from_extract(window, cx) {
+        if self.back_from_crop(window, cx) || self.back_from_extract(window, cx) {
             return;
         }
         if let Some(_preview) = self.quick_preview.take() {
@@ -507,7 +522,9 @@ impl Browser {
                 .unwrap_or(&self.focus)
                 .focus(window, cx);
             #[cfg(target_os = "linux")]
-            if let Some(origin) = _preview.refresh_after_extract
+            if let Some(origin) = _preview
+                .refresh_after_crop
+                .or(_preview.refresh_after_extract)
                 && self.state.is_edit_path_current(&origin)
             {
                 self.go_in(
@@ -546,6 +563,10 @@ impl Browser {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        #[cfg(target_os = "linux")]
+        if self.preview_crop_key(event, _window, cx) {
+            return;
+        }
         #[cfg(target_os = "linux")]
         if self
             .quick_preview
@@ -614,7 +635,17 @@ impl Browser {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let palette = crate::workspace_palette::get(cx);
+        #[cfg(target_os = "linux")]
+        self.cancel_stale_crop();
         if self.quick_preview.as_ref().is_some_and(|preview| {
+            #[cfg(target_os = "linux")]
+            if preview
+                .crop
+                .as_ref()
+                .is_some_and(crop::Form::preserve_status)
+            {
+                return false;
+            }
             #[cfg(target_os = "linux")]
             if preview
                 .extract
@@ -632,6 +663,10 @@ impl Browser {
             self.close_quick_preview(window, cx);
         }
         let browse_buttons = self.quick_preview.as_ref().and_then(|preview| {
+            #[cfg(target_os = "linux")]
+            if preview.crop.is_some() {
+                return None;
+            }
             let browse = preview.browse.as_ref()?;
             if !self.preview_is_current(preview) {
                 return None;
@@ -647,6 +682,8 @@ impl Browser {
             ))
         });
         let reduced = self.reduce_motion(cx);
+        #[cfg(target_os = "linux")]
+        let crop_control = self.visible_crop_control();
         let preview = self.quick_preview.as_mut()?;
         if let Phase::Raster(picture) = &mut preview.phase {
             picture.prepare(window, cx);
@@ -834,11 +871,72 @@ impl Browser {
             Phase::Raster(picture) => picture.render(cx),
         };
         #[cfg(target_os = "linux")]
-        let content = if let Some(form) = &preview.extract {
+        let content = if let Some(form) = &preview.crop {
+            Self::photo_crop_form(form, window, cx)
+        } else if let Some(form) = &preview.extract {
             Self::archive_extract_form(form, cx)
         } else {
             content
         };
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .px_4()
+            .h(px(48.))
+            .flex_shrink_0()
+            .border_b_1()
+            .border_color(rgb(palette.line))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .truncate()
+                    .child(preview.name.clone()),
+            )
+            .when_some(
+                browse_buttons.filter(|_| pane_width >= 325.),
+                |header, (id, previous, next)| {
+                    header
+                        .child(neighbors::step_button(
+                            cx,
+                            id,
+                            Direction::Previous,
+                            previous,
+                        ))
+                        .child(neighbors::step_button(cx, id, Direction::Next, next))
+                },
+            )
+            .when_some(copy_label, |header, label| {
+                header.child(
+                    button(cx, "copy-preview-text", label)
+                        .flex_shrink_0()
+                        .role(gpui::Role::Button)
+                        .aria_keyshortcuts("Control+C")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.copy_preview_text(cx);
+                        })),
+                )
+            });
+        #[cfg(target_os = "linux")]
+        let header = header.when_some(
+            crop_control.filter(|_| pane_width >= 350.),
+            |header, control| header.child(Self::crop_opener_button(control, window, cx)),
+        );
+        #[cfg(target_os = "linux")]
+        let show_close = preview.crop.is_none();
+        #[cfg(not(target_os = "linux"))]
+        let show_close = true;
+        let header = header.when(show_close, |header| {
+            header.child(
+                button(cx, "close-preview", "Close")
+                    .flex_shrink_0()
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.close_quick_preview(window, cx)),
+                    ),
+            )
+        });
         Some(
             div()
                 .absolute()
@@ -859,61 +957,7 @@ impl Browser {
                         .h(px(pane_height))
                         .overflow_hidden()
                         .shadow_lg()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
-                                .px_4()
-                                .h(px(48.))
-                                .flex_shrink_0()
-                                .border_b_1()
-                                .border_color(rgb(palette.line))
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .flex_1()
-                                        .truncate()
-                                        .child(preview.name.clone()),
-                                )
-                                .when_some(
-                                    browse_buttons.filter(|_| pane_width >= 325.),
-                                    |header, (id, previous, next)| {
-                                        header
-                                            .child(neighbors::step_button(
-                                                cx,
-                                                id,
-                                                Direction::Previous,
-                                                previous,
-                                            ))
-                                            .child(neighbors::step_button(
-                                                cx,
-                                                id,
-                                                Direction::Next,
-                                                next,
-                                            ))
-                                    },
-                                )
-                                .when_some(copy_label, |header, label| {
-                                    header.child(
-                                        button(cx, "copy-preview-text", label)
-                                            .flex_shrink_0()
-                                            .role(gpui::Role::Button)
-                                            .aria_keyshortcuts("Control+C")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.copy_preview_text(cx);
-                                            })),
-                                    )
-                                })
-                                .child(
-                                    button(cx, "close-preview", "Close")
-                                        .flex_shrink_0()
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.close_quick_preview(window, cx)
-                                        })),
-                                ),
-                        )
+                        .child(header)
                         .child(content),
                 ),
         )

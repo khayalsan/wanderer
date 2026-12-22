@@ -143,6 +143,18 @@ fn dimensions(frame: &RenderImage) -> Pair {
     [size.width.0 as f32, size.height.0 as f32]
 }
 
+#[cfg(target_os = "linux")]
+pub(super) fn fit_image_bounds(
+    frame: &RenderImage,
+    bounds: Bounds<Pixels>,
+) -> Option<Bounds<Pixels>> {
+    let rect = View::default().rect(dimensions(frame), extent(bounds))?;
+    Some(Bounds {
+        origin: bounds.origin + point(px(rect.origin[0]), px(rect.origin[1])),
+        size: size(px(rect.size[0]), px(rect.size[1])),
+    })
+}
+
 impl Raster {
     pub(super) fn new(bytes: Vec<u8>, png: bool) -> Self {
         let format = if png {

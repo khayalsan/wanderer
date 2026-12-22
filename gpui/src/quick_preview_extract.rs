@@ -617,7 +617,7 @@ fn visible_text(value: &str) -> String {
     }).collect()
 }
 
-fn visible_path(path: &Path) -> String {
+pub(super) fn visible_path(path: &Path) -> String {
     visible_text(&path.to_string_lossy())
 }
 

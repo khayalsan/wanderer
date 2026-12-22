@@ -26,7 +26,7 @@ const STOPPED: &str = "Saving the crop stopped before creating a copy.";
 const PUBLISH: &str = "The new photo could not be created.";
 
 #[derive(Debug, Eq, PartialEq)]
-pub(in crate::quick_preview) enum CropSaveOutcome {
+pub enum CropSaveOutcome {
     Created(PathBuf),
     /// A no-replace link succeeded. A copy may exist even if a later sync
     /// or identity check failed; do not retry or clean up by pathname.
@@ -48,7 +48,7 @@ fn checkpoint(cancel: &AtomicBool) -> Result<(), String> {
     }
 }
 
-fn leaf_name(name: &str) -> Result<CString, String> {
+pub(super) fn leaf_name(name: &str) -> Result<CString, String> {
     let mut parts = Path::new(name).components();
     if name.len() > 200
         || name != name.trim()

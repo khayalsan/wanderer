@@ -1,0 +1,782 @@
+//! Linux-only, exact opener crop. The raster for the modal is the very frame
+//! admitted by Quick Preview. Only a separate, frozen Save can publish.
+use super::*;
+use gpui::{Corners, RenderImage};
+use wanderer_gpui::{
+    panes::EditPathOrigin,
+    photo_crop::{Crop, Field, ImageBounds, ImageSize, PhotoCrop},
+    quick_preview::{CropSaveOutcome, ReviewedPhotoCrop, validate_crop_name},
+};
+
+const STALE: &str = "The photo selection changed. Reopen Quick Preview to crop it.";
+const BOUNDS: &str = "Enter a crop rectangle inside the photo, in whole pixels.";
+const NAME: &str = "Enter a single file name ending in .png (up to 200 bytes).";
+const LABELS: [&str; 4] = ["Left", "Top", "Width", "Height"];
+
+enum CropPhase {
+    Edit,
+    Checking,
+    Review(ReviewedPhotoCrop),
+    Saving(String),
+    Finished { message: String, warning: bool },
+}
+
+pub(super) struct Form {
+    id: Rc<()>,
+    origin: EditPathOrigin,
+    source: Arc<RenderImage>,
+    grid: ImageSize,
+    fields: [Entity<FindInput>; 4],
+    leaf: Entity<FindInput>,
+    _events: Vec<Subscription>,
+    stop: Arc<AtomicBool>,
+    crop: Option<Crop>,
+    phase: CropPhase,
+    message: Option<String>,
+    status: FocusHandle,
+    back: FocusHandle,
+    action: FocusHandle,
+}
+
+impl Form {
+    pub(super) fn preserve_status(&self) -> bool {
+        matches!(
+            self.phase,
+            CropPhase::Saving(_) | CropPhase::Finished { .. }
+        )
+    }
+
+    fn draft(&self, cx: &App) -> Option<PhotoCrop> {
+        let [left, top, width, height] = self.fields.each_ref().map(|field| {
+            let value = field.read(cx).submission()?;
+            if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+                return None;
+            }
+            value.parse::<u32>().ok()
+        });
+        let (left, top, width, height) = (left?, top?, width?, height?);
+        draft(
+            self.grid,
+            Crop {
+                x: left,
+                y: top,
+                width,
+                height,
+            },
+        )
+    }
+}
+
+impl Drop for Form {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+fn draft(grid: ImageSize, crop: Crop) -> Option<PhotoCrop> {
+    if crop.width == 0
+        || crop.height == 0
+        || crop.x.checked_add(crop.width)? > grid.width
+        || crop.y.checked_add(crop.height)? > grid.height
+    {
+        return None;
+    }
+    PhotoCrop::new(ImageBounds::new(grid.width, grid.height)?)
+        .set_pixel(Field::Width, crop.width.into())?
+        .set_pixel(Field::Height, crop.height.into())?
+        .set_pixel(Field::Left, crop.x.into())?
+        .set_pixel(Field::Top, crop.y.into())
+}
+
+impl Browser {
+    pub(super) fn visible_crop_control(&self) -> Option<FocusHandle> {
+        let preview = self.quick_preview.as_ref()?;
+        let opener = preview.crop_opener.as_ref()?;
+        (preview.crop.is_none() && opener.bound.is_some() && self.crop_opener_is_current(preview))
+            .then(|| opener.control.clone())
+    }
+
+    pub(super) fn crop_opener_button(
+        control: FocusHandle,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let focused = control.is_focused(window);
+        button(cx, "open-preview-crop", "Crop…")
+            .track_focus(&control)
+            .key_context("PhotoCrop")
+            .role(gpui::Role::Button)
+            .when(focused, |button| {
+                button.bg(rgb(workspace_palette::get(cx).accent_soft))
+            })
+            .on_click(cx.listener(|this, _, window, cx| this.start_crop(window, cx)))
+    }
+
+    pub(super) fn preview_crop_key(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self
+            .quick_preview
+            .as_ref()
+            .is_some_and(|p| p.crop.is_some())
+        {
+            // The active form owns its keys. Do not route them to normal zoom,
+            // pan, text-copy, archive interaction, or the stepped cursor.
+            return true;
+        }
+        let Some(control) = self
+            .visible_crop_control()
+            .filter(|focus| focus.is_rendered(window))
+        else {
+            return false;
+        };
+        let stroke = &event.keystroke;
+        match stroke.key.as_str() {
+            "tab"
+                if !stroke.modifiers.alt
+                    && !stroke.modifiers.control
+                    && !stroke.modifiers.platform
+                    && !stroke.modifiers.function =>
+            {
+                if control.is_focused(window) {
+                    self.preview_focus.focus(window, cx);
+                } else {
+                    control.focus(window, cx);
+                }
+            }
+            "enter" | "space"
+                if !event.is_held && !stroke.modifiers.modified() && control.is_focused(window) =>
+            {
+                self.start_crop(window, cx);
+            }
+            _ => return false,
+        }
+        cx.stop_propagation();
+        true
+    }
+
+    fn start_crop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.preview_reader_busy || self.visible_crop_control().is_none() {
+            return;
+        }
+        let Some(origin) = self.state.edit_path_origin() else {
+            return;
+        };
+        let Some(preview) = self.quick_preview.as_mut() else {
+            return;
+        };
+        let Some(checked) = preview
+            .crop_opener
+            .as_ref()
+            .and_then(|opener| opener.bound.as_ref())
+        else {
+            return;
+        };
+        let source = Arc::clone(checked.image());
+        let dimensions = source.size(0);
+        let (Ok(width), Ok(height)) = (
+            u32::try_from(dimensions.width.0),
+            u32::try_from(dimensions.height.0),
+        ) else {
+            return;
+        };
+        if ImageBounds::new(width, height).is_none() {
+            return;
+        }
+        let grid = ImageSize { width, height };
+        let values = [0, 0, grid.width, grid.height];
+        let fields = std::array::from_fn(|i| {
+            cx.new(|cx| FindInput::new_bounded_labeled(values[i].to_string(), LABELS[i], 4, cx))
+        });
+        let Some(stem) = preview
+            .scope
+            .path
+            .file_stem()
+            .and_then(|part| part.to_str())
+        else {
+            return;
+        };
+        let suggested = format!("{stem} crop.png");
+        let suggested = if validate_crop_name(&suggested).is_ok() {
+            suggested
+        } else {
+            "Cropped copy.png".into()
+        };
+        let leaf =
+            cx.new(|cx| FindInput::new_bounded_labeled(suggested, "Output file name", 200, cx));
+        let id = Rc::new(());
+        let mut events = Vec::new();
+        for input in fields.iter().chain(std::iter::once(&leaf)) {
+            events.push(cx.subscribe_in(input, window, {
+                let id = id.clone();
+                move |this, _, event: &FindEvent, window, cx| {
+                    let Some(form) = this
+                        .quick_preview
+                        .as_mut()
+                        .and_then(|p| p.crop.as_mut())
+                        .filter(|f| Rc::ptr_eq(&f.id, &id) && matches!(f.phase, CropPhase::Edit))
+                    else {
+                        return;
+                    };
+                    match event {
+                        FindEvent::Changed(_) => {
+                            form.message = None;
+                            cx.notify();
+                        }
+                        FindEvent::Done => form.action.focus(window, cx),
+                        FindEvent::Dismiss => {
+                            this.back_from_crop(window, cx);
+                        }
+                        _ => {}
+                    }
+                }
+            }));
+        }
+        let focus = fields[0].read(cx).focus.clone();
+        preview.crop = Some(Form {
+            id,
+            origin,
+            source,
+            grid,
+            fields,
+            leaf,
+            _events: events,
+            stop: Arc::new(AtomicBool::new(false)),
+            crop: None,
+            phase: CropPhase::Edit,
+            message: None,
+            status: cx.focus_handle(),
+            back: cx.focus_handle(),
+            action: cx.focus_handle(),
+        });
+        focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn current_crop(&self) -> bool {
+        self.quick_preview.as_ref().is_some_and(|preview| {
+            self.crop_opener_is_current(preview)
+                && preview
+                    .crop
+                    .as_ref()
+                    .is_some_and(|form| self.state.is_edit_path_current(&form.origin))
+        })
+    }
+
+    pub(super) fn cancel_stale_crop(&mut self) {
+        if !self.current_crop() {
+            if let Some(form) = self.quick_preview.as_ref().and_then(|p| p.crop.as_ref()) {
+                form.stop.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+
+    pub(super) fn back_from_crop(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(preview) = self.quick_preview.as_mut() else {
+            return false;
+        };
+        let Some(form) = preview.crop.as_ref() else {
+            return false;
+        };
+        if matches!(form.phase, CropPhase::Saving(_)) {
+            // Keep the outcome visible: cancellation can't undo a link.
+            form.stop.store(true, Ordering::Relaxed);
+            cx.notify();
+            return true;
+        }
+        let finished = matches!(form.phase, CropPhase::Finished { .. });
+        preview.crop.take();
+        if finished {
+            self.close_quick_preview(window, cx);
+        } else {
+            let target = self
+                .visible_crop_control()
+                .unwrap_or_else(|| self.preview_focus.clone());
+            target.focus(window, cx);
+            cx.notify();
+        }
+        true
+    }
+
+    fn review_crop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.current_crop();
+        if self.preview_reader_busy {
+            return;
+        }
+        let Some(preview) = self.quick_preview.as_mut() else {
+            return;
+        };
+        let Some(form) = preview
+            .crop
+            .as_mut()
+            .filter(|f| matches!(f.phase, CropPhase::Edit))
+        else {
+            return;
+        };
+        let result = (|| {
+            if !current {
+                return Err(STALE.into());
+            }
+            let draft = form.draft(cx).ok_or(BOUNDS)?;
+            let name = form.leaf.read(cx).submission().ok_or(NAME)?.to_owned();
+            validate_crop_name(&name)?;
+            Ok::<_, String>((draft, name))
+        })();
+        let (draft, name) = match result {
+            Ok(value) => value,
+            Err(error) => {
+                form.message = Some(error);
+                cx.notify();
+                return;
+            }
+        };
+        let Some(bound) = preview
+            .crop_opener
+            .as_mut()
+            .and_then(|opener| opener.bound.take())
+        else {
+            return;
+        };
+        form.phase = CropPhase::Checking;
+        form.message = None;
+        form.crop = Some(draft.crop());
+        form.status.focus(window, cx);
+        let id = form.id.clone();
+        let preview_id = preview.id;
+        let stop = form.stop.clone();
+        self.preview_reader_busy = true;
+        let job = cx
+            .background_executor()
+            .spawn(async move { bound.review_crop(draft, &name, &stop) });
+        cx.spawn_in(window, async move |browser, cx| {
+            let result = job.await;
+            let _ = browser.update_in(cx, |this, window, cx| {
+                this.preview_reader_busy = false;
+                let current = this.current_crop();
+                if let Some(form) = this
+                    .quick_preview
+                    .as_mut()
+                    .filter(|p| p.id == preview_id)
+                    .and_then(|p| p.crop.as_mut())
+                    .filter(|f| Rc::ptr_eq(&f.id, &id) && matches!(f.phase, CropPhase::Checking))
+                {
+                    form.phase = match result {
+                        Ok(reviewed) if current && !form.stop.load(Ordering::Relaxed) => {
+                            CropPhase::Review(reviewed)
+                        }
+                        Err(error) if current => CropPhase::Finished {
+                            message: error,
+                            warning: true,
+                        },
+                        _ => CropPhase::Finished {
+                            message: STALE.into(),
+                            warning: true,
+                        },
+                    };
+                    // Review completion must not turn the triggering key
+                    // into Save or Cancel, even across X11 key repeats.
+                    form.status.focus(window, cx);
+                    cx.notify();
+                }
+                this.read_latest_preview(cx);
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn save_crop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.preview_reader_busy {
+            return;
+        }
+        let current = self.current_crop();
+        let Some(preview) = self.quick_preview.as_mut() else {
+            return;
+        };
+        let Some(form) = preview
+            .crop
+            .as_mut()
+            .filter(|f| matches!(f.phase, CropPhase::Review(_)))
+        else {
+            return;
+        };
+        if !current || form.stop.load(Ordering::Relaxed) {
+            form.phase = CropPhase::Finished {
+                message: STALE.into(),
+                warning: true,
+            };
+            form.status.focus(window, cx);
+            cx.notify();
+            return;
+        }
+        let CropPhase::Review(reviewed) = std::mem::replace(&mut form.phase, CropPhase::Checking)
+        else {
+            return;
+        };
+        let target = extract::visible_path(reviewed.destination());
+        form.phase = CropPhase::Saving(target.clone());
+        form.status.focus(window, cx);
+        let origin = form.origin.clone();
+        let stop = form.stop.clone();
+        let id = form.id.clone();
+        let preview_id = preview.id;
+        self.preview_reader_busy = true;
+        let job = cx
+            .background_executor()
+            .spawn(async move { reviewed.save(&stop) });
+        cx.spawn_in(window, async move |browser, cx| {
+            let result = job.await;
+            let _ = browser.update_in(cx, |this, window, cx| {
+                this.preview_reader_busy = false;
+                if let Some(preview) = this.quick_preview.as_mut().filter(|p| p.id == preview_id)
+                    && let Some(form) = preview.crop.as_mut()
+                    && Rc::ptr_eq(&form.id, &id)
+                    && matches!(form.phase, CropPhase::Saving(_))
+                {
+                    let (message, warning) = match result {
+                        Ok(CropSaveOutcome::Created(path)) => {
+                            preview.refresh_after_crop = Some(origin);
+                            (format!("Created {}", extract::visible_path(&path)), false)
+                        }
+                        Ok(CropSaveOutcome::MayExist) => (
+                            format!("A copy may exist at {target}. The final location or sync could not be verified. Check the folder before trying again."),
+                            true,
+                        ),
+                        Err(error) => (error, true),
+                    };
+                    form.phase = CropPhase::Finished { message, warning };
+                    form.status.focus(window, cx);
+                    cx.notify();
+                }
+                this.read_latest_preview(cx);
+            });
+        }).detach();
+        cx.notify();
+    }
+
+    pub(super) fn photo_crop_form(form: &Form, window: &Window, cx: &Context<Self>) -> Div {
+        let palette = workspace_palette::get(cx);
+        let edit = matches!(form.phase, CropPhase::Edit);
+        let review = matches!(form.phase, CropPhase::Review(_));
+        let back = form.back.clone();
+        let action = form.action.clone();
+        let mut focus: Vec<_> = if edit {
+            form.fields
+                .iter()
+                .chain(std::iter::once(&form.leaf))
+                .map(|field| field.read(cx).focus.clone())
+                .collect()
+        } else {
+            vec![]
+        };
+        focus.push(back.clone());
+        if edit || review {
+            focus.push(action.clone());
+        }
+        let picture = if edit {
+            form.draft(cx).map(PhotoCrop::crop)
+        } else {
+            form.crop
+        };
+        let mut body = div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_4()
+            .key_context("PhotoCrop")
+            .track_focus(&form.status)
+            .on_key_down(
+                cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
+                    let stroke = &event.keystroke;
+                    match stroke.key.as_str() {
+                        "tab"
+                            if !stroke.modifiers.alt
+                                && !stroke.modifiers.control
+                                && !stroke.modifiers.platform
+                                && !stroke.modifiers.function =>
+                        {
+                            let current = focus.iter().position(|item| item.is_focused(window));
+                            let next = match current {
+                                Some(index) if stroke.modifiers.shift => {
+                                    (index + focus.len() - 1) % focus.len()
+                                }
+                                Some(index) => (index + 1) % focus.len(),
+                                None if stroke.modifiers.shift => focus.len() - 1,
+                                None => 0,
+                            };
+                            focus[next].focus(window, cx);
+                        }
+                        "escape" => {
+                            this.back_from_crop(window, cx);
+                        }
+                        "enter" | "space"
+                            if !stroke.modifiers.modified() && back.is_focused(window) =>
+                        {
+                            if !event.is_held {
+                                this.back_from_crop(window, cx);
+                            }
+                        }
+                        "enter" | "space"
+                            if !stroke.modifiers.modified() && action.is_focused(window) =>
+                        {
+                            if !event.is_held {
+                                if edit {
+                                    this.review_crop(window, cx);
+                                }
+                                if review {
+                                    this.save_crop(window, cx);
+                                }
+                            }
+                        }
+                        "left" | "right" if stroke.modifiers.alt => {}
+                        _ => return,
+                    }
+                    cx.stop_propagation();
+                }),
+            )
+            .child(div().text_lg().child("Crop photo"));
+
+        if edit || review {
+            body = body.child(crop_picture(form.source.clone(), form.grid, picture, cx));
+        }
+        if edit {
+            let fields = div()
+                .flex()
+                .gap_2()
+                .children(form.fields.iter().zip(LABELS).map(|(field, label)| {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(div().text_xs().text_color(rgb(palette.muted)).child(label))
+                        .child(field.clone())
+                }));
+            body = body
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(palette.muted))
+                        .child(format!(
+                            "Crop bounds in pixels · photo {} × {}",
+                            form.grid.width, form.grid.height
+                        )),
+                )
+                .child(fields)
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(palette.muted))
+                        .child("Output file name"),
+                )
+                .child(form.leaf.clone());
+        }
+        match &form.phase {
+            CropPhase::Edit => {}
+            CropPhase::Checking => {
+                body = body.child(div().child("Checking the crop and destination…"))
+            }
+            CropPhase::Review(ready) => {
+                let size = ready.size();
+                body = body
+                    .child(div().text_sm().child(format!(
+                        "{} × {} pixels · PNG copy", size.width, size.height
+                    )))
+                    .child(div().text_sm().whitespace_normal().child(extract::visible_path(ready.destination())))
+                    .child(div().text_xs().text_color(rgb(palette.muted)).child(
+                        "The original stays unchanged. Existing files won’t be replaced. Source metadata isn’t copied."
+                    ));
+            }
+            CropPhase::Saving(path) => {
+                body = body.child(div().text_sm().whitespace_normal().child(
+                    if form.stop.load(Ordering::Relaxed) {
+                        "Stopping if the copy hasn’t been created yet…".into()
+                    } else {
+                        format!("Saving {path}…")
+                    },
+                ));
+            }
+            CropPhase::Finished { message, warning } => {
+                body = body.child(
+                    div()
+                        .id("preview-crop-result")
+                        .role(gpui::Role::Alert)
+                        .text_sm()
+                        .whitespace_normal()
+                        .text_color(rgb(if *warning {
+                            palette.warning()
+                        } else {
+                            palette.ink
+                        }))
+                        .child(message.clone()),
+                );
+            }
+        }
+        body.when_some(form.message.clone(), |body, error| {
+            body.child(
+                div()
+                    .id("preview-crop-error")
+                    .role(gpui::Role::Alert)
+                    .text_color(rgb(palette.warning()))
+                    .child(error),
+            )
+        })
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    button(
+                        cx,
+                        "preview-crop-back",
+                        match form.phase {
+                            CropPhase::Saving(_) => "Stop saving",
+                            CropPhase::Finished { .. } => "Done",
+                            _ => "Cancel",
+                        },
+                    )
+                    .track_focus(&form.back)
+                    .role(gpui::Role::Button)
+                    .when(form.back.is_focused(window), |button| {
+                        button.bg(rgb(palette.control_hover))
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.back_from_crop(window, cx);
+                    })),
+                )
+                .when(edit || review, |footer| {
+                    footer.child(
+                        button(
+                            cx,
+                            if edit {
+                                "review-preview-crop"
+                            } else {
+                                "save-preview-crop"
+                            },
+                            if edit { "Review copy" } else { "Save copy" },
+                        )
+                        .track_focus(&form.action)
+                        .role(gpui::Role::Button)
+                        .bg(rgb(palette.accent_soft))
+                        .when(form.action.is_focused(window), |button| {
+                            button.bg(rgb(palette.control_hover))
+                        })
+                        .on_click(cx.listener(
+                            move |this, event: &gpui::ClickEvent, window, cx| {
+                                // A repeated click at the old Review position
+                                // must not become a Save after state changes.
+                                if event.click_count() != 1 {
+                                    return;
+                                }
+                                if edit {
+                                    this.review_crop(window, cx);
+                                }
+                                if review {
+                                    this.save_crop(window, cx);
+                                }
+                            },
+                        )),
+                    )
+                }),
+        )
+    }
+}
+
+fn crop_picture(
+    source: Arc<RenderImage>,
+    original: ImageSize,
+    crop: Option<Crop>,
+    cx: &App,
+) -> Div {
+    let palette = workspace_palette::get(cx);
+    let scrim = rgba(palette.scrim);
+    let accent = rgb(palette.accent);
+    div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .overflow_hidden()
+        .bg(rgb(palette.canvas))
+        .child(
+            canvas(
+                move |bounds, _, _| {
+                    picture::fit_image_bounds(&source, bounds)
+                        .map(|target| (source.clone(), target))
+                },
+                move |bounds, measured, window, _| {
+                    let Some((source, target)) = measured else {
+                        return;
+                    };
+                    let _ =
+                        window.paint_image(bounds, target, Corners::all(px(0.)), source, 0, false);
+                    if let Some(crop) = crop {
+                        let scalex = f32::from(target.size.width) / original.width as f32;
+                        let scaley = f32::from(target.size.height) / original.height as f32;
+                        let left = target.left() + px(crop.x as f32 * scalex);
+                        let right = target.left() + px((crop.x + crop.width) as f32 * scalex);
+                        let top = target.top() + px(crop.y as f32 * scaley);
+                        let bottom = target.top() + px((crop.y + crop.height) as f32 * scaley);
+                        for (x1, y1, x2, y2) in [
+                            (target.left(), target.top(), target.right(), top),
+                            (target.left(), bottom, target.right(), target.bottom()),
+                            (target.left(), top, left, bottom),
+                            (right, top, target.right(), bottom),
+                        ] {
+                            if x2 > x1 && y2 > y1 {
+                                window.paint_quad(gpui::fill(
+                                    Bounds::from_corners(point(x1, y1), point(x2, y2)),
+                                    scrim,
+                                ));
+                            }
+                        }
+                        let selected = Bounds::from_corners(point(left, top), point(right, bottom));
+                        window.paint_quad(
+                            gpui::fill(selected, rgba(0))
+                                .border_widths(px(1.))
+                                .border_color(accent),
+                        );
+                    }
+                },
+            )
+            .absolute()
+            .inset_0(),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numeric_bounds_are_exact_and_never_clamp_out_of_range_input() {
+        let size = ImageSize {
+            width: 9,
+            height: 6,
+        };
+        let valid = Crop {
+            x: 1,
+            y: 2,
+            width: 4,
+            height: 2,
+        };
+        assert_eq!(draft(size, valid).unwrap().crop(), valid);
+        for invalid in [
+            Crop { x: 8, ..valid },
+            Crop { width: 0, ..valid },
+            Crop {
+                y: u32::MAX,
+                ..valid
+            },
+            Crop { height: 6, ..valid },
+        ] {
+            assert!(draft(size, invalid).is_none());
+        }
+    }
+}

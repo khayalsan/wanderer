@@ -11,7 +11,10 @@ mod browse;
 mod photo_source;
 pub use browse::{neighbor_eligible, read_neighbor};
 #[cfg(all(target_os = "linux", feature = "ui"))]
-pub use photo_source::frame::opener::{CheckedCropFrame, OpenerPhoto, read_opener_photo};
+pub use photo_source::frame::opener::{
+    CheckedCropFrame, CropSaveOutcome, OpenerPhoto, ReviewedPhotoCrop, read_opener_photo,
+    validate_crop_name,
+};
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub mod details_photo;
 
