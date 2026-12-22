@@ -36,6 +36,8 @@ pub struct Sidebar {
     discovered: Vec<Place>,
     prefs: SidebarPrefs,
     preview: Option<SidebarPrefs>,
+    #[cfg(target_os = "linux")]
+    tab_row_revision: u64,
     store: Option<SidebarStore>,
     saving: bool,
     error: Option<&'static str>,
@@ -45,6 +47,30 @@ pub struct Sidebar {
 }
 
 impl Sidebar {
+    #[cfg(target_os = "linux")]
+    fn invalidate_tab_rows(&mut self) {
+        self.tab_row_revision = self
+            .tab_row_revision
+            .checked_add(1)
+            .expect("sidebar generations exhausted");
+    }
+
+    #[cfg(target_os = "linux")]
+    fn tab_row_revision(&self, section: Section, path: &Path) -> Option<u64> {
+        if self.saving || self.preview.is_some() {
+            return None;
+        }
+        let path = path.as_os_str();
+        let exact = match section {
+            Section::Places => self
+                .discovered
+                .iter()
+                .any(|place| place.path.as_os_str() == path),
+            Section::Pins => self.prefs.pins().iter().any(|pin| pin.as_os_str() == path),
+        };
+        exact.then_some(self.tab_row_revision)
+    }
+
     #[cfg(target_os = "linux")]
     pub(super) fn initial_import_store(&self) -> Option<SidebarStore> {
         (!self.saving && self.preview.is_none() && self.prefs == SidebarPrefs::default())
@@ -57,6 +83,7 @@ impl Sidebar {
         if self.initial_import_store().is_none() {
             return false;
         }
+        self.invalidate_tab_rows();
         self.saving = true;
         true
     }
@@ -64,6 +91,7 @@ impl Sidebar {
     #[cfg(target_os = "linux")]
     pub(super) fn finish_initial_import(&mut self, confirmed: Option<SidebarPrefs>) {
         debug_assert!(self.saving);
+        self.invalidate_tab_rows();
         self.saving = false;
         if let Some(prefs) = confirmed {
             self.prefs = prefs;
@@ -172,6 +200,8 @@ impl Browser {
         cx.spawn(async move |this, cx| {
             let (store, loaded, places) = load.await;
             let _ = this.update(cx, |browser, cx| {
+                #[cfg(target_os = "linux")]
+                browser.sidebar.invalidate_tab_rows();
                 browser.sidebar.discovered = places;
                 match loaded {
                     Some(Ok(prefs)) => {
@@ -200,6 +230,25 @@ impl Browser {
                 .any(|place| place.path == path),
             Section::Pins => prefs.pins().iter().any(|pin| pin == path),
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn sidebar_tab_row_revision(
+        &self,
+        section: Section,
+        path: &Path,
+        window: &Window,
+    ) -> Option<u64> {
+        if self.tree.open
+            || self.dock_drag.is_some()
+            || self
+                .file_frame(window)
+                .panel(super::Panel::Dock(super::Dock::Places))
+                .is_none()
+        {
+            return None;
+        }
+        self.sidebar.tab_row_revision(section, path)
     }
 
     pub(super) fn sidebar_pin_can_remove(&self, path: &Path) -> bool {
@@ -231,6 +280,8 @@ impl Browser {
         if before == next {
             return;
         }
+        #[cfg(target_os = "linux")]
+        self.sidebar.invalidate_tab_rows();
         self.sidebar.saving = true;
         self.sidebar.preview = Some(next.clone());
         let save = cx.background_executor().spawn(async move {
@@ -246,6 +297,8 @@ impl Browser {
             let (next, result, reloaded) = save.await;
             let _ = this.update(cx, |browser, cx| {
                 let state = &mut browser.sidebar;
+                #[cfg(target_os = "linux")]
+                state.invalidate_tab_rows();
                 state.saving = false;
                 state.preview = None;
                 state.error = match (result, reloaded) {
@@ -747,6 +800,28 @@ mod tests {
         assert!(!is_current_folder(&panes, &side));
         assert_eq!(panes.close_split(), Some(split));
         assert!(is_current_folder(&panes, &settled));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn tab_rows_require_exact_section_and_spelling_and_reject_stale_saved_order() {
+        let p = Path::new("/synthetic/Pinned");
+        let mut sidebar = Sidebar::default();
+        sidebar.prefs.pin(p.to_path_buf());
+        let opened = sidebar.tab_row_revision(Section::Pins, p).unwrap();
+        assert_eq!(sidebar.tab_row_revision(Section::Places, p), None);
+        assert_eq!(
+            sidebar.tab_row_revision(Section::Pins, Path::new("/synthetic/Pinned/")),
+            None
+        );
+        sidebar.invalidate_tab_rows();
+        sidebar.saving = true;
+        assert_eq!(sidebar.tab_row_revision(Section::Pins, p), None);
+        sidebar.saving = false;
+        // Even a failed reorder restores the same visible row under a new revision.
+        assert_ne!(sidebar.tab_row_revision(Section::Pins, p), Some(opened));
+        sidebar.prefs.unpin(p);
+        assert_eq!(sidebar.tab_row_revision(Section::Pins, p), None);
     }
 
     #[test]

@@ -345,3 +345,5 @@ The preview focuses on browsing: tabs, independently navigable split panes, hist
 - The Linux New folder button uses the existing 1.5-style folder outline when the pane has room. The label, keyboard route and folder confirmation stay the same, and narrow panes keep the previous button. Native Linux/X11 tested the icon, keyboard and pointer access, split folder scope and cancellation without creating a folder.
 
 - Details shows Modified and Location for one ordinary selected item from the active folder listing. It uses the already-read modification date and containing-folder label without refreshing the resource or adding a new control. Native Linux/X11 tested same-named files across split folders and empty or grouped selections.
+
+- On Linux, the Places and Pinned menus can open a checked sidebar folder in a fresh primary tab without changing an existing tab or the split peer. A stale menu cannot open a folder; an unavailable target reports its own error without falling back to Home. Native Linux/X11 tested pointer and keyboard activation, saved pins, and both split-pane selections without changing the fixture files.

@@ -535,12 +535,10 @@ impl Browser {
         cx.notify();
     }
 
-    fn home(&mut self, cx: &mut Context<Self>) {
-        if let Some(path) = self.home.clone() {
-            self.go(path, Intent::Open, cx);
-        }
-    }
     fn new_tab(&mut self, cx: &mut Context<Self>) {
+        self.open_primary_tab(self.home.clone(), cx);
+    }
+    fn open_primary_tab(&mut self, folder: Option<PathBuf>, cx: &mut Context<Self>) {
         self.sort_menu = None;
         self.state.activate(PaneId::Primary);
         self.state.primary_mut().open_tab();
@@ -550,7 +548,9 @@ impl Browser {
             Instant::now(),
             self.reduce_motion(cx),
         );
-        self.home(cx);
+        if let Some(folder) = folder {
+            self.go_in(PaneId::Primary, folder, Intent::Open, cx);
+        }
         cx.notify();
     }
     fn toggle_split(&mut self, cx: &mut Context<Self>) {

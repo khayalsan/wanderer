@@ -2,6 +2,8 @@
 //! checked workflows; no filesystem mutation is dispatched from the menu.
 use super::*;
 use crate::sidebar_view::Section;
+#[cfg(target_os = "linux")]
+use wanderer_gpui::panes::ActiveFolderOrigin;
 use wanderer_gpui::panes::EditPathOrigin;
 
 const WIDTH: f32 = 220.;
@@ -38,6 +40,8 @@ fn reveal(elapsed: Duration, opens_above: bool, reduced_motion: bool) -> Reveal 
 enum Command {
     OpenFolder,
     #[cfg(target_os = "linux")]
+    OpenFolderInNewTab,
+    #[cfg(target_os = "linux")]
     OpenDocument,
     #[cfg(target_os = "linux")]
     OpenWith,
@@ -54,6 +58,8 @@ impl Command {
     fn label(self) -> &'static str {
         match self {
             Self::OpenFolder => "Open folder",
+            #[cfg(target_os = "linux")]
+            Self::OpenFolderInNewTab => "Open in new tab",
             #[cfg(target_os = "linux")]
             Self::OpenDocument => "Open document",
             #[cfg(target_os = "linux")]
@@ -80,6 +86,8 @@ enum Subject {
     Sidebar {
         section: Section,
         can_unpin: bool,
+        #[cfg(target_os = "linux")]
+        can_open_new_tab: bool,
     },
 }
 
@@ -111,9 +119,25 @@ impl Subject {
                 Command::Refresh,
                 Command::EditPath,
             ],
+            #[cfg(target_os = "linux")]
             Self::Sidebar {
                 section: Section::Pins,
                 can_unpin: true,
+                can_open_new_tab: true,
+            } => &[
+                Command::OpenFolder,
+                Command::OpenFolderInNewTab,
+                Command::RemovePin,
+            ],
+            #[cfg(target_os = "linux")]
+            Self::Sidebar {
+                can_open_new_tab: true,
+                ..
+            } => &[Command::OpenFolder, Command::OpenFolderInNewTab],
+            Self::Sidebar {
+                section: Section::Pins,
+                can_unpin: true,
+                ..
             } => &[Command::OpenFolder, Command::RemovePin],
             Self::Sidebar { .. } => &[Command::OpenFolder],
         }
@@ -152,6 +176,10 @@ pub(super) struct RowMenu {
     focus: FocusHandle,
     current: usize,
     opened: Instant,
+    #[cfg(target_os = "linux")]
+    sidebar_tab_origin: Option<(ActiveFolderOrigin, u64)>,
+    #[cfg(target_os = "linux")]
+    _sidebar_tab_bounds: Option<Subscription>,
 }
 
 impl Browser {
@@ -262,7 +290,12 @@ impl Browser {
         self.open_row_menu(
             origin,
             path,
-            Subject::Sidebar { section, can_unpin },
+            Subject::Sidebar {
+                section,
+                can_unpin,
+                #[cfg(target_os = "linux")]
+                can_open_new_tab: false,
+            },
             point,
             window,
             cx,
@@ -286,6 +319,39 @@ impl Browser {
         self.sort_menu = None;
         let focus = cx.focus_handle();
         focus.focus(window, cx);
+        #[cfg(target_os = "linux")]
+        let (subject, sidebar_tab_origin) = match subject {
+            Subject::Sidebar {
+                section, can_unpin, ..
+            } => {
+                let origin = self
+                    .state
+                    .active_folder_origin()
+                    .zip(self.sidebar_tab_row_revision(section, &row, window));
+                (
+                    Subject::Sidebar {
+                        section,
+                        can_unpin,
+                        can_open_new_tab: origin.is_some(),
+                    },
+                    origin,
+                )
+            }
+            _ => (subject, None),
+        };
+        #[cfg(target_os = "linux")]
+        let sidebar_tab_bounds = sidebar_tab_origin.as_ref().map(|_| {
+            let instance = focus.clone();
+            cx.observe_window_bounds(window, move |this, _, _| {
+                // A resize can hide the source then expose an identical row.
+                // Older menu actions keep their existing resize behavior.
+                if let Some(menu) = &mut this.row_menu
+                    && menu.focus == instance
+                {
+                    menu.sidebar_tab_origin = None;
+                }
+            })
+        });
         self.row_menu = Some(RowMenu {
             origin,
             row,
@@ -294,6 +360,10 @@ impl Browser {
             focus,
             current: 0,
             opened: Instant::now(),
+            #[cfg(target_os = "linux")]
+            sidebar_tab_origin,
+            #[cfg(target_os = "linux")]
+            _sidebar_tab_bounds: sidebar_tab_bounds,
         });
         cx.notify();
     }
@@ -323,7 +393,27 @@ impl Browser {
         }
     }
 
-    fn commit_row_menu(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+    fn commit_row_menu(
+        &mut self,
+        command: Command,
+        instance: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A delayed callback from a retired menu cannot close or use a
+        // replacement menu, even if it happens to show the same target.
+        if self
+            .row_menu
+            .as_ref()
+            .is_none_or(|menu| &menu.focus != instance)
+        {
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        let tab_menu_focused = self
+            .row_menu
+            .as_ref()
+            .is_some_and(|menu| menu.focus.is_focused(window));
         let Some(menu) = self.row_menu.take() else {
             return;
         };
@@ -359,6 +449,17 @@ impl Browser {
         match command {
             Command::OpenFolder => self.go(menu.row, Intent::Open, cx),
             #[cfg(target_os = "linux")]
+            Command::OpenFolderInNewTab => {
+                if let Subject::Sidebar { section, .. } = menu.subject
+                    && tab_menu_focused
+                    && let Some((origin, revision)) = menu.sidebar_tab_origin
+                    && self.state.is_active_folder_current(&origin)
+                    && self.sidebar_tab_row_revision(section, &menu.row, window) == Some(revision)
+                {
+                    self.open_primary_tab(Some(menu.row), cx);
+                }
+            }
+            #[cfg(target_os = "linux")]
             Command::OpenDocument => self.open_linux_document(menu.row, cx),
             #[cfg(target_os = "linux")]
             Command::OpenWith => self.open_linux_with(menu.row, window, cx),
@@ -375,6 +476,8 @@ impl Browser {
     pub(super) fn row_context_overlay(&self, window: &Window, cx: &Context<Self>) -> Option<Div> {
         let menu = self.row_menu.as_ref()?;
         let actions = menu.subject.actions();
+        let keyboard_instance = menu.focus.clone();
+        let pointer_instance = menu.focus.clone();
         let palette = workspace_palette::get(cx);
         let viewport = window.viewport_size();
         let width = (f32::from(viewport.width) - 2. * PADDING)
@@ -426,8 +529,12 @@ impl Browser {
                         .opacity(reveal.opacity)
                         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_mouse_down(gpui::MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                        .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, w, cx| {
-                            let Some(menu) = this.row_menu.as_mut() else {
+                        .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, w, cx| {
+                            let Some(menu) = this
+                                .row_menu
+                                .as_mut()
+                                .filter(|menu| menu.focus == keyboard_instance)
+                            else {
                                 return;
                             };
                             let actions = menu.subject.actions();
@@ -448,7 +555,7 @@ impl Browser {
                                 }
                                 "enter" | "space" => {
                                     let action = actions[menu.current];
-                                    this.commit_row_menu(action, w, cx);
+                                    this.commit_row_menu(action, &keyboard_instance, w, cx);
                                 }
                                 "escape" | "tab" => this.dismiss_row_menu(w, cx),
                                 _ => {}
@@ -459,6 +566,7 @@ impl Browser {
                             // Only this row's paint moves. Its parent keeps the
                             // same pointer target, accessibility bounds and click.
                             const ROW_HOVER: &str = "file-context-option-hover";
+                            let instance = pointer_instance.clone();
                             div()
                                 .id(("file-context-option", i))
                                 .group(ROW_HOVER)
@@ -487,7 +595,7 @@ impl Browser {
                                         .child(command.label()),
                                 )
                                 .on_click(cx.listener(move |this, _, w, cx| {
-                                    this.commit_row_menu(command, w, cx)
+                                    this.commit_row_menu(command, &instance, w, cx)
                                 }))
                         })),
                 ),
@@ -565,17 +673,56 @@ mod tests {
         let place = Subject::Sidebar {
             section: Section::Places,
             can_unpin: true,
+            #[cfg(target_os = "linux")]
+            can_open_new_tab: false,
         };
         let pin = Subject::Sidebar {
             section: Section::Pins,
             can_unpin: true,
+            #[cfg(target_os = "linux")]
+            can_open_new_tab: false,
         };
         let read_only = Subject::Sidebar {
             section: Section::Pins,
             can_unpin: false,
+            #[cfg(target_os = "linux")]
+            can_open_new_tab: false,
         };
         assert_eq!(place.actions(), &[Command::OpenFolder]);
         assert_eq!(pin.actions(), &[Command::OpenFolder, Command::RemovePin]);
         assert_eq!(read_only.actions(), &[Command::OpenFolder]);
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn new_tab_is_only_a_second_action_on_an_eligible_sidebar_menu() {
+        for (section, can_unpin) in [
+            (Section::Places, false),
+            (Section::Pins, false),
+            (Section::Pins, true),
+        ] {
+            let subject = Subject::Sidebar {
+                section,
+                can_unpin,
+                can_open_new_tab: true,
+            };
+            let mut expected = vec![Command::OpenFolder, Command::OpenFolderInNewTab];
+            if can_unpin {
+                expected.push(Command::RemovePin);
+            }
+            assert_eq!(subject.actions(), &expected);
+        }
+        assert_eq!(
+            Subject::FileRow {
+                kind: Kind::Folder,
+                can_open_document: false
+            }
+            .actions(),
+            &[Command::OpenFolder],
+        );
+        assert!(
+            !Subject::Background
+                .actions()
+                .contains(&Command::OpenFolderInNewTab)
+        );
     }
 }
