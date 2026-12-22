@@ -333,3 +333,5 @@ The preview focuses on browsing: tabs, independently navigable split panes, hist
 - The dormant Linux label prototype can load a checked namespaced snapshot after independent lock, roster, exact byte and identity verification. It leaves unrelated settings and the previous prototype untouched. It does not create or change any profile, enable Settings, or import 1.5 data.
 
 - A private ignored Linux/X11 fixture verified cursor-stop geometry for single decomposed Latin e-acute graphemes in two left-to-right strings. It compared native shaping and visible stop positions against equivalent precomposed controls and checked that hidden, clipped, or stale frames do not produce a usable witness. This does not add editor behavior or general Unicode, IME, clipboard, or saving support.
+
+- The dormant Linux label prototype can append one reviewed revision to an enrolled private namespace. It verifies the same checked history and lock, requires room within the existing scan limits, never replaces an entry, and reports an unverified link separately. It does not activate Tags, create a profile, import 1.5 data, or retry automatically.

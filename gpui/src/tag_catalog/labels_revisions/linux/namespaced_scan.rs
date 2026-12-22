@@ -7,7 +7,7 @@ use crate::tag_catalog::labels_revisions::namespace::{NamespacedNames, Roster as
 pub(crate) mod enrollment;
 pub(crate) mod snapshot;
 
-const MAX_ENTRIES: usize = 2_048;
+pub(super) const MAX_ENTRIES: usize = 2_048;
 const MAX_NAME_BYTES: usize = 512 * 1024;
 
 #[derive(Debug, Eq, PartialEq)]
@@ -52,12 +52,23 @@ fn scan_bound_at(
     at: &Stamp,
     before_recheck: impl FnOnce(),
 ) -> Result<ObservedNames, ScanError> {
+    scan_bound_with_room(bound, anchor, profile, at, None, before_recheck)
+}
+
+fn scan_bound_with_room(
+    bound: &Store,
+    anchor: &Path,
+    profile: &Path,
+    at: &Stamp,
+    next_slot: Option<Slot>,
+    before_recheck: impl FnOnce(),
+) -> Result<ObservedNames, ScanError> {
     if at.identity != bound.original.identity
         || !bound.fingerprint().is_ok_and(|stamp| stamp == *at)
     {
         return Err(ScanError::Changed);
     }
-    let names = scan_names(&bound.held);
+    let names = scan_names(&bound.held, next_slot);
     before_recheck();
     // Changes outrank any apparently valid/invalid parse from the stale
     // enumeration. Do not retain this stamp across future calls or writes.
@@ -70,7 +81,7 @@ fn scan_bound_at(
     names
 }
 
-fn scan_names(directory: &File) -> Result<ObservedNames, ScanError> {
+fn scan_names(directory: &File, next_slot: Option<Slot>) -> Result<ObservedNames, ScanError> {
     // Reopen only the existing checked held directory for getdents through
     // std::fs::ReadDir. Never use entry.path(), metadata(), or file_type().
     let iterator = fs::read_dir(procfd(directory)).map_err(|_| ScanError::Unavailable)?;
@@ -84,10 +95,13 @@ fn scan_names(directory: &File) -> Result<ObservedNames, ScanError> {
     }
     // EOF reached. A partial roster never escapes an iterator/cap error.
     let roster = names.finish().map_err(ScanError::Reserved)?;
-    Ok(ObservedNames {
-        roster,
-        entries: budget.entries,
-    })
+    let entries = budget.entries;
+    if let Some(next) = next_slot {
+        // Do not publish the entry that would make this full profile unreadable.
+        // Simulate one fixed next leaf for budget only, not for roster authority.
+        budget.visit(LeafSpace::ProfileV1.revision(next).len())?;
+    }
+    Ok(ObservedNames { roster, entries })
 }
 
 #[derive(Default)]

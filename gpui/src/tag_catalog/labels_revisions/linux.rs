@@ -317,8 +317,18 @@ impl Store {
     }
 
     fn still_bound_at(&self, anchor: &Path, profile: &Path, at: &Stamp) -> bool {
+        self.still_bound_in(anchor, profile, at, FixedDirectory::NestedStore)
+    }
+
+    fn still_bound_in(
+        &self,
+        anchor: &Path,
+        profile: &Path,
+        at: &Stamp,
+        fixed: FixedDirectory,
+    ) -> bool {
         self.fingerprint().is_ok_and(|stamp| stamp == *at)
-            && matches!(bind(anchor, profile), Ok(Bound::Store(current))
+            && matches!(bind_fixed(anchor, profile, fixed), Ok(Bound::Store(current))
                 if current.chain == self.chain && current.original == *at)
     }
 

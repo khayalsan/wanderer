@@ -1,5 +1,6 @@
 //! Dormant, fixed existing-store append prototype. No ordinary caller, initial
 //! enrollment, repair, overwrite, retention maintenance, or portability claim.
+use super::namespaced_scan::snapshot::{self, HeldHistory, SnapshotError};
 use super::*;
 use crate::tag_catalog::{
     labels_profile::Labels,
@@ -16,6 +17,7 @@ const TTL: Duration = Duration::from_secs(5 * 60);
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum AppendError {
     Read(ReadError),
+    Namespaced(SnapshotError),
     MissingStore,
     Expired,
     TokenUnavailable,
@@ -36,6 +38,15 @@ impl From<FormatError> for AppendError {
     }
 }
 
+impl From<SnapshotError> for AppendError {
+    fn from(error: SnapshotError) -> Self {
+        match error {
+            SnapshotError::File(read) => Self::Read(read),
+            SnapshotError::Names(_) => Self::Namespaced(error),
+        }
+    }
+}
+
 /// Both variants mean the kernel reported successful linking. In the second,
 /// do not report "nothing happened", retry, unlink, or silently rebase.
 pub(crate) enum Publication {
@@ -47,6 +58,7 @@ pub(crate) enum Publication {
 /// complete bounded original history (max 256 record descriptors / 12 MiB).
 /// It holds no flock while awaiting a decision. Not a UI retention policy.
 pub(crate) struct Expected {
+    space: LeafSpace,
     anchor: PathBuf,
     profile: PathBuf,
     store: Store,
@@ -87,6 +99,41 @@ fn expect_under(anchor: &Path, profile: &Path) -> Result<Expected, AppendError> 
     // and path stamp. Never try to upgrade a live shared lock in place.
     lock.file.unlock().map_err(|_| ReadError::Refused)?;
     Ok(Expected {
+        space: LeafSpace::Nested,
+        anchor: anchor.to_owned(),
+        profile: profile.to_owned(),
+        store,
+        lock,
+        roster,
+        scan,
+        observed: Instant::now(),
+    })
+}
+
+/// Explicitly select the namespaced profile ledger; never search or fall
+/// back to the old nested store. Detached snapshots cannot mint this receipt.
+pub(crate) fn expect_namespaced_current() -> Result<Expected, AppendError> {
+    let profile = configured_profile()?;
+    let expected = expect_namespaced_under(Path::new(paths::ROOT), &profile);
+    if !configured_profile().is_ok_and(|path| path.as_os_str() == profile.as_os_str()) {
+        return Err(ReadError::Changed.into());
+    }
+    expected
+}
+
+fn expect_namespaced_under(anchor: &Path, profile: &Path) -> Result<Expected, AppendError> {
+    let Some(HeldHistory {
+        bound: store,
+        lock,
+        roster,
+        scan,
+    }) = snapshot::witness_for_append(anchor, profile)?
+    else {
+        return Err(AppendError::MissingStore);
+    };
+    lock.file.unlock().map_err(|_| ReadError::Refused)?;
+    Ok(Expected {
+        space: LeafSpace::ProfileV1,
         anchor: anchor.to_owned(),
         profile: profile.to_owned(),
         store,
@@ -98,6 +145,41 @@ fn expect_under(anchor: &Path, profile: &Path) -> Result<Expected, AppendError> 
 }
 
 impl Expected {
+    pub(crate) fn reviewed_head(&self) -> Option<&Record> {
+        self.scan.index.latest.as_ref()
+    }
+
+    fn still_bound_at(&self, at: &Stamp) -> bool {
+        match self.space {
+            LeafSpace::Nested => self.store.still_bound_at(&self.anchor, &self.profile, at),
+            LeafSpace::ProfileV1 => self.store.still_bound_in(
+                &self.anchor,
+                &self.profile,
+                at,
+                FixedDirectory::NamespacedProfile,
+            ),
+        }
+    }
+
+    fn require_roster_at(&self, wanted: &Roster, at: &Stamp) -> Result<(), AppendError> {
+        match self.space {
+            LeafSpace::Nested if self.store.roster().is_ok_and(|actual| &actual == wanted) => {
+                Ok(())
+            }
+            LeafSpace::Nested => Err(ReadError::Changed.into()),
+            LeafSpace::ProfileV1 => {
+                snapshot::require_same_roster_at(
+                    &self.store,
+                    &self.anchor,
+                    &self.profile,
+                    wanted,
+                    at,
+                )?;
+                Ok(())
+            }
+        }
+    }
+
     fn not_expired(&self) -> Result<(), AppendError> {
         if self.observed.elapsed() >= TTL {
             Err(AppendError::Expired)
@@ -106,8 +188,21 @@ impl Expected {
         }
     }
 
-    fn check_original(&self) -> Result<(), AppendError> {
+    fn check_original(&self, slot: Slot) -> Result<(), AppendError> {
         self.not_expired()?;
+        if matches!(self.space, LeafSpace::ProfileV1) {
+            snapshot::verify_history(
+                &self.store,
+                &self.anchor,
+                &self.profile,
+                &self.roster,
+                &self.lock,
+                &self.scan,
+                Some(slot),
+                || {},
+            )?;
+            return Ok(());
+        }
         self.lock.verify(&self.store)?;
         self.scan.recheck(&self.store)?;
         if !self.store.still_bound(&self.anchor, &self.profile)
@@ -211,10 +306,10 @@ impl AnonymousStage {
         Ok(())
     }
 
-    fn link_once(&self, store: &Store, slot: Slot) -> Result<(), AppendError> {
+    fn link_once(&self, store: &Store, slot: Slot, space: LeafSpace) -> Result<(), AppendError> {
         let source = CString::new(procfd(&self.file).as_os_str().as_bytes())
             .map_err(|_| AppendError::LinkRefused)?;
-        let name = CString::new(slot.filename()).map_err(|_| AppendError::LinkRefused)?;
+        let name = CString::new(space.revision(slot)).map_err(|_| AppendError::LinkRefused)?;
         // SAFETY: source is only our live checked anonymous fd; destination
         // is one derived fixed leaf in the same held store. linkat never
         // replaces it. There is exactly one attempt and no fallback.
@@ -279,24 +374,24 @@ impl PendingAppend {
             TryLockError::WouldBlock => ReadError::Busy,
             TryLockError::Error(_) => ReadError::Refused,
         })?;
-        expected.check_original()?;
+        expected.check_original(self.slot)?;
         // Check the exact reviewed encoding against the verified complete
         // history, including token reuse anywhere, not just the last record.
         expected.scan.index.add(self.slot.number(), &self.bytes)?;
-        let name = self.slot.filename();
+        let name = expected.space.revision(self.slot);
         if !missing(&expected.store.held, OsStr::new(&name))? {
             return Err(AppendError::Occupied);
         }
         let stage = AnonymousStage::create(&expected.store, &self.bytes)?;
         after_stage();
-        expected.check_original()?;
+        expected.check_original(self.slot)?;
         stage.check_before_link(&expected.store, &self.bytes)?;
         if !missing(&expected.store.held, OsStr::new(&name))? {
             return Err(AppendError::Occupied);
         }
         expected.not_expired()?;
         before_link();
-        stage.link_once(&expected.store, self.slot)?;
+        stage.link_once(&expected.store, self.slot, expected.space)?;
         after_link();
         let verified = self.verify_published(&stage, &name).is_ok();
         let head = self.record.head().clone();
@@ -311,9 +406,7 @@ impl PendingAppend {
         let expected = &self.expected;
         let store = &expected.store;
         let committed = store.fingerprint()?;
-        if committed.identity != store.original.identity
-            || !store.still_bound_at(&expected.anchor, &expected.profile, &committed)
-        {
+        if committed.identity != store.original.identity || !expected.still_bound_at(&committed) {
             return Err(ReadError::Changed.into());
         }
         // Store.held is O_PATH; reopen the exact attached directory read-only
@@ -342,9 +435,7 @@ impl PendingAppend {
                 .chain([self.slot])
                 .collect(),
         };
-        if !store.roster().is_ok_and(|actual| actual == wanted) {
-            return Err(ReadError::Changed.into());
-        }
+        expected.require_roster_at(&wanted, &committed)?;
         let (_, visible) = store.slot(name, MAX_RECORD_BYTES)?;
         let held = stage_stamp(store, &stage.file, 1)?;
         if held.identity != stage.original.identity
@@ -357,7 +448,7 @@ impl PendingAppend {
         let (_, rebound) = store.slot(name, MAX_RECORD_BYTES)?;
         if rebound != held
             || stage_stamp(store, &stage.file, 1)? != held
-            || !store.still_bound_at(&expected.anchor, &expected.profile, &committed)
+            || !expected.still_bound_at(&committed)
         {
             return Err(ReadError::Changed.into());
         }
@@ -752,3 +843,6 @@ mod tests {
         assert!(f.anchor.join("held-lock").is_file());
     }
 }
+
+#[cfg(test)]
+mod namespaced_tests;

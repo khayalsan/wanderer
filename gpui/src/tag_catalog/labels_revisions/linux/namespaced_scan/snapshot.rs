@@ -59,18 +59,52 @@ fn require_same_roster(
     require_same_roster_at(bound, anchor, profile, expected, &current)
 }
 
-fn require_same_roster_at(
+pub(in super::super) fn require_same_roster_at(
     bound: &Store,
     anchor: &Path,
     profile: &Path,
     expected: &Roster,
     at: &Stamp,
 ) -> Result<(), SnapshotError> {
-    let roster = map_names(scan_bound_at(bound, anchor, profile, at, || {})?);
+    require_roster_with_room(bound, anchor, profile, expected, at, None)
+}
+
+fn require_roster_with_room(
+    bound: &Store,
+    anchor: &Path,
+    profile: &Path,
+    expected: &Roster,
+    at: &Stamp,
+    next_slot: Option<Slot>,
+) -> Result<(), SnapshotError> {
+    let roster = map_names(scan_bound_with_room(
+        bound,
+        anchor,
+        profile,
+        at,
+        next_slot,
+        || {},
+    )?);
     if &roster != expected {
         return Err(ScanError::Changed.into());
     }
     Ok(())
+}
+
+// This witness is not exposed by the detached read API. A private explicit
+// append review may take it instead, including the original held descriptors.
+pub(in super::super) struct HeldHistory {
+    pub(in super::super) bound: Store,
+    pub(in super::super) lock: HeldFile,
+    pub(in super::super) roster: Roster,
+    pub(in super::super) scan: Scan,
+}
+
+pub(in super::super) fn witness_for_append(
+    anchor: &Path,
+    profile: &Path,
+) -> Result<Option<HeldHistory>, SnapshotError> {
+    read_held(anchor, profile, || {}, || {})
 }
 
 fn read_under(
@@ -79,6 +113,21 @@ fn read_under(
     before_recheck: impl FnOnce(),
     after_bytes: impl FnOnce(),
 ) -> Result<ProfileSnapshot, SnapshotError> {
+    let Some(history) = read_held(anchor, profile, before_recheck, after_bytes)? else {
+        return Ok(ProfileSnapshot::Uninitialized);
+    };
+    match history.scan.into_latest()? {
+        Some(record) => Ok(ProfileSnapshot::Revision(record)),
+        None => Ok(ProfileSnapshot::Empty),
+    }
+}
+
+fn read_held(
+    anchor: &Path,
+    profile: &Path,
+    before_recheck: impl FnOnce(),
+    after_bytes: impl FnOnce(),
+) -> Result<Option<HeldHistory>, SnapshotError> {
     let bound = open_profile(anchor, profile)?;
     let roster = map_names(scan_bound_at(
         &bound,
@@ -90,7 +139,7 @@ fn read_under(
     if !roster.lock {
         before_recheck();
         require_same_roster(&bound, anchor, profile, &roster)?;
-        return Ok(ProfileSnapshot::Uninitialized);
+        return Ok(None);
     }
     // An exact lexical lock name alone is not enrollment proof. Bind it as
     // a single-link, same-mount, owned 0600 zero-byte regular file first.
@@ -99,19 +148,45 @@ fn read_under(
     lock.verify(&bound)?;
     let scan = scan_locked_in(&bound, &roster, SPACE)?;
     before_recheck();
+    verify_history(
+        &bound,
+        anchor,
+        profile,
+        &roster,
+        &lock,
+        &scan,
+        None,
+        after_bytes,
+    )?;
+    scan.complete()?;
+    Ok(Some(HeldHistory {
+        bound,
+        lock,
+        roster,
+        scan,
+    }))
+}
+
+pub(in super::super) fn verify_history(
+    bound: &Store,
+    anchor: &Path,
+    profile: &Path,
+    roster: &Roster,
+    lock: &HeldFile,
+    scan: &Scan,
+    next_slot: Option<Slot>,
+    after_bytes: impl FnOnce(),
+) -> Result<(), SnapshotError> {
     // One short final directory witness spans attached file/byte checks
     // through the last roster and ancestor rebind. Starting a fresh witness
     // after reading would miss a same-name inode replacement in between.
     let final_at = bound.fingerprint().map_err(|_| ScanError::Changed)?;
-    scan.recheck(&bound)?;
-    lock.verify(&bound)?;
+    scan.recheck(bound)?;
+    lock.verify(bound)?;
     after_bytes();
-    require_same_roster_at(&bound, anchor, profile, &roster, &final_at)?;
-    lock.verify(&bound)?;
-    match scan.into_latest()? {
-        Some(record) => Ok(ProfileSnapshot::Revision(record)),
-        None => Ok(ProfileSnapshot::Empty),
-    }
+    require_roster_with_room(bound, anchor, profile, roster, &final_at, next_slot)?;
+    lock.verify(bound)?;
+    Ok(())
 }
 
 #[cfg(test)]

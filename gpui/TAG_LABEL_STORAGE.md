@@ -1,7 +1,7 @@
 # Proposed fixed native label names
 
 The namespaced roster adapter, Linux name-only scanner, verified Linux
-snapshot reader, and Linux lock-only enrollment prototype are dormant. None
+snapshot reader, and Linux enrollment and append prototypes are dormant. None
 has a normal profile caller or UI. The previous dormant subdirectory
 prototype is separate and is not opened by any of these namespaced routes.
 
@@ -53,6 +53,21 @@ flock coordinates a future cooperating writer; it is not a claim of
 authenticity, rollback prevention or protection against arbitrary
 lock-ignoring same-UID actions. No parallel preference file or old-store
 contents are checked as part of this read.
+
+## Existing-store append prototype
+
+A separate explicit proposal may use a single-use, short-lived receipt taken
+from the same full checked snapshot with its exact held profile, lock, and
+record witnesses. A detached snapshot or token alone cannot write. No
+uninitialized store is enrolled implicitly. No lock is held across review.
+At publication the same checked lock is exclusively reacquired, the exact
+history and fresh stable roster are rechecked, and the next typed revision is
+staged anonymously, file-synced and linked once without replacement. The
+pre-link scan reserves room for that one name within the unchanged entry and
+raw-byte budgets; an incompatible full profile refuses. No ordinary sibling's
+data is used. Parent sync and exact held/bound publication checks follow while
+the lock remains held. A reported successful link with failed proof is
+uncertain, never a silent retry, cleanup, or rebase.
 
 ## Enrollment prerequisites
 
