@@ -7,6 +7,10 @@ pub use super::projection::dev_scene::{
     DevCropPresented, DevCropReviewEpoch, DevCropReviewSummary, DevCropReviewWork, DevCropScene,
     DevCropSceneTicket, DevCropSceneWork,
 };
+pub use super::projection::rotation_scene::{
+    CropRotation, CropRotationEpoch, CropRotationPresented, CropRotationReviewWork,
+    CropRotationTicket, CropRotationWork, ReviewedRotation, RotationSavePermit,
+};
 pub use super::publish::CropSaveOutcome;
 use super::{
     super::read_preview_with_receipt,
@@ -39,18 +43,19 @@ impl CheckedCropFrame {
         &self,
         before: PhotoCrop,
     ) -> Result<(DevCropSceneTicket, DevCropSceneWork), String> {
-        self.0.prepare_dev_scene(before)
+        let (ticket, work) = self.prepare_rotation(before)?;
+        Ok((DevCropSceneTicket(ticket), DevCropSceneWork(work)))
     }
 
     #[cfg(feature = "dev-crop-scene")]
     pub fn run_dev_scene(self, work: DevCropSceneWork) -> (Self, Result<DevCropScene, String>) {
-        let scene = self.0.run_dev_scene(work);
-        (self, scene)
+        let (original, scene) = self.run_rotation(work.0);
+        (original, scene.map(DevCropScene))
     }
 
     #[cfg(feature = "dev-crop-scene")]
     pub fn dev_scene_source_current(&self) -> bool {
-        self.0.revalidate().is_ok()
+        self.rotation_source_current()
     }
 
     #[cfg(feature = "dev-crop-scene")]
@@ -60,7 +65,8 @@ impl CheckedCropFrame {
         window: &gpui::Window,
         cx: &gpui::App,
     ) -> Result<DevCropReviewWork, String> {
-        painted.freeze(&self.0, window, cx)
+        self.freeze_rotation(painted.0, window, cx)
+            .map(DevCropReviewWork)
     }
 
     #[cfg(feature = "dev-crop-scene")]
@@ -70,6 +76,44 @@ impl CheckedCropFrame {
         name: &str,
         stop: &AtomicBool,
     ) -> Result<DevCropReviewSummary, String> {
+        let reviewed = self.review_rotation(work.0, name, stop)?;
+        Ok(DevCropReviewSummary {
+            destination: reviewed.destination().to_path_buf(),
+            size: reviewed.size(),
+        })
+    }
+
+    pub fn prepare_rotation(
+        &self,
+        before: PhotoCrop,
+    ) -> Result<(CropRotationTicket, CropRotationWork), String> {
+        self.0.prepare_rotation(before)
+    }
+
+    pub fn run_rotation(self, work: CropRotationWork) -> (Self, Result<CropRotation, String>) {
+        let scene = self.0.run_rotation(work);
+        (self, scene)
+    }
+
+    pub fn rotation_source_current(&self) -> bool {
+        self.0.revalidate().is_ok()
+    }
+
+    pub fn freeze_rotation(
+        &self,
+        painted: CropRotationPresented,
+        window: &gpui::Window,
+        cx: &gpui::App,
+    ) -> Result<CropRotationReviewWork, String> {
+        painted.freeze(&self.0, window, cx)
+    }
+
+    pub fn review_rotation(
+        self,
+        work: CropRotationReviewWork,
+        name: &str,
+        stop: &AtomicBool,
+    ) -> Result<ReviewedRotation, String> {
         work.run(self.0, name, stop)
     }
 

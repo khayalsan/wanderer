@@ -872,7 +872,7 @@ impl Browser {
         };
         #[cfg(target_os = "linux")]
         let content = if let Some(form) = &preview.crop {
-            Self::photo_crop_form(form, window, cx)
+            Self::photo_crop_form(form, window, cx, position >= 1.)
         } else if let Some(form) = &preview.extract {
             Self::archive_extract_form(form, cx)
         } else {

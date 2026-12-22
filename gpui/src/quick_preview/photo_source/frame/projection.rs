@@ -4,6 +4,7 @@ use super::*;
 #[cfg(feature = "dev-crop-scene")]
 pub(super) mod dev_scene;
 mod rotation_review;
+pub(super) mod rotation_scene;
 
 use crate::{
     photo_crop::{ImageBounds, Transform, TransformAction},

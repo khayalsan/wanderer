@@ -6,6 +6,8 @@ use super::*;
 mod dev;
 #[path = "quick_preview_crop_pointer.rs"]
 mod pointer;
+#[path = "quick_preview_crop_rotation.rs"]
+mod rotation;
 use gpui::{Corners, RenderImage};
 use wanderer_gpui::{
     panes::EditPathOrigin,
@@ -42,16 +44,18 @@ pub(super) struct Form {
     status: FocusHandle,
     back: FocusHandle,
     action: FocusHandle,
+    rotation: rotation::State,
     #[cfg(all(test, feature = "dev-crop-scene"))]
     dev: dev::State,
 }
 
 impl Form {
     pub(super) fn preserve_status(&self) -> bool {
-        matches!(
-            self.phase,
-            CropPhase::Saving(_) | CropPhase::Finished { .. }
-        )
+        self.rotation.preserve_status()
+            || matches!(
+                self.phase,
+                CropPhase::Saving(_) | CropPhase::Finished { .. }
+            )
     }
 
     fn draft(&self, cx: &App) -> Option<PhotoCrop> {
@@ -77,6 +81,7 @@ impl Form {
 
 impl Drop for Form {
     fn drop(&mut self) {
+        self.rotation.invalidate();
         #[cfg(all(test, feature = "dev-crop-scene"))]
         self.dev.cancel();
         self.stop.store(true, Ordering::Relaxed);
@@ -229,7 +234,11 @@ impl Browser {
                         .quick_preview
                         .as_mut()
                         .and_then(|p| p.crop.as_mut())
-                        .filter(|f| Rc::ptr_eq(&f.id, &id) && matches!(f.phase, CropPhase::Edit))
+                        .filter(|f| {
+                            Rc::ptr_eq(&f.id, &id)
+                                && matches!(f.phase, CropPhase::Edit)
+                                && f.rotation.original()
+                        })
                     else {
                         return;
                     };
@@ -256,6 +265,7 @@ impl Browser {
                 let id = id.clone();
                 move |this, _, cx| {
                     this.invalidate_crop_draw(&id, cx);
+                    this.invalidate_rotation(&id, cx);
                     #[cfg(all(test, feature = "dev-crop-scene"))]
                     this.invalidate_dev_crop_scene(&id, false, cx);
                 }
@@ -265,6 +275,7 @@ impl Browser {
                 move |this, window, cx| {
                     if !window.is_window_active() {
                         this.invalidate_crop_draw(&id, cx);
+                        this.invalidate_rotation(&id, cx);
                         #[cfg(all(test, feature = "dev-crop-scene"))]
                         this.invalidate_dev_crop_scene(&id, true, cx);
                     }
@@ -291,6 +302,7 @@ impl Browser {
             status: cx.focus_handle(),
             back: cx.focus_handle(),
             action: cx.focus_handle(),
+            rotation: rotation::State::new(cx),
             #[cfg(all(test, feature = "dev-crop-scene"))]
             dev: dev::State::for_opener(&preview.scope.path, cx),
         });
@@ -312,6 +324,7 @@ impl Browser {
         if !self.current_crop() {
             if let Some(form) = self.quick_preview.as_ref().and_then(|p| p.crop.as_ref()) {
                 form.stop.store(true, Ordering::Relaxed);
+                form.rotation.invalidate();
                 #[cfg(all(test, feature = "dev-crop-scene"))]
                 form.dev.cancel();
             }
@@ -319,8 +332,7 @@ impl Browser {
     }
 
     pub(super) fn back_from_crop(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        #[cfg(all(test, feature = "dev-crop-scene"))]
-        let dev_current = self.current_crop();
+        let crop_current = self.current_crop();
         let Some(preview) = self.quick_preview.as_mut() else {
             return false;
         };
@@ -328,11 +340,25 @@ impl Browser {
             return false;
         };
         #[cfg(all(test, feature = "dev-crop-scene"))]
-        if form.dev.back(window, cx) && dev_current {
+        if form.dev.back(window, cx) && crop_current {
             let id = form.id.clone();
             form.status.focus(window, cx);
             self.invalidate_crop_draw(&id, cx);
             return true;
+        }
+        match form.rotation.back(window) {
+            rotation::Back::Restored if crop_current => {
+                let id = form.id.clone();
+                form.status.focus(window, cx);
+                self.invalidate_crop_draw(&id, cx);
+                cx.notify();
+                return true;
+            }
+            rotation::Back::Waiting if crop_current || form.rotation.preserve_status() => {
+                cx.notify();
+                return true;
+            }
+            _ => {}
         }
         if form.pointer.as_mut().is_some_and(pointer::Pointer::abort) {
             cx.notify();
@@ -344,7 +370,7 @@ impl Browser {
             cx.notify();
             return true;
         }
-        let finished = matches!(form.phase, CropPhase::Finished { .. });
+        let finished = matches!(form.phase, CropPhase::Finished { .. }) || form.rotation.finished();
         preview.crop.take();
         if finished {
             self.close_quick_preview(window, cx);
@@ -373,7 +399,7 @@ impl Browser {
         let Some(form) = preview
             .crop
             .as_mut()
-            .filter(|f| matches!(f.phase, CropPhase::Edit))
+            .filter(|f| matches!(f.phase, CropPhase::Edit) && f.rotation.original())
         else {
             return;
         };
@@ -467,7 +493,7 @@ impl Browser {
         let Some(form) = preview
             .crop
             .as_mut()
-            .filter(|f| matches!(f.phase, CropPhase::Review(_)))
+            .filter(|f| matches!(f.phase, CropPhase::Review(_)) && f.rotation.original())
         else {
             return;
         };
@@ -525,10 +551,18 @@ impl Browser {
         cx.notify();
     }
 
-    pub(super) fn photo_crop_form(form: &Form, window: &Window, cx: &Context<Self>) -> Div {
+    pub(super) fn photo_crop_form(
+        form: &Form,
+        window: &Window,
+        cx: &Context<Self>,
+        stable: bool,
+    ) -> Div {
         #[cfg(all(test, feature = "dev-crop-scene"))]
         if let Some(inspect) = dev::inspect(form, cx) {
             return inspect;
+        }
+        if let Some(rotated) = rotation::surface(form, window, cx, stable) {
+            return rotated;
         }
         let palette = workspace_palette::get(cx);
         let edit = matches!(form.phase, CropPhase::Edit);
@@ -538,6 +572,8 @@ impl Browser {
         let file_action = file_action && !dev::fixture_mode(cx);
         let back = form.back.clone();
         let action = form.action.clone();
+        let rotate = edit.then(|| form.rotation.rotate_focus(cx)).flatten();
+        let rotate_key = rotate.clone();
         let mut focus: Vec<_> = if edit {
             form.fields
                 .iter()
@@ -547,6 +583,7 @@ impl Browser {
         } else {
             vec![]
         };
+        focus.extend(rotate.iter().cloned());
         focus.push(back.clone());
         if file_action {
             focus.push(action.clone());
@@ -619,6 +656,16 @@ impl Browser {
                             }
                         }
                         "enter" | "space"
+                            if !stroke.modifiers.modified()
+                                && rotate_key
+                                    .as_ref()
+                                    .is_some_and(|item| item.is_focused(window)) =>
+                        {
+                            if !event.is_held {
+                                this.rotate_crop(window, cx);
+                            }
+                        }
+                        "enter" | "space"
                             if !stroke.modifiers.modified() && action.is_focused(window) =>
                         {
                             if !event.is_held {
@@ -637,6 +684,7 @@ impl Browser {
                 }),
             )
             .child(div().text_lg().child("Crop photo"));
+        body = rotation::track_keys(body, form, cx);
 
         #[cfg(all(test, feature = "dev-crop-scene"))]
         if form.dev.ready() {
@@ -776,6 +824,21 @@ impl Browser {
                         this.back_from_crop(window, cx);
                     })),
                 )
+                .when_some(rotate, |footer, focus| {
+                    footer.child(
+                        button(cx, "rotate-crop-clockwise", "Rotate 90°")
+                            .track_focus(&focus)
+                            .role(gpui::Role::Button)
+                            .when(focus.is_focused(window), |b| {
+                                b.bg(rgb(palette.control_hover))
+                            })
+                            .on_click(cx.listener(|this, event: &gpui::ClickEvent, window, cx| {
+                                if rotation::single_left_click(event) {
+                                    this.rotate_crop(window, cx);
+                                }
+                            })),
+                    )
+                })
                 .when(file_action, |footer| {
                     footer.child(
                         button(

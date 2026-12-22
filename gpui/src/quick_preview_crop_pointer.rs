@@ -444,7 +444,10 @@ impl Drawing {
 impl Browser {
     fn draw_form(&mut self, id: &Rc<()>) -> Option<&mut Form> {
         let form = self.quick_preview.as_mut()?.crop.as_mut()?;
-        (Rc::ptr_eq(id, &form.id) && matches!(form.phase, CropPhase::Edit)).then_some(form)
+        (Rc::ptr_eq(id, &form.id)
+            && matches!(form.phase, CropPhase::Edit)
+            && form.rotation.original())
+        .then_some(form)
     }
 
     pub(super) fn invalidate_crop_draw(&mut self, id: &Rc<()>, cx: &mut Context<Self>) {
