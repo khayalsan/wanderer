@@ -113,6 +113,7 @@ struct Output {
     history: Arc<PaintedText>,
     status: Option<String>,
     ended: bool,
+    has_scrollback: bool,
 }
 
 pub(super) struct TerminalPane {
@@ -122,6 +123,7 @@ pub(super) struct TerminalPane {
     cwd: SharedString,
     input: SyncSender<Vec<u8>>,
     closing: Arc<AtomicBool>,
+    clear_scrollback: Arc<AtomicBool>,
     dimensions: Arc<AtomicU32>,
     output: Arc<Mutex<Output>>,
     notice: Option<&'static str>,
@@ -250,6 +252,7 @@ fn run_session(
     home: PathBuf,
     input: Receiver<Vec<u8>>,
     closing: Arc<AtomicBool>,
+    clear_scrollback: Arc<AtomicBool>,
     dimensions: Arc<AtomicU32>,
     output: &Mutex<Output>,
 ) -> Result<(), String> {
@@ -287,7 +290,10 @@ fn run_session(
         if !bytes.is_empty() {
             display.feed(&bytes);
         }
-        if resized || !bytes.is_empty() || dropped || ended || send_error.is_some() {
+        // This trusted UI intent never goes through the PTY input channel.
+        let cleared = clear_scrollback.swap(false, Ordering::AcqRel)
+            && display.clear_scrollback();
+        if resized || cleared || !bytes.is_empty() || dropped || ended || send_error.is_some() {
             let screen = Arc::new(display.painted_text(false));
             let history = Arc::new(display.painted_text(true));
             let mut data = output
@@ -303,6 +309,7 @@ fn run_session(
                 data.status = Some("Some terminal output was dropped.".into());
             }
             data.ended = ended;
+            data.has_scrollback = display.has_scrollback();
         }
         if ended {
             break;
@@ -461,6 +468,7 @@ impl Browser {
         let (input, incoming) = mpsc::sync_channel(64);
         let dimensions = Arc::new(AtomicU32::new((24 << 16) | 80));
         let closing = Arc::new(AtomicBool::new(false));
+        let clear_scrollback = Arc::new(AtomicBool::new(false));
         let output = Arc::new(Mutex::new(Output::default()));
         self.terminal = Some(TerminalPane {
             focus: focus.clone(),
@@ -474,6 +482,7 @@ impl Browser {
                 .into(),
             input,
             closing: closing.clone(),
+            clear_scrollback: clear_scrollback.clone(),
             dimensions: dimensions.clone(),
             output: output.clone(),
             notice: None,
@@ -488,7 +497,7 @@ impl Browser {
         if std::thread::Builder::new()
             .name("wanderer-embedded-terminal".into())
             .spawn(move || {
-                if let Err(error) = run_session(cwd, home, incoming, closing, dimensions, &target) {
+                if let Err(error) = run_session(cwd, home, incoming, closing, clear_scrollback, dimensions, &target) {
                     if let Ok(mut data) = target.lock() {
                         data.revision += 1;
                         data.status = Some(error);
@@ -695,6 +704,31 @@ impl Browser {
             })
     }
 
+    fn clear_terminal_scrollback(
+        &mut self,
+        output: &Arc<Mutex<Output>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !window.is_window_active() || self.workspace_modal_open() {
+            return;
+        }
+        let Some(terminal) = self.terminal.as_mut().filter(|terminal| {
+            Arc::ptr_eq(&terminal.output, output) && !terminal.resizing()
+        }) else {
+            return;
+        };
+        let has_scrollback = terminal.output.lock().ok().is_some_and(|data| {
+            data.has_scrollback && !data.ended
+        });
+        if has_scrollback {
+            terminal.clear_scrollback.store(true, Ordering::Release);
+            terminal.from_latest = 0;
+            terminal.focus.focus(window, cx);
+            cx.notify();
+        }
+    }
+
     pub(super) fn embedded_terminal_panel(
         &self,
         window: &Window,
@@ -702,7 +736,7 @@ impl Browser {
     ) -> Option<Div> {
         let palette = crate::workspace_palette::get(cx);
         let terminal = self.terminal.as_ref()?;
-        let (live, history, status, ended) = terminal
+        let (live, history, status, ended, has_scrollback) = terminal
             .output
             .lock()
             .ok()
@@ -712,6 +746,7 @@ impl Browser {
                     data.history.clone(),
                     data.status.clone(),
                     data.ended,
+                    data.has_scrollback,
                 )
             })
             .unwrap_or_default();
@@ -732,6 +767,7 @@ impl Browser {
         let button_screen: SharedString = screen.plain().to_owned().into();
         let shortcut_screen = button_screen.clone();
         let has_output = !button_screen.is_empty();
+        let clear_output = terminal.output.clone();
         let painted_screen = gpui::StyledText::new(button_screen.clone());
         let painted_screen = if screen.colors().next().is_some() {
             let foregrounds = foreground_ink(palette);
@@ -834,6 +870,22 @@ impl Browser {
                                             })),
                                     )
                                 })
+                                .when(
+                                    has_scrollback && !ended && window.viewport_size().width >= px(520.),
+                                    |header| {
+                                        header.child(
+                                            button(cx, "clear-terminal-scrollback", "Clear scrollback")
+                                                .h(px(24.))
+                                                .text_xs()
+                                                .flex_shrink_0()
+                                                .role(gpui::Role::Button)
+                                                .aria_label("Clear terminal scrollback")
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    this.clear_terminal_scrollback(&clear_output, window, cx);
+                                                })),
+                                        )
+                                    },
+                                )
                                 .child(
                                     button(cx, "move-terminal-edge", edge.move_label())
                                         .h(px(24.))

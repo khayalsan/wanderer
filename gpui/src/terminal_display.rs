@@ -247,6 +247,18 @@ impl TerminalDisplay {
         self.painted_text(false).plain
     }
 
+    pub(crate) fn has_scrollback(&self) -> bool {
+        !self.history.is_empty()
+    }
+
+    /// Clear only saved rows. In-progress input/escape decoding, live rows,
+    /// the cursor and rendition remain entirely local and unchanged.
+    pub(crate) fn clear_scrollback(&mut self) -> bool {
+        let changed = self.has_scrollback();
+        self.history.clear();
+        changed
+    }
+
     pub(crate) fn painted_text(&self, with_history: bool) -> PaintedText {
         let end = self
             .screen
@@ -540,6 +552,23 @@ impl TerminalDisplay {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_scrollback_clear_keeps_screen_cursor_and_partial_escape() {
+        let mut display = TerminalDisplay::new(3, 24);
+        display.feed(b"old one\r\nold two\r\nold three\r\nkeep\r\nprompt> \x1b[3");
+        let before = display.painted_text(false);
+        assert!(display.has_scrollback());
+        assert!(display.painted_text(true).plain().contains("old one"));
+        assert!(display.clear_scrollback());
+        assert!(!display.clear_scrollback());
+        assert_eq!(display.painted_text(false).plain(), before.plain());
+        assert!(!display.painted_text(true).plain().contains("old one"));
+        display.feed(b"1mX");
+        let live = display.painted_text(false);
+        assert!(live.plain().contains("prompt> X"));
+        assert!(live.colors().any(|run| run.colors.foreground.is_some()));
+    }
 
     #[test]
     fn chunk_boundaries_do_not_change_utf8_or_control_handling() {
