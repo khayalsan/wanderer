@@ -403,3 +403,5 @@ The preview focuses on browsing: tabs, independently navigable split panes, hist
 - On Linux, **Duplicate…** is also available below Quick Preview in a roomy Details pane. It opens the same checked review for the file shown there and does not copy anything until you confirm. If the Details pane is too small, use the file’s right-click menu.
 
 - Linux Compare includes already-listed hidden names when both panes have **Show Hidden** enabled. If either pane hides them, Compare excludes hidden names from both sides. The dialog states which scope it used. Compare still checks direct-child names, size and modified time, not file contents, and never makes hidden entries file-action targets.
+
+- In Linux ZIP Quick Preview, use **Tab** or **Shift+Tab** to highlight **Browse folders**, **All entries**, **Parent folder**, or a visible archive folder. Press **Right Arrow** to activate the highlighted item. Each move clears the highlight, so holding a key does not continue through folders. This browses the loaded listing only; it doesn't reread or extract the ZIP. To extract a file, return to **All entries** and select a member again.

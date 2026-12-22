@@ -625,6 +625,11 @@ impl Browser {
             return;
         }
         #[cfg(target_os = "linux")]
+        if self.zip_folder_key(event, _window, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        #[cfg(target_os = "linux")]
         if self.extract_archive_key(event, _window, cx) {
             cx.stop_propagation();
             return;
@@ -682,6 +687,7 @@ impl Browser {
         #[cfg(target_os = "linux")]
         if preview.zip_folders.in_folders() {
             preview.zip_folders.cancel_press();
+            preview.zip_folders.clear_keyboard_cursor();
         }
         scroll.set_offset(point(position.x, px(next)));
         cx.stop_propagation();
@@ -749,6 +755,10 @@ impl Browser {
         let crop_control = self.visible_crop_control();
         #[cfg(target_os = "linux")]
         let zip_folder_owner = self.zip_folder_owner();
+        #[cfg(target_os = "linux")]
+        if let Some(owner) = &zip_folder_owner {
+            owner.begin_key_frame();
+        }
         let preview = self.quick_preview.as_mut()?;
         if let Phase::Raster(picture) = &mut preview.phase {
             picture.prepare(window, cx);

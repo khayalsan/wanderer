@@ -61,6 +61,7 @@ pub(super) struct View {
     pub(super) generation: Rc<()>,
     folder: Option<Folder>,
     press: Rc<RefCell<Option<Press>>>,
+    keyboard: Rc<RefCell<Keyboard>>,
 }
 
 impl View {
@@ -76,9 +77,14 @@ impl View {
         self.press.borrow_mut().take();
     }
 
+    pub(super) fn clear_keyboard_cursor(&self) {
+        self.keyboard.borrow_mut().chosen = None;
+    }
+
     fn show(&mut self, listing: &quick_preview::ArchiveListing, prefix: Option<String>) {
         self.generation = Rc::new(());
         self.cancel_press();
+        self.keyboard = Rc::new(RefCell::new(Keyboard::default()));
         self.folder = prefix.map(|prefix| Folder {
             rows: children(&listing.entries, &prefix).into(),
             prefix,
@@ -94,13 +100,52 @@ pub(super) struct Owner {
     generation: Rc<()>,
     selection: OrdinarySelectionOrigin,
     press: Rc<RefCell<Option<Press>>>,
+    keyboard: Rc<RefCell<Keyboard>>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Move {
     Toggle,
     Parent,
     Child(usize),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Target {
+    action: Move,
+    bounds: Bounds<gpui::Pixels>,
+}
+
+#[derive(Default)]
+struct Keyboard {
+    painted: Vec<Target>,
+    chosen: Option<Target>,
+    leases: Vec<gpui::Subscription>,
+}
+
+impl Keyboard {
+    fn step(&mut self, backwards: bool) {
+        self.painted.sort_unstable_by_key(|target| target.action);
+        let len = self.painted.len();
+        let current = self
+            .chosen
+            .and_then(|c| self.painted.iter().position(|t| *t == c));
+        self.chosen = match (len, current, backwards) {
+            (0, _, _) => None,
+            (_, None, false) => self.painted.first().copied(),
+            (_, None, true) => self.painted.last().copied(),
+            (_, Some(i), false) => self.painted.get((i + 1) % len).copied(),
+            (_, Some(i), true) => self
+                .painted
+                .get(if i == 0 { len - 1 } else { i - 1 })
+                .copied(),
+        };
+    }
+
+    fn take_current(&mut self) -> Option<Move> {
+        let target = self.chosen.take()?;
+        self.painted.contains(&target).then_some(target.action)
+    }
 }
 
 struct Press {
@@ -113,6 +158,10 @@ struct Press {
 }
 
 impl Owner {
+    pub(super) fn begin_key_frame(&self) {
+        self.keyboard.borrow_mut().painted.clear();
+    }
+
     // Only this action of this display generation may revoke this receipt.
     fn cancel_action(&self, action: Move) {
         let mut pending = self.press.borrow_mut();
@@ -140,6 +189,7 @@ impl Browser {
             generation: preview.zip_folders.generation.clone(),
             selection,
             press: preview.zip_folders.press.clone(),
+            keyboard: preview.zip_folders.keyboard.clone(),
         })
     }
 
@@ -153,6 +203,92 @@ impl Browser {
                     && Rc::ptr_eq(&live.generation, &owner.generation)
                     && live.selection == owner.selection
             })
+    }
+
+    pub(super) fn zip_folder_key(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let key = &event.keystroke;
+        let mods = key.modifiers;
+        if mods.control || mods.platform || mods.alt || mods.function {
+            return false;
+        }
+        let Some(owner) = self
+            .zip_folder_owner()
+            .filter(|owner| self.current_zip_folder_owner(owner, window))
+        else {
+            return false;
+        };
+        if key.key == "tab" {
+            let mut keyboard = owner.keyboard.borrow_mut();
+            if keyboard.painted.is_empty() {
+                return false;
+            }
+            owner.press.borrow_mut().take();
+            keyboard.step(mods.shift);
+            if keyboard.leases.is_empty() {
+                let weak = Rc::downgrade(&owner.keyboard);
+                let revoke = move || {
+                    if let Some(keyboard) = weak.upgrade() {
+                        keyboard.borrow_mut().chosen = None;
+                    }
+                };
+                keyboard.leases = vec![
+                    cx.observe_window_activation(window, {
+                        let revoke = revoke.clone();
+                        move |_, _, cx| {
+                            revoke();
+                            cx.notify();
+                        }
+                    }),
+                    cx.observe_window_visibility(window, {
+                        let revoke = revoke.clone();
+                        move |_, _, _, cx| {
+                            revoke();
+                            cx.notify();
+                        }
+                    }),
+                    cx.observe_window_bounds(window, {
+                        let revoke = revoke.clone();
+                        move |_, _, cx| {
+                            revoke();
+                            cx.notify();
+                        }
+                    }),
+                    cx.on_blur(&self.preview_focus.clone(), window, move |_, _, cx| {
+                        revoke();
+                        cx.notify();
+                    }),
+                ];
+            }
+            cx.notify();
+            return true;
+        }
+        if mods.shift || owner.keyboard.borrow().chosen.is_none() {
+            return false;
+        }
+        match key.key.as_str() {
+            "right" => {
+                // A move always clears the nomination, including when a key
+                // repeats as independent events on X11. Return doesn't move.
+                let move_to = owner.keyboard.borrow_mut().take_current();
+                if let Some(action) = move_to {
+                    self.move_zip_folder(&owner, action, window, cx);
+                }
+                cx.notify();
+                true
+            }
+            "enter" => true, // never fall into flat extraction while choosing folders
+            "up" | "down" | "left" | "home" | "end" | "pageup" | "pagedown" => {
+                owner.keyboard.borrow_mut().chosen = None;
+                cx.notify();
+                false // keep the existing preview scroll keys
+            }
+            _ => false,
+        }
     }
 
     fn arm_zip_folder(
@@ -269,7 +405,13 @@ impl Browser {
         .border_color(rgb(palette.control_border))
         .bg(rgb(palette.control))
         .role(gpui::Role::Button);
-        bind(control, owner, Move::Toggle, cx.entity().downgrade())
+        bind(
+            control,
+            owner,
+            Move::Toggle,
+            palette.accent_soft,
+            cx.entity().downgrade(),
+        )
     }
 
     pub(super) fn zip_folder_body(
@@ -299,10 +441,13 @@ impl Browser {
                             if let Some(owner) = wheel_owner {
                                 let visible = bounds.intersect(&window.content_mask().bounds);
                                 window.on_mouse_event(
-                                    move |event: &gpui::ScrollEvent, phase, _, _| {
+                                    move |event: &gpui::ScrollEvent, phase, window, _| {
                                         if phase == gpui::DispatchPhase::Capture
                                             && visible.contains(&event.position)
                                         {
+                                            if owner.keyboard.borrow_mut().chosen.take().is_some() {
+                                                window.refresh();
+                                            }
                                             let mut pending = owner.press.borrow_mut();
                                             if pending.as_ref().is_some_and(|press| {
                                                 Rc::ptr_eq(&press.generation, &owner.generation)
@@ -348,7 +493,13 @@ impl Browser {
                                 .border_color(rgb(palette.control_border))
                                 .bg(rgb(palette.control))
                                 .role(gpui::Role::Button);
-                            bar.child(bind(control, owner, Move::Parent, browser.clone()))
+                            bar.child(bind(
+                                control,
+                                owner,
+                                Move::Parent,
+                                palette.accent_soft,
+                                browser.clone(),
+                            ))
                         }),
                 )
                 .when(count == 0, |body| {
@@ -400,7 +551,13 @@ impl Browser {
                                             .cursor_pointer()
                                             .hover(move |row| row.bg(rgb(palette.file_hover)))
                                             .role(gpui::Role::Button);
-                                        bind(row, owner, Move::Child(index), browser.clone())
+                                        bind(
+                                            row,
+                                            owner,
+                                            Move::Child(index),
+                                            palette.accent_soft,
+                                            browser.clone(),
+                                        )
                                     } else {
                                         // File rows are inert even on Linux.
                                         row
@@ -422,6 +579,7 @@ fn bind(
     control: Stateful<Div>,
     owner: Owner,
     action: Move,
+    key_background: u32,
     browser: gpui::WeakEntity<Browser>,
 ) -> Stateful<Div> {
     let painted = Rc::new(RefCell::new(None::<Bounds<gpui::Pixels>>));
@@ -429,6 +587,12 @@ fn bind(
     let paint_owner = owner.clone();
     let pressed_at = painted.clone();
     let pressed_owner = owner.clone();
+    let keyboard_paint = owner.keyboard.clone();
+    let key_highlight = owner
+        .keyboard
+        .borrow()
+        .chosen
+        .is_some_and(|target| target.action == action);
     let released_outside = owner.clone();
     let press_browser = browser.clone();
     control
@@ -441,6 +605,13 @@ fn bind(
                         && bounds.intersect(&window.content_mask().bounds) == bounds)
                         .then_some(bounds);
                     *record.borrow_mut() = full;
+                    {
+                        let mut keyboard = keyboard_paint.borrow_mut();
+                        keyboard.painted.retain(|target| target.action != action);
+                        if let Some(bounds) = full {
+                            keyboard.painted.push(Target { action, bounds });
+                        }
+                    }
                     let changed = paint_owner.press.borrow().as_ref().is_some_and(|press| {
                         Rc::ptr_eq(&press.generation, &paint_owner.generation)
                             && press.action == action
@@ -455,7 +626,15 @@ fn bind(
             .absolute()
             .inset_0(),
         )
+        .when(key_highlight, |control| {
+            control
+                .bg(gpui::rgb(key_background))
+                .child(div().absolute().right_2().bottom_1().text_xs().child("→"))
+        })
         .on_mouse_down(gpui::MouseButton::Left, move |event, window, cx| {
+            if pressed_owner.keyboard.borrow_mut().chosen.take().is_some() {
+                let _ = press_browser.update(cx, |_, cx| cx.notify());
+            }
             pressed_owner.cancel_action(action);
             if event.click_count != 1 || event.first_mouse || event.modifiers.modified() {
                 return;
@@ -516,6 +695,45 @@ mod tests {
         rows.iter()
             .map(|row| (row.name.as_str(), row.size))
             .collect()
+    }
+
+    #[test]
+    fn keyboard_nominates_only_painted_controls_and_consumes_one_move() {
+        let target = |action, y| Target {
+            action,
+            bounds: Bounds {
+                origin: point(px(20.), px(y)),
+                size: size(px(100.), px(30.)),
+            },
+        };
+        let mut keys = Keyboard::default();
+        assert!(keys.take_current().is_none());
+        keys.painted = vec![
+            target(Move::Child(8), 500.),
+            target(Move::Parent, 100.),
+            target(Move::Toggle, 50.),
+        ];
+        keys.step(false);
+        assert!(matches!(keys.take_current(), Some(Move::Toggle)));
+        assert!(keys.take_current().is_none());
+        keys.step(true);
+        assert!(matches!(
+            keys.chosen,
+            Some(Target {
+                action: Move::Child(8),
+                ..
+            })
+        ));
+        // Same action at a different viewport position is not the nomination.
+        keys.painted.retain(|t| t.action != Move::Child(8));
+        keys.painted.push(target(Move::Child(8), 430.));
+        assert!(keys.take_current().is_none());
+        keys.step(false);
+        keys.step(false);
+        assert!(matches!(keys.take_current(), Some(Move::Parent)));
+        keys.painted.clear();
+        keys.step(true);
+        assert!(keys.chosen.is_none());
     }
 
     #[test]
