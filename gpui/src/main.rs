@@ -47,6 +47,8 @@ mod no_match_recovery;
 mod new_folder_view;
 #[cfg(target_os = "linux")]
 mod zip_create_view;
+#[cfg(target_os = "linux")]
+mod single_rename_view;
 mod path_edit_view;
 mod quick_preview_view;
 mod row_menu;
@@ -302,6 +304,8 @@ struct Browser {
     new_folder: Option<new_folder_view::NewFolderDialog>,
     #[cfg(target_os = "linux")]
     zip_create: Option<zip_create_view::ZipCreateDialog>,
+    #[cfg(target_os = "linux")]
+    single_rename: Option<single_rename_view::Dialog>,
     quick_preview: Option<quick_preview_view::QuickPreview>,
     preview_anchor: quick_preview_view::PreviewAnchor,
     preview_focus: FocusHandle,
@@ -443,6 +447,8 @@ impl Browser {
             new_folder: None,
             #[cfg(target_os = "linux")]
             zip_create: None,
+            #[cfg(target_os = "linux")]
+            single_rename: None,
             quick_preview: None,
             preview_anchor: Default::default(),
             preview_focus: cx.focus_handle(),
@@ -3015,6 +3021,10 @@ impl Render for Browser {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleQuickPreview, window, cx| {
+                #[cfg(target_os = "linux")]
+                if this.single_rename.is_some() {
+                    return;
+                }
                 this.toggle_quick_preview(window, cx);
             }))
             .on_action(cx.listener(|this, _: &FindInFolder, window, cx| {
@@ -3189,7 +3199,7 @@ impl Render for Browser {
             .children({
                 #[cfg(target_os = "linux")]
                 {
-                    self.new_folder_overlay(window, cx).or_else(|| self.zip_create_overlay(window, cx))
+                    self.new_folder_overlay(window, cx).or_else(|| self.zip_create_overlay(window, cx)).or_else(|| self.single_rename_overlay(window, cx))
                 }
                 #[cfg(not(target_os = "linux"))]
                 {
@@ -3265,10 +3275,10 @@ fn build_startup_keys(
             }
         }};
     }
-    let dock_toggle_keys = "Wanderer && !EmbeddedTerminal && !FindInput && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport";
-    let tab_keys = "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport";
-    let row_keys = "Wanderer && !SidebarRow && !FilePaneToolbar && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport";
-    let preview_base = "Wanderer && !SidebarRow && !PhotoCrop && !PhotoCropControl && !DetailsPhotoControl && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport";
+    let dock_toggle_keys = "Wanderer && !SingleRename && !EmbeddedTerminal && !FindInput && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport";
+    let tab_keys = "Wanderer && !SingleRename && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport";
+    let row_keys = "Wanderer && !SingleRename && !SidebarRow && !FilePaneToolbar && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport";
+    let preview_base = "Wanderer && !SingleRename && !SidebarRow && !PhotoCrop && !PhotoCropControl && !DetailsPhotoControl && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport";
     let preview_on_space = prefs.map_or(Some(shortcut_keys::PREVIEW), |prefs| {
         prefs.effective(shortcut_keys::ShortcutAction::Preview)
     }) == Some("space");
@@ -3296,11 +3306,11 @@ fn build_startup_keys(
         } else {
             None
         },
-        user!(Settings, OpenSettings, Some("Wanderer && !FindInput && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport")),
+        user!(Settings, OpenSettings, Some("Wanderer && !SingleRename && !FindInput && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport")),
         fixed!(
             shortcut_keys::DIVIDER,
             FocusDivider,
-            Some("Wanderer && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport"),
+            Some("Wanderer && !SingleRename && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport"),
         ),
         fixed!("left", DividerBack, Some("SplitDivider")),
         fixed!("left", DividerBack, Some("DockDivider")),
@@ -3320,7 +3330,7 @@ fn build_startup_keys(
             Preview,
             ToggleQuickPreview,
             Some(if preview_on_space {
-                "Wanderer && !SidebarRow && !PhotoCrop && !PhotoCropControl && !DetailsPhotoControl && !FilePaneToolbar && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport"
+                "Wanderer && !SingleRename && !SidebarRow && !PhotoCrop && !PhotoCropControl && !DetailsPhotoControl && !FilePaneToolbar && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport"
             } else {
                 preview_base
             }),
@@ -3328,116 +3338,116 @@ fn build_startup_keys(
         user!(
             Find,
             FindInFolder,
-            Some("Wanderer && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport"),
+            Some("Wanderer && !SingleRename && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport"),
         ),
         fixed!(
             "escape",
             DismissSort,
-            Some("Wanderer && !SidebarRow && !FilePaneToolbar && !FindInput && !SplitDivider && !DockDivider && !FolderTree && !PhotoCrop"),
+            Some("Wanderer && !SingleRename && !SidebarRow && !FilePaneToolbar && !FindInput && !SplitDivider && !DockDivider && !FolderTree && !PhotoCrop"),
         ),
         user!(
             NewTab,
             NewTab,
             Some(
-                "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
+                "Wanderer && !SingleRename && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
             ),
         ),
         user!(
             CloseTab,
             CloseTab,
             Some(
-                "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
+                "Wanderer && !SingleRename && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
             ),
         ),
         user!(
             Back,
             Back,
             Some(
-                "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
+                "Wanderer && !SingleRename && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
             ),
         ),
         user!(
             Forward,
             Forward,
             Some(
-                "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
+                "Wanderer && !SingleRename && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
             ),
         ),
         user!(
             Parent,
             Up,
             Some(
-                "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
+                "Wanderer && !SingleRename && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
             ),
         ),
         user!(
             Refresh,
             Refresh,
             Some(
-                "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
+                "Wanderer && !SingleRename && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
             ),
         ),
         fixed!(
             "enter",
             OpenFolder,
             Some(
-                "Wanderer && !SidebarRow && !DetailsPhotoControl && !FilePaneToolbar && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
+                "Wanderer && !SingleRename && !SidebarRow && !DetailsPhotoControl && !FilePaneToolbar && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
             ),
         ),
         fixed!(
             "up",
             SelectUp,
             Some(
-                "Wanderer && !SidebarRow && !FilePaneToolbar && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
+                "Wanderer && !SingleRename && !SidebarRow && !FilePaneToolbar && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
             ),
         ),
         fixed!(
             "down",
             SelectDown,
             Some(
-                "Wanderer && !SidebarRow && !FilePaneToolbar && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
+                "Wanderer && !SingleRename && !SidebarRow && !FilePaneToolbar && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
             ),
         ),
         user!(
             List,
             ListView,
             Some(
-                "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
+                "Wanderer && !SingleRename && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
             ),
         ),
         user!(
             Grid,
             GridView,
             Some(
-                "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
+                "Wanderer && !SingleRename && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
             ),
         ),
         fixed!(
             "left",
             SelectLeft,
             Some(
-                "Wanderer && !SidebarRow && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
+                "Wanderer && !SingleRename && !SidebarRow && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
             ),
         ),
         fixed!(
             "right",
             SelectRight,
             Some(
-                "Wanderer && !SidebarRow && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
+                "Wanderer && !SingleRename && !SidebarRow && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
             ),
         ),
         user!(
             ToggleSplit,
             ToggleSplit,
             Some(
-                "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
+                "Wanderer && !SingleRename && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
             ),
         ),
         fixed!(
             shortcut_keys::PANE,
             SwitchPane,
             Some(
-                "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
+                "Wanderer && !SingleRename && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
             ),
         ),
     ].into_iter().flatten().collect())
@@ -3502,7 +3512,7 @@ fn main() {
                         {
                             let weak = browser.downgrade();
                             window.on_window_should_close(cx, move |_, app| {
-                                weak.read_with(app, |browser, _| !browser.tag_labels_writing() && !browser.whole_archive_writing())
+                                weak.read_with(app, |browser, _| !browser.tag_labels_writing() && !browser.whole_archive_writing() && !browser.single_rename_writing())
                                     .unwrap_or(true)
                             });
                         }

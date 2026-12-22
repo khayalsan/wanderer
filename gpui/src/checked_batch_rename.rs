@@ -17,6 +17,9 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+mod single_draft;
+pub use single_draft::{SingleRenameDraft, SingleRenameReview, SingleRenameReviewRefusal};
+
 const REVIEW_TTL: Duration = Duration::from_secs(300);
 const MAX_PATH_BYTES: usize = 2048;
 const MAX_RETRY_ROWS: usize = 16;
@@ -36,6 +39,7 @@ pub struct ReviewedBatch {
     folder_identity: Identity,
     rows: Vec<Item>,
     reviewed: Instant,
+    single: Option<single_draft::SingleGuard>,
 }
 
 pub use crate::batch_rename::{Outcome, ResultKind, ResultRow};
@@ -396,6 +400,7 @@ impl RetryOffer {
             folder_identity: self.folder_identity,
             rows: self.rows,
             reviewed: Instant::now(),
+            single: None,
         })
     }
 }
@@ -471,6 +476,7 @@ pub fn review(
         folder_identity,
         rows,
         reviewed: Instant::now(),
+        single: None,
     })
 }
 
@@ -505,6 +511,15 @@ impl ReviewedBatch {
     ) -> Result<BatchWithRecovery, String> {
         if self.reviewed.elapsed() > REVIEW_TTL {
             return Err("This review expired. Review the names again.".into());
+        }
+        if let Some(guard) = &self.single {
+            let [item] = self.rows.as_slice() else {
+                return Err("The reviewed rename does not contain exactly one file.".into());
+            };
+            if capture_recovery {
+                return Err("This rename does not make an automatic recovery offer.".into());
+            }
+            guard.check(&self.folder, &self.folder_identity, item)?;
         }
         self.folder.verify_drive_mapping()?;
         if !io::folder_id(&self.folder)?.same_object(&self.folder_identity) {
@@ -686,16 +701,19 @@ impl ReviewedBatch {
         })
         .map_err(|warning| (warning, ResultKind::NotAttempted))?;
         let dir = self.folder.directory();
-        if let Err(reason) = io::rename_to_checked(
-            &self.folder,
-            &item.held,
-            &item.before,
-            dir,
-            self.folder.identity(),
-            &item.after,
-            &item.revision,
-            &self.folder_identity,
-        ) {
+        let move_result = if let Some(guard) = &self.single {
+            io::rename_to_checked_guarded(
+                &self.folder, &item.held, &item.before, dir, self.folder.identity(),
+                &item.after, &item.revision, &self.folder_identity,
+                || guard.check(&self.folder, &self.folder_identity, item),
+            )
+        } else {
+            io::rename_to_checked(
+                &self.folder, &item.held, &item.before, dir, self.folder.identity(),
+                &item.after, &item.revision, &self.folder_identity,
+            )
+        };
+        if let Err(reason) = move_result {
             log.append(Event::Failed {
                 index,
                 reason: reason.clone(),
@@ -711,6 +729,9 @@ impl ReviewedBatch {
             )
         };
         io::sync_move(&self.folder, dir).map_err(|_| uncertain())?;
+        if let Some(guard) = &self.single {
+            guard.check_parent(&self.folder, &self.folder_identity).map_err(|_| uncertain())?;
+        }
         let after = io::inspect(&item.held, &destination, self.folder.volume_root(), false)
             .map_err(|_| uncertain())?;
         if !after.identity.same_object(&item.revision.identity)

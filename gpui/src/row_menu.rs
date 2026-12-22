@@ -59,6 +59,8 @@ enum Command {
     CompressSelection,
     #[cfg(target_os = "linux")]
     ExtractAll,
+    #[cfg(target_os = "linux")]
+    Rename,
     RemovePin,
     Refresh,
     EditPath,
@@ -86,6 +88,8 @@ impl Command {
             Self::CompressSelection => "Compress…",
             #[cfg(target_os = "linux")]
             Self::ExtractAll => "Extract All…",
+            #[cfg(target_os = "linux")]
+            Self::Rename => "Rename…",
             Self::RemovePin => "Remove pin",
             Self::Refresh => "Refresh folder",
             Self::EditPath => "Edit path…",
@@ -284,6 +288,8 @@ pub(super) struct RowMenu {
     #[cfg(target_os = "linux")]
     extract_all: Option<OrdinarySelectionOrigin>,
     #[cfg(target_os = "linux")]
+    rename: Option<OrdinarySelectionOrigin>,
+    #[cfg(target_os = "linux")]
     pin: Option<PinOffer>,
     #[cfg(target_os = "linux")]
     _pin_window_leases: Vec<Subscription>,
@@ -297,12 +303,11 @@ pub(super) struct RowMenu {
 
 impl RowMenu {
     fn actions(&self) -> Vec<Command> {
+        let base = self.subject.actions().iter().copied();
         #[cfg(target_os = "linux")]
-        if self.extract_all.is_some() {
-            return self.subject.actions().iter().copied()
-                .chain(std::iter::once(Command::ExtractAll)).collect();
-        }
-        self.subject.actions().to_vec()
+        let base = base.chain(self.rename.as_ref().map(|_| Command::Rename))
+            .chain(self.extract_all.as_ref().map(|_| Command::ExtractAll));
+        base.collect()
     }
 }
 
@@ -316,6 +321,20 @@ impl Browser {
     }
 
     pub(super) fn other_workspace_modal_open(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.single_rename.is_some() {
+            return true;
+        }
+        self.other_workspace_modal_excluding_single_rename()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn single_rename_conflicting_modal(&self) -> bool {
+        self.crumb_picker.open() || self.workspace_dialog.is_some()
+            || self.other_workspace_modal_excluding_single_rename()
+    }
+
+    fn other_workspace_modal_excluding_single_rename(&self) -> bool {
         #[cfg(all(test, target_os = "linux"))]
         if self
             .native_draft
@@ -520,10 +539,11 @@ impl Browser {
             let duplicate = menu.duplicate.take().is_some();
             let compress = menu.compress.take().is_some();
             let extract_all = menu.extract_all.take().is_some();
-            if extract_all {
+            let rename = menu.rename.take().is_some();
+            if extract_all || rename {
                 menu.current = menu.current.min(menu.subject.actions().len() - 1);
             }
-            if pin || duplicate || compress || extract_all {
+            if pin || duplicate || compress || extract_all || rename {
                 cx.notify();
             }
         }
@@ -628,7 +648,7 @@ impl Browser {
         origin: EditPathOrigin,
         row: PathBuf,
         subject: Subject,
-        #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] allow_extract_all: bool,
+        #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] active_file_tools: bool,
         point: gpui::Point<gpui::Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -696,23 +716,27 @@ impl Browser {
         #[cfg(target_os = "linux")]
         let pin = self.pin_row_offer(subject, &row, origin.base(), window);
         #[cfg(target_os = "linux")]
-        let extract_all = if allow_extract_all
+        let rename = if active_file_tools
             && matches!(subject, Subject::FileRow { kind: Kind::File, .. })
             && window.is_window_active()
             && window.is_visible()
-            && row.extension().and_then(|ext| ext.to_str())
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
         {
             self.state.ordinary_selection_origin()
-                .filter(|(_, chosen)| chosen.path.as_os_str() == row.as_os_str())
+                .filter(|(_, chosen)| chosen.path.as_os_str() == row.as_os_str()
+                    && row.file_name().and_then(|leaf| leaf.to_str()) == Some(&chosen.name))
                 .map(|(origin, _)| origin)
         } else {
             None
         };
         #[cfg(target_os = "linux")]
+        let extract_all = rename.as_ref().filter(|_| {
+            row.extension().and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+        }).cloned();
+        #[cfg(target_os = "linux")]
         let mut pin_window_leases = Vec::new();
         #[cfg(target_os = "linux")]
-        if pin.is_some() || duplicate.is_some() || extract_all.is_some() || matches!(subject, Subject::CompressSelection) {
+        if pin.is_some() || duplicate.is_some() || rename.is_some() || extract_all.is_some() || matches!(subject, Subject::CompressSelection) {
             let instance = focus.clone();
             pin_window_leases.push(cx.observe_window_bounds(window, move |this, _, cx| {
                 this.retire_context_offers(&instance, cx);
@@ -749,6 +773,8 @@ impl Browser {
             compress: None,
             #[cfg(target_os = "linux")]
             extract_all,
+            #[cfg(target_os = "linux")]
+            rename,
             #[cfg(target_os = "linux")]
             pin,
             #[cfg(target_os = "linux")]
@@ -796,6 +822,7 @@ impl Browser {
         &mut self,
         command: Command,
         instance: &FocusHandle,
+        #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] pointer: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -898,6 +925,12 @@ impl Browser {
             Command::ExtractAll => {
                 if tab_menu_focused && let Some(offer) = menu.extract_all {
                     self.open_extract_all_from_row(offer, &menu.row, window, cx);
+                }
+            }
+            #[cfg(target_os = "linux")]
+            Command::Rename => {
+                if tab_menu_focused && let Some(offer) = menu.rename {
+                    self.open_single_rename(offer, menu.row, pointer, window, cx);
                 }
             }
             Command::RemovePin => self.remove_sidebar_pin(&menu.row, cx),
@@ -1036,14 +1069,14 @@ impl Browser {
                                     #[cfg(target_os = "linux")]
                                     // Space is also the global Quick Preview toggle: a
                                     // held Space must not navigate the newly opened Draft.
-                                    if (action == Command::ExtractAll && key == "space")
-                                        || (matches!(action, Command::CompressSelection | Command::ExtractAll)
+                                    if (matches!(action, Command::ExtractAll | Command::Rename) && key == "space")
+                                        || (matches!(action, Command::CompressSelection | Command::ExtractAll | Command::Rename)
                                             && (event.is_held || event.keystroke.modifiers.modified()))
                                     {
                                         cx.stop_propagation();
                                         return;
                                     }
-                                    this.commit_row_menu(action, &keyboard_instance, w, cx);
+                                    this.commit_row_menu(action, &keyboard_instance, false, w, cx);
                                 }
                                 "escape" => {
                                     #[cfg(target_os = "linux")]
@@ -1093,12 +1126,12 @@ impl Browser {
                                 )
                                 .on_click(cx.listener(move |this, _event, w, cx| {
                                     #[cfg(target_os = "linux")]
-                                    if matches!(command, Command::CompressSelection | Command::ExtractAll)
+                                    if matches!(command, Command::CompressSelection | Command::ExtractAll | Command::Rename)
                                         && !crate::zip_create_view::deliberate(_event, w)
                                     {
                                         return;
                                     }
-                                    this.commit_row_menu(command, &instance, w, cx)
+                                    this.commit_row_menu(command, &instance, true, w, cx)
                                 }))
                         }))
                         .children(pin),

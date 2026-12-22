@@ -195,6 +195,14 @@ pub(super) fn rename_to_checked(
     source: &LocalFolder, file: &File, source_name: &str, output: &File,
     destination: &Path, name: &str, expected: &Revision, destination_id: &Identity,
 ) -> Result<(), String> {
+    rename_to_checked_guarded(source, file, source_name, output, destination, name, expected, destination_id, || Ok(()))
+}
+
+pub(super) fn rename_to_checked_guarded(
+    source: &LocalFolder, file: &File, source_name: &str, output: &File,
+    destination: &Path, name: &str, expected: &Revision, destination_id: &Identity,
+    guard: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
     source.verify_drive_mapping()?;
     let path = source.identity().join(source_name);
     let info = file.metadata().map_err(|_| "The source changed")?;
@@ -209,6 +217,7 @@ pub(super) fn rename_to_checked(
         || mount_id(output)? != mount_id(source.directory())? {
         return Err("The destination mount or folder changed".into());
     }
+    guard()?;
     raw_move(source.directory(), source_name, output, name)
 }
 pub(super) fn sync_move(source: &LocalFolder, destination: &File) -> Result<(), String> {
