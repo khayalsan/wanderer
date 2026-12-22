@@ -223,6 +223,22 @@ impl Browser {
             .text_xs()
             .text_color(rgb(palette.muted))
             .child(name)
+            .when(dock == Dock::Details, |header| {
+                // Match the quiet 1.5 header without changing the dock
+                // grip, flex layout, or center of the content below it.
+                let seam = gpui::Hsla::from(rgb(palette.line)).opacity(0.82);
+                header.relative().font_weight(gpui::FontWeight(680.)).child(
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, (), window, _| window.paint_quad(gpui::fill(bounds, seam)),
+                    )
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .h(px(1.)),
+                )
+            })
             .when(self.dock_visibility.is_all(), |header| {
                 header.on_mouse_down(
                     gpui::MouseButton::Left,

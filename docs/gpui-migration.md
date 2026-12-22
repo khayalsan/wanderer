@@ -313,3 +313,5 @@ The preview focuses on browsing: tabs, independently navigable split panes, hist
 - The active pane’s List/Grid control shows themed mouse hover hints without changing visible labels or shortcut/Tab activation. Linux/X11 checks verified the small overlay, exact idle restoration, and dismissal when switching pane, opening Settings, resizing, or losing window focus. Native Windows, Wayland, and touch were not tested.
 
 - The native label revisions prototype can validate and read a checked private Linux store while holding its existing shared lock. It never creates or changes a profile. No Settings control, 1.5 import or file associations are connected.
+
+- The Details header uses a heavier label and a subtle divider inspired by 1.5. Native Linux/X11 comparisons at fixed 100% and 125% found no changes outside the header, including with an empty or selected item and wide or narrow panes. Dock drag and Escape-to-cancel remained intact at 100%.
