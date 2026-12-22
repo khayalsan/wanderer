@@ -68,6 +68,46 @@ fn filter_reveal(elapsed: f32, reduced: bool) -> (f32, f32) {
     (FILTER_GAP * progress, 0.72 + 0.28 * progress)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PageDirection {
+    Previous,
+    Next,
+}
+
+impl PageDirection {
+    fn index(self) -> usize {
+        match self {
+            Self::Previous => 0,
+            Self::Next => 1,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Previous => "Previous",
+            Self::Next => "Next",
+        }
+    }
+
+    fn destination(self, page: usize, count: usize) -> Option<usize> {
+        let last = count.saturating_sub(1) / PAGE;
+        if last == 0 || page > last {
+            return None;
+        }
+        match self {
+            Self::Previous => page.checked_sub(1),
+            Self::Next => (page < last).then(|| page + 1),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PageReceipt {
+    dialog: u64,
+    filter: FilterChoice,
+    page: usize,
+}
+
 pub(super) struct CompareDialog {
     id: u64,
     left: String,
@@ -76,6 +116,7 @@ pub(super) struct CompareDialog {
     totals: [usize; 7],
     filter: FilterChoice,
     page: usize,
+    pager_focus: [FocusHandle; 2],
     picker: Option<ComparePicker>,
 }
 
@@ -132,6 +173,7 @@ impl Browser {
             totals: [0; 7],
             filter: FilterChoice::Differences,
             page: 0,
+            pager_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(false)),
             picker: None,
         });
         self.sort_menu = None;
@@ -493,6 +535,144 @@ impl Browser {
             })
     }
 
+    fn compare_pager_tab(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mods = event.keystroke.modifiers;
+        if event.keystroke.key != "tab"
+            || mods.control
+            || mods.alt
+            || mods.platform
+            || mods.function
+            || !window.is_window_active()
+        {
+            return;
+        }
+        let Some(dialog) = self
+            .compare_dialog
+            .as_ref()
+            .filter(|dialog| dialog.picker.is_none() && dialog.rows.is_some())
+        else {
+            // The open Show picker keeps its existing Tab dismissal.
+            return;
+        };
+        let count = dialog.totals[dialog.filter.index()];
+        if count <= PAGE {
+            return;
+        }
+        let stops = [
+            (&self.compare_focus, true),
+            (
+                &dialog.pager_focus[0],
+                PageDirection::Previous.destination(dialog.page, count).is_some(),
+            ),
+            (
+                &dialog.pager_focus[1],
+                PageDirection::Next.destination(dialog.page, count).is_some(),
+            ),
+        ];
+        let Some(current) = stops.iter().position(|(handle, _)| handle.is_focused(window)) else {
+            return;
+        };
+        cx.stop_propagation();
+        if event.is_held {
+            return;
+        }
+        // A button that just reached an endpoint remains the current
+        // focus until deliberate Tab, but isn't newly offered as a stop.
+        let step = if mods.shift { stops.len() - 1 } else { 1 };
+        if let Some((focus, _)) = (1..=stops.len())
+            .map(|offset| stops[(current + offset * step) % stops.len()])
+            .find(|(_, enabled)| *enabled)
+        {
+            focus.focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn compare_page_button(
+        &self,
+        dialog: &CompareDialog,
+        direction: PageDirection,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let palette = crate::workspace_palette::get(cx);
+        let count = dialog.totals[dialog.filter.index()];
+        let enabled = direction.destination(dialog.page, count).is_some();
+        let focus = &dialog.pager_focus[direction.index()];
+        let receipt = PageReceipt {
+            dialog: dialog.id,
+            filter: dialog.filter,
+            page: dialog.page,
+        };
+        let id = match direction {
+            PageDirection::Previous => "compare-prev",
+            PageDirection::Next => "compare-next",
+        };
+        // Stable across neutral repaints, not across a new dialog, result
+        // filter or page. GPUI pairs input by element ID; the independent
+        // FocusHandle stays owned after a successful page change.
+        let id = format!("{id}-{}-{}-{}", receipt.dialog, receipt.filter.index(), receipt.page);
+        button(cx, id, direction.label())
+            .role(gpui::Role::Button)
+            .track_focus(focus)
+            .focus_visible(|style| style.bg(rgb(palette.control_hover)))
+            .when(!enabled, |button| {
+                button.cursor_default().text_color(rgb(palette.muted)).aria_description(
+                    match direction {
+                        PageDirection::Previous => "Already on the first page",
+                        PageDirection::Next => "Already on the last page",
+                    },
+                )
+            })
+            .on_click(cx.listener(move |this, event, window, cx| {
+                this.step_compare_page(receipt, direction, event, window, cx)
+            }))
+    }
+
+    fn step_compare_page(
+        &mut self,
+        receipt: PageReceipt,
+        direction: PageDirection,
+        event: &gpui::ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !window.is_window_active() {
+            return;
+        }
+        let Some(dialog) = self.compare_dialog.as_mut().filter(|dialog| {
+            dialog.id == receipt.dialog
+                && dialog.filter == receipt.filter
+                && dialog.page == receipt.page
+                && dialog.rows.is_some()
+                && dialog.picker.is_none()
+        }) else {
+            return;
+        };
+        let focus = &dialog.pager_focus[direction.index()];
+        if event.modifiers().modified()
+            || (event.is_keyboard() && !focus.is_focused(window))
+            || matches!(event, gpui::ClickEvent::Mouse(mouse)
+                if mouse.down.button != gpui::MouseButton::Left
+                    || mouse.up.button != gpui::MouseButton::Left
+                    || mouse.down.modifiers.modified())
+        {
+            return;
+        }
+        let count = dialog.totals[dialog.filter.index()];
+        if let Some(page) = direction.destination(dialog.page, count) {
+            dialog.page = page;
+            // GPUI supplies the ordinary paired Click. Preserve its focus
+            // owner even when the same direction becomes unavailable.
+            focus.focus(window, cx);
+            cx.notify();
+        }
+    }
+
     pub(super) fn compare_overlay(&self, window: &mut Window, cx: &Context<Self>) -> Option<Div> {
         let palette = crate::workspace_palette::get(cx);
         let dialog = self.compare_dialog.as_ref()?;
@@ -500,7 +680,6 @@ impl Browser {
         let h = (f32::from(window.viewport_size().height) - 24.).clamp(250., 600.);
         let count = dialog.totals[dialog.filter.index()];
         let first = dialog.page * PAGE;
-        let more = count > first + PAGE;
         let column = |value: String| div().flex_1().min_w_0().truncate().child(value);
         let metadata_column = |value: &str, modified: Option<u64>| {
             div()
@@ -560,6 +739,7 @@ impl Browser {
         };
 
         Some(div().absolute().inset_0().occlude().key_context("CompareFolders")
+            .on_key_down(cx.listener(Self::compare_pager_tab))
             .bg(rgba(palette.scrim)).flex().items_center().justify_center()
             .child(panel(cx, palette.inspector).w(px(w)).h(px(h)).overflow_hidden().shadow_lg()
                 .child(div().px_4().h(px(48.)).flex_shrink_0().flex().items_center().justify_between()
@@ -586,18 +766,31 @@ impl Browser {
                 .child(div().px_4().h(px(38.)).flex_shrink_0().flex().items_center().gap_2()
                     .border_t_1().border_color(rgb(palette.line))
                     .child(div().flex_1().text_xs().text_color(rgb(palette.muted)).child(page_label))
-                    .when(dialog.page > 0, |bar| bar.child(button(cx, "compare-prev","Previous").on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(dialog)= &mut this.compare_dialog { dialog.page=dialog.page.saturating_sub(1); cx.notify(); }
-                    }))))
-                    .when(more, |bar| bar.child(button(cx, "compare-next","Next").on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(dialog)= &mut this.compare_dialog { dialog.page+=1; cx.notify(); }
-                    })))))))
+                    .when(count > PAGE, |bar| bar
+                        .child(self.compare_page_button(dialog, PageDirection::Previous, cx))
+                        .child(self.compare_page_button(dialog, PageDirection::Next, cx))))))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pager_uses_exact_group_size_and_never_leaves_its_bounds() {
+        use PageDirection::{Next, Previous};
+        for count in [0, 1, PAGE] {
+            assert_eq!(Previous.destination(0, count), None);
+            assert_eq!(Next.destination(0, count), None);
+        }
+        assert_eq!(Previous.destination(0, PAGE + 1), None);
+        assert_eq!(Next.destination(0, PAGE + 1), Some(1));
+        assert_eq!(Next.destination(1, PAGE + 1), None);
+        assert_eq!(Previous.destination(1, PAGE + 1), Some(0));
+        assert_eq!(Next.destination(1, 2 * PAGE + 1), Some(2));
+        assert_eq!(Next.destination(2, 2 * PAGE + 1), None);
+        assert_eq!(Previous.destination(3, 2 * PAGE + 1), None);
+    }
 
     #[test]
     fn compare_picker_cycles_all_counted_groups() {

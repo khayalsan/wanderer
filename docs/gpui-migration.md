@@ -373,3 +373,5 @@ The preview focuses on browsing: tabs, independently navigable split panes, hist
 - Search has a Clear filters action that keeps the typed query and search mode. Previous hits cannot be opened until Search is run again. Linux/X11 checked pointer and keyboard reset, unchanged saved searches and the other pane, and no file reads during reset. Indexed Search was exercised only as a draft, without submitting a query.
 
 - A roomy Linux Details panel offers an outlined Quick Preview button for supported ordinary text and image files. Linux/X11 verified matching press and release, same-named files in both panes, no content read before activation, and dismissal without changing the selection. Space and the file-row menu still work. The button stays out of empty, grouped, unsupported, and shallow Details views.
+
+- Tab and Shift+Tab now reach Previous and Next in a multi-page folder comparison. Enter pages through the existing results without rereading either folder. Linux/X11 verified a three-page comparison, inert first and last endpoints, and filter changes returning to the first page without changing either pane.
