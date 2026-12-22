@@ -19,6 +19,10 @@ name = "draft_exit_fixture"
 required-features = ["ui"]
 
 [[example]]
+name = "measured_fence_x11_fixture"
+required-features = ["ui"]
+
+[[example]]
 name = "multiline_draft_fixture"
 required-features = ["ui"]
 
