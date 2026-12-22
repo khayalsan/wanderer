@@ -1,4 +1,4 @@
-//! Checked, explicit handoff to Windows default applications or its chooser.
+//! Checked, explicit platform document handoffs.
 
 #[cfg(target_os = "windows")]
 pub fn supports(path: &std::path::Path) -> bool {
@@ -46,3 +46,8 @@ pub fn supports_linux_default(path: &std::path::Path) -> bool {
 pub fn open_default_document(path: &std::path::Path) -> Result<(), String> {
     crate::gio_document_linux::open(path)
 }
+
+#[cfg(target_os = "linux")]
+pub use crate::gio_document_linux::registered_apps::{
+    LinuxAppChoice, LinuxOpenWithReview, review_linux_open_with,
+};

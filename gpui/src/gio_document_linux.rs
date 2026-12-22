@@ -1,4 +1,4 @@
-//! Narrow GIO ABI bridge for the Linux default document action. No GTK,
+//! Narrow GIO ABI bridge for checked Linux document handoffs. No GTK,
 //! resolver command, fallback process, or association write.
 use crate::desktop_document_linux::{CheckedDocument, MimeProvider};
 use libloading::Library;
@@ -10,6 +10,9 @@ use std::{
     ptr::{self, NonNull},
     sync::OnceLock,
 };
+
+#[path = "gio_registered_apps_linux.rs"]
+pub(crate) mod registered_apps;
 
 const UNAVAILABLE: &str = "The system GIO document opener is unavailable.";
 const NO_APP: &str = "No default app is set for this file type.";
@@ -192,11 +195,28 @@ pub(super) fn open(path: &Path) -> Result<(), String> {
     let gio = Gio::get()?;
     let document = CheckedDocument::prepare(path.to_path_buf(), gio)?;
     let app = gio.document_app(document.content_type())?;
+    launch_document(
+        gio,
+        app.as_ptr(),
+        &document,
+        "This file cannot be passed to its default app.",
+        "The default app could not open this file.",
+    )
+}
+
+fn launch_document(
+    gio: &Gio,
+    app: ObjectPtr,
+    document: &CheckedDocument,
+    invalid: &'static str,
+    failed: &'static str,
+) -> Result<(), String> {
+    let native =
+        CString::new(document.path().as_os_str().as_encoded_bytes()).map_err(|_| invalid)?;
+    let file = Ref::new(unsafe { (gio.file_for_path)(native.as_ptr()) }, gio).ok_or(invalid)?;
+    // Hold the original and fresh rebind through the launch call. The
+    // recipient later opens an ordinary path in its own process.
     let _rebound = document.verify()?;
-    let native = CString::new(document.path().as_os_str().as_encoded_bytes())
-        .map_err(|_| "This file cannot be passed to its default app.")?;
-    let file = Ref::new(unsafe { (gio.file_for_path)(native.as_ptr()) }, gio)
-        .ok_or("This file cannot be passed to its default app.")?;
     // One borrowed GList node, one owned GFile, and no custom launch context,
     // exactly like the legacy adapter. No user string is executable text.
     let mut files = ListNode {
@@ -204,8 +224,8 @@ pub(super) fn open(path: &Path) -> Result<(), String> {
         next: ptr::null_mut(),
         previous: ptr::null_mut(),
     };
-    if unsafe { (gio.launch)(app.as_ptr(), &mut files, ptr::null_mut(), ptr::null_mut()) } == 0 {
-        return Err("The default app could not open this file.".into());
+    if unsafe { (gio.launch)(app, &mut files, ptr::null_mut(), ptr::null_mut()) } == 0 {
+        return Err(failed.into());
     }
     Ok(())
 }
