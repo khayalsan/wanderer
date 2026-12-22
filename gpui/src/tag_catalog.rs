@@ -3,6 +3,7 @@
 //!
 //! V1 tag folders list reference metadata; availability is checked separately.
 //! Tag glyphs and badges use the active theme, not a per-tag color field.
+pub mod projection;
 pub mod transfer;
 
 use serde::Serialize;
