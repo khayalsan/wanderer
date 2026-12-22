@@ -7,6 +7,8 @@ use gpui::{
 };
 use std::{cell::RefCell, ops::Range, rc::Rc};
 
+const CELL_ADVANCE_TOLERANCE: f32 = 1. / 16.;
+
 #[derive(Clone)]
 pub(super) struct ScreenBasis {
     pub(super) revision: u64,
@@ -40,9 +42,25 @@ impl ScreenBasis {
 struct Row {
     bytes: Range<usize>,
     y: Pixels,
-    // Absolute glyph boundaries including the measured right edge. Absence
-    // keeps a painted but unproven/unsupported row out of selection.
-    boundaries: Option<Vec<Pixels>>,
+    // Absolute UTF-8 byte offsets and x positions, including the exact
+    // line end. No byte ordinal is treated as a painted cell number.
+    boundaries: Option<Vec<Boundary>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Boundary {
+    byte: usize,
+    x: Pixels,
+}
+
+impl Row {
+    fn x_at(&self, byte: usize) -> Option<Pixels> {
+        let bounds = self.boundaries.as_ref()?;
+        let index = bounds
+            .binary_search_by_key(&byte, |bound| bound.byte)
+            .ok()?;
+        Some(bounds[index].x)
+    }
 }
 
 struct Frame {
@@ -80,15 +98,15 @@ impl Frame {
             .position(|row| point.y >= row.y && point.y < row.y + self.line_height)?;
         let span = &self.rows[row];
         let xs = span.boundaries.as_ref()?;
-        if require_glyph && (point.x < xs[0] || point.x > *xs.last()?) {
+        if require_glyph && (point.x < xs[0].x || point.x > xs.last()?.x) {
             return None;
         }
-        let split = xs.partition_point(|boundary| *boundary <= point.x);
-        let byte = match split {
+        let split = xs.partition_point(|boundary| boundary.x <= point.x);
+        let stop = match split {
             0 => 0,
             after if after == xs.len() => xs.len() - 1,
             after => {
-                if point.x - xs[after - 1] < xs[after] - point.x {
+                if point.x - xs[after - 1].x < xs[after].x - point.x {
                     after - 1
                 } else {
                     after
@@ -97,7 +115,7 @@ impl Frame {
         };
         Some(Hit {
             row,
-            byte: span.bytes.start + byte,
+            byte: xs[stop].byte,
         })
     }
 
@@ -112,6 +130,8 @@ impl Frame {
         {
             return None;
         }
+        self.rows.get(a.row)?.x_at(a.byte)?;
+        self.rows.get(b.row)?.x_at(b.byte)?;
         let range = a.byte.min(b.byte)..a.byte.max(b.byte);
         self.text
             .get(range.clone())
@@ -257,12 +277,45 @@ pub(super) struct Screen {
     pub(super) highlight: gpui::Rgba,
 }
 
+fn latin_letter(ch: char) -> bool {
+    matches!(ch, '\u{00c0}'..='\u{00d6}' | '\u{00d8}'..='\u{00f6}' | '\u{00f8}'..='\u{00ff}')
+}
+
+fn row_has_single_cell_letters(line: &str) -> bool {
+    line.chars()
+        .all(|ch| ch == ' ' || ch.is_ascii_graphic() || latin_letter(ch))
+}
+
+fn within_actual_clip(measured: &[Boundary], clip: Bounds<Pixels>) -> bool {
+    measured.first().is_some_and(|first| first.x >= clip.left())
+        && measured.last().is_some_and(|last| last.x <= clip.right())
+        && measured.iter().all(|point| f32::from(point.x).is_finite())
+        && measured
+            .windows(2)
+            .all(|pair| pair[0].byte < pair[1].byte && pair[0].x < pair[1].x)
+}
+
+fn single_cell_advances(measured: &[Boundary], origin: Pixels, nominal: Pixels) -> bool {
+    // Compare positions from the actual paint to the primary font's nominal
+    // advance. This is only a refusal predicate, never a hit-test estimate.
+    let nominal = f32::from(nominal);
+    nominal.is_finite()
+        && nominal >= 1.
+        && measured
+            .first()
+            .is_some_and(|first| f32::from(first.x - origin).abs() <= CELL_ADVANCE_TOLERANCE)
+        && measured.windows(2).all(|pair| {
+            (f32::from(pair[1].x - pair[0].x) - nominal).abs() <= CELL_ADVANCE_TOLERANCE
+        })
+}
+
 fn measure(
     text: &gpui::TextLayout,
     plain: &str,
     clip: Bounds<Pixels>,
-    align: TextAlign,
+    window: &Window,
 ) -> Vec<Row> {
+    let align = window.text_style().text_align;
     let layouts = text.line_layouts();
     let mut lines = plain.split('\n');
     if plain.is_empty()
@@ -286,34 +339,65 @@ fn measure(
         if shaped.len() != line.len() {
             return Vec::new();
         }
-        let bounds = if !line.is_empty()
-            && line.len() <= 300
-            && line
-                .bytes()
-                .all(|byte| byte == b' ' || byte.is_ascii_graphic())
-            && shaped.wrap_boundaries().is_empty()
-            && y >= clip.top()
-            && y + height <= clip.bottom()
-        {
-            let glyphs = || shaped.runs().iter().flat_map(|run| run.glyphs.iter());
-            let full_width = origin.x + shaped.unwrapped_layout.width;
-            let measured = glyphs()
-                .map(|glyph| origin.x + glyph.position.x)
-                .chain(std::iter::once(full_width))
-                .collect::<Vec<_>>();
-            if glyphs().map(|glyph| glyph.index).eq(0..line.len())
-                && measured.iter().all(|x| f32::from(*x).is_finite())
-                && measured.windows(2).all(|pair| pair[0] < pair[1])
-                && measured[0] >= clip.left()
-                && full_width <= clip.right()
+        let ascii = line.is_ascii();
+        let bounds = (|| {
+            // Keep the existing ASCII byte/visibility cap. Extended rows
+            // are restricted to unambiguously one scalar per modeled cell.
+            if line.is_empty()
+                || (if ascii {
+                    line.len()
+                } else {
+                    line.chars().count()
+                }) > 300
+                || !row_has_single_cell_letters(line)
+                || !shaped.wrap_boundaries().is_empty()
+                || y < clip.top()
+                || y + height > clip.bottom()
             {
-                Some(measured)
-            } else {
-                None
+                return None;
             }
-        } else {
-            None
-        };
+            let glyphs = || shaped.runs().iter().flat_map(|run| run.glyphs.iter());
+            if !glyphs()
+                .map(|glyph| glyph.index)
+                .eq(line.char_indices().map(|(byte, _)| byte))
+            {
+                return None;
+            }
+            let measured = glyphs()
+                .map(|glyph| Boundary {
+                    byte: at + glyph.index,
+                    x: origin.x + glyph.position.x,
+                })
+                .chain([Boundary {
+                    byte: end,
+                    x: origin.x + shaped.unwrapped_layout.width,
+                }])
+                .collect::<Vec<_>>();
+            if !within_actual_clip(&measured, clip) {
+                return None;
+            }
+            if !ascii {
+                let font = window.text_style().font();
+                let system = window.text_system();
+                let primary = system.resolve_font(&font);
+                if !system
+                    .get_font_for_id(primary)
+                    .is_some_and(|actual| actual.family == font.family)
+                    || shaped.runs().iter().any(|run| run.font_id != primary)
+                    || glyphs().any(|glyph| glyph.id.0 == 0 || glyph.is_emoji)
+                {
+                    return None;
+                }
+                let nominal = system
+                    .advance(primary, shaped.unwrapped_layout.font_size, 'M')
+                    .ok()?
+                    .width;
+                if !single_cell_advances(&measured, origin.x, nominal) {
+                    return None;
+                }
+            }
+            Some(measured)
+        })();
         rows.push(Row {
             bytes: at..end,
             y,
@@ -370,7 +454,7 @@ impl Element for Screen {
     ) {
         let layout = self.text.layout();
         let clip = bounds.intersect(&window.content_mask().bounds);
-        let rows = measure(layout, &self.plain, clip, window.text_style().text_align);
+        let rows = measure(layout, &self.plain, clip, window);
         let mut item = self.slot.borrow_mut();
         item.replace_frame(Frame {
             paint: self.paint.clone(),
@@ -384,28 +468,38 @@ impl Element for Screen {
         let shown = item.evidence();
         let frame = item.frame.as_mut().expect("just installed exact paint");
         if let Some(range) = shown {
-            // The public split paint passes use precisely the same shaped runs
-            // as StyledText::paint; foregrounds and SGR run backgrounds stay.
-            let background_painted = layout.paint_background(window, cx).is_ok();
-            for row in &frame.rows {
-                let Some(xs) = &row.boundaries else { continue };
-                let (start, end) = (
-                    range.start.max(row.bytes.start),
-                    range.end.min(row.bytes.end),
-                );
-                if start < end {
-                    let first = xs[start - row.bytes.start];
-                    let last = xs[end - row.bytes.start];
-                    window.paint_quad(fill(
-                        Bounds::new(point(first, row.y), size(last - first, frame.line_height)),
-                        self.highlight,
-                    ));
+            let quads: Option<Vec<_>> = frame
+                .rows
+                .iter()
+                .filter_map(|row| {
+                    let start = range.start.max(row.bytes.start);
+                    let end = range.end.min(row.bytes.end);
+                    (start < end).then(|| {
+                        let first = row.x_at(start)?;
+                        let last = row.x_at(end)?;
+                        Some(Bounds::new(
+                            point(first, row.y),
+                            size(last - first, frame.line_height),
+                        ))
+                    })
+                })
+                .collect();
+            if let Some(quads) = quads.filter(|quads| !quads.is_empty()) {
+                // Use the same shaped runs as StyledText::paint; preserve
+                // SGR backgrounds and preflight every measured endpoint.
+                let background_painted = layout.paint_background(window, cx).is_ok();
+                for quad in quads {
+                    window.paint_quad(fill(quad, self.highlight));
                 }
-            }
-            if layout.paint_foreground(window, cx).is_ok() && background_painted {
-                frame.shown = Some(range);
+                if layout.paint_foreground(window, cx).is_ok() && background_painted {
+                    frame.shown = Some(range);
+                } else {
+                    item.revoke();
+                }
             } else {
                 item.revoke();
+                self.text
+                    .paint(id, inspector, bounds, state, prepaint, window, cx);
             }
         } else {
             self.text
@@ -616,12 +710,117 @@ mod tests {
                 .enumerate()
                 .map(|(row, range)| Row {
                     y: px(8. + row as f32 * 17.),
-                    boundaries: Some((0..=range.len()).map(|i| px(8. + i as f32 * 7.5)).collect()),
+                    boundaries: Some(
+                        range
+                            .clone()
+                            .chain([range.end])
+                            .enumerate()
+                            .map(|(i, byte)| Boundary {
+                                byte,
+                                x: px(8. + i as f32 * 7.5),
+                            })
+                            .collect(),
+                    ),
                     bytes: range,
                 })
                 .collect(),
             shown: None,
         }
+    }
+
+    #[test]
+    fn only_closed_latin_letter_ranges_are_admitted() {
+        for code in 0x80..=0x101 {
+            let Some(ch) = char::from_u32(code) else {
+                continue;
+            };
+            assert_eq!(
+                latin_letter(ch),
+                ((0xc0..=0xd6).contains(&code)
+                    || (0xd8..=0xf6).contains(&code)
+                    || (0xf8..=0xff).contains(&code))
+            );
+        }
+        assert!(row_has_single_cell_letters("LEFT éÉñÞ right"));
+        for unsupported in [
+            "e\u{301}",
+            "中",
+            "אב",
+            "👩‍💻",
+            "×",
+            "÷",
+            "a\x1bb",
+            "\t",
+            "\u{202e}",
+        ] {
+            assert!(!row_has_single_cell_letters(unsupported));
+        }
+    }
+
+    #[test]
+    fn utf8_hits_and_highlights_use_painted_edges_not_byte_ordinals() {
+        let mut measured_frame = frame(8);
+        measured_frame.text = "AéÉñÞ\nENDé".into();
+        let rows = [("AéÉñÞ", 0), ("ENDé", 10)];
+        for (row, (text, at)) in measured_frame.rows.iter_mut().zip(rows) {
+            row.bytes = at..at + text.len();
+            row.boundaries = Some(
+                text.char_indices()
+                    .map(|(offset, _)| offset)
+                    .chain([text.len()])
+                    .enumerate()
+                    .map(|(i, byte)| Boundary {
+                        byte: at + byte,
+                        x: px(8. + i as f32 * 7.5),
+                    })
+                    .collect(),
+            );
+        }
+        // Reverse drag through the last accented cell of the bottom row.
+        let end = point(px(38.), px(32.));
+        let start = point(px(16.), px(14.));
+        let mut selection = Selection::default();
+        selection.replace_frame(measured_frame);
+        selection.begins(end, true);
+        selection.movement(start, false);
+        selection.movement(start, true);
+        assert_eq!(selection.evidence(), Some(1..15));
+        let frame = selection.frame.as_mut().unwrap();
+        assert_eq!(frame.rows[0].x_at(1), Some(px(15.5)));
+        assert_eq!(frame.rows[0].x_at(2), None);
+        assert_eq!(frame.rows[0].x_at(3), Some(px(23.)));
+        assert_eq!(frame.rows[1].x_at(15), Some(px(38.)));
+        frame.shown = Some(1..15);
+        assert_eq!(selection.copy_bytes().as_deref(), Some("éÉñÞ\nENDé"));
+    }
+
+    #[test]
+    fn actual_endpoint_refusal_handles_clipping_and_non_single_cell_advances() {
+        let good = [
+            Boundary { byte: 0, x: px(8.) },
+            Boundary {
+                byte: 2,
+                x: px(15.5),
+            },
+            Boundary {
+                byte: 4,
+                x: px(23.),
+            },
+        ];
+        let clip = Bounds::new(point(px(8.), px(0.)), size(px(15.), px(50.)));
+        assert!(within_actual_clip(&good, clip));
+        assert!(single_cell_advances(&good, px(8.), px(7.5)));
+        assert!(!single_cell_advances(&good, px(6.), px(7.5)));
+        assert!(!single_cell_advances(&good, px(8.), px(0.)));
+        let mut wider = good;
+        wider[2].x = px(30.5);
+        assert!(!single_cell_advances(&wider, px(8.), px(7.5)));
+        assert!(!within_actual_clip(&wider, clip));
+        wider[2].x = px(f32::NAN);
+        assert!(!within_actual_clip(&wider, clip));
+        let mut duplicate = good;
+        duplicate[1].byte = 0;
+        assert!(!within_actual_clip(&duplicate, clip));
     }
 
     #[test]
