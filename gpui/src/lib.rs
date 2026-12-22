@@ -152,6 +152,7 @@ pub mod marquee;
 pub mod measured_order;
 pub mod pane_sizes;
 pub mod pane_zoom;
+pub mod thumbnail_plan;
 pub mod panes;
 pub mod path_suggestions;
 pub mod photo_crop;
