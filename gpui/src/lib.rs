@@ -90,6 +90,7 @@ pub mod windows_batch_review;
 pub mod windows_clipboard_inspection;
 
 pub mod appearance;
+pub mod legacy_appearance;
 #[cfg(target_os = "linux")]
 pub mod appimage_desktop;
 pub mod batch_rename;
