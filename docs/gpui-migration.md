@@ -281,3 +281,5 @@ The preview focuses on browsing: tabs, independently navigable split panes, hist
 - A separate ignored Linux/X11 Browser draft test opens one checked synthetic ordinary text file into an in-memory editor. It verifies that Escape and actual window close preserve dirty text until explicit discard, restores Browser focus for a modal discard, and leaves a separate sentinel window open on Browser discard. The original fixture files remain unchanged. No normal editor, clipboard, IME, Save As, or recovery path is enabled.
 
 - A Linux Terminal that is scrolled back now offers **Back to live** (compact label **Live**). It changes the view without dropping history or sending shell input. Native X11 verified exact live pixels, the same old rows after scrolling back again, unchanged clipboard, and the same responsive Bash process and terminal dimensions.
+
+- A dormant media reader returns at most 32 MiB of checked bytes and a container candidate, using the 1.5 extension/header pairs. Changed or redirected sources are refused and cancellation is honored between reads. This does not identify tracks, decode or play media, open a helper, or add an app preview route.
