@@ -1,5 +1,7 @@
-//! Ignored actual Browser X11 proof; fixture-only explicit draft read/edit/exit.
-//! No production entry, clipboard/IME installation, output file, or recovery.
+//! Ignored actual Browser X11 proofs for checked drafts on disposable data.
+//! No production entry, clipboard/IME installation, or recovery. The original
+//! memory-only test never writes, and the separate copy test can only create one
+//! explicitly reviewed synthetic sibling.
 use super::*;
 use gpui::{EventEmitter, KeyDownEvent, WeakEntity};
 use std::{os::unix::fs::MetadataExt, path::Path};
@@ -13,6 +15,8 @@ use wanderer_gpui::{
         exit::{CloseIntent, CopyStatus, Decision, ExitConfirm, ExitFacts, ExitGate},
     },
 };
+
+mod copy;
 
 const SOURCE: &str = "Synthetic draft.txt";
 const PEER_FILE: &str = "Peer note.txt";
@@ -86,10 +90,12 @@ struct Installed {
     view: Entity<DraftView>,
     request: Request,
     _subscription: Subscription,
+    _copy_subscription: Option<Subscription>,
 }
 
 pub(super) struct Fixture {
     source: PathBuf,
+    copy: bool,
     epoch: u64,
     pending: Option<Request>,
     installed: Option<Installed>,
@@ -120,7 +126,8 @@ struct Dismissed {
 
 struct DraftView {
     epoch: u64,
-    _held_snapshot: PreparedTextDraft,
+    held_snapshot: Arc<PreparedTextDraft>,
+    copy: Option<copy::Mode>,
     surface: DraftSurface,
     controls: FocusHandle,
     gate: ExitGate,
@@ -134,11 +141,23 @@ impl EventEmitter<Dismissed> for DraftView {}
 
 impl DraftView {
     fn facts(&self) -> ExitFacts {
-        ExitFacts::capture(self.epoch, self.surface.draft(), CopyStatus::Idle)
+        ExitFacts::capture(
+            self.epoch,
+            self.surface.draft(),
+            self.copy
+                .as_ref()
+                .map_or(CopyStatus::Idle, copy::Mode::status),
+        )
     }
 
     fn request_close(&mut self, intent: CloseIntent, window: &mut Window, cx: &mut Context<Self>) {
         if self.closed {
+            return;
+        }
+        if self.copy.as_mut().is_some_and(copy::Mode::cancel_review) && intent == CloseIntent::Modal
+        {
+            println!("COPY_BACK epoch={} escape=true", self.epoch);
+            cx.notify();
             return;
         }
         self.close_requests += 1;
@@ -161,15 +180,21 @@ impl DraftView {
                 self.controls.focus(window, cx);
                 cx.notify();
             }
-            Decision::WaitForSave => unreachable!("this proof has no save path"),
+            Decision::WaitForSave => {
+                println!("COPY_WAIT_CLOSE epoch={} intent={intent:?}", self.epoch);
+            }
         }
     }
 
     fn keep(&mut self, token: &ExitConfirm, window: &mut Window, cx: &mut Context<Self>) {
         if !self.closed && self.gate.keep_editing(token) {
             self.pending = None;
-            self.surface.focus_handle().focus(window, cx);
-            self.surface.request_reveal();
+            if self.copy.is_some() {
+                self.controls.focus(window, cx);
+            } else {
+                self.surface.focus_handle().focus(window, cx);
+                self.surface.request_reveal();
+            }
             println!("DRAFT_KEEP epoch={}", self.epoch);
             cx.notify();
         }
@@ -202,6 +227,8 @@ impl Render for DraftView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let title = if self.pending.is_some() {
             "Discard unsaved draft?"
+        } else if self.copy.is_some() {
+            "Synthetic draft copy"
         } else {
             "Synthetic draft (memory only)"
         };
@@ -236,6 +263,8 @@ impl Render for DraftView {
                         ),
                     ),
             );
+        } else if !self.closed && self.copy.is_some() {
+            body = body.child(self.render_copy(cx));
         } else if !self.closed {
             // A stable entity/member, not an Option borrowed from Browser; old
             // paint/input callbacks can only ever see this own draft surface.
@@ -372,9 +401,14 @@ impl Browser {
         let Ok(draft) = TextDraft::from_bytes(held.text().as_bytes()) else {
             return;
         };
+        let is_copy = self
+            .native_draft
+            .as_ref()
+            .is_some_and(|fixture| fixture.copy);
         let view = cx.new(|cx| DraftView {
             epoch,
-            _held_snapshot: held,
+            held_snapshot: Arc::new(held),
+            copy: is_copy.then(copy::Mode::default),
             surface: DraftSurface::new(draft, cx.focus_handle()),
             controls: cx.focus_handle(),
             gate: Default::default(),
@@ -389,6 +423,11 @@ impl Browser {
         let subscription = cx.subscribe_in(&view, window, |browser, entity, event, window, cx| {
             browser.draft_fixture_dismissed(&entity, event, window, cx);
         });
+        let copy_subscription = is_copy.then(|| {
+            cx.subscribe_in(&view, window, |browser, entity, event, window, cx| {
+                browser.draft_copy_requested(&entity, event, window, cx);
+            })
+        });
         let Some(fixture) = self.native_draft.as_mut() else {
             return;
         };
@@ -396,12 +435,14 @@ impl Browser {
             view: view.clone(),
             request,
             _subscription: subscription,
+            _copy_subscription: copy_subscription,
         });
-        view.read(cx)
-            .surface
-            .focus_handle()
-            .clone()
-            .focus(window, cx);
+        let child = view.read(cx);
+        if is_copy {
+            child.controls.clone().focus(window, cx);
+        } else {
+            child.surface.focus_handle().clone().focus(window, cx);
+        }
         println!("DRAFT_OPEN epoch={epoch} checked=true source_unchanged=true");
         cx.notify();
     }
@@ -463,6 +504,16 @@ impl Browser {
         };
         if let Some(active) = fixture.installed.as_ref() {
             let view = active.view.read(cx);
+            if let Some(copy) = &view.copy {
+                copy.report(view);
+                println!(
+                    "COPY_FOCUS epoch={} focused={} panes_same={}",
+                    view.epoch,
+                    view.controls.is_focused(window),
+                    active.request.still_current(self)
+                );
+                return;
+            }
             let bytes = view.surface.draft().exact_bytes();
             let suffix = bytes.strip_prefix(ORIGINAL);
             println!(
@@ -533,6 +584,7 @@ impl Browser {
         match event.keystroke.key.as_str() {
             "f8" => self.draft_fixture_begin(window, cx),
             "f7" => self.draft_fixture_report(window, cx),
+            "f11" if fixture.copy && fixture.active() => self.draft_copy_release(window, cx),
             "escape" if fixture.active() => self.draft_fixture_ask(CloseIntent::Modal, window, cx),
             "escape" if fixture.pending.is_some() => {
                 if let Some(request) = self
@@ -574,6 +626,26 @@ impl Render for Sentinel {
 #[test]
 #[ignore = "requires the disposable Browser draft X11 harness and external native input"]
 fn actual_browser_checked_draft_x11() {
+    actual_browser_draft(false);
+}
+
+#[test]
+#[ignore = "requires the disposable Browser draft-copy X11 harness and external native input"]
+fn actual_browser_reviewed_sibling_copy_x11() {
+    actual_browser_draft(true);
+}
+
+fn actual_browser_draft(is_copy: bool) {
+    let prefix = if is_copy {
+        "wanderer-browser-copy-native."
+    } else {
+        "wanderer-browser-draft-native."
+    };
+    let title = if is_copy {
+        "Wanderer Reviewed Copy Browser"
+    } else {
+        "Wanderer Checked Draft Browser"
+    };
     let root = PathBuf::from(
         std::env::var_os("WANDERER_BROWSER_DRAFT_FIXTURE").expect("private fixture root"),
     );
@@ -581,7 +653,7 @@ fn actual_browser_checked_draft_x11() {
     assert!(
         root.file_name()
             .and_then(|name| name.to_str())
-            .is_some_and(|name| name.starts_with("wanderer-browser-draft-native."))
+            .is_some_and(|name| name.starts_with(prefix))
     );
     let owner = unsafe { libc::geteuid() }; // No dereferences; identifies this fixture owner.
     let validate = |path: &Path, mode| {
@@ -619,6 +691,12 @@ fn actual_browser_checked_draft_x11() {
         validate(path, 0o700);
     }
     validate(&source, 0o600);
+    if is_copy {
+        assert!(matches!(
+            std::fs::symlink_metadata(notes.join(copy::LEAF)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound
+        ));
+    }
     assert_eq!(
         std::fs::symlink_metadata(&source).unwrap().len(),
         ORIGINAL.len() as u64
@@ -629,45 +707,43 @@ fn actual_browser_checked_draft_x11() {
         bind_startup_shortcuts(cx, None);
         let passed = Rc::new(Cell::new(false));
         let window_discarded = passed.clone();
-        cx.open_window(
-            test_options("Wanderer Checked Draft Browser", 30., 1110.),
-            move |window, cx| {
-                let browser = cx.new(|cx| {
-                    let settings = settings_view::Settings::from_loaded(
-                        settings_view::Settings::load(Some(&home)),
-                    );
-                    let mut browser = Browser::new(
-                        window,
-                        Some(notes),
-                        Ok(home),
-                        Default::default(),
-                        settings,
-                        desktop_terminal_view::DesktopTerminal::load(),
-                        cx,
-                    );
-                    browser.native_draft = Some(Fixture {
-                        source,
-                        epoch: 0,
-                        pending: None,
-                        installed: None,
-                        window_discarded,
-                    });
-                    let peer = browser.state.open_split();
-                    browser.go_in(peer, right, Intent::Open, cx);
-                    browser
+        cx.open_window(test_options(title, 30., 1110.), move |window, cx| {
+            let browser = cx.new(|cx| {
+                let settings = settings_view::Settings::from_loaded(settings_view::Settings::load(
+                    Some(&home),
+                ));
+                let mut browser = Browser::new(
+                    window,
+                    Some(notes),
+                    Ok(home),
+                    Default::default(),
+                    settings,
+                    desktop_terminal_view::DesktopTerminal::load(),
+                    cx,
+                );
+                browser.native_draft = Some(Fixture {
+                    source,
+                    copy: is_copy,
+                    epoch: 0,
+                    pending: None,
+                    installed: None,
+                    window_discarded,
                 });
-                let weak: WeakEntity<Browser> = browser.downgrade();
-                window.on_window_should_close(cx, move |window, app| {
-                    let _ = weak.update(app, |browser, cx| {
-                        browser.draft_fixture_ask(CloseIntent::Window, window, cx)
-                    });
-                    // This fixture closes the Browser only through an accepted
-                    // dismissal, not an implicit or superseding WM request.
-                    false
-                });
+                let peer = browser.state.open_split();
+                browser.go_in(peer, right, Intent::Open, cx);
                 browser
-            },
-        )
+            });
+            let weak: WeakEntity<Browser> = browser.downgrade();
+            window.on_window_should_close(cx, move |window, app| {
+                let _ = weak.update(app, |browser, cx| {
+                    browser.draft_fixture_ask(CloseIntent::Window, window, cx)
+                });
+                // This fixture closes the Browser only through an accepted
+                // dismissal, not an implicit or superseding WM request.
+                false
+            });
+            browser
+        })
         .detach_and_log_err(cx);
         cx.open_window(
             test_options("Wanderer Checked Draft Sentinel", 1130., 220.),

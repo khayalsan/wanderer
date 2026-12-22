@@ -289,3 +289,5 @@ The preview focuses on browsing: tabs, independently navigable split panes, hist
 - A dormant Linux text-copy path can consume one current reviewed draft and create its exact bytes in a new private sibling. It does not change the original or replace an existing file, and it keeps uncertain outcomes explicit. Normal text editing and saving are not enabled.
 
 - Places and Pins use the 1.5 Home, Documents, Downloads, folder, and pin outlines where the dock has room. Narrow rows keep their previous labels and actions. Native X11 verified the wide changes stay inside the sidebar, narrow pixels are unchanged, and clicking the pin glyph opens the same checked folder without editing the profile.
+
+- A separate ignored Linux/X11 fixture verifies a checked text review and a distinct pointer confirmation that creates one private sibling. It keeps the original untouched, refuses stale drafts, replaced sources and occupied destinations, and vetoes native close while an approved test job is waiting to run. This uses synthetic input only; the normal app still has no text editor or text-saving route.
