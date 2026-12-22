@@ -4,7 +4,10 @@ use std::path::Path;
 use wanderer_gpui::batch_rename::{MAX_FILES, Names, Rules, Status};
 #[cfg(target_os = "linux")]
 use wanderer_gpui::{
-    checked_batch_rename::{self, BatchWithRetry, Outcome, ResultKind, RetryOffer, ReviewedBatch},
+    checked_batch_rename::{
+        self, BatchWithRecovery, Outcome, ResultKind, RetryOffer, ReviewedBatch, ReviewedUndo,
+        UndoOffer, UndoOutcome,
+    },
     panes::ActiveFolderOrigin,
 };
 
@@ -27,6 +30,16 @@ enum RetryStage {
 }
 
 #[cfg(target_os = "linux")]
+enum UndoStage {
+    None,
+    Offer(UndoOffer),
+    Checking,
+    Reviewed(ReviewedUndo),
+    Applying,
+    Finished(UndoOutcome),
+}
+
+#[cfg(target_os = "linux")]
 struct CheckedReview {
     path: PathBuf,
     phase: ReviewPhase,
@@ -37,13 +50,14 @@ struct CheckedReview {
     window_live: Rc<std::cell::Cell<bool>>,
     _window: Vec<Subscription>,
     retry: RetryStage,
+    undo: UndoStage,
     deferred_refresh: bool,
     refresh_peer: Option<VisualSelectionOrigin>,
 }
 
 #[cfg(target_os = "linux")]
 impl CheckedReview {
-    fn owns_retry(&self, panes: &Panes, window: &Window) -> bool {
+    fn owns_recovery(&self, panes: &Panes, window: &Window) -> bool {
         self.window_live.get()
             && window.is_window_active()
             && panes.is_active_folder_current(&self.origin)
@@ -152,7 +166,7 @@ impl BatchRenameView {
 }
 
 #[cfg(target_os = "linux")]
-fn plain_retry_click(event: &gpui::ClickEvent) -> bool {
+fn plain_recovery_click(event: &gpui::ClickEvent) -> bool {
     matches!(event, gpui::ClickEvent::Mouse(click)
         if click.down.button == gpui::MouseButton::Left
             && click.up.button == gpui::MouseButton::Left
@@ -313,6 +327,7 @@ impl Browser {
                 window_live,
                 _window: subscriptions,
                 retry: RetryStage::None,
+                undo: UndoStage::None,
                 deferred_refresh: false,
                 refresh_peer,
             },
@@ -371,10 +386,10 @@ impl Browser {
     #[cfg(target_os = "linux")]
     fn apply_checked_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let activity_home = self.home.clone();
-        let capture_retry = self
+        let capture_recovery = self
             .batch_rename
             .as_ref()
-            .is_some_and(|view| view.checked.owns_retry(&self.state, window));
+            .is_some_and(|view| view.checked.owns_recovery(&self.state, window));
         let Some(view) = self
             .batch_rename
             .as_mut()
@@ -391,12 +406,13 @@ impl Browser {
         let life = view.checked.lifetime.clone();
         let saved_folder = folder.clone();
         let job = cx.background_executor().spawn(async move {
-            let result = if capture_retry {
-                review.apply_with_retry()
+            let result = if capture_recovery {
+                review.apply_with_recovery()
             } else {
-                review.apply().map(|outcome| BatchWithRetry {
+                review.apply().map(|outcome| BatchWithRecovery {
                     outcome,
                     retry: None,
+                    undo: None,
                 })
             };
             let recorded = result.as_ref().map_or(true, |value| {
@@ -411,7 +427,7 @@ impl Browser {
                 let still_owned = this
                     .batch_rename
                     .as_ref()
-                    .is_some_and(|view| view.checked.owns_retry(&this.state, window));
+                    .is_some_and(|view| view.checked.owns_recovery(&this.state, window));
                 let Some(view) = this.batch_rename.as_mut().filter(|v| {
                     Rc::ptr_eq(&v.checked.lifetime, &life)
                         && matches!(v.checked.phase, ReviewPhase::Applying)
@@ -421,14 +437,16 @@ impl Browser {
                 let refresh = outcome.is_ok();
                 view.checked.phase = match outcome {
                     Ok(result) => {
-                        if still_owned
-                            && recorded
-                            && let Some(retry) = result.retry
-                        {
-                            view.checked.retry = RetryStage::Offer(retry);
-                            // The owner cannot browse while this modal owns input.
-                            // Keep the owning snapshot until Close or a fresh Retry.
-                            view.checked.deferred_refresh = true;
+                        if still_owned && recorded {
+                            // The originating snapshot remains until Close for
+                            // the one live recovery action.
+                            if let Some(undo) = result.undo {
+                                view.checked.undo = UndoStage::Offer(undo);
+                                view.checked.deferred_refresh = true;
+                            } else if let Some(retry) = result.retry {
+                                view.checked.retry = RetryStage::Offer(retry);
+                                view.checked.deferred_refresh = true;
+                            }
                         }
                         ReviewPhase::Finished(result.outcome)
                     }
@@ -495,7 +513,7 @@ impl Browser {
     #[cfg(target_os = "linux")]
     fn start_live_batch_retry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(view) = self.batch_rename.as_mut().filter(|view| {
-            view.checked.owns_retry(&self.state, window)
+            view.checked.owns_recovery(&self.state, window)
                 && matches!(&view.checked.retry, RetryStage::Offer(_))
         }) else {
             return;
@@ -520,7 +538,7 @@ impl Browser {
                 }) else {
                     return;
                 };
-                if view.checked.owns_retry(&this.state, window) {
+                if view.checked.owns_recovery(&this.state, window) {
                     match result {
                         Ok(plan) => view.checked.retry = RetryStage::Reviewed(plan),
                         Err(reason) => {
@@ -546,7 +564,7 @@ impl Browser {
     fn apply_live_batch_retry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let activity_home = self.home.clone();
         let Some(view) = self.batch_rename.as_mut().filter(|view| {
-            view.checked.owns_retry(&self.state, window)
+            view.checked.owns_recovery(&self.state, window)
                 && matches!(&view.checked.retry, RetryStage::Reviewed(_))
         }) else {
             return;
@@ -595,6 +613,92 @@ impl Browser {
     }
 
     #[cfg(target_os = "linux")]
+    fn review_live_batch_undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.batch_rename.as_mut().filter(|view| {
+            view.checked.owns_recovery(&self.state, window)
+                && matches!(&view.checked.undo, UndoStage::Offer(_))
+        }) else {
+            return;
+        };
+        let UndoStage::Offer(offer) =
+            std::mem::replace(&mut view.checked.undo, UndoStage::Checking)
+        else {
+            return;
+        };
+        let life = view.checked.lifetime.clone();
+        view.checked.message = None;
+        self.batch_rename_focus.focus(window, cx);
+        let job = cx
+            .background_executor()
+            .spawn(async move { offer.prepare() });
+        cx.spawn_in(window, async move |browser, cx| {
+            let prepared = job.await;
+            let _ = browser.update_in(cx, |this, window, cx| {
+                let Some(view) = this.batch_rename.as_mut().filter(|view| {
+                    Rc::ptr_eq(&view.checked.lifetime, &life)
+                        && matches!(&view.checked.undo, UndoStage::Checking)
+                }) else {
+                    return;
+                };
+                if view.checked.owns_recovery(&this.state, window) {
+                    view.checked.undo = match prepared {
+                        Ok(review) => UndoStage::Reviewed(review),
+                        Err(reason) => {
+                            view.checked.message = Some(reason);
+                            UndoStage::None
+                        }
+                    };
+                } else {
+                    view.checked.undo = UndoStage::None;
+                    view.checked.message = Some(
+                        "This Undo review expired. Close the result to refresh the folder.".into(),
+                    );
+                }
+                this.batch_rename_focus.focus(window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    #[cfg(target_os = "linux")]
+    fn apply_live_batch_undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.batch_rename.as_mut().filter(|view| {
+            view.checked.owns_recovery(&self.state, window)
+                && matches!(&view.checked.undo, UndoStage::Reviewed(_))
+        }) else {
+            return;
+        };
+        let UndoStage::Reviewed(review) =
+            std::mem::replace(&mut view.checked.undo, UndoStage::Applying)
+        else {
+            return;
+        };
+        let life = view.checked.lifetime.clone();
+        self.batch_rename_focus.focus(window, cx);
+        let job = cx
+            .background_executor()
+            .spawn(async move { review.apply() });
+        cx.spawn_in(window, async move |browser, cx| {
+            let outcome = job.await;
+            let _ = browser.update_in(cx, |this, window, cx| {
+                let Some(view) = this.batch_rename.as_mut().filter(|view| {
+                    Rc::ptr_eq(&view.checked.lifetime, &life)
+                        && matches!(&view.checked.undo, UndoStage::Applying)
+                }) else {
+                    return;
+                };
+                view.checked.undo = UndoStage::Finished(outcome);
+                this.batch_rename_focus.focus(window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    #[cfg(target_os = "linux")]
     fn edit_checked_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(view) = &mut self.batch_rename
             && matches!(view.checked.phase, ReviewPhase::Reviewed(_))
@@ -611,6 +715,7 @@ impl Browser {
         if self.batch_rename.as_ref().is_some_and(|view| {
             matches!(view.checked.phase, ReviewPhase::Applying)
                 || matches!(view.checked.retry, RetryStage::Applying)
+                || matches!(view.checked.undo, UndoStage::Applying)
         }) {
             return;
         }
@@ -621,12 +726,14 @@ impl Browser {
                     origin,
                     path,
                     retry,
+                    undo,
                     deferred_refresh,
                     refresh_peer,
                     ..
                 } = _view.checked;
                 // The one-shot offer or checked plan does not survive Close.
                 drop(retry);
+                drop(undo);
                 if deferred_refresh && self.state.is_active_folder_current(&origin) {
                     let pane = self.state.active_id();
                     let peer = refresh_peer
@@ -795,7 +902,28 @@ impl Browser {
                             )),
                         );
             }
-            ReviewPhase::Finished(_) if view.checked.owns_retry(&self.state, window) => {
+            ReviewPhase::Finished(_) if view.checked.owns_recovery(&self.state, window) => {
+                controls = match &view.checked.undo {
+                    UndoStage::Offer(_) => controls.child(
+                        action(cx, "review-live-batch-undo", "Review undo").on_click(cx.listener(
+                            |this, event: &gpui::ClickEvent, window, cx| {
+                                if plain_recovery_click(event) {
+                                    this.review_live_batch_undo(window, cx);
+                                }
+                            },
+                        )),
+                    ),
+                    UndoStage::Reviewed(_) => controls.child(
+                        action(cx, "apply-live-batch-undo", "Apply undo")
+                            .bg(rgb(palette.accent_soft))
+                            .on_click(cx.listener(|this, event: &gpui::ClickEvent, window, cx| {
+                                if plain_recovery_click(event) {
+                                    this.apply_live_batch_undo(window, cx);
+                                }
+                            })),
+                    ),
+                    _ => controls,
+                };
                 controls = match &view.checked.retry {
                     RetryStage::Offer(offer) => controls.child(
                         action(
@@ -805,7 +933,7 @@ impl Browser {
                         )
                         .on_click(cx.listener(
                             |this, event: &gpui::ClickEvent, window, cx| {
-                                if plain_retry_click(event) {
+                                if plain_recovery_click(event) {
                                     this.start_live_batch_retry(window, cx)
                                 }
                             },
@@ -820,7 +948,7 @@ impl Browser {
                         .bg(rgb(palette.accent_soft))
                         .on_click(cx.listener(
                             |this, event: &gpui::ClickEvent, window, cx| {
-                                if plain_retry_click(event) {
+                                if plain_recovery_click(event) {
                                     this.apply_live_batch_retry(window, cx)
                                 }
                             },
@@ -1003,6 +1131,40 @@ impl Browser {
                 false,
                 None,
             ),
+            ReviewPhase::Finished(_) if matches!(&view.checked.undo, UndoStage::Applying) => (
+                "Applying undo",
+                "Restoring the reviewed name…",
+                false,
+                Some(div()),
+            ),
+            ReviewPhase::Finished(_) if matches!(&view.checked.undo, UndoStage::Checking) => (
+                "Checking undo",
+                "Checking the renamed file and original name…",
+                true,
+                Some(div()),
+            ),
+            ReviewPhase::Finished(_) if let UndoStage::Reviewed(review) = &view.checked.undo => {
+                let (from, to) = review.names();
+                (
+                    "Review undo",
+                    "Only this unchanged file will be renamed. The original name will not be replaced.",
+                    true,
+                    Some(div().child(format!("{from} → {to}"))),
+                )
+            }
+            ReviewPhase::Finished(_) if let UndoStage::Finished(outcome) = &view.checked.undo => {
+                let status = match outcome {
+                    UndoOutcome::Restored { to, .. } => format!("Restored {to}"),
+                    UndoOutcome::Refused(reason) => reason.clone(),
+                    UndoOutcome::Unverified => "The file may have moved. Close this result and check both names before making further changes.".to_owned(),
+                };
+                (
+                    "Undo result",
+                    "No other files were selected for Undo.",
+                    true,
+                    Some(div().child(status)),
+                )
+            }
             ReviewPhase::Finished(result) => match &view.checked.retry {
                 RetryStage::Applying => (
                     "Applying retry",

@@ -8,10 +8,10 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
     ffi::CString,
-    fs::File,
+    fs::{File, Metadata},
     io::Error,
     mem::MaybeUninit,
-    os::fd::AsRawFd,
+    os::{fd::AsRawFd, unix::fs::MetadataExt},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -41,10 +41,269 @@ pub struct ReviewedBatch {
 pub use crate::batch_rename::{Outcome, ResultKind, ResultRow};
 
 /// Separate in-memory result of the explicitly opted-in batch path. The
-/// display outcome and persistent journal cannot reconstruct a retry offer.
-pub struct BatchWithRetry {
+/// display outcome and persistent journal cannot reconstruct a recovery offer.
+pub struct BatchWithRecovery {
     pub outcome: Outcome,
     pub retry: Option<RetryOffer>,
+    pub undo: Option<UndoOffer>,
+}
+
+/// Single ordinary file, original live post-rename descriptor and the
+/// original locked, warning-free journal. Never recreated from history.
+pub struct UndoOffer {
+    folder: LocalFolder,
+    folder_identity: Identity,
+    item: Item,
+    post_rename: Revision,
+    ledger: UndoLedger,
+    issued: Instant,
+}
+
+pub struct ReviewedUndo(UndoOffer);
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum UndoOutcome {
+    Restored { from: String, to: String },
+    Refused(String),
+    Unverified,
+}
+
+#[derive(Eq, PartialEq)]
+struct JournalStamp {
+    device: u64,
+    inode: u64,
+    bytes: u64,
+    changed: (i64, i64),
+    modified: (i64, i64),
+}
+
+impl JournalStamp {
+    fn of(meta: &Metadata) -> Self {
+        Self {
+            device: meta.dev(),
+            inode: meta.ino(),
+            bytes: meta.len(),
+            changed: (meta.ctime(), meta.ctime_nsec()),
+            modified: (meta.mtime(), meta.mtime_nsec()),
+        }
+    }
+}
+
+struct UndoLedger {
+    journal: Journal,
+    file: File,
+    parent: File,
+    parent_path: PathBuf,
+    leaf: String,
+    stamp: JournalStamp,
+}
+
+impl UndoLedger {
+    fn seal(journal: Journal, file: File, home: &Path, leaf: String) -> Result<Self, String> {
+        let parent_path = home.join(".wanderer-batch-receipts");
+        let parent = crate::workspace_paths_linux::directory(&parent_path)?;
+        let stamp = JournalStamp::of(&file.metadata().map_err(|_| "The batch receipt changed.")?);
+        let sealed = Self {
+            journal,
+            file,
+            parent,
+            parent_path,
+            leaf,
+            stamp,
+        };
+        sealed.verify()?;
+        Ok(sealed)
+    }
+
+    fn bound_stamp(&self) -> Result<JournalStamp, String> {
+        let invalid = || "The original private batch receipt changed.".to_owned();
+        let dir = self.parent.metadata().map_err(|_| invalid())?;
+        // SAFETY: geteuid has no preconditions.
+        let uid = unsafe { libc::geteuid() };
+        if !dir.is_dir() || dir.uid() != uid || dir.mode() & 0o077 != 0 {
+            return Err(invalid());
+        }
+        crate::workspace_paths_linux::checked_path(&self.parent, &self.parent_path)?;
+        let rebound = crate::workspace_paths_linux::directory(&self.parent_path)?;
+        let active = rebound.metadata().map_err(|_| invalid())?;
+        if (dir.dev(), dir.ino()) != (active.dev(), active.ino())
+            || io::mount_id(&self.parent)? != io::mount_id(&rebound)?
+        {
+            return Err(invalid());
+        }
+        // An identity-only, descriptor-scoped O_PATH probe. The locked
+        // original Journal remains the sole source of journal authority.
+        let named = crate::editor_save_as::open_beneath(
+            &self.parent,
+            Path::new(&self.leaf),
+            libc::O_PATH,
+            0,
+        )?;
+        crate::workspace_paths_linux::checked_path(&self.file, &self.parent_path.join(&self.leaf))?;
+        let current = self.file.metadata().map_err(|_| invalid())?;
+        let visible = named.metadata().map_err(|_| invalid())?;
+        if !current.is_file()
+            || current.uid() != uid
+            || current.mode() & 0o077 != 0
+            || current.nlink() != 1
+            || io::mount_id(&self.file)? != io::mount_id(&named)?
+            || JournalStamp::of(&current) != JournalStamp::of(&visible)
+        {
+            return Err(invalid());
+        }
+        Ok(JournalStamp::of(&current))
+    }
+
+    fn verify(&self) -> Result<(), String> {
+        if self.bound_stamp()? == self.stamp {
+            Ok(())
+        } else {
+            Err("The original private batch receipt changed.".into())
+        }
+    }
+
+    fn append(&mut self, event: Event) -> Result<(), String> {
+        self.verify()?;
+        self.journal.append(event)?;
+        self.stamp = self.bound_stamp()?;
+        Ok(())
+    }
+}
+
+impl UndoOffer {
+    fn check(&self) -> Result<(), String> {
+        if self.issued.elapsed() >= REVIEW_TTL {
+            return Err("This Undo offer expired.".into());
+        }
+        check_held_folder(&self.folder, &self.folder_identity)?;
+        self.ledger.verify()?;
+        let check_post_image = || -> Result<(), String> {
+            let held = io::inspect(
+                &self.item.held,
+                &self.folder.identity().join(&self.item.after),
+                self.folder.volume_root(),
+                false,
+            )?;
+            let (_, named) = inspect_source(&self.folder, &self.item.after)?;
+            if held == self.post_rename && named == self.post_rename {
+                Ok(())
+            } else {
+                Err("The renamed file changed.".into())
+            }
+        };
+        check_post_image()?;
+        if !matches!(
+            probe_exact_leaf(&self.folder, &self.item.before)?,
+            EntryState::Vacant
+        ) {
+            return Err("The original name is now taken. Nothing was replaced.".into());
+        }
+        check_post_image()?;
+        check_held_folder(&self.folder, &self.folder_identity)?;
+        self.ledger.verify()?;
+        if self.issued.elapsed() >= REVIEW_TTL {
+            return Err("This Undo offer expired.".into());
+        }
+        Ok(())
+    }
+
+    /// A one-shot read-only review of the original exact post-image.
+    pub fn prepare(self) -> Result<ReviewedUndo, String> {
+        self.check()?;
+        Ok(ReviewedUndo(self))
+    }
+}
+
+impl ReviewedUndo {
+    pub fn names(&self) -> (&str, &str) {
+        (&self.0.item.after, &self.0.item.before)
+    }
+
+    pub fn apply(self) -> UndoOutcome {
+        self.apply_inner(|| {}, || {})
+    }
+
+    fn apply_inner(
+        self,
+        before_restore: impl FnOnce(),
+        after_restore: impl FnOnce(),
+    ) -> UndoOutcome {
+        let mut offer = self.0;
+        if let Err(reason) = offer.check() {
+            return UndoOutcome::Refused(reason);
+        }
+        // The offer exists only for an exact single-item journal.
+        if offer.ledger.append(Event::UndoIntent { index: 0 }).is_err() {
+            return UndoOutcome::Refused(
+                "The Undo receipt could not be confirmed. No file was restored.".into(),
+            );
+        }
+        before_restore();
+        // Check again after the durable intent. A raced-in leaf can never be
+        // replaced, even if it appears after this check.
+        let restore = offer.check().and_then(|()| {
+            io::rename_to_checked(
+                &offer.folder,
+                &offer.item.held,
+                &offer.item.after,
+                offer.folder.directory(),
+                offer.folder.identity(),
+                &offer.item.before,
+                &offer.post_rename,
+                &offer.folder_identity,
+            )
+        });
+        if let Err(reason) = restore {
+            // A failure returned by this worker precedes publication.
+            let saved = offer.ledger.append(Event::UndoFailed {
+                index: 0,
+                reason: reason.clone(),
+            });
+            return UndoOutcome::Refused(if saved.is_ok() {
+                reason
+            } else {
+                "Nothing was restored, but the Undo receipt needs review.".into()
+            });
+        }
+        after_restore();
+        let dir = offer.folder.directory();
+        let restored = (|| -> Result<_, String> {
+            io::sync_move(&offer.folder, dir)?;
+            let current = io::inspect(
+                &offer.item.held,
+                &offer.folder.identity().join(&offer.item.before),
+                offer.folder.volume_root(),
+                false,
+            )?;
+            if !current.identity.same_object(&offer.post_rename.identity)
+                || current.size != offer.post_rename.size
+                || current.last_write != offer.post_rename.last_write
+            {
+                return Err("The restored entry could not be checked.".into());
+            }
+            io::verify_published_entry(
+                dir,
+                offer.folder.identity(),
+                &offer.item.before,
+                &offer.folder_identity,
+                &current,
+                false,
+            )?;
+            offer.ledger.append(Event::Undone {
+                index: 0,
+                source: current,
+            })?;
+            Ok(())
+        })();
+        if restored.is_ok() {
+            UndoOutcome::Restored {
+                from: offer.item.after,
+                to: offer.item.before,
+            }
+        } else {
+            UndoOutcome::Unverified
+        }
+    }
 }
 
 /// Owns the original checked descriptors, not just paths or metadata. It
@@ -233,17 +492,17 @@ impl ReviewedBatch {
         self.apply_inner(false, |_| {}).map(|result| result.outcome)
     }
 
-    /// Same checked worker, with optional live evidence only for a literal
-    /// occupied destination independently found before an item intent.
-    pub fn apply_with_retry(self) -> Result<BatchWithRetry, String> {
+    /// Same checked worker with live, separate evidence for a pre-intent
+    /// collision or a verified single-item rename and its original journal.
+    pub fn apply_with_recovery(self) -> Result<BatchWithRecovery, String> {
         self.apply_inner(true, |_| {})
     }
 
     fn apply_inner(
         self,
-        capture_retry: bool,
+        capture_recovery: bool,
         mut before_item: impl FnMut(usize),
-    ) -> Result<BatchWithRetry, String> {
+    ) -> Result<BatchWithRecovery, String> {
         if self.reviewed.elapsed() > REVIEW_TTL {
             return Err("This review expired. Review the names again.".into());
         }
@@ -267,10 +526,14 @@ impl ReviewedBatch {
             .as_nanos();
         let nonce = ID.fetch_add(1, Ordering::Relaxed);
         let id = format!("gpui-rename-{}-{now:x}-{nonce:x}", std::process::id());
-        let log_file = io::create_log_file_at(&self.home, &format!("{id}.jsonl"))?;
+        let journal_leaf = format!("{id}.jsonl");
+        let log_file = io::create_log_file_at(&self.home, &journal_leaf)?;
         log_file
             .try_lock()
             .map_err(|_| "Could not lock the new batch receipt.")?;
+        let undo_file = (capture_recovery && self.rows.len() == 1)
+            .then(|| log_file.try_clone().ok())
+            .flatten();
         let digest: String = Sha256::digest(id.as_bytes())
             .iter()
             .map(|b| format!("{b:02x}"))
@@ -283,13 +546,14 @@ impl ReviewedBatch {
         let mut retry_indices = Vec::new();
         let mut retry_limit = false;
         let mut intent_index = 0;
+        let mut undo_revision = None;
         for (ordinal, item) in self.rows.iter().enumerate() {
             let mut before_intent_collision = false;
             let kind = if outcome.warning.is_some() {
                 ResultKind::NotAttempted
             } else {
                 before_item(ordinal);
-                let pre_intent = if capture_retry {
+                let pre_intent = if capture_recovery {
                     self.retry_probe(item)
                 } else {
                     Ok(EntryState::Vacant)
@@ -306,8 +570,11 @@ impl ReviewedBatch {
                         let result = self.apply_one(item, intent_index, &mut log);
                         // Only completed intent frames consume journal indices.
                         match result {
-                            Ok(kind) => {
+                            Ok((kind, after)) => {
                                 intent_index += 1;
+                                if undo_file.is_some() {
+                                    undo_revision = after;
+                                }
                                 kind
                             }
                             Err((warning, kind)) => {
@@ -337,6 +604,28 @@ impl ReviewedBatch {
                 outcome.warning = Some(warning);
             }
         }
+        if outcome.warning.is_none()
+            && self.rows.len() == 1
+            && let (Some(file), Some(post_rename)) = (undo_file, undo_revision)
+        {
+            let undo = UndoLedger::seal(log, file, &self.home, journal_leaf)
+                .ok()
+                .and_then(|ledger| {
+                    Some(UndoOffer {
+                        folder: self.folder,
+                        folder_identity: self.folder_identity,
+                        item: self.rows.into_iter().next()?,
+                        post_rename,
+                        ledger,
+                        issued: Instant::now(),
+                    })
+                });
+            return Ok(BatchWithRecovery {
+                outcome,
+                retry: None,
+                undo,
+            });
+        }
         let retry =
             (outcome.warning.is_none() && !retry_limit && !retry_indices.is_empty()).then(|| {
                 RetryOffer {
@@ -357,7 +646,11 @@ impl ReviewedBatch {
                     issued: Instant::now(),
                 }
             });
-        Ok(BatchWithRetry { outcome, retry })
+        Ok(BatchWithRecovery {
+            outcome,
+            retry,
+            undo: None,
+        })
     }
 
     fn retry_probe(&self, item: &Item) -> Result<EntryState, String> {
@@ -374,7 +667,7 @@ impl ReviewedBatch {
         item: &Item,
         index: u32,
         log: &mut Journal,
-    ) -> Result<ResultKind, (String, ResultKind)> {
+    ) -> Result<(ResultKind, Option<Revision>), (String, ResultKind)> {
         let destination = self.folder.identity().join(&item.after);
         log.append(Event::Intent {
             index,
@@ -408,7 +701,7 @@ impl ReviewedBatch {
                 reason: reason.clone(),
             })
             .map_err(|warning| (warning, ResultKind::Refused(reason.clone())))?;
-            return Ok(ResultKind::Refused(reason));
+            return Ok((ResultKind::Refused(reason), None));
         }
         let uncertain = || {
             (
@@ -437,10 +730,10 @@ impl ReviewedBatch {
         .map_err(|_| uncertain())?;
         log.append(Event::Moved {
             index,
-            destination: after,
+            destination: after.clone(),
         })
         .map_err(|_| uncertain())?;
-        Ok(ResultKind::Renamed)
+        Ok((ResultKind::Renamed, Some(after)))
     }
 }
 
@@ -731,6 +1024,175 @@ mod tests {
                 .last()
                 .unwrap()
                 .contains(r#""event":"finish""#)
+        );
+    }
+
+    fn single_undo(home: &Path, folder: &Path) -> UndoOffer {
+        let result = review(
+            home,
+            folder,
+            vec![("first.txt".into(), "first-renamed.txt".into())],
+        )
+        .unwrap()
+        .apply_with_recovery()
+        .unwrap();
+        assert_eq!(result.outcome.rows[0].kind, ResultKind::Renamed);
+        assert!(result.outcome.warning.is_none());
+        assert!(result.retry.is_none());
+        result.undo.unwrap()
+    }
+
+    fn frame_kinds(path: &Path) -> Vec<String> {
+        fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .map(|line| {
+                let frame: serde_json::Value = serde_json::from_str(line).unwrap();
+                frame["operation"]["event"].as_str().unwrap().to_owned()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn single_undo_uses_same_journal_and_restores_the_reviewed_inode_only_on_apply() {
+        let (home, folder) = fixture();
+        let from = folder.join("first.txt");
+        let to = folder.join("first-renamed.txt");
+        let original = fs::metadata(&from).unwrap();
+        let offer = single_undo(home.path(), &folder);
+        let path = journals(home.path()).remove(0);
+        let before = fs::read(&path).unwrap();
+        let plan = offer.prepare().unwrap();
+        assert_eq!(plan.names(), ("first-renamed.txt", "first.txt"));
+        assert!(!from.exists() && to.is_file());
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(
+            plan.apply(),
+            UndoOutcome::Restored {
+                from: "first-renamed.txt".into(),
+                to: "first.txt".into()
+            }
+        );
+        assert!(!to.exists());
+        assert_eq!(fs::read(&from).unwrap(), b"one");
+        let restored = fs::metadata(&from).unwrap();
+        assert_eq!(
+            (restored.dev(), restored.ino()),
+            (original.dev(), original.ino())
+        );
+        assert_eq!(fs::read(folder.join("second.txt")).unwrap(), b"two");
+        assert_eq!(journals(home.path()), [path.clone()]);
+        assert_eq!(
+            frame_kinds(&path),
+            ["begin", "intent", "moved", "finish", "undo_intent", "undone"]
+        );
+    }
+
+    #[test]
+    fn undo_refuses_expiry_changed_source_and_replaced_or_edited_journal() {
+        for refusal in [
+            "expiry",
+            "source",
+            "journal-replaced",
+            "journal-edited",
+            "occupied",
+        ] {
+            let (home, folder) = fixture();
+            let mut offer = single_undo(home.path(), &folder);
+            let path = journals(home.path()).remove(0);
+            let target = folder.join("first-renamed.txt");
+            match refusal {
+                "expiry" => offer.issued -= REVIEW_TTL,
+                "source" => {
+                    fs::rename(&target, folder.join("old-held-file")).unwrap();
+                    fs::write(&target, b"one").unwrap();
+                }
+                "journal-replaced" => {
+                    let bytes = fs::read(&path).unwrap();
+                    fs::rename(&path, path.with_extension("held")).unwrap();
+                    fs::write(&path, bytes).unwrap();
+                }
+                "journal-edited" => {
+                    use std::io::Write;
+                    fs::OpenOptions::new()
+                        .append(true)
+                        .open(&path)
+                        .unwrap()
+                        .write_all(b" ")
+                        .unwrap();
+                }
+                "occupied" => make_late_occupant(&folder.join("first.txt")),
+                _ => unreachable!(),
+            }
+            let before = fs::read(&path).unwrap();
+            assert!(
+                offer.prepare().is_err(),
+                "unexpected Undo review for {refusal}"
+            );
+            assert_eq!(fs::read(&path).unwrap(), before);
+            assert_eq!(fs::read(&target).unwrap(), b"one");
+        }
+    }
+
+    #[test]
+    fn raced_original_name_after_undo_intent_is_never_replaced() {
+        let (home, folder) = fixture();
+        let plan = single_undo(home.path(), &folder).prepare().unwrap();
+        let from = folder.join("first.txt");
+        let result = plan.apply_inner(
+            || make_late_occupant(&from),
+            || panic!("restored over occupant"),
+        );
+        assert!(matches!(result, UndoOutcome::Refused(_)));
+        assert_eq!(fs::read(&from).unwrap(), b"inert late occupant");
+        assert_eq!(fs::read(folder.join("first-renamed.txt")).unwrap(), b"one");
+        assert_eq!(
+            frame_kinds(&journals(home.path())[0]),
+            [
+                "begin",
+                "intent",
+                "moved",
+                "finish",
+                "undo_intent",
+                "undo_failed"
+            ]
+        );
+    }
+
+    #[test]
+    fn moved_post_image_with_lost_original_receipt_is_uncertain_not_rerun() {
+        let (home, folder) = fixture();
+        let plan = single_undo(home.path(), &folder).prepare().unwrap();
+        let path = journals(home.path()).remove(0);
+        let displaced = path.with_extension("displaced");
+        let result = plan.apply_inner(|| {}, || fs::rename(&path, &displaced).unwrap());
+        assert_eq!(result, UndoOutcome::Unverified);
+        assert!(!path.exists());
+        assert_eq!(fs::read(folder.join("first.txt")).unwrap(), b"one");
+        assert!(!folder.join("first-renamed.txt").exists());
+        assert_eq!(
+            frame_kinds(&displaced),
+            ["begin", "intent", "moved", "finish", "undo_intent"]
+        );
+    }
+
+    #[test]
+    fn ordinary_apply_or_successful_two_file_batch_does_not_offer_single_undo() {
+        let (home, folder) = fixture();
+        let batch = review(home.path(), &folder, draft())
+            .unwrap()
+            .apply_with_recovery()
+            .unwrap();
+        assert!(batch.undo.is_none());
+        assert!(batch.retry.is_none());
+        assert_eq!(
+            batch
+                .outcome
+                .rows
+                .iter()
+                .filter(|r| r.kind == ResultKind::Renamed)
+                .count(),
+            2
         );
     }
 
