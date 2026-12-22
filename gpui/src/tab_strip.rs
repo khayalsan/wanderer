@@ -1,7 +1,8 @@
 use super::{Browser, button, file_icon};
 use gpui::{
-    Bounds, Context, DispatchPhase, Div, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Window, canvas, div, prelude::*, px, rgb,
+    Bounds, Context, DispatchPhase, Div, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Window, canvas, div, fill, linear_color_stop, linear_gradient, point,
+    prelude::*, px, rgb, transparent_black,
 };
 use std::{cell::Cell, rc::Rc, time::Instant};
 use wanderer_gpui::{
@@ -12,6 +13,37 @@ use wanderer_gpui::{
 
 const IDEAL_TAB_WIDTH: f32 = 208.;
 const TITLE_TAB_GAP: f32 = 8.;
+
+fn active_tab_glint(accent: u32) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            if bounds.size.width <= px(2.) || bounds.size.height <= px(0.) {
+                return;
+            }
+            let center = bounds.left() + bounds.size.width * 0.5;
+            let bright = Hsla::from(rgb(accent)).opacity(0.68);
+            let clear = bright.opacity(0.);
+            // The clear endpoints retain the same hue, and the halves
+            // meet at the same snapped center.
+            for (left, right, from, to) in [
+                (bounds.left(), center, clear, bright),
+                (center, bounds.right(), bright, clear),
+            ] {
+                window.paint_quad(fill(
+                    Bounds::from_corners(point(left, bounds.top()), point(right, bounds.bottom())),
+                    linear_gradient(90., linear_color_stop(from, 0.), linear_color_stop(to, 1.)),
+                ));
+            }
+        },
+    )
+    .absolute()
+    // Retain the 2px top border for layout. Its inner origin is y=2.
+    .top(px(-1.))
+    .left(px(13.))
+    .right(px(13.))
+    .h(px(1.))
+}
 
 impl Browser {
     pub fn tab_slots(&self) -> Vec<Slot> {
@@ -300,7 +332,7 @@ impl Browser {
                             style
                                 .bg(rgb(palette.canvas))
                                 .border_t_2()
-                                .border_color(rgb(palette.accent))
+                                .border_color(transparent_black())
                         })
                         .when(id != active, |style| {
                             style.border_t_2().border_color(rgb(palette.toolbar))
@@ -309,6 +341,9 @@ impl Browser {
                             style
                                 .bg(rgb(palette.accent_soft))
                                 .border_color(rgb(palette.line))
+                        })
+                        .when(id == active && !dragged, |tab| {
+                            tab.child(active_tab_glint(palette.accent))
                         })
                         .child(
                             button(cx, ("tab", id as usize), "")

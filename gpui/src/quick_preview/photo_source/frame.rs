@@ -3,6 +3,11 @@
 //! A frame or proposal alone grants no authority to publish.
 use super::{PreparedSource, SourceReceipt};
 pub(in crate::quick_preview) mod opener;
+#[allow(
+    dead_code,
+    reason = "dormant until a checked transformed viewport is integrated"
+)]
+mod projection;
 pub(in crate::quick_preview) mod publish;
 use crate::{
     image_preview,
@@ -520,6 +525,211 @@ mod tests {
         let bytes = png(1, 1, &[10, 20, 30, 255], false, true);
         let fixture = Fixture::new("Compressed metadata.png", &bytes);
         assert!(matches!(decode(fixture.prepare()), Err(err) if err.contains("unsupported")));
+    }
+
+    #[test]
+    fn exact_original_projection_matches_png_proposal_at_every_transform() {
+        use crate::photo_crop::Transform;
+
+        // The decoder first applies EXIF=6 to this asymmetric 3×2 photo.
+        let raw = [
+            [11, 21, 31, 0],
+            [12, 22, 32, 99],
+            [13, 23, 33, 255],
+            [14, 24, 34, 26],
+            [15, 25, 35, 0],
+            [16, 26, 36, 243],
+        ];
+        let source = png(3, 2, raw.as_flattened(), true, false);
+        let f = Fixture::new("Original.png", &source);
+        let original = decode(f.prepare()).unwrap();
+        let to_bgra = |[r, g, b, a]: [u8; 4]| [b, g, r, a];
+        let mut oriented = vec![
+            vec![raw[3], raw[0]],
+            vec![raw[4], raw[1]],
+            vec![raw[5], raw[2]],
+        ];
+        let original_bgra: Vec<_> = oriented
+            .iter()
+            .flatten()
+            .copied()
+            .flat_map(to_bgra)
+            .collect();
+        let base = PhotoCrop::new(ImageBounds::new(2, 3).unwrap());
+        let mut rotated = base;
+        crate::quick_preview::RASTER_READS.with(|reads| reads.set(0));
+        for turns in 0..4 {
+            for flip_x in [false, true] {
+                for flip_y in [false, true] {
+                    let projection = Transform {
+                        turns,
+                        flip_x,
+                        flip_y,
+                    };
+                    let mut displayed = oriented.clone();
+                    let mut draft = rotated;
+                    if flip_x {
+                        displayed.iter_mut().for_each(|row| row.reverse());
+                        draft = draft.transform_by(TransformAction::FlipHorizontal);
+                    }
+                    if flip_y {
+                        displayed.reverse();
+                        draft = draft.transform_by(TransformAction::FlipVertical);
+                    }
+
+                    let (generation, request) = original.request_projection(projection);
+                    let projected = original.project_full(request).unwrap();
+                    let pixels = original.projection_pixels(&generation, &projected).unwrap();
+                    assert_eq!(pixels.layout(), Layout::Bgra8);
+                    assert_eq!(
+                        pixels.size(),
+                        ImageSize {
+                            width: displayed[0].len() as u32,
+                            height: displayed.len() as u32,
+                        }
+                    );
+                    let bgra: Vec<_> = displayed
+                        .iter()
+                        .flatten()
+                        .copied()
+                        .flat_map(to_bgra)
+                        .collect();
+                    assert_eq!(pixels.as_bytes(), bgra);
+                    assert_eq!(original.frame().as_bytes(0), Some(original_bgra.as_slice()));
+
+                    // Materialize only the exact lower-right subrectangle.
+                    // The independent pixel oracle above controls both color and geometry.
+                    let proposal = decode(f.prepare())
+                        .unwrap()
+                        .propose_crop(
+                            draft
+                                .set_pixel(Field::Width, f64::from(pixels.size().width - 1))
+                                .unwrap()
+                                .set_pixel(Field::Height, f64::from(pixels.size().height - 1))
+                                .unwrap()
+                                .set_pixel(Field::Left, 1.)
+                                .unwrap()
+                                .set_pixel(Field::Top, 1.)
+                                .unwrap(),
+                            &AtomicBool::new(false),
+                        )
+                        .unwrap();
+                    let rgba: Vec<_> = displayed
+                        .iter()
+                        .skip(1)
+                        .flat_map(|row| row.iter().skip(1))
+                        .copied()
+                        .flatten()
+                        .collect();
+                    assert_eq!(decode_proposal(&proposal), rgba);
+                }
+            }
+            // Independent matrix oracle: transpose columns as reversed rows.
+            oriented = (0..oriented[0].len())
+                .map(|x| oriented.iter().rev().map(|row| row[x]).collect())
+                .collect();
+            rotated = rotated.transform_by(TransformAction::RotateClockwise);
+        }
+        // Exactly the sixteen fixture-only original proposal decodes. The
+        // projection/adoption layer did not reread the file contents.
+        crate::quick_preview::RASTER_READS.with(|reads| assert_eq!(reads.get(), 16));
+        assert_eq!(fs::read(&f.source).unwrap(), source);
+        assert_eq!(fs::read_dir(f.source.parent().unwrap()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn generation_rejects_aba_cancellation_and_other_same_size_frames() {
+        use crate::photo_crop::Transform;
+
+        let bytes = png(2, 1, &[10, 30, 50, 0, 11, 22, 33, 0], false, false);
+        let f = Fixture::new("Original.png", &bytes);
+        let original = decode(f.prepare()).unwrap();
+        // Even a distinct sealed read of the exact same inode and bytes is
+        // not the same accepted original frame.
+        let other = decode(f.prepare()).unwrap();
+        let t = Transform {
+            turns: 1,
+            flip_x: false,
+            flip_y: false,
+        };
+        let (a1, request) = original.request_projection(t);
+        let first = original.project_full(request).unwrap();
+
+        let (b, request) = original.request_projection(Transform::default());
+        assert!(other.project_full(request).is_err());
+        let (a2, request) = original.request_projection(t);
+        let second = original.project_full(request).unwrap();
+        assert!(original.projection_pixels(&a2, &first).is_err());
+        assert!(original.projection_pixels(&a1, &second).is_err());
+        assert!(original.projection_pixels(&b, &first).is_err());
+        assert!(other.projection_pixels(&a2, &second).is_err());
+        assert!(original.projection_pixels(&a2, &second).is_ok());
+
+        a2.cancel();
+        assert!(matches!(original.projection_pixels(&a2, &second),
+            Err(ref err) if err == CROP_STOPPED));
+        let (abandoned, request) = original.request_projection(t);
+        drop(abandoned);
+        assert!(matches!(original.project_full(request), Err(ref err) if err == CROP_STOPPED));
+        let (_unsupported, request) = original.request_projection(Transform { turns: 4, ..t });
+        assert!(matches!(original.project_full(request), Err(ref err) if err == INVALID_CROP));
+    }
+
+    #[test]
+    fn projection_rechecks_original_before_work_and_before_adoption() {
+        use crate::photo_crop::Transform;
+
+        let source = png(2, 1, &[12, 34, 56, 0, 13, 36, 58, 0], false, false);
+        let f = Fixture::new("Original.png", &source);
+        let original = decode(f.prepare()).unwrap();
+        let (generation, request) = original.request_projection(Transform::default());
+        let projected = original.project_full(request).unwrap();
+        let (_late, request) = original.request_projection(Transform::default());
+
+        fs::rename(&f.source, f.source.with_file_name("Moved.png")).unwrap();
+        fs::write(&f.source, &source).unwrap();
+        assert!(original.project_full(request).is_err());
+        assert!(original.projection_pixels(&generation, &projected).is_err());
+        assert_eq!(fs::read(&f.source).unwrap(), source);
+        assert_eq!(fs::read_dir(f.source.parent().unwrap()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn projection_preserves_checked_limits_at_exact_frame_boundary() {
+        use crate::photo_crop::Transform;
+
+        let rgba = vec![0; 2000 * 2000 * 4];
+        let f = Fixture::new("Exact.png", &png(2000, 2000, &rgba, false, false));
+        let original = decode(f.prepare()).unwrap();
+        let (generation, request) = original.request_projection(Transform {
+            turns: 1,
+            flip_x: true,
+            flip_y: true,
+        });
+        let result = original.project_full(request).unwrap();
+        let pixels = original.projection_pixels(&generation, &result).unwrap();
+        assert_eq!(pixels.as_bytes().len(), 16_000_000);
+        assert_eq!(
+            pixels.size(),
+            ImageSize {
+                width: 2000,
+                height: 2000
+            }
+        );
+
+        for (width, height) in [(2049, 1), (2000, 2001)] {
+            let f = Fixture::new(
+                "Over.png",
+                &png(
+                    width,
+                    height,
+                    &vec![0; width as usize * height as usize * 4],
+                    false,
+                    false,
+                ),
+            );
+            assert!(matches!(decode(f.prepare()), Err(ref err) if err == TOO_LARGE));
+        }
     }
 
     #[test]

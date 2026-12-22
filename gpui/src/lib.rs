@@ -145,6 +145,7 @@ mod operation_journal;
 #[path = "../../src-tauri/src/operation_linux_io.rs"]
 mod operation_linux_io;
 pub mod marquee;
+pub mod measured_order;
 pub mod pane_sizes;
 pub mod pane_zoom;
 pub mod panes;
