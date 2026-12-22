@@ -1748,12 +1748,18 @@ impl Browser {
             .zip(current.as_ref()).map(|((probe, origin), location)| browser_fence_test::Body {
                 probe: probe.weak(), origin: origin.clone(), pane, tab: active_tab, layout: view.layout,
                 location: location.clone(), order: order.clone(), geometry, scroll: scroll.clone(),
+                active_scope: selected.then(|| self.state.folder_types_origin()).flatten(),
+                settled: !view_moving, zoom,
             });
         #[cfg(target_os = "linux")]
         let measured_body = self.measured_tracker.as_ref().filter(|_| selected)
             .zip(selection_origin.as_ref()).map(|(tracker, origin)| {
                 (tracker.clone(), origin.clone(), order.clone(), scroll.clone())
             });
+        #[cfg(all(test, target_os = "linux"))]
+        let thumbnail_rows = self.native_fence.as_ref()
+            .filter(|probe| probe.nominates_thumbnails())
+            .and_then(|_| native_body.clone());
         let file_location = current.clone();
         let label = tab.caption();
         let id = match pane {
@@ -2000,7 +2006,7 @@ impl Browser {
                                                 .map(|index| {
                                                     let start = index * stride;
                                                     let end = (start + stride).min(count);
-                                                    div()
+                                                    let line = div()
                                                         .w_full()
                                                         .flex()
                                                         .when(grid, |line| {
@@ -2026,7 +2032,23 @@ impl Browser {
                                                                 ),
                                                                 cx,
                                                             )
-                                                        }))
+                                                        }));
+                                                    #[cfg(all(test, target_os = "linux"))]
+                                                    let line = line.when_some(
+                                                        thumbnail_rows.as_ref().filter(|body| body.active_scope.is_some()),
+                                                        |line, body| {
+                                                            let body = body.clone();
+                                                            line.relative().child(
+                                                                canvas(
+                                                                    |_, _, _| (),
+                                                                    move |bounds, (), window, _| body.paint_thumbnail_line(index, bounds, window),
+                                                                )
+                                                                .absolute()
+                                                                .inset_0(),
+                                                            )
+                                                        },
+                                                    );
+                                                    line
                                                 })
                                                 .collect()
                                         }),

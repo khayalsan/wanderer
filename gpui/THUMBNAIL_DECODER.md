@@ -7,3 +7,33 @@ The decoder reuses the Details reader’s encoded-size, static-image and ancilla
 Output is tightly packed straight RGBA8, at most 96 pixels on the longer side. The decoder applies embedded orientation once before sizing, does not upscale, and alpha-weights color when reducing pixels so invisible colors do not fringe opaque edges. At original size the exact oriented RGBA bytes are kept. The caps are per input/frame/output, not a whole-process memory budget.
 
 A future viewport caller must opt in explicitly, bound workers and retained bytes, and discard results when their selection, tab or viewport generation is no longer current. The thumbnail is an inert snapshot, not future proof of file identity, a cache key, or a renderer-ready BGRA surface. This work does not verify Windows decoding or renderer parity.
+
+## Test-only painted viewport proof
+
+The ignored Linux Browser X11 fixture can run the pure thumbnail planner on
+known synthetic rows. It records each actual UniformList line's canvas
+**paint**, not the renderer/measurement callback that constructs elements.
+It then checks the contiguous painted range against the live measured body
+and scroll offset and calculates visible lines from each line's clipped
+bounds. It refuses missing or duplicate paints, deferred scrolling, unknown
+geometry, and horizontally clipped bodies that cannot be represented by the
+planner's full-line model.
+
+Only the live active pane/tab, exact projection, focused window and current
+paint epoch can nominate slots. The trace is just ranks/slot numbers, never
+file authority. A prior witness deliberately expires on any newer paint,
+even when the pane returns to indistinguishable geometry. The proof does
+not implement a renderer hook, cache, read budget, or worker admission.
+
+Use the Linux unit-test executable printed by the first command for TEST_BINARY:
+
+```sh
+cargo test --no-run --locked --manifest-path gpui/Cargo.toml --features ui --bin wanderer-gpui
+python3 scripts/verify_gpui_thumbnail_viewport_x11.py TEST_BINARY "$(command -v Xvfb)" \
+  "$(command -v xauth)" "$(command -v xdotool)"
+```
+
+The runner opens its own authenticated Xvfb and observes the synthetic
+image candidates with inotify. No user profile or clipboard is accessed. It verifies real
+scroll and resize, List/Grid and Find projection, peer isolation, pane and
+tab away/back, and no candidate content opens.

@@ -1,6 +1,8 @@
 //! Ignored native test for the actual Browser. No reorder command, file launch, or normal-build hooks.
 use super::viewport_fence::{Fence, Readiness, ScrollStamp};
 use super::*;
+#[path = "thumbnail_viewport_test.rs"]
+mod thumbnail_viewport;
 use gpui::{ClickEvent, KeyDownEvent, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point};
 use std::{cell::RefCell, path::Path};
 use wanderer_gpui::{navigation::Location, pane_zoom::Geometry};
@@ -22,6 +24,9 @@ pub(super) struct Body {
     pub order: Arc<[usize]>,
     pub geometry: Geometry,
     pub scroll: UniformListScrollHandle,
+    pub active_scope: Option<wanderer_gpui::panes::PaneTypesOrigin>,
+    pub settled: bool,
+    pub zoom: Zoom,
 }
 
 struct Painted {
@@ -77,6 +82,7 @@ struct Observation {
     previous_body: HashMap<PaneId, Painted>,
     row_click: Option<RowClick>,
     peer: Option<PeerBasis>,
+    thumbnail: Option<thumbnail_viewport::Observation>,
 }
 
 fn name(name: &Path) -> &str {
@@ -152,6 +158,20 @@ impl Observation {
 }
 
 impl Body {
+    pub(super) fn paint_thumbnail_line(
+        &self,
+        line: usize,
+        bounds: Bounds<Pixels>,
+        window: &Window,
+    ) {
+        let Some(probe) = self.probe.0.upgrade() else {
+            return;
+        };
+        if let Some(observation) = probe.borrow_mut().thumbnail.as_mut() {
+            observation.line(self, line, bounds, window.content_mask().bounds);
+        }
+    }
+
     pub(super) fn paint(&self, bounds: Bounds<Pixels>, window: &Window) {
         let y = self.scroll.0.borrow().base_handle.offset().y;
         let Some(probe) = self.probe.0.upgrade() else {
@@ -182,11 +202,15 @@ impl Body {
                 obs.fence.held_count()
             );
         }
+        let clip = bounds.intersect(&window.content_mask().bounds);
+        if let Some(thumbnail) = obs.thumbnail.as_mut() {
+            thumbnail.viewport(self, bounds, clip, window.viewport_size(), scroll);
+        }
         obs.body.insert(
             self.pane,
             Painted {
                 body: self.clone(),
-                clip: bounds.intersect(&window.content_mask().bounds),
+                clip,
                 origin: bounds.origin,
                 y,
                 scroll,
@@ -201,7 +225,17 @@ impl Probe {
     }
 
     fn new() -> Self {
-        Self(Rc::default())
+        let thumbnail = std::env::var_os("WANDERER_THUMBNAIL_PROBE")
+            .is_some_and(|value| value == "1")
+            .then(thumbnail_viewport::Observation::default);
+        Self(Rc::new(RefCell::new(Observation {
+            thumbnail,
+            ..Observation::default()
+        })))
+    }
+
+    pub(super) fn nominates_thumbnails(&self) -> bool {
+        self.0.borrow().thumbnail.is_some()
     }
 
     pub(super) fn capture(&self) -> Div {
@@ -224,6 +258,9 @@ impl Probe {
                         } = &mut *obs;
                         std::mem::swap(body, previous_body);
                         body.clear();
+                        if let Some(thumbnail) = obs.thumbnail.as_mut() {
+                            thumbnail.begin_frame();
+                        }
                     }
                     let down = probe.clone();
                     window.on_mouse_event(move |event: &MouseDownEvent, phase, _, _| {
@@ -396,7 +433,24 @@ impl Probe {
         if event.keystroke.modifiers.modified() || event.is_held {
             return;
         }
-        match event.keystroke.key.as_str() {
+        let key = event.keystroke.key.as_str();
+        if matches!(key, "f7" | "f9" | "f10") {
+            let mut obs = probe.0.borrow_mut();
+            if obs.thumbnail.is_some() {
+                let active = browser.state.active_id();
+                let scroll = obs
+                    .body
+                    .get(&active)
+                    .and_then(|p| obs.scroll_stamp(&p.body.scroll));
+                obs.thumbnail
+                    .as_mut()
+                    .unwrap()
+                    .report(key, browser, window, scroll);
+                cx.stop_propagation();
+                return;
+            }
+        }
+        match key {
             "f8" => probe.status(browser, window),
             "f12" => cx.quit(),
             _ => return,
