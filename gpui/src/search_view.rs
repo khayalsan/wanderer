@@ -1,5 +1,8 @@
 //! Checked scoped search and explicitly saved presets in the GPUI workspace.
 use crate::find_input::{FindEvent, FindInput};
+use chrono::Datelike;
+#[path = "search_calendar.rs"]
+mod calendar;
 use gpui::{Context, Entity, EventEmitter, Render, Subscription, Window, div, prelude::*, px, rgb};
 use serde_json::{Value, json};
 use std::{
@@ -139,39 +142,9 @@ fn bytes(value: &str, unit: Unit) -> Result<Option<String>, String> {
 }
 
 fn local_midnight(value: &str) -> Result<Option<i64>, String> {
-    let value = value.trim();
-    if value.is_empty() {
-        return Ok(None);
-    }
-    let parts: Vec<_> = value.split('-').collect();
-    if parts.len() != 3
-        || parts[0].len() != 4
-        || parts[1].len() != 2
-        || parts[2].len() != 2
-        || !value.bytes().all(|ch| ch.is_ascii_digit() || ch == b'-')
-    {
-        return Err("Enter a valid date as YYYY-MM-DD.".into());
-    }
-    let year: i32 = parts[0].parse().map_err(|_| "Enter a valid date.")?;
-    let month: i32 = parts[1].parse().map_err(|_| "Enter a valid date.")?;
-    let day: i32 = parts[2].parse().map_err(|_| "Enter a valid date.")?;
-    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-    let days = match month {
-        2 => {
-            if leap {
-                29
-            } else {
-                28
-            }
-        }
-        4 | 6 | 9 | 11 => 30,
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        _ => 0,
-    };
-    if year < 1970 || day < 1 || day > days {
-        return Err("Enter a valid date.".into());
-    }
-    platform_midnight(year, month, day).map(Some)
+    calendar::parse_iso(value)?
+        .map(|date| platform_midnight(date.year(), date.month() as i32, date.day() as i32))
+        .transpose()
 }
 
 #[cfg(target_os = "linux")]
@@ -354,6 +327,9 @@ pub struct SearchView {
     inputs: Vec<Entity<FindInput>>,
     _subscriptions: Vec<Subscription>,
     draft: Draft,
+    calendar: Option<calendar::Calendar>,
+    date_anchor: calendar::DateAnchor,
+    date_issue: Option<String>,
     gate: RunGate,
     searching: bool,
     result: Option<ViewResult>,
@@ -400,7 +376,7 @@ impl SearchView {
         {
             let input = cx.new(|cx| FindInput::new_labeled(String::new(), label, cx));
             let subscription =
-                cx.subscribe_in(&input, window, move |this, entity, event, _, cx| {
+                cx.subscribe_in(&input, window, move |this, entity, event, window, cx| {
                     if this.inputs.get(index) != Some(entity) {
                         return;
                     }
@@ -422,10 +398,20 @@ impl SearchView {
                     match event {
                         FindEvent::Changed(value) => {
                             this.draft.fields[index] = value.clone();
+                            if index == 2 {
+                                this.date_issue = None;
+                            }
                             this.invalidate();
                         }
+                        FindEvent::Done if index == 2 => {
+                            this.date_issue = local_midnight(&this.draft.fields[2]).err();
+                        }
                         FindEvent::Done => this.run(cx),
-                        FindEvent::Dismiss => cx.emit(SearchViewEvent::Close),
+                        FindEvent::Dismiss => {
+                            if !this.dismiss_calendar(window, cx) {
+                                cx.emit(SearchViewEvent::Close);
+                            }
+                        }
                         FindEvent::Active => {}
                     }
                     cx.notify();
@@ -439,6 +425,9 @@ impl SearchView {
             inputs,
             _subscriptions: subscriptions,
             draft: Draft::default(),
+            calendar: None,
+            date_anchor: Default::default(),
+            date_issue: None,
             gate: RunGate::default(),
             searching: false,
             result: None,
@@ -469,6 +458,7 @@ impl SearchView {
 
     fn change_mode(&mut self, mode: SearchMode, window: &mut Window, cx: &mut Context<Self>) {
         if self.draft.mode != mode {
+            self.calendar = None;
             self.invalidate();
             self.draft.mode = mode;
             if mode == SearchMode::Contents {
@@ -488,6 +478,9 @@ impl SearchView {
     }
 
     fn run(&mut self, cx: &mut Context<Self>) {
+        if self.calendar.is_some() {
+            return;
+        }
         self.preset_message = None;
         self.presets_open = false;
         self.removing_preset = None;
@@ -682,6 +675,8 @@ impl SearchView {
         }
         self.inputs[0].update(cx, |input, cx| input.set_label(query_label(draft.mode), cx));
         self.draft = draft;
+        self.calendar = None;
+        self.date_issue = None;
         self.presets_open = false;
         self.preset_message = Some("Loaded. Select Search to run it.".into());
         cx.notify();
@@ -874,7 +869,7 @@ impl SearchView {
 }
 
 impl Render for SearchView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = crate::workspace_palette::get(cx);
         let contents = self.draft.mode == SearchMode::Contents;
         let folder_only = self.draft.kind == Kind::Folders;
@@ -953,8 +948,17 @@ impl Render for SearchView {
                 .collect(),
             None => Vec::new(),
         };
+        let calendar = self.calendar_popup(window, cx);
         div()
             .size_full()
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && this.calendar.is_none() {
+                    cx.emit(SearchViewEvent::Close);
+                    cx.stop_propagation();
+                } else {
+                    this.search_calendar_key(event, window, cx);
+                }
+            }))
             .bg(rgb(palette.sidebar))
             .text_color(rgb(palette.ink))
             .flex()
@@ -1045,7 +1049,7 @@ impl Render for SearchView {
                         })),
                     )),
             )
-            .child(self.field(cx, 2, "Modified since"))
+            .child(self.modified_field(cx))
             .when(!folder_only, |view| {
                 view.child(self.field(cx, 1, "Extensions")).child(
                     div()
@@ -1135,6 +1139,7 @@ impl Render for SearchView {
                         .children(rows),
                 )
             })
+            .children(calendar)
     }
 }
 

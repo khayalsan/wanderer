@@ -13,6 +13,8 @@ enum Command {
     OpenFolder,
     #[cfg(target_os = "linux")]
     OpenDocument,
+    #[cfg(target_os = "linux")]
+    OpenWith,
     Preview,
     CopyOrMove,
     RemovePin,
@@ -28,6 +30,8 @@ impl Command {
             Self::OpenFolder => "Open folder",
             #[cfg(target_os = "linux")]
             Self::OpenDocument => "Open document",
+            #[cfg(target_os = "linux")]
+            Self::OpenWith => "Open with",
             Self::Preview => "Quick Preview",
             Self::CopyOrMove => "Copy / Move…",
             Self::RemovePin => "Remove pin",
@@ -63,7 +67,12 @@ impl Subject {
             Self::FileRow {
                 kind: Kind::File,
                 can_open_document: true,
-            } => &[Command::OpenDocument, Command::Preview, Command::CopyOrMove],
+            } => &[
+                Command::OpenDocument,
+                Command::OpenWith,
+                Command::Preview,
+                Command::CopyOrMove,
+            ],
             Self::FileRow {
                 kind: Kind::File, ..
             } => &[Command::Preview, Command::CopyOrMove],
@@ -132,7 +141,9 @@ impl Browser {
             || {
                 #[cfg(target_os = "linux")]
                 {
-                    self.appimage_dialog.is_some() || self.new_folder.is_some()
+                    self.appimage_dialog.is_some()
+                        || self.new_folder.is_some()
+                        || self.linux_open_with.is_some()
                 }
                 #[cfg(not(target_os = "linux"))]
                 {
@@ -307,6 +318,8 @@ impl Browser {
             Command::OpenFolder => self.go(menu.row, Intent::Open, cx),
             #[cfg(target_os = "linux")]
             Command::OpenDocument => self.open_linux_document(menu.row, cx),
+            #[cfg(target_os = "linux")]
+            Command::OpenWith => self.open_linux_with(menu.row, window, cx),
             Command::Preview => self.toggle_quick_preview(window, cx),
             Command::CopyOrMove => self.open_file_action_dialog(window, cx),
             Command::RemovePin => self.remove_sidebar_pin(&menu.row, cx),

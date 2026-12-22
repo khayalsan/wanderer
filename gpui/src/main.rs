@@ -4,6 +4,8 @@
 mod appimage_view;
 mod batch_rename_view;
 mod desktop_open_view;
+#[cfg(target_os = "linux")]
+mod desktop_open_with_view;
 mod desktop_terminal_view;
 mod dock_view;
 mod file_action_dialog;
@@ -270,6 +272,10 @@ struct Browser {
     #[cfg(target_os = "linux")]
     default_document: desktop_open_view::DefaultDocument,
     #[cfg(target_os = "linux")]
+    linux_open_with: Option<desktop_open_with_view::LinuxAppPicker>,
+    #[cfg(target_os = "linux")]
+    linux_open_with_review_running: bool,
+    #[cfg(target_os = "linux")]
     terminal: Option<terminal_view::TerminalPane>,
     #[cfg(target_os = "linux")]
     terminal_height_preference: Option<f32>,
@@ -365,6 +371,10 @@ impl Browser {
             desktop_terminal,
             #[cfg(target_os = "linux")]
             default_document: Default::default(),
+            #[cfg(target_os = "linux")]
+            linux_open_with: None,
+            #[cfg(target_os = "linux")]
+            linux_open_with_review_running: false,
             session,
             tab_motion: Default::default(),
             tab_scroll: gpui::ScrollHandle::new(),
@@ -1699,6 +1709,10 @@ impl Render for Browser {
         #[cfg(not(target_os = "linux"))]
         let new_folder_open = false;
         let file_action_overlay = self.file_action_overlay(window, cx);
+        #[cfg(target_os = "linux")]
+        let linux_open_with_open = self.linux_open_with.is_some();
+        #[cfg(not(target_os = "linux"))]
+        let linux_open_with_open = false;
         self.sync_sort_picker(window, cx);
         self.sync_type_picker(window, cx);
         let frame = self.file_frame(window);
@@ -1938,6 +1952,8 @@ impl Render for Browser {
                     && !new_folder_open
                     && self.row_menu.is_none()
                     && self.type_picker.is_none()
+                    && self.search_dialog.is_none()
+                    && !linux_open_with_open
                 {
                     "Wanderer"
                 } else {
@@ -2311,6 +2327,16 @@ impl Render for Browser {
             .children(compare_overlay)
             .children(batch_rename_overlay)
             .children(settings_overlay)
+            .children({
+                #[cfg(target_os = "linux")]
+                {
+                    self.linux_open_with_overlay(window, cx)
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    None::<Div>
+                }
+            })
             .children({
                 #[cfg(target_os = "linux")]
                 {
