@@ -1,6 +1,9 @@
 //! Dormant, fixed existing-store append prototype. No ordinary caller, initial
 //! enrollment, repair, overwrite, retention maintenance, or portability claim.
-use super::namespaced_scan::snapshot::{self, HeldHistory, SnapshotError};
+use super::namespaced_scan::{
+    LedgerDirectory,
+    snapshot::{self, HeldHistory, SnapshotError},
+};
 use super::*;
 use crate::tag_catalog::{
     labels_profile::Labels,
@@ -59,6 +62,7 @@ pub(crate) enum Publication {
 /// It holds no flock while awaiting a decision. Not a UI retention policy.
 pub(crate) struct Expected {
     space: LeafSpace,
+    directory: Option<LedgerDirectory>,
     anchor: PathBuf,
     profile: PathBuf,
     store: Store,
@@ -100,6 +104,7 @@ fn expect_under(anchor: &Path, profile: &Path) -> Result<Expected, AppendError> 
     lock.file.unlock().map_err(|_| ReadError::Refused)?;
     Ok(Expected {
         space: LeafSpace::Nested,
+        directory: None,
         anchor: anchor.to_owned(),
         profile: profile.to_owned(),
         store,
@@ -121,19 +126,41 @@ pub(crate) fn expect_namespaced_current() -> Result<Expected, AppendError> {
     expected
 }
 
+pub(crate) fn expect_private_child_current() -> Result<Expected, AppendError> {
+    let profile = configured_profile()?;
+    let expected = expect_namespaced_in(
+        LedgerDirectory::PrivateChild,
+        Path::new(paths::ROOT),
+        &profile,
+    );
+    if !configured_profile().is_ok_and(|path| path == profile) {
+        return Err(ReadError::Changed.into());
+    }
+    expected
+}
+
 fn expect_namespaced_under(anchor: &Path, profile: &Path) -> Result<Expected, AppendError> {
+    expect_namespaced_in(LedgerDirectory::Profile, anchor, profile)
+}
+
+fn expect_namespaced_in(
+    directory: LedgerDirectory,
+    anchor: &Path,
+    profile: &Path,
+) -> Result<Expected, AppendError> {
     let Some(HeldHistory {
         bound: store,
         lock,
         roster,
         scan,
-    }) = snapshot::witness_for_append(anchor, profile)?
+    }) = snapshot::witness_for_append_in(directory, anchor, profile)?
     else {
         return Err(AppendError::MissingStore);
     };
     lock.file.unlock().map_err(|_| ReadError::Refused)?;
     Ok(Expected {
         space: LeafSpace::ProfileV1,
+        directory: Some(directory),
         anchor: anchor.to_owned(),
         profile: profile.to_owned(),
         store,
@@ -150,25 +177,26 @@ impl Expected {
     }
 
     fn still_bound_at(&self, at: &Stamp) -> bool {
-        match self.space {
-            LeafSpace::Nested => self.store.still_bound_at(&self.anchor, &self.profile, at),
-            LeafSpace::ProfileV1 => self.store.still_bound_in(
-                &self.anchor,
-                &self.profile,
-                at,
-                FixedDirectory::NamespacedProfile,
-            ),
+        match self.directory {
+            None => self.store.still_bound_at(&self.anchor, &self.profile, at),
+            Some(directory) => {
+                self.store.fingerprint().is_ok_and(|actual| actual == *at)
+                    && directory
+                        .bind(&self.anchor, &self.profile)
+                        .is_ok_and(|rebound| {
+                            rebound.chain == self.store.chain && rebound.original == *at
+                        })
+            }
         }
     }
 
     fn require_roster_at(&self, wanted: &Roster, at: &Stamp) -> Result<(), AppendError> {
-        match self.space {
-            LeafSpace::Nested if self.store.roster().is_ok_and(|actual| &actual == wanted) => {
-                Ok(())
-            }
-            LeafSpace::Nested => Err(ReadError::Changed.into()),
-            LeafSpace::ProfileV1 => {
+        match self.directory {
+            None if self.store.roster().is_ok_and(|actual| &actual == wanted) => Ok(()),
+            None => Err(ReadError::Changed.into()),
+            Some(directory) => {
                 snapshot::require_same_roster_at(
+                    directory,
                     &self.store,
                     &self.anchor,
                     &self.profile,
@@ -190,8 +218,9 @@ impl Expected {
 
     fn check_original(&self, slot: Slot) -> Result<(), AppendError> {
         self.not_expired()?;
-        if matches!(self.space, LeafSpace::ProfileV1) {
+        if let Some(directory) = self.directory {
             snapshot::verify_history(
+                directory,
                 &self.store,
                 &self.anchor,
                 &self.profile,
@@ -240,6 +269,10 @@ impl Expected {
 }
 
 fn fresh_token() -> Result<Token, AppendError> {
+    Token::parse(&fresh_identifier()?).map_err(AppendError::from)
+}
+
+pub(crate) fn fresh_identifier() -> Result<String, AppendError> {
     let mut bytes = [0u8; 16];
     // SAFETY: the initialized fixed buffer is writable for its exact length.
     let count =
@@ -253,7 +286,7 @@ fn fresh_token() -> Result<Token, AppendError> {
         encoded.push(char::from(HEX[usize::from(item >> 4)]));
         encoded.push(char::from(HEX[usize::from(item & 15)]));
     }
-    Token::parse(&encoded).map_err(AppendError::from)
+    Ok(encoded)
 }
 
 // A closed kernel publication primitive for this private Store and one typed
@@ -841,6 +874,57 @@ mod tests {
         assert_eq!(fs::read(f.store.join("00000002.json")).unwrap(), bytes);
         assert_eq!(f.names(), ["00000001.json", "00000002.json", LOCK]);
         assert!(f.anchor.join("held-lock").is_file());
+    }
+    #[test]
+    fn private_child_reads_and_appends_only_in_its_own_enrolled_ledger() {
+        use crate::tag_catalog::labels_revisions::namespace::{lock_leaf, revision_leaf};
+        let mut f = Fixture::new(false);
+        f.store = f.profile.join(super::super::private_child::LEAF);
+        f.mkdir_store();
+        fs::set_permissions(&f.profile, Permissions::from_mode(0o755)).unwrap();
+        let sentinel = f.profile.join("preference");
+        fs::write(&sentinel, b"untouched").unwrap();
+        let read = || {
+            snapshot::read_in(
+                LedgerDirectory::PrivateChild,
+                &f.anchor,
+                &f.profile,
+                || {},
+                || {},
+            )
+        };
+        let expect = || expect_namespaced_in(LedgerDirectory::PrivateChild, &f.anchor, &f.profile);
+        assert!(matches!(
+            read().unwrap(),
+            snapshot::ProfileSnapshot::Uninitialized
+        ));
+        assert!(matches!(expect(), Err(AppendError::MissingStore)));
+        // This fixture starts from exactly the separately verified empty lock.
+        // The enrollment suite exercises real lock publication, not this seeding.
+        f.put(&lock_leaf(), b"");
+        assert!(matches!(read().unwrap(), snapshot::ProfileSnapshot::Empty));
+        let pending = expect()
+            .unwrap()
+            .prepare_with(labels("Review"), token(1))
+            .unwrap();
+        assert_eq!(f.names(), [lock_leaf()]);
+        assert!(matches!(
+            pending.publish_with(|| {}, || {}, || {}),
+            Ok(Publication::Appended(head)) if head.slot() == 1
+        ));
+        let snapshot::ProfileSnapshot::Revision(head) = read().unwrap() else {
+            panic!("expected checked label revision");
+        };
+        assert!(head.labels() == &labels("Review"));
+        let slot = revision_leaf(Slot(1));
+        assert!(!f.profile.join(&slot).exists());
+        assert!(!f.profile.join(lock_leaf()).exists());
+        assert_eq!(fs::read(&sentinel).unwrap(), b"untouched");
+
+        f.put("unknown", b"untouched");
+        assert!(read().is_err());
+        assert!(expect().is_err());
+        assert_eq!(fs::read(f.store.join("unknown")).unwrap(), b"untouched");
     }
 }
 

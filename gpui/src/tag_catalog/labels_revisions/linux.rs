@@ -25,6 +25,7 @@ use std::{
 
 pub(crate) mod append;
 pub(crate) mod namespaced_scan;
+pub(crate) mod private_child;
 
 const STORE: &str = "tag-labels";
 const LOCK: &str = "commit.lock";
@@ -198,6 +199,8 @@ fn bind(anchor: &Path, profile: &Path) -> Result<Bound, ReadError> {
 enum FixedDirectory {
     NestedStore,
     NamespacedProfile,
+    SetupProfileParent,
+    SetupPrivateChild,
 }
 
 fn bind_fixed(anchor: &Path, profile: &Path, fixed: FixedDirectory) -> Result<Bound, ReadError> {
@@ -209,7 +212,8 @@ fn bind_fixed(anchor: &Path, profile: &Path, fixed: FixedDirectory) -> Result<Bo
     }
     let target = match fixed {
         FixedDirectory::NestedStore => profile.join(STORE),
-        FixedDirectory::NamespacedProfile => profile.to_owned(),
+        FixedDirectory::NamespacedProfile | FixedDirectory::SetupProfileParent => profile.to_owned(),
+        FixedDirectory::SetupPrivateChild => profile.join(private_child::LEAF),
     };
     if !exact_absolute(&target) {
         return Err(ReadError::Refused);
@@ -236,9 +240,9 @@ fn bind_fixed(anchor: &Path, profile: &Path, fixed: FixedDirectory) -> Result<Bo
         }
         held = open_beneath(&held, Path::new(leaf), libc::O_PATH | libc::O_DIRECTORY, 0)
             .map_err(|_| ReadError::Refused)?;
-        let private = path == target;
+        let private = path == target && !matches!(fixed, FixedDirectory::SetupProfileParent);
         let metadata = checked_directory(&held, &path, uid, path == profile || private, private)?;
-        if private {
+        if path == target {
             let original = Stamp::of(&held, &metadata)?;
             if !original
                 .identity

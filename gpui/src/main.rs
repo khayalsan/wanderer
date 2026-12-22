@@ -3487,7 +3487,7 @@ fn main() {
                         ..Default::default()
                     },
                     |window, cx| {
-                        cx.new(|cx| {
+                        let browser = cx.new(|cx| {
                             Browser::new(
                                 window,
                                 start,
@@ -3497,7 +3497,16 @@ fn main() {
                                 desktop_terminal,
                                 cx,
                             )
-                        })
+                        });
+                        #[cfg(target_os = "linux")]
+                        {
+                            let weak = browser.downgrade();
+                            window.on_window_should_close(cx, move |_, app| {
+                                weak.read_with(app, |browser, _| !browser.tag_labels_writing())
+                                    .unwrap_or(true)
+                            });
+                        }
+                        browser
                     },
                 )
                 .detach_and_log_err(cx);

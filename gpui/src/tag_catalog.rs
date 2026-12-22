@@ -3,6 +3,8 @@
 //!
 //! V1 tag folders list reference metadata; availability is checked separately.
 //! Tag glyphs and badges use the active theme, not a per-tag color field.
+#[cfg(target_os = "linux")]
+pub mod label_settings;
 pub mod labels_profile;
 pub mod labels_review;
 pub mod labels_revisions;

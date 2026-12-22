@@ -2,6 +2,9 @@ use super::*;
 #[cfg(target_os = "linux")]
 #[path = "settings_import_view.rs"]
 mod profile_import;
+#[cfg(target_os = "linux")]
+#[path = "settings_tags_view.rs"]
+mod tag_settings;
 #[path = "settings_custom_view.rs"]
 mod custom_theme;
 use std::sync::OnceLock;
@@ -47,6 +50,10 @@ struct SettingsDialog {
     pins_import_opener: FocusHandle,
     #[cfg(target_os = "linux")]
     profile_import: Option<profile_import::TransferImport>,
+    #[cfg(target_os = "linux")]
+    tags_opener: FocusHandle,
+    #[cfg(target_os = "linux")]
+    tag_labels: Option<tag_settings::Labels>,
     motion: FocusHandle,
     saving: bool,
     status: Option<&'static str>,
@@ -308,6 +315,10 @@ impl Browser {
             pins_import_opener: cx.focus_handle(),
             #[cfg(target_os = "linux")]
             profile_import: None,
+            #[cfg(target_os = "linux")]
+            tags_opener: cx.focus_handle(),
+            #[cfg(target_os = "linux")]
+            tag_labels: None,
             motion: cx.focus_handle(),
             saving: false,
             status: (!self.settings.readable).then_some(
@@ -322,7 +333,7 @@ impl Browser {
             return;
         }
         #[cfg(target_os = "linux")]
-        if self.dismiss_profile_import(window, cx) {
+        if self.dismiss_tag_labels(window, cx) || self.dismiss_profile_import(window, cx) {
             return;
         }
         if self.settings.shortcuts.saving || self.settings.dialog.as_ref().is_some_and(|d| d.saving)
@@ -698,6 +709,10 @@ impl Browser {
             return self.custom_theme_overlay(window, cx);
         }
         #[cfg(target_os = "linux")]
+        if dialog.tag_labels.is_some() {
+            return self.tag_labels_overlay(window, self.settings.palette(system_dark(window)), cx);
+        }
+        #[cfg(target_os = "linux")]
         if dialog.profile_import.is_some() {
             return self.profile_import_overlay(
                 window,
@@ -731,7 +746,7 @@ impl Browser {
                 focus_chain.push(dialog.automatic_folder_sizes.clone());
                 focus_chain.push(dialog.motion.clone());
                 #[cfg(target_os = "linux")]
-                focus_chain.extend([dialog.import_opener.clone(), dialog.pins_import_opener.clone()]);
+                focus_chain.extend([dialog.import_opener.clone(), dialog.pins_import_opener.clone(), dialog.tags_opener.clone()]);
             }
             SettingsPage::Themes => focus_chain.extend(dialog.themes.iter().cloned()),
             SettingsPage::Shortcuts => {
@@ -813,6 +828,13 @@ impl Browser {
                         .text_color(rgb(frame.muted))
                         .child("Review a compatible 1.5 transfer file."),
                 ),
+            div().mt_2().border_t_1().border_color(rgb(frame.line)).pt_2().child("Tags"),
+            div().child(
+                settings_button("open-tag-labels", "Tag labels…", frame)
+                    .track_focus(&dialog.tags_opener).role(gpui::Role::Button)
+                    .focus(|style| style.bg(rgb(frame.control_hover)))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_tag_labels(window, cx)))
+            ),
         ];
         #[cfg(not(target_os = "linux"))]
         let transfer = std::iter::empty::<Div>();
@@ -848,7 +870,7 @@ impl Browser {
                                 else if target == &dialog.motion { Some(8) }
                                 else { None };
                             #[cfg(target_os = "linux")]
-                            let item = item.or_else(|| (target == &dialog.import_opener || target == &dialog.pins_import_opener).then_some(10));
+                            let item = item.or_else(|| (target == &dialog.import_opener || target == &dialog.pins_import_opener).then_some(10)).or_else(|| (target == &dialog.tags_opener).then_some(12));
                             if let Some(item) = item {
                                 dialog.appearance_scroll.scroll_to_item(item);
                                 cx.notify();
@@ -881,6 +903,14 @@ impl Browser {
                         }) else { return; };
                         if let Some(choice) = gallery_themes().nth(index) {
                             this.choose_theme(choice, window, cx);
+                        }
+                    }
+                    #[cfg(target_os = "linux")]
+                    "enter" | "space" if !event.keystroke.modifiers.modified()
+                        && this.settings.dialog.as_ref().is_some_and(|d| d.page == SettingsPage::Appearance && d.tags_opener.is_focused(window)) =>
+                    {
+                        if !event.is_held {
+                            this.open_tag_labels(window, cx);
                         }
                     }
                     #[cfg(target_os = "linux")]

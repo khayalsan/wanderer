@@ -33,7 +33,7 @@ fn escape_scalar(ch: char) -> bool {
         )
 }
 
-fn display_label(value: &str) -> Label<'_> {
+pub fn display_label(value: &str) -> Label<'_> {
     if !value.chars().any(|ch| ch == '\\' || escape_scalar(ch)) {
         return Label(Cow::Borrowed(value));
     }

@@ -29,11 +29,65 @@ pub(crate) fn scan_current() -> Result<ObservedNames, ScanError> {
     scan_under(Path::new(paths::ROOT), &profile, || {})
 }
 
-fn open_profile(anchor: &Path, profile: &Path) -> Result<Store, ScanError> {
-    match bind_fixed(anchor, profile, FixedDirectory::NamespacedProfile) {
-        Ok(Bound::Store(bound)) => Ok(bound),
-        _ => Err(ScanError::Unavailable),
+#[derive(Clone, Copy)]
+pub(super) enum LedgerDirectory {
+    Profile,
+    PrivateChild,
+}
+
+impl LedgerDirectory {
+    pub(super) fn bind(self, anchor: &Path, profile: &Path) -> Result<Store, ScanError> {
+        let fixed = match self {
+            Self::Profile => FixedDirectory::NamespacedProfile,
+            Self::PrivateChild => FixedDirectory::SetupPrivateChild,
+        };
+        match bind_fixed(anchor, profile, fixed) {
+            Ok(Bound::Store(bound)) => Ok(bound),
+            _ => Err(ScanError::Unavailable),
+        }
     }
+
+    pub(super) fn scan(
+        self,
+        bound: &Store,
+        anchor: &Path,
+        profile: &Path,
+        at: &Stamp,
+        prospective: Option<ProspectiveLeaf>,
+        before_recheck: impl FnOnce(),
+    ) -> Result<ObservedNames, ScanError> {
+        if at.identity != bound.original.identity
+            || !bound.fingerprint().is_ok_and(|stamp| stamp == *at)
+        {
+            return Err(ScanError::Changed);
+        }
+        let names = scan_names(&bound.held, prospective);
+        before_recheck();
+        if !bound.fingerprint().is_ok_and(|stamp| stamp == *at)
+            || !self
+                .bind(anchor, profile)
+                .is_ok_and(|rebound| rebound.chain == bound.chain && rebound.original == *at)
+        {
+            return Err(ScanError::Changed);
+        }
+        let observed = names?;
+        if matches!(self, Self::PrivateChild) {
+            // No unrelated entries are valid in the dedicated child. In
+            // particular, a lock-free directory must be completely empty.
+            let accepted = match &observed.roster {
+                NamedRoster::NoReservedNames => 0,
+                NamedRoster::LockNamed(slots) => 1 + slots.len(),
+            };
+            if observed.entries != accepted {
+                return Err(ScanError::Unavailable);
+            }
+        }
+        Ok(observed)
+    }
+}
+
+fn open_profile(anchor: &Path, profile: &Path) -> Result<Store, ScanError> {
+    LedgerDirectory::Profile.bind(anchor, profile)
 }
 
 fn scan_under(
@@ -56,7 +110,7 @@ fn scan_bound_at(
 }
 
 #[derive(Clone, Copy)]
-enum ProspectiveLeaf {
+pub(super) enum ProspectiveLeaf {
     EnrollmentLock,
     Revision(Slot),
 }
@@ -69,22 +123,7 @@ fn scan_bound_with_room(
     prospective: Option<ProspectiveLeaf>,
     before_recheck: impl FnOnce(),
 ) -> Result<ObservedNames, ScanError> {
-    if at.identity != bound.original.identity
-        || !bound.fingerprint().is_ok_and(|stamp| stamp == *at)
-    {
-        return Err(ScanError::Changed);
-    }
-    let names = scan_names(&bound.held, prospective);
-    before_recheck();
-    // Changes outrank any apparently valid/invalid parse from the stale
-    // enumeration. Do not retain this stamp across future calls or writes.
-    if !bound.fingerprint().is_ok_and(|stamp| stamp == *at)
-        || !open_profile(anchor, profile)
-            .is_ok_and(|rebound| rebound.chain == bound.chain && rebound.original == *at)
-    {
-        return Err(ScanError::Changed);
-    }
-    names
+    LedgerDirectory::Profile.scan(bound, anchor, profile, at, prospective, before_recheck)
 }
 
 fn scan_names(

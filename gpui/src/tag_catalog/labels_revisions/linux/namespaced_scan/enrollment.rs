@@ -37,7 +37,9 @@ pub(crate) enum Enrollment {
 /// Only the profile descriptor and its path/ancestor identity are retained,
 /// not a directory lock or a reused whole-profile names/mtime snapshot.
 pub(crate) struct PreparedEnrollment {
+    directory: LedgerDirectory,
     bound: Store,
+    private_parent: Option<Store>,
     anchor: PathBuf,
     profile: PathBuf,
     prepared: Instant,
@@ -48,9 +50,37 @@ pub(crate) fn prepare_current() -> Result<PreparedEnrollment, EnrollmentError> {
     prepare_under(Path::new(paths::ROOT), &profile)
 }
 
+pub(crate) fn prepare_private_child_current() -> Result<PreparedEnrollment, EnrollmentError> {
+    let profile = configured_profile().map_err(|_| ScanError::Unavailable)?;
+    prepare_in(
+        LedgerDirectory::PrivateChild,
+        Path::new(paths::ROOT),
+        &profile,
+    )
+}
+
 fn prepare_under(anchor: &Path, profile: &Path) -> Result<PreparedEnrollment, EnrollmentError> {
-    let bound = open_profile(anchor, profile)?;
-    let observed = scan_bound_with_room(
+    prepare_in(LedgerDirectory::Profile, anchor, profile)
+}
+
+fn prepare_in(
+    directory: LedgerDirectory,
+    anchor: &Path,
+    profile: &Path,
+) -> Result<PreparedEnrollment, EnrollmentError> {
+    let bound = directory.bind(anchor, profile)?;
+    let private_parent = if matches!(directory, LedgerDirectory::PrivateChild) {
+        let parent = super::super::private_child::parent_under(anchor, profile)
+            .map_err(|_| ScanError::Changed)?
+            .ok_or(ScanError::Changed)?;
+        if bound.chain.last() != Some(&parent.original.identity) {
+            return Err(ScanError::Changed.into());
+        }
+        Some(parent)
+    } else {
+        None
+    };
+    let observed = directory.scan(
         &bound,
         anchor,
         profile,
@@ -60,7 +90,9 @@ fn prepare_under(anchor: &Path, profile: &Path) -> Result<PreparedEnrollment, En
     )?;
     require_absent(observed)?;
     Ok(PreparedEnrollment {
+        directory,
         bound,
+        private_parent,
         anchor: anchor.to_owned(),
         profile: profile.to_owned(),
         prepared: Instant::now(),
@@ -94,7 +126,7 @@ impl PreparedEnrollment {
 
     fn require_empty_now(&self) -> Result<(), EnrollmentError> {
         let at = self.observe_current_stamp()?;
-        require_absent(scan_bound_with_room(
+        require_absent(self.directory.scan(
             &self.bound,
             &self.anchor,
             &self.profile,
@@ -150,13 +182,16 @@ impl PreparedEnrollment {
             0,
         )
         .map_err(|_| ScanError::Changed)?;
-        let metadata = checked_directory(&readable, &self.profile, self.bound.uid, true, true)
+        let metadata = checked_directory(&readable, &self.bound.path, self.bound.uid, true, true)
             .map_err(|_| ScanError::Changed)?;
         if Stamp::of(&readable, &metadata).ok().as_ref() != Some(&at) {
             return Err(ScanError::Changed.into());
         }
         readable.sync_all().map_err(|_| ScanError::Changed)?;
-        let observed = scan_bound_at(&self.bound, &self.anchor, &self.profile, &at, || {})?;
+        self.sync_private_parent()?;
+        let observed =
+            self.directory
+                .scan(&self.bound, &self.anchor, &self.profile, &at, None, || {})?;
         if observed.roster != NamedRoster::LockNamed(Vec::new())
             || attached_stamp(&self.bound, stage)? != original_link
             || self.observe_current_stamp()? != at
@@ -164,6 +199,42 @@ impl PreparedEnrollment {
             return Err(ScanError::Changed.into());
         }
         Ok(())
+    }
+
+    fn sync_private_parent(&self) -> Result<(), ScanError> {
+        use super::super::private_child::{parent_under, same_parent};
+        let Some(parent) = &self.private_parent else {
+            return Ok(());
+        };
+        let check_parent = || -> Result<(), ScanError> {
+            let current = parent_under(&self.anchor, &self.profile)
+                .map_err(|_| ScanError::Changed)?
+                .ok_or(ScanError::Changed)?;
+            if same_parent(parent, &current)
+                && self.bound.chain.last() == Some(&parent.original.identity)
+            {
+                Ok(())
+            } else {
+                Err(ScanError::Changed)
+            }
+        };
+        check_parent()?;
+        let readable = open_beneath(
+            &parent.held,
+            Path::new("."),
+            libc::O_RDONLY | libc::O_DIRECTORY,
+            0,
+        )
+        .map_err(|_| ScanError::Changed)?;
+        let info = checked_directory(&readable, &parent.path, parent.uid, true, false)
+            .map_err(|_| ScanError::Changed)?;
+        if Identity::of(&readable, &info).ok().as_ref() != Some(&parent.original.identity) {
+            return Err(ScanError::Changed);
+        }
+        // An eligible empty child may have survived interrupted setup without
+        // a parent sync. Make its directory entry durable before success.
+        readable.sync_all().map_err(|_| ScanError::Changed)?;
+        check_parent()
     }
 }
 
@@ -697,5 +768,43 @@ mod tests {
         );
         assert!(f.lock().is_file());
         assert_eq!(fs::read(&imposter).unwrap(), b"synthetic unverified record");
+    }
+    #[test]
+    fn private_child_enrolls_only_with_a_separate_review_of_a_pristine_child() {
+        let fixture = Fixture::new(true);
+        fs::set_permissions(&fixture.profile, Permissions::from_mode(0o755)).unwrap();
+        let child = fixture.profile.join(super::super::private_child::LEAF);
+        let prepare = || {
+            prepare_in(
+                LedgerDirectory::PrivateChild,
+                &fixture.anchor,
+                &fixture.profile,
+            )
+        };
+        assert!(prepare().is_err());
+        assert!(!child.exists());
+        fs::create_dir(&child).unwrap();
+        fs::set_permissions(&child, Permissions::from_mode(0o700)).unwrap();
+        fs::write(child.join("other"), b"untouched").unwrap();
+        assert!(prepare().is_err());
+        assert_eq!(fs::read(child.join("other")).unwrap(), b"untouched");
+        fs::remove_file(child.join("other")).unwrap();
+
+        let review = prepare().unwrap();
+        assert!(fs::read_dir(&child).unwrap().next().is_none());
+        drop(review);
+        assert!(fs::read_dir(&child).unwrap().next().is_none());
+        let result = prepare()
+            .unwrap()
+            .publish_with(|| {}, || {}, || {})
+            .unwrap();
+        assert_eq!(result, Enrollment::Initialized);
+        assert!(!fixture.profile.join(lock_leaf()).exists());
+        let bound = LedgerDirectory::PrivateChild
+            .bind(&fixture.anchor, &fixture.profile)
+            .unwrap();
+        let lock = HeldFile::open(&bound, lock_leaf(), 0).unwrap();
+        assert_eq!(lock.original.len, 0);
+        assert!(matches!(prepare(), Err(EnrollmentError::Occupied)));
     }
 }

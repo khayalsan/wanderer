@@ -37,6 +37,21 @@ pub(crate) fn read_namespaced_current() -> Result<ProfileSnapshot, SnapshotError
     snapshot
 }
 
+pub(crate) fn read_private_child_current() -> Result<ProfileSnapshot, SnapshotError> {
+    let profile = configured_profile().map_err(|_| ScanError::Unavailable)?;
+    let snapshot = read_in(
+        LedgerDirectory::PrivateChild,
+        Path::new(paths::ROOT),
+        &profile,
+        || {},
+        || {},
+    );
+    if !configured_profile().is_ok_and(|now| now == profile) {
+        return Err(ScanError::Changed.into());
+    }
+    snapshot
+}
+
 fn map_names(observed: ObservedNames) -> Roster {
     // Deliberately ignore the *total* entry count across stable scans: an
     // unrelated preferences sibling can legitimately be added or replaced.
@@ -50,26 +65,29 @@ fn map_names(observed: ObservedNames) -> Roster {
 }
 
 fn require_same_roster(
+    directory: LedgerDirectory,
     bound: &Store,
     anchor: &Path,
     profile: &Path,
     expected: &Roster,
 ) -> Result<(), SnapshotError> {
     let current = bound.fingerprint().map_err(|_| ScanError::Changed)?;
-    require_same_roster_at(bound, anchor, profile, expected, &current)
+    require_same_roster_at(directory, bound, anchor, profile, expected, &current)
 }
 
 pub(in super::super) fn require_same_roster_at(
+    directory: LedgerDirectory,
     bound: &Store,
     anchor: &Path,
     profile: &Path,
     expected: &Roster,
     at: &Stamp,
 ) -> Result<(), SnapshotError> {
-    require_roster_with_room(bound, anchor, profile, expected, at, None)
+    require_roster_with_room(directory, bound, anchor, profile, expected, at, None)
 }
 
 fn require_roster_with_room(
+    directory: LedgerDirectory,
     bound: &Store,
     anchor: &Path,
     profile: &Path,
@@ -77,7 +95,7 @@ fn require_roster_with_room(
     at: &Stamp,
     next_slot: Option<Slot>,
 ) -> Result<(), SnapshotError> {
-    let roster = map_names(scan_bound_with_room(
+    let roster = map_names(directory.scan(
         bound,
         anchor,
         profile,
@@ -100,11 +118,20 @@ pub(in super::super) struct HeldHistory {
     pub(in super::super) scan: Scan,
 }
 
+#[cfg(test)]
 pub(in super::super) fn witness_for_append(
     anchor: &Path,
     profile: &Path,
 ) -> Result<Option<HeldHistory>, SnapshotError> {
-    read_held(anchor, profile, || {}, || {})
+    witness_for_append_in(LedgerDirectory::Profile, anchor, profile)
+}
+
+pub(in super::super) fn witness_for_append_in(
+    directory: LedgerDirectory,
+    anchor: &Path,
+    profile: &Path,
+) -> Result<Option<HeldHistory>, SnapshotError> {
+    read_held(directory, anchor, profile, || {}, || {})
 }
 
 fn read_under(
@@ -113,7 +140,23 @@ fn read_under(
     before_recheck: impl FnOnce(),
     after_bytes: impl FnOnce(),
 ) -> Result<ProfileSnapshot, SnapshotError> {
-    let Some(history) = read_held(anchor, profile, before_recheck, after_bytes)? else {
+    read_in(
+        LedgerDirectory::Profile,
+        anchor,
+        profile,
+        before_recheck,
+        after_bytes,
+    )
+}
+
+pub(in super::super) fn read_in(
+    directory: LedgerDirectory,
+    anchor: &Path,
+    profile: &Path,
+    before_recheck: impl FnOnce(),
+    after_bytes: impl FnOnce(),
+) -> Result<ProfileSnapshot, SnapshotError> {
+    let Some(history) = read_held(directory, anchor, profile, before_recheck, after_bytes)? else {
         return Ok(ProfileSnapshot::Uninitialized);
     };
     match history.scan.into_latest()? {
@@ -123,32 +166,29 @@ fn read_under(
 }
 
 fn read_held(
+    directory: LedgerDirectory,
     anchor: &Path,
     profile: &Path,
     before_recheck: impl FnOnce(),
     after_bytes: impl FnOnce(),
 ) -> Result<Option<HeldHistory>, SnapshotError> {
-    let bound = open_profile(anchor, profile)?;
-    let roster = map_names(scan_bound_at(
-        &bound,
-        anchor,
-        profile,
-        &bound.original,
-        || {},
-    )?);
+    let bound = directory.bind(anchor, profile)?;
+    let roster =
+        map_names(directory.scan(&bound, anchor, profile, &bound.original, None, || {})?);
     if !roster.lock {
         before_recheck();
-        require_same_roster(&bound, anchor, profile, &roster)?;
+        require_same_roster(directory, &bound, anchor, profile, &roster)?;
         return Ok(None);
     }
     // An exact lexical lock name alone is not enrollment proof. Bind it as
     // a single-link, same-mount, owned 0600 zero-byte regular file first.
     let lock = shared_lock_in(&bound, &roster, SPACE)?;
-    require_same_roster(&bound, anchor, profile, &roster)?;
+    require_same_roster(directory, &bound, anchor, profile, &roster)?;
     lock.verify(&bound)?;
     let scan = scan_locked_in(&bound, &roster, SPACE)?;
     before_recheck();
     verify_history(
+        directory,
         &bound,
         anchor,
         profile,
@@ -168,6 +208,7 @@ fn read_held(
 }
 
 pub(in super::super) fn verify_history(
+    directory: LedgerDirectory,
     bound: &Store,
     anchor: &Path,
     profile: &Path,
@@ -184,7 +225,9 @@ pub(in super::super) fn verify_history(
     scan.recheck(bound)?;
     lock.verify(bound)?;
     after_bytes();
-    require_roster_with_room(bound, anchor, profile, roster, &final_at, next_slot)?;
+    require_roster_with_room(
+        directory, bound, anchor, profile, roster, &final_at, next_slot,
+    )?;
     lock.verify(bound)?;
     Ok(())
 }
