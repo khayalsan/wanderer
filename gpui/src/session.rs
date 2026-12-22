@@ -179,6 +179,8 @@ mod tests {
                     path: path.clone(),
                     parent: None,
                     crumbs: vec![],
+                    #[cfg(target_os = "linux")]
+                    hidden_rows: vec![],
                     rows: vec![]
                 })
             ));

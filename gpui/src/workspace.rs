@@ -43,6 +43,10 @@ pub struct Tab {
     pub view: FolderView,
     query: String,
     visible: Arc<[usize]>,
+    #[cfg(target_os = "linux")]
+    show_hidden: bool,
+    #[cfg(target_os = "linux")]
+    display: Option<Arc<[usize]>>,
     pub error: Option<String>,
     pub pending: bool,
     back: Vec<PathBuf>,
@@ -61,6 +65,10 @@ impl Tab {
             view: FolderView::default(),
             query: String::new(),
             visible: Arc::from([]),
+            #[cfg(target_os = "linux")]
+            show_hidden: false,
+            #[cfg(target_os = "linux")]
+            display: None,
             error: None,
             pending: false,
             back: Vec::new(),
@@ -71,16 +79,73 @@ impl Tab {
     pub fn visible_order(&self) -> Arc<[usize]> {
         self.visible.clone()
     }
+    pub fn display_order(&self) -> Arc<[usize]> {
+        #[cfg(target_os = "linux")]
+        if let Some(order) = &self.display {
+            return order.clone();
+        }
+        self.visible_order()
+    }
+
+    pub fn display_index(&self, path: &Path) -> Option<usize> {
+        let folder = self.location.as_ref()?;
+        self.display_order()
+            .iter()
+            .position(|&i| folder.rows.get(i).is_some_and(|r| r.path == path))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn show_hidden(&self) -> bool {
+        self.show_hidden
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn toggle_hidden(&mut self) -> bool {
+        if self.pending || self.location.is_none() {
+            return false;
+        }
+        self.show_hidden = !self.show_hidden;
+        self.refresh_view();
+        true
+    }
+
     pub fn visible_rows(&self) -> impl Iterator<Item = &Row> {
         self.location
             .iter()
             .flat_map(|folder| self.visible.iter().map(|&i| &folder.rows[i]))
     }
     pub fn refresh_view(&mut self) {
-        self.visible = self.location.as_ref().map_or_else(
-            || Arc::from([]),
-            |folder| self.view.project(&folder.rows, &self.query).into(),
-        );
+        #[cfg(target_os = "linux")]
+        let projected = self
+            .location
+            .as_ref()
+            .filter(|folder| self.show_hidden && !folder.hidden_rows.is_empty())
+            .map(|folder| {
+                let all = self.view.project_with_display_only(
+                    &folder.rows,
+                    &folder.hidden_rows,
+                    &self.query,
+                );
+                let public: Arc<[usize]> = all
+                    .iter()
+                    .copied()
+                    .filter(|&index| index < folder.rows.len())
+                    .collect();
+                self.display = Some(all.into());
+                public
+            });
+        #[cfg(not(target_os = "linux"))]
+        let projected: Option<Arc<[usize]>> = None;
+        self.visible = projected.unwrap_or_else(|| {
+            #[cfg(target_os = "linux")]
+            {
+                self.display = None;
+            }
+            self.location.as_ref().map_or_else(
+                || Arc::from([]),
+                |folder| self.view.project(&folder.rows, &self.query).into(),
+            )
+        });
         if let Some(selection) = self.visual_selection.as_mut() {
             let rows = self
                 .location
@@ -192,6 +257,15 @@ impl Tab {
             // Even a same-path refresh can reveal replacement objects.
             // Unlike the legacy choice, do not carry visual membership across it.
             self.visual_selection = None;
+        }
+        #[cfg(target_os = "linux")]
+        if !self
+            .location
+            .as_ref()
+            .zip(location.as_ref())
+            .is_some_and(|(old, new)| old.path == new.path)
+        {
+            self.show_hidden = false;
         }
         self.location = location;
         self.refresh_view();
@@ -377,6 +451,8 @@ mod tests {
             path: path.into(),
             parent: None,
             crumbs: vec![],
+            #[cfg(target_os = "linux")]
+            hidden_rows: vec![],
             rows: vec![],
         }
     }

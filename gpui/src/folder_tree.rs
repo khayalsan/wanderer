@@ -299,6 +299,8 @@ mod tests {
             path: PathBuf::from(path),
             parent: None,
             crumbs: vec![],
+            #[cfg(target_os = "linux")]
+            hidden_rows: vec![],
             rows: rows
                 .iter()
                 .map(|(name, kind)| Row {

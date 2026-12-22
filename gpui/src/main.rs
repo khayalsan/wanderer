@@ -501,8 +501,7 @@ impl Browser {
                                         tab.refresh_view();
                                     }
                                     if tab.choose_visible_single(&hit) {
-                                        selected =
-                                            tab.visible_rows().position(|row| row.path == hit);
+                                        selected = tab.display_index(&hit);
                                     }
                                 } else {
                                     tab.error = Some(
@@ -1114,7 +1113,7 @@ impl Browser {
             .columns;
         let selected = tab
             .visual_focus()
-            .and_then(|focus| tab.visible_rows().position(|row| row.path == focus));
+            .and_then(|focus| tab.display_index(focus));
         let handle = self.scroll.entry((pane, tab.id)).or_default();
         handle.scroll_to_item(selected.unwrap_or(0) / stride, ScrollStrategy::Top);
         cx.notify();
@@ -1147,38 +1146,59 @@ impl Browser {
         index: usize,
         grid: bool,
         zoom: Zoom,
-        origin: Option<&VisualSelectionOrigin>,
+        selection: (Option<&VisualSelectionOrigin>, bool),
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let palette = crate::workspace_palette::get(cx);
+        let (origin, display_only) = selection;
         let tab = self.state.get(pane).map(|workspace| workspace.tab());
-        let selected = tab.is_some_and(|tab| tab.visual_selected(&row.path));
+        let selected = !display_only && tab.is_some_and(|tab| tab.visual_selected(&row.path));
         let visual_mode = tab.is_some_and(|tab| tab.visual_selection_active());
-        let focused = tab.is_some_and(|tab| {
-            if visual_mode {
-                tab.visual_focus() == Some(row.path.as_path())
-            } else {
-                selected
-            }
-        });
+        let focused = !display_only
+            && tab.is_some_and(|tab| {
+                if visual_mode {
+                    tab.visual_focus() == Some(row.path.as_path())
+                } else {
+                    selected
+                }
+            });
         let path = row.path.clone();
         let menu_path = path.clone();
         let click_origin = origin.cloned();
         let menu_origin = origin.cloned();
-        let icon = |width| self.preview_icon(pane, row, width, cx);
+        let icon = |width| {
+            if display_only {
+                div()
+                    .size(px(width))
+                    .flex_shrink_0()
+                    .child(file_kind_icons::entry(cx, row.kind, &row.name, width))
+            } else {
+                self.preview_icon(pane, row, width, cx)
+            }
+        };
         div()
             .id(("file-row", index))
-            .role(gpui::Role::ListBoxOption)
-            .aria_selected(selected)
+            .when_else(
+                display_only,
+                |item| {
+                    item.role(gpui::Role::Label)
+                        .aria_description("Hidden item, display only")
+                        .text_color(rgb(palette.muted))
+                },
+                |item| {
+                    item.role(gpui::Role::ListBoxOption)
+                        .aria_selected(selected)
+                        .cursor_pointer()
+                },
+            )
             .flex()
             .items_center()
             .gap_2()
             .text_size(px(zoom.pixels(14.)))
-            .cursor_pointer()
             .rounded_md()
             .border_l_2()
             .border_color(rgba(0))
-            .when(!visual_mode || !selected, |row| {
+            .when(!display_only && (!visual_mode || !selected), |row| {
                 row.hover(|style| style.bg(rgb(palette.file_hover)))
             })
             .when(selected, |style| style.bg(rgb(palette.accent_soft)))
@@ -1224,7 +1244,7 @@ impl Browser {
             .on_mouse_down(
                 gpui::MouseButton::Right,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
-                    if let Some(origin) = &menu_origin {
+                    if !display_only && let Some(origin) = &menu_origin {
                         this.row_context(origin, menu_path.clone(), event.position, window, cx);
                     }
                     cx.stop_propagation();
@@ -1232,7 +1252,9 @@ impl Browser {
             )
             .on_click(
                 cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                    if let Some(origin) = &click_origin {
+                    if display_only {
+                        this.last_plain_row_click = None;
+                    } else if let Some(origin) = &click_origin {
                         this.click_visible_row(origin, &path, event, window, cx);
                     }
                 }),
@@ -1303,15 +1325,90 @@ fn file_size(size: Option<u64>) -> String {
 }
 
 impl Browser {
+    #[cfg(target_os = "linux")]
+    fn hidden_toggle(&self, pane: PaneId, shown: bool, cx: &Context<Self>) -> Stateful<Div> {
+        let palette = workspace_palette::get(cx);
+        let label = if shown {
+            "Hide hidden items"
+        } else {
+            "Show hidden items"
+        };
+        let art: &'static [u8] = if shown {
+            b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M2 12q10-14 20 0-10 14-20 0Z' fill='none' stroke='black' stroke-width='1.6'/><circle cx='12' cy='12' r='3' fill='none' stroke='black' stroke-width='1.6'/></svg>"
+        } else {
+            b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M2 12q3-4 6-5m3-1q6-1 11 6-2 3-5 4m-3 2q-7 1-12-6m2-8 16 16' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round'/></svg>"
+        };
+        button(cx, "hidden-items", "")
+            .role(gpui::Role::Button)
+            .aria_label(label)
+            .aria_description("Hidden items are display only")
+            .aria_toggled(if shown {
+                gpui::Toggled::True
+            } else {
+                gpui::Toggled::False
+            })
+            .tab_stop(true)
+            .focus_visible(|style| style.bg(rgb(palette.control_hover)))
+            .when(shown, |button| button.bg(rgb(palette.accent_soft)))
+            .child(svg().data(art).size(px(17.)).text_color(rgb(if shown {
+                palette.accent
+            } else {
+                palette.muted
+            })))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if this.workspace_modal_open() {
+                    return;
+                }
+                let stride = this.state.get(pane).map(|pane_model| {
+                    this.zoom[zoom_owner(pane)]
+                        .level
+                        .geometry(pane_model.tab().view.layout, this.file_width(pane, window))
+                        .columns
+                });
+                let Some((tab, stride)) = this
+                    .state
+                    .get_mut(pane)
+                    .map(|model| model.tab_mut())
+                    .zip(stride)
+                else {
+                    return;
+                };
+                if !tab.toggle_hidden() {
+                    return;
+                }
+                this.last_plain_row_click = None;
+                let index = tab
+                    .visual_focus()
+                    .and_then(|path| tab.display_index(path))
+                    .unwrap_or(0);
+                this.scroll
+                    .entry((pane, tab.id))
+                    .or_default()
+                    .scroll_to_item(index / stride, ScrollStrategy::Top);
+                cx.notify();
+            }))
+    }
+
     fn files(&mut self, pane: PaneId, frame: FileFrame, cx: &mut Context<Self>) -> Stateful<Div> {
         let palette = crate::workspace_palette::get(cx);
         let tab = self.state.get(pane).expect("rendered pane exists").tab();
         let active_tab = tab.id;
         let current = tab.location.clone();
-        let order = tab.visible_order();
+        let order = tab.display_order();
         let selection_origin = self.state.visual_selection_origin(pane);
         let count = order.len();
-        let total = current.as_ref().map_or(0, |folder| folder.rows.len());
+        let total = current.as_ref().map_or(0, |folder| {
+            let public = folder.rows.len();
+            #[cfg(target_os = "linux")]
+            if tab.show_hidden() {
+                return public + folder.hidden_rows.len();
+            }
+            public
+        });
+        #[cfg(target_os = "linux")]
+        let can_show_hidden = current.is_some() && !tab.pending;
+        #[cfg(not(target_os = "linux"))]
+        let can_show_hidden = false;
         let view = tab.view;
         let grid = view.layout == Layout::Grid;
         let owner = zoom_owner(pane);
@@ -1394,6 +1491,12 @@ impl Browser {
                             move |this, _, _, cx| this.move_in_pane(pane, Intent::Open, cx),
                         )))
                         .child(div().flex_1().min_w_0().truncate().px_1().child(label))
+                        .when(can_show_hidden, |header| {
+                            #[cfg(target_os = "linux")]
+                            let header =
+                                header.child(self.hidden_toggle(pane, tab.show_hidden(), cx));
+                            header
+                        })
                         .when(pane != PaneId::Primary, |header| {
                             header.child(
                                 button(cx, "close-right-pane", "×")
@@ -1443,6 +1546,12 @@ impl Browser {
                     })
                     .when(current.is_some(), |toolbar| {
                         toolbar.child(self.sort_picker(pane, view, !tab.pending, cx))
+                    })
+                    .when(can_show_hidden && !split, |toolbar| {
+                        #[cfg(target_os = "linux")]
+                        let toolbar =
+                            toolbar.child(self.hidden_toggle(pane, tab.show_hidden(), cx));
+                        toolbar
                     }),
             )
             .when_some(find, |panel, input| {
@@ -1537,13 +1646,18 @@ impl Browser {
                                                                 .items_center()
                                                         })
                                                         .children((start..end).map(|i| {
+                                                            let (row, display_only) =
+                                                                folder.display_entry(order[i]);
                                                             this.row(
                                                                 pane,
-                                                                &folder.rows[order[i]],
+                                                                row,
                                                                 i,
                                                                 grid,
                                                                 zoom,
-                                                                selection_origin.as_ref(),
+                                                                (
+                                                                    selection_origin.as_ref(),
+                                                                    display_only,
+                                                                ),
                                                                 cx,
                                                             )
                                                         }))

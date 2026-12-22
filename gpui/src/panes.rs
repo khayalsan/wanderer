@@ -295,6 +295,8 @@ mod tests {
             parent: None,
             crumbs: vec![],
             rows: vec![],
+            #[cfg(target_os = "linux")]
+            hidden_rows: vec![],
         }
     }
     fn path(panes: &Panes, pane: PaneId) -> Option<&std::path::Path> {
@@ -330,6 +332,77 @@ mod tests {
         let loc = listed_fixture();
         let initial = panes.begin(pane, loc.path.clone(), Intent::Open).unwrap();
         assert!(panes.finish(initial, Ok(loc)));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn hidden_snapshot_is_ephemeral_checked_and_display_only() {
+        use crate::navigation::{Kind, read_location};
+        let fixture = tempfile::tempdir().unwrap();
+        let home = fixture.path();
+        let left = home.join("left");
+        let next = home.join("next");
+        std::fs::create_dir_all(left.join(".private-folder")).unwrap();
+        std::fs::create_dir(&next).unwrap();
+        let public = left.join("notes.txt");
+        let hidden = left.join(".private.txt");
+        std::fs::write(&public, "public").unwrap();
+        std::fs::write(&hidden, "private").unwrap();
+        std::os::unix::fs::symlink(&next, left.join(".private-link")).unwrap();
+
+        let mut panes = Panes::new();
+        let primary = PaneId::Primary;
+        let open = panes.begin(primary, left.clone(), Intent::Open).unwrap();
+        let listing = read_location(home, &left).unwrap();
+        assert_eq!(listing.rows.len(), 1);
+        assert_eq!(listing.hidden_rows.len(), 3);
+        assert!(listing.hidden_rows.iter().any(|row| row.kind == Kind::Link));
+        assert!(panes.finish(open, Ok(listing)));
+
+        let tab = panes.primary_mut().tab_mut();
+        assert_eq!(&*tab.display_order(), &[0]);
+        assert!(tab.toggle_hidden());
+        assert_eq!(&*tab.visible_order(), &[0]);
+        assert_eq!(tab.display_order().len(), 4);
+        assert_eq!(tab.display_index(&public), Some(3));
+        assert_eq!(tab.display_index(&hidden), None);
+
+        let other = panes.open_split();
+        let l = panes.primary().tab();
+        let r = panes.get(other).unwrap().tab();
+        assert!(std::sync::Arc::ptr_eq(
+            l.location.as_ref().unwrap(),
+            r.location.as_ref().unwrap()
+        ));
+        assert!(!r.show_hidden());
+        assert_eq!(&*r.display_order(), &[0]);
+
+        let visible = panes.visual_selection_origin(primary).unwrap();
+        assert!(!panes.choose_visible_single(&visible, &hidden));
+        assert!(!panes.edit_visual_selection(&visible, &hidden, SelectionEdit::Toggle));
+        assert!(panes.edit_visual_selection(&visible, &public, SelectionEdit::Replace));
+        assert!(panes.primary().tab().actionable_single().is_none());
+        let (restored, _, _) =
+            crate::session::Snapshot::capture(&panes, Default::default(), Default::default())
+                .restore();
+        assert!(!restored.primary().tab().show_hidden());
+
+        let tab = panes.primary_mut().tab_mut();
+        assert!(tab.set_query(".private".into()));
+        assert_eq!(tab.display_order().len(), 3);
+        assert_eq!(tab.visual_selection_count(), 0);
+        assert!(tab.visual_focus().is_none());
+        let refresh = panes.begin(primary, left.clone(), Intent::Refresh).unwrap();
+        assert!(!panes.primary_mut().tab_mut().toggle_hidden());
+        assert!(panes.finish(refresh, read_location(home, &left)));
+        assert!(panes.primary().tab().show_hidden());
+        let open = panes.begin(primary, next.clone(), Intent::Open).unwrap();
+        assert!(panes.finish(open, read_location(home, &next)));
+        assert!(!panes.primary().tab().show_hidden());
+        let back = panes.begin(primary, left.clone(), Intent::Back).unwrap();
+        assert!(panes.finish(back, read_location(home, &left)));
+        assert_eq!(&*panes.primary().tab().display_order(), &[0]);
+        assert!(!panes.primary().tab().show_hidden());
     }
 
     #[test]

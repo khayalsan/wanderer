@@ -24,7 +24,25 @@ pub struct Location {
     pub path: PathBuf,
     pub parent: Option<PathBuf>,
     pub crumbs: Vec<(String, PathBuf)>,
+    /// Public children only. Context, Compare, tree and search reveal use this lane.
     pub rows: Vec<Row>,
+    /// Display-only children from the same checked listing; never action targets.
+    #[cfg(target_os = "linux")]
+    pub hidden_rows: Vec<Row>,
+}
+
+impl Location {
+    /// Reads a projected file-pane index. The second value is display-only;
+    /// operation callers must use the public `rows` lane instead.
+    pub fn display_entry(&self, index: usize) -> (&Row, bool) {
+        if let Some(row) = self.rows.get(index) {
+            return (row, false);
+        }
+        #[cfg(target_os = "linux")]
+        return (&self.hidden_rows[index - self.rows.len()], true);
+        #[cfg(not(target_os = "linux"))]
+        unreachable!("display order only contains public rows");
+    }
 }
 
 pub fn home_path() -> Result<PathBuf, String> {
@@ -88,6 +106,28 @@ fn read_location_input_with(
     if Path::new(&listing.path) != target.identity {
         return Err("The folder changed while opening it".into());
     }
+    let mut rows = Vec::new();
+    #[cfg(target_os = "linux")]
+    let mut hidden_rows = Vec::new();
+    for entry in listing.entries {
+        let row = Row {
+            name: entry.name,
+            path: PathBuf::from(entry.path),
+            kind: match entry.kind {
+                "folder" => Kind::Folder,
+                "file" => Kind::File,
+                _ => Kind::Link,
+            },
+            size: entry.size,
+            modified: entry.modified,
+        };
+        if entry.hidden {
+            #[cfg(target_os = "linux")]
+            hidden_rows.push(row);
+        } else {
+            rows.push(row);
+        }
+    }
     Ok(Location {
         name: listing.name,
         display_path: target.display_path,
@@ -98,22 +138,9 @@ fn read_location_input_with(
             .into_iter()
             .map(|item| (item.label, item.path))
             .collect(),
-        rows: listing
-            .entries
-            .into_iter()
-            .filter(|row| !row.hidden)
-            .map(|row| Row {
-                name: row.name,
-                path: PathBuf::from(row.path),
-                kind: match row.kind {
-                    "folder" => Kind::Folder,
-                    "file" => Kind::File,
-                    _ => Kind::Link,
-                },
-                size: row.size,
-                modified: row.modified,
-            })
-            .collect(),
+        rows,
+        #[cfg(target_os = "linux")]
+        hidden_rows,
     })
 }
 

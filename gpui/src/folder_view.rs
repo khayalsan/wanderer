@@ -59,13 +59,28 @@ impl FolderView {
     }
 
     pub fn project(&self, rows: &[Row], query: &str) -> Vec<usize> {
+        self.project_with_display_only(rows, &[], query)
+    }
+
+    pub(crate) fn project_with_display_only(
+        &self,
+        rows: &[Row],
+        extra: &[Row],
+        query: &str,
+    ) -> Vec<usize> {
         let term = query.trim().to_lowercase();
-        let keys = rows
-            .iter()
+        let combined = || rows.iter().chain(extra);
+        let at = |index: usize| {
+            if index < rows.len() {
+                &rows[index]
+            } else {
+                &extra[index - rows.len()]
+            }
+        };
+        let keys = combined()
             .map(|row| row.name.to_lowercase())
             .collect::<Vec<_>>();
-        let mut order: Vec<_> = rows
-            .iter()
+        let mut order: Vec<_> = combined()
             .enumerate()
             .filter(|(index, row)| {
                 keys[*index].contains(&term)
@@ -78,8 +93,8 @@ impl FolderView {
             .map(|(index, _)| index)
             .collect();
         order.sort_unstable_by(|&a, &b| {
-            let left = &rows[a];
-            let right = &rows[b];
+            let left = at(a);
+            let right = at(b);
             (right.kind == Kind::Folder)
                 .cmp(&(left.kind == Kind::Folder))
                 .then_with(|| match self.sort {

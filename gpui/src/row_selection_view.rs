@@ -12,6 +12,37 @@ fn plain_modifiers(mods: gpui::Modifiers) -> bool {
     !mods.control && !mods.shift && !mods.alt && !mods.platform && !mods.function
 }
 
+/// Find a real public cell using the rendered geometry, not compressed selection indices.
+fn next_display_row(
+    order: &[usize],
+    public_count: usize,
+    current: Option<usize>,
+    offset: isize,
+) -> Option<usize> {
+    let public = |&index: &usize| order[index] < public_count;
+    let Some(last) = order.len().checked_sub(1) else {
+        return None;
+    };
+    let Some(current) = current else {
+        return if offset > 0 {
+            (0..=last).find(public)
+        } else {
+            (0..=last).rev().find(public)
+        };
+    };
+    let target = current.saturating_add_signed(offset).min(last);
+    if offset > 0 {
+        (target..=last)
+            .find(public)
+            .or_else(|| (current..target).rev().find(public))
+    } else {
+        (0..=target)
+            .rev()
+            .find(public)
+            .or_else(|| (target + 1..=current).find(public))
+    }
+}
+
 impl Browser {
     pub(super) fn click_visible_row(
         &mut self,
@@ -108,21 +139,14 @@ impl Browser {
             .level
             .geometry(tab.view.layout, width)
             .columns;
-        let order = tab.visible_order();
+        let order = tab.display_order();
         let Some(folder) = &tab.location else {
             return;
         };
-        if order.is_empty() {
-            return;
-        }
-        let current = tab
-            .visual_focus()
-            .and_then(|focus| order.iter().position(|&i| folder.rows[i].path == focus));
+        let current = tab.visual_focus().and_then(|path| tab.display_index(path));
         let offset = delta * if vertical { stride as isize } else { 1 };
-        let index = match current {
-            Some(at) => at.saturating_add_signed(offset).min(order.len() - 1),
-            None if delta > 0 => 0,
-            None => order.len() - 1,
+        let Some(index) = next_display_row(&order, folder.rows.len(), current, offset) else {
+            return;
         };
         let path = folder.rows[order[index]].path.clone();
         let id = tab.id;
@@ -173,5 +197,23 @@ impl Browser {
         {
             cx.notify();
         }
+    }
+}
+
+#[cfg(test)]
+mod display_navigation_tests {
+    use super::next_display_row;
+
+    #[test]
+    fn next_row_uses_visible_geometry_but_ignores_display_only_cells() {
+        let order = [4, 0, 1, 5, 2, 6, 3, 7];
+        assert_eq!(next_display_row(&order, 4, None, 3), Some(1));
+        assert_eq!(next_display_row(&order, 4, None, -3), Some(6));
+        assert_eq!(next_display_row(&order, 4, Some(2), 1), Some(4));
+        assert_eq!(next_display_row(&order, 4, Some(1), 3), Some(4));
+        assert_eq!(next_display_row(&order, 4, Some(4), -3), Some(1));
+        assert_eq!(next_display_row(&order, 4, Some(6), 3), Some(6));
+        assert_eq!(next_display_row(&order, 4, Some(1), -3), Some(1));
+        assert_eq!(next_display_row(&order, 0, None, 3), None);
     }
 }

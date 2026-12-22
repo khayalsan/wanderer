@@ -102,6 +102,8 @@ pub mod batch_rename;
 pub mod checked_batch_rename;
 pub mod copy_core;
 #[cfg(target_os = "linux")]
+pub mod copy_review;
+#[cfg(target_os = "linux")]
 #[path = "../../src-tauri/src/desktop_document_linux.rs"]
 pub mod desktop_document_linux;
 pub mod desktop_open;

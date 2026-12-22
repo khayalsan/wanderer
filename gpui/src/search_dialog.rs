@@ -245,6 +245,8 @@ mod tests {
             path: path.into(),
             parent: None,
             crumbs: vec![],
+            #[cfg(target_os = "linux")]
+            hidden_rows: vec![],
             rows: vec![],
         }
     }

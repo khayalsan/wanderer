@@ -166,6 +166,8 @@ mod tests {
             path: missing.clone(),
             parent: None,
             crumbs: vec![],
+            #[cfg(target_os = "linux")]
+            hidden_rows: vec![],
             rows: vec![],
         };
         assert!(panes.finish(read, Ok(location)));

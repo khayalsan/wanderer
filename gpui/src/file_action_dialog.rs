@@ -31,6 +31,8 @@ impl Browser {
                 parent: None,
                 crumbs: vec![],
                 rows: vec![],
+                #[cfg(target_os = "linux")]
+                hidden_rows: vec![],
             };
         let mut source = slim_folder(location);
         source.rows.push(file.clone());
