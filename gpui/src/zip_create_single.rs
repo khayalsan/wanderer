@@ -426,6 +426,211 @@ fn publish_once(parent: &Folder, stage: &File, output: &CStr) -> Result<(), Stri
     }
 }
 
+// The group workflow is separate from the ordinary singleton command.
+// No visual membership becomes an action target here: the host must
+// explicitly nominate these exact committed public rows for this one Review.
+pub const MIN_GROUP_MEMBERS: usize = 2;
+pub const MAX_GROUP_MEMBERS: usize = 8;
+pub const MAX_GROUP_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_GROUP_ARCHIVE: u64 = 34 * 1024 * 1024;
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct GroupMember {
+    pub source: PathBuf,
+    pub member: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct GroupReceipt {
+    pub members: Vec<GroupMember>,
+    pub total_size: u64,
+    pub output: PathBuf,
+}
+
+struct HeldGroupSource {
+    file: File,
+    stamp: Stamp,
+}
+
+pub struct ReviewedZipGroup {
+    receipt: GroupReceipt,
+    parent: Folder,
+    sources: Vec<HeldGroupSource>,
+    output: CString,
+    reviewed: Instant,
+}
+
+fn group_nomination(folder: &Path, sources: &[Row], output: &str) -> Result<GroupReceipt, String> {
+    validate_output_name(output)?;
+    if !(MIN_GROUP_MEMBERS..=MAX_GROUP_MEMBERS).contains(&sources.len()) {
+        return Err("Choose 2 to 8 files in one folder.".into());
+    }
+    if !checked_folder_path(folder) {
+        return Err("Choose one checked local folder.".into());
+    }
+    let output_folded = output.to_lowercase();
+    let mut names = std::collections::HashSet::with_capacity(sources.len());
+    let mut members = Vec::with_capacity(sources.len());
+    let mut total_size = 0_u64;
+    for source in sources {
+        const BAD_MEMBER: &str =
+            "Choose distinct ordinary files and a different archive name in their folder.";
+        if source.kind != Kind::File
+            || !safe_leaf(&source.name)
+            || source.path.as_os_str() != folder.join(&source.name).as_os_str()
+        {
+            return Err(BAD_MEMBER.into());
+        }
+        let folded = source.name.to_lowercase();
+        if folded == output_folded || !names.insert(folded) {
+            return Err(BAD_MEMBER.into());
+        }
+        let size = source.size.ok_or(STALE)?;
+        if source.modified.is_none() {
+            return Err(STALE.into());
+        }
+        if size > MAX_EACH {
+            return Err("Choose files no larger than 16 MiB each.".into());
+        }
+        total_size = total_size.checked_add(size).filter(|total| *total <= MAX_GROUP_BYTES)
+            .ok_or("The chosen files must total no more than 32 MiB.")?;
+        members.push(GroupMember {
+            source: source.path.clone(),
+            member: source.name.clone(),
+            size,
+        });
+    }
+    Ok(GroupReceipt {
+        members,
+        total_size,
+        output: folder.join(output),
+    })
+}
+
+/// Metadata-only worker review of two to eight explicitly nominated public
+/// rows. No member is skipped. Do not use the resulting display receipt as a
+/// write capability or claim it identified the inode before Review opened it.
+pub fn review_group(
+    folder: &Path,
+    sources: &[Row],
+    output_name: &str,
+) -> Result<ReviewedZipGroup, String> {
+    let receipt = group_nomination(folder, sources, output_name)?;
+    let output = CString::new(output_name).map_err(|_| "Choose one new .zip file name.")?;
+    let parent = Folder::open(folder)?;
+    parent.vacant(&output)?;
+    let mut held = Vec::<HeldGroupSource>::with_capacity(sources.len());
+    for (row, member) in sources.iter().zip(&receipt.members) {
+        let (pinned, stamp) = source_slot(&parent, &member.member, &member.source)?;
+        if !stamp.matches_listing(row)
+            || held.iter().any(|other| other.stamp.identity == stamp.identity)
+        {
+            return Err(STALE.into());
+        }
+        // The path is only the kernel descriptor of the pinned ordinary
+        // file. The displayed path is never opened for payload access.
+        let file = File::open(procfd(&pinned)).map_err(|_| "A reviewed file is unreadable.")?;
+        let source = HeldGroupSource { file, stamp };
+        check_group_source(&parent, member, &source)?;
+        held.push(source);
+    }
+    let group = ReviewedZipGroup {
+        receipt,
+        parent,
+        sources: held,
+        output,
+        reviewed: Instant::now(),
+    };
+    group.check()?;
+    Ok(group)
+}
+
+fn check_group_source(
+    parent: &Folder,
+    member: &GroupMember,
+    source: &HeldGroupSource,
+) -> Result<(), String> {
+    require_path(&source.file, &member.source)?;
+    let (_, named) = source_slot(parent, &member.member, &member.source)?;
+    if named != source.stamp || Stamp::read(&source.file)? != source.stamp {
+        return Err(STALE.into());
+    }
+    check_protections(&source.file)?;
+    if Stamp::read(&source.file)? != source.stamp {
+        return Err(STALE.into());
+    }
+    Ok(())
+}
+
+impl ReviewedZipGroup {
+    pub fn receipt(&self) -> &GroupReceipt {
+        &self.receipt
+    }
+
+    fn check(&self) -> Result<(), String> {
+        if self.reviewed.elapsed() >= REVIEW_TTL {
+            return Err(EXPIRED.into());
+        }
+        self.parent.check()?;
+        for (member, source) in self.receipt.members.iter().zip(&self.sources) {
+            check_group_source(&self.parent, member, source)?;
+        }
+        self.parent.check()?;
+        self.parent.vacant(&self.output)
+    }
+
+    /// Consume one reviewed cohort. The checked snapshots are bounded, but
+    /// separate reads do not make the group an atomic filesystem snapshot.
+    pub fn apply(mut self) -> Result<Publication, String> {
+        self.check()?;
+        let mut inputs = Vec::with_capacity(self.sources.len());
+        for (member, source) in self.receipt.members.iter().zip(&mut self.sources) {
+            check_group_source(&self.parent, member, source)?;
+            let bytes = read_exact_snapshot(&mut source.file, source.stamp.len)?;
+            check_group_source(&self.parent, member, source)?;
+            inputs.push(Input {
+                name: member.member.clone(),
+                bytes,
+            });
+        }
+        self.check()?;
+
+        let mut stage = anonymous(&self.parent)?;
+        let identity = stage_identity(&self.parent, &stage, 0, 0)?;
+        write_zip(&mut stage, inputs)?;
+        let written = stage.metadata().map_err(|_| STAGE)?;
+        let complete = written.len();
+        let modified = (written.mtime(), written.mtime_nsec());
+        if complete > MAX_GROUP_ARCHIVE {
+            return Err("The complete ZIP exceeds the 34 MiB archive limit.".into());
+        }
+        self.check()?;
+        if complete < 22 || stage_identity(&self.parent, &stage, 0, complete)? != identity
+            || modification(&stage)? != modified
+        {
+            return Err(STAGE.into());
+        }
+        publish_once(&self.parent, &stage, &self.output)?;
+        let confirmed = stage.sync_all().is_ok()
+            && self.parent.fd.sync_all().is_ok()
+            && self.parent.check().is_ok()
+            && (|| -> Result<bool, String> {
+                let leaf = self.output.to_str().map_err(|_| STAGE)?;
+                let named = open_beneath(&self.parent.fd, Path::new(leaf), libc::O_PATH, 0)?;
+                require_path(&named, &self.receipt.output)?;
+                Ok(stage_identity(&self.parent, &named, 1, complete)? == identity
+                    && modification(&named)? == modified
+                    && self.parent.check().is_ok())
+            })().unwrap_or(false);
+        Ok(if confirmed {
+            Publication::Created(self.receipt.output)
+        } else {
+            Publication::CreatedNeedsVerification
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -466,5 +671,71 @@ mod tests {
             assert!(!known_plain_flags(REQUIRED_PROTECTION_MASK ^ required, 0));
             assert!(!known_plain_flags(REQUIRED_PROTECTION_MASK, required));
         }
+    }
+
+    fn group_row(name: &str, size: u64) -> Row {
+        Row {
+            name: name.into(),
+            path: Path::new("/fixture/zip").join(name),
+            kind: Kind::File,
+            size: Some(size),
+            modified: Some(17),
+        }
+    }
+
+    #[test]
+    fn group_nomination_preserves_exact_member_order_and_budget() {
+        let folder = Path::new("/fixture/zip");
+        let rows = [group_row("Z.txt", MAX_EACH), group_row("A.txt", MAX_EACH)];
+        let planned = group_nomination(folder, &rows, "bundle.zip").unwrap();
+        assert_eq!(planned.members[0].member, "Z.txt");
+        assert_eq!(planned.members[0].source, folder.join("Z.txt"));
+        assert_eq!(planned.members[1].member, "A.txt");
+        assert_eq!(planned.total_size, MAX_GROUP_BYTES);
+        assert_eq!(planned.output, folder.join("bundle.zip"));
+
+        assert!(group_nomination(folder, &rows[..1], "bundle.zip").is_err());
+        let full: Vec<_> = (0..MAX_GROUP_MEMBERS)
+            .map(|n| group_row(&format!("{n}.txt"), 1))
+            .collect();
+        assert_eq!(
+            group_nomination(folder, &full, "bundle.zip").unwrap().members.len(),
+            MAX_GROUP_MEMBERS,
+        );
+        let mut overflow = full;
+        overflow.push(group_row("extra.txt", 1));
+        assert!(group_nomination(folder, &overflow, "bundle.zip").is_err());
+        let over_total = [rows[0].clone(), rows[1].clone(), group_row("extra.txt", 1)];
+        assert!(group_nomination(folder, &over_total, "bundle.zip").is_err());
+        let over_one = [rows[0].clone(), group_row("extra.txt", MAX_EACH + 1)];
+        assert!(group_nomination(folder, &over_one, "bundle.zip").is_err());
+    }
+
+    #[test]
+    fn group_nomination_refuses_any_invalid_or_ambiguous_row() {
+        let folder = Path::new("/fixture/zip");
+        let source = group_row("Z.txt", 1);
+        assert!(group_nomination(
+            folder, &[source.clone(), group_row("z.TXT", 1)], "bundle.zip",
+        ).is_err());
+        assert!(group_nomination(
+            folder, &[source.clone(), group_row("BUNDLE.ZIP", 1)], "bundle.zip",
+        ).is_err());
+        let mut bad = group_row("extra.txt", 1);
+        bad.kind = Kind::Folder;
+        assert!(group_nomination(folder, &[source.clone(), bad.clone()], "bundle.zip").is_err());
+        bad.kind = Kind::Link;
+        assert!(group_nomination(folder, &[source.clone(), bad], "bundle.zip").is_err());
+
+        let mut stale = group_row("extra.txt", 1);
+        stale.path = Path::new("/fixture/another").join("extra.txt");
+        assert!(group_nomination(folder, &[source.clone(), stale], "bundle.zip").is_err());
+
+        let mut unknown = group_row("extra.txt", 1);
+        unknown.modified = None;
+        assert!(group_nomination(folder, &[source.clone(), unknown], "bundle.zip").is_err());
+        assert!(group_nomination(
+            folder, &[source, group_row("sub/extra.txt", 1)], "bundle.zip",
+        ).is_err());
     }
 }
