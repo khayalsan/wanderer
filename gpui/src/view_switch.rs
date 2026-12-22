@@ -4,6 +4,8 @@ use super::*;
 use gpui::{Role, Toggled};
 use wanderer_gpui::theme_palette::Palette;
 
+mod hover_tip;
+
 const DURATION: Duration = Duration::from_millis(215);
 const CELL: f32 = 40.;
 const GAP: f32 = 2.;
@@ -91,6 +93,9 @@ impl Browser {
         palette: Palette,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
+        let hover_owner = (!self.file_keyboard_blocked() && pane == self.state.active_id())
+            .then(|| self.state.active_folder_origin())
+            .flatten();
         div()
             .id("files-layout-switch")
             .role(Role::Group)
@@ -126,13 +131,14 @@ impl Browser {
                 .into_iter()
                 .map(|(layout, tool, label)| {
                     let selected = active == layout;
+                    let title = match layout {
+                        Layout::List => "List view",
+                        Layout::Grid => "Grid view",
+                    };
                     let segment = div()
                         .id(label)
                         .role(Role::Button)
-                        .aria_label(match layout {
-                            Layout::List => "List view",
-                            Layout::Grid => "Grid view",
-                        })
+                        .aria_label(title)
                         .aria_toggled(if selected {
                             Toggled::True
                         } else {
@@ -165,6 +171,9 @@ impl Browser {
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.change_view(pane, window, cx, |view| view.layout = layout);
                         }));
+                    let segment = segment.when_some(hover_owner.clone(), |segment, folder| {
+                        hover_tip::decorate(segment, cx.entity().downgrade(), folder, title, palette)
+                    });
                     self.file_toolbar_tool(pane, tool, segment, cx)
                 }),
             )

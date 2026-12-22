@@ -309,3 +309,5 @@ The preview focuses on browsing: tabs, independently navigable split panes, hist
 - The client title rail uses a subtle theme accent wash with a solid fallback when contrast is too low. Linux/X11 wide and narrow checks preserved the controls, tabs, navigation, Details, and split panes. This is not a Windows or Wayland paint check.
 
 - A dormant native Tag labels format preserves canonical names, stable IDs, and order without accepting assignments, paths, or unknown fields. This codec does not read or write profiles, import 1.5 data, or add any user-facing controls.
+
+- The active pane’s List/Grid control shows themed mouse hover hints without changing visible labels or shortcut/Tab activation. Linux/X11 checks verified the small overlay, exact idle restoration, and dismissal when switching pane, opening Settings, resizing, or losing window focus. Native Windows, Wayland, and touch were not tested.
