@@ -278,6 +278,19 @@ impl Panes {
             && self.is_visual_selection_current(&origin.view)
     }
 
+    /// Plans public direct-child names from the active pane's exact view.
+    /// No selection or file-action receipt is taken or produced.
+    pub fn plan_pane_sizes(
+        &self,
+        origin: &PaneTypesOrigin,
+    ) -> Result<crate::pane_sizes::Plan, crate::pane_sizes::Rejected> {
+        if !self.is_folder_types_current(origin) {
+            return Err(crate::pane_sizes::Rejected::StaleProjection);
+        }
+        let location = &origin.view.location;
+        crate::pane_sizes::project(&location.path, &location.rows, &origin.view.order)
+    }
+
     pub fn set_folder_types(&mut self, origin: &PaneTypesOrigin, types: FolderTypes) -> bool {
         self.is_folder_types_current(origin) && self.active_mut().tab_mut().set_folder_types(types)
     }
@@ -925,6 +938,53 @@ mod tests {
         let next = panes.begin(pane, "/another".into(), Intent::Open).unwrap();
         assert!(panes.finish(next, Ok(location("/another"))));
         assert!(!panes.active().tab().folder_types().is_active());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn size_plan_uses_the_asserted_public_projection_not_hidden_or_peer() {
+        let mut panes = Panes::new();
+        let left = PaneId::Primary;
+        let mut folder = listed_fixture();
+        let hidden = crate::navigation::Row {
+            name: ".hidden".into(),
+            path: folder.path.join(".hidden"),
+            kind: Kind::Folder,
+            size: None,
+            modified: None,
+        };
+        folder.hidden_rows.push(hidden);
+        let load = panes
+            .begin(left, folder.path.clone(), Intent::Open)
+            .unwrap();
+        assert!(panes.finish(load, Ok(folder)));
+        assert!(panes.active_mut().tab_mut().toggle_hidden());
+        let right = panes.open_split();
+        panes.active_mut().tab_mut().set_query("reviews".into());
+        let exact = panes.folder_types_origin().unwrap();
+        let plan = panes.plan_pane_sizes(&exact).unwrap();
+        assert_eq!(
+            plan.child_hints().collect::<Vec<_>>(),
+            [std::ffi::OsStr::new("reviews")]
+        );
+        assert!(panes.ordinary_selection_origin().is_none());
+        panes.active_mut().tab_mut().set_query(String::new());
+        assert_eq!(
+            panes.plan_pane_sizes(&exact),
+            Err(crate::pane_sizes::Rejected::StaleProjection)
+        );
+        let exact = panes.folder_types_origin().unwrap();
+        let plan = panes.plan_pane_sizes(&exact).unwrap();
+        assert_eq!(
+            plan.child_hints().collect::<Vec<_>>(),
+            [std::ffi::OsStr::new("reviews")]
+        );
+        assert!(panes.activate(right));
+        assert!(panes.activate(left));
+        assert_eq!(
+            panes.plan_pane_sizes(&exact),
+            Err(crate::pane_sizes::Rejected::StaleProjection)
+        );
     }
 
     #[test]
