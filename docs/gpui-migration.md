@@ -317,3 +317,5 @@ The preview focuses on browsing: tabs, independently navigable split panes, hist
 - The Details header uses a heavier label and a subtle divider inspired by 1.5. Native Linux/X11 comparisons at fixed 100% and 125% found no changes outside the header, including with an empty or selected item and wide or narrow panes. Dock drag and Escape-to-cancel remained intact at 100%.
 
 - A dormant Linux prototype can append one immutable label revision to a pre-existing checked private store. It never enrolls a store, replaces a revision, or retries after uncertainty. Synthetic tests cover stale receipts, real lock contention, occupied slots and uncertain post-publication checks. Settings and migration are not connected.
+
+- A pure native Tags review model proposes Create and Delete label changes by stable ID. It rejects invalid or duplicate submissions without making a partial candidate; it does not create, save or associate labels or add a Settings control.
