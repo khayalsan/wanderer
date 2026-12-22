@@ -285,3 +285,5 @@ The preview focuses on browsing: tabs, independently navigable split panes, hist
 - A dormant media reader returns at most 32 MiB of checked bytes and a container candidate, using the 1.5 extension/header pairs. Changed or redirected sources are refused and cancellation is honored between reads. This does not identify tracks, decode or play media, open a helper, or add an app preview route.
 
 - Crop can combine rotations and either flip on Linux/X11. The preview is recomputed from the checked original. Returning to the original orientation restores the editable crop and filename. Native checks covered both diagonal orders, the 180° combination, the narrow footer, cancellation, resize, a replaced source, and a late occupied destination.
+
+- A dormant Linux text-copy path can consume one current reviewed draft and create its exact bytes in a new private sibling. It does not change the original or replace an existing file, and it keeps uncertain outcomes explicit. Normal text editing and saving are not enabled.

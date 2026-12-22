@@ -1,4 +1,4 @@
-//! Explicit sibling-only publication. The source is never opened for writing.
+//! Explicit, reviewed sibling-only publication. The source is never opened for writing.
 use super::{
     INVALID_TEXT, MAX_BYTES, Object, PreparedTextDraft, STALE, TOO_LARGE, open_beneath, paths,
     require_path,
@@ -64,7 +64,8 @@ fn text_bytes(text: &str) -> Result<&[u8], String> {
     Ok(text.as_bytes())
 }
 
-/// An immutable in-memory payload. The type has no filesystem operation.
+/// An immutable, one-shot copy payload. Only consuming a still-current
+/// review produces an owned proposal; borrowing it for display cannot publish.
 pub struct TextCopyProposal {
     source: Arc<PreparedTextDraft>,
     leaf: Box<str>,
@@ -83,11 +84,32 @@ impl TextCopyProposal {
     pub fn exact_bytes(&self) -> &[u8] {
         self.exact.as_bytes()
     }
+
+    /// Publish exactly the reviewed bytes under the reviewed sibling name.
+    ///
+    /// The checked source and destination folder are revalidated. The original
+    /// is never written, and any existing destination is left untouched.
+    /// The caller must own the current modal/job lifetime before invoking this;
+    /// the consumed proposal does not observe later UI changes. Any outcome,
+    /// including an error or an uncertain creation, consumes the proposal.
+    ///
+    /// ```compile_fail,E0382
+    /// use wanderer_gpui::checked_text_draft::TextCopyProposal;
+    ///
+    /// fn duplicate(proposal: TextCopyProposal) {
+    ///     let _ = proposal.publish();
+    ///     let _ = proposal.publish();
+    /// }
+    /// ```
+    pub fn publish(self) -> Result<SaveAsOutcome, String> {
+        self.source.publish_copy(&self.leaf, self.exact.as_bytes())
+    }
 }
 
 /// A non-clonable review of one checked source snapshot and draft revision.
 /// Dropping it cancels the review, with no effects. It does not reserve
-/// a name, revalidate the filesystem, or grant permission to publish.
+/// a name or revalidate the filesystem. It must be checked against the
+/// current source, draft and name before it can yield a publishable proposal.
 pub struct ReviewedTextCopy {
     proposal: TextCopyProposal,
     generation: Arc<()>,
@@ -99,7 +121,7 @@ impl ReviewedTextCopy {
     }
 
     /// Consume this review once, even if stale. The caller must separately
-    /// check its live modal and pane lifetime. The proposal is still inert.
+    /// check its live modal and pane lifetime. This does not touch the filesystem.
     pub fn take_if_current(
         self,
         source: &Arc<PreparedTextDraft>,
@@ -148,13 +170,18 @@ impl PreparedTextDraft {
         })
     }
 
-    /// Explicitly creates a new private .txt file beside the prepared source.
-    /// Never overwrites, accepts no destination directory, and stores the
-    /// supplied UTF-8 verbatim. No source metadata is copied.
-    pub fn save_as(&self, name: &str, text: &str) -> Result<SaveAsOutcome, String> {
+    // Keep the original arbitrary-input entry point only for low-level writer
+    // tests. Production publication always consumes an exact reviewed payload.
+    #[cfg(test)]
+    fn save_as(&self, name: &str, text: &str) -> Result<SaveAsOutcome, String> {
         let name = leaf_name(name)?;
         let bytes = text_bytes(text)?;
         self.ensure_distinct_copy_name(name)?;
+        self.publish_copy(name, bytes)
+    }
+
+    // Callers in this module already validated the leaf, content and distinct name.
+    fn publish_copy(&self, name: &str, bytes: &[u8]) -> Result<SaveAsOutcome, String> {
         let stage = StagedText::write(self, bytes)?;
         let leaf = CString::new(name).map_err(|_| NAME)?;
         stage.publish(&leaf, name)
@@ -448,6 +475,88 @@ mod tests {
         );
         assert_eq!(fs::read(&fixture.source).unwrap(), source.text().as_bytes());
         assert_eq!(fs::read_dir(&fixture.parent).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn current_review_publishes_only_the_exact_private_sibling() {
+        let fixture = Fixture::new();
+        let original = "\u{feff}one\r\ntwo\rthree\n";
+        fs::write(&fixture.source, original).unwrap();
+        let source = Arc::new(fixture.draft());
+        let original_meta = fs::metadata(&fixture.source).unwrap();
+        let mut draft = TextDraft::from_bytes(source.text().as_bytes()).unwrap();
+        draft.move_caret(crate::text_draft_buffer::Motion::DocumentEnd, false);
+        draft.insert("last 🧭\t").unwrap();
+        let expected = format!("{original}last 🧭\t");
+        let review = source.review_copy(&draft, "  Reviewed β.txt  ").unwrap();
+        let proposal = review
+            .take_if_current(&source, &draft, "Reviewed β.txt")
+            .unwrap();
+        assert_eq!(fs::read_dir(&fixture.parent).unwrap().count(), 1);
+        let destination = fixture.parent.join("Reviewed β.txt");
+        assert_eq!(
+            proposal.publish().unwrap(),
+            SaveAsOutcome::Created(destination.clone())
+        );
+        assert_eq!(fs::read(&destination).unwrap(), expected.as_bytes());
+        let output = fs::metadata(destination).unwrap();
+        assert_eq!((output.mode() & 0o7777, output.nlink()), (0o600, 1));
+        assert_eq!(fs::read(&fixture.source).unwrap(), original.as_bytes());
+        let source_meta = fs::metadata(&fixture.source).unwrap();
+        let unchanged = |m: fs::Metadata| {
+            (
+                m.ino(),
+                m.mode(),
+                m.mtime(),
+                m.mtime_nsec(),
+                m.ctime(),
+                m.ctime_nsec(),
+            )
+        };
+        assert_eq!(unchanged(source_meta), unchanged(original_meta));
+        assert_eq!(fs::read_dir(&fixture.parent).unwrap().count(), 2);
+        source.verify().unwrap();
+    }
+
+    #[test]
+    fn consumed_review_cannot_publish_if_original_is_replaced_with_identical_bytes() {
+        let fixture = Fixture::new();
+        let source = Arc::new(fixture.draft());
+        let draft = TextDraft::from_bytes(source.text().as_bytes()).unwrap();
+        let proposal = source
+            .review_copy(&draft, "Copy.txt")
+            .unwrap()
+            .take_if_current(&source, &draft, "Copy.txt")
+            .unwrap();
+        let old = fixture.parent.join("Old original.txt");
+        fs::rename(&fixture.source, &old).unwrap();
+        fs::write(&fixture.source, source.text()).unwrap();
+        assert_eq!(proposal.publish().unwrap_err(), STALE);
+        assert!(!fixture.parent.join("Copy.txt").exists());
+        assert_eq!(fs::read(old).unwrap(), source.text().as_bytes());
+        assert_eq!(fs::read(&fixture.source).unwrap(), source.text().as_bytes());
+        assert_eq!(fs::read_dir(&fixture.parent).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn consumed_review_leaves_a_late_collision_and_original_untouched() {
+        let fixture = Fixture::new();
+        let source = Arc::new(fixture.draft());
+        let mut draft = TextDraft::from_bytes(source.text().as_bytes()).unwrap();
+        draft.insert("explicitly reviewed").unwrap();
+        let proposal = source
+            .review_copy(&draft, "Taken.txt")
+            .unwrap()
+            .take_if_current(&source, &draft, "Taken.txt")
+            .unwrap();
+        let destination = fixture.parent.join("Taken.txt");
+        fs::write(&destination, b"other writer's bytes").unwrap();
+        let inode = fs::metadata(&destination).unwrap().ino();
+        assert_eq!(proposal.publish().unwrap_err(), EXISTS);
+        assert_eq!(fs::read(&destination).unwrap(), b"other writer's bytes");
+        assert_eq!(fs::metadata(destination).unwrap().ino(), inode);
+        assert_eq!(fs::read(&fixture.source).unwrap(), source.text().as_bytes());
+        assert_eq!(fs::read_dir(&fixture.parent).unwrap().count(), 2);
     }
 
     #[test]
