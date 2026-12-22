@@ -60,12 +60,20 @@ impl Form {
 }
 
 impl Browser {
-    fn archive_member_selected(&mut self, id: u64, index: usize, cx: &mut Context<Self>) -> bool {
+    fn archive_member_selected(
+        &mut self,
+        id: u64,
+        flat_generation: &Rc<()>,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let current = self.preview_scope();
         let Some(preview) = self.quick_preview.as_mut().filter(|preview| {
             preview.id == id
                 && current.as_ref() == Some(&preview.scope)
                 && preview.extract.is_none()
+                && !preview.zip_folders.in_folders()
+                && Rc::ptr_eq(&preview.zip_folders.generation, flat_generation)
         }) else {
             return false;
         };
@@ -97,6 +105,11 @@ impl Browser {
             return false;
         };
         let keys = &event.keystroke;
+        if preview.zip_folders.in_folders() {
+            // No archive member gets action authority in this display-only view.
+            return keys.key == "enter"
+                || (keys.modifiers.alt && matches!(keys.key.as_str(), "up" | "down"));
+        }
         if !keys.modifiers.modified() && keys.key == "enter" {
             if preview.archive_selected.is_some() {
                 self.open_extract_form(window, cx);
@@ -129,9 +142,10 @@ impl Browser {
                 .find(|&i| !entries.entries[i].directory)
         };
         let id = preview.id;
+        let flat_generation = preview.zip_folders.generation.clone();
         let scroll = preview.archive_scroll.clone();
         if let Some(next) = next
-            && self.archive_member_selected(id, next, cx)
+            && self.archive_member_selected(id, &flat_generation, next, cx)
         {
             scroll.scroll_to_item(
                 next,
@@ -148,6 +162,7 @@ impl Browser {
     pub(super) fn archive_member_row(
         row: Div,
         id: u64,
+        flat_generation: Rc<()>,
         index: usize,
         selected: Option<usize>,
         ink: u32,
@@ -161,7 +176,7 @@ impl Browser {
             .hover(move |row| row.bg(rgb(if active { accent } else { hover })))
             .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
                 let _ = browser.update(cx, |this, cx| {
-                    this.archive_member_selected(id, index, cx);
+                    this.archive_member_selected(id, &flat_generation, index, cx);
                 });
             })
     }
@@ -171,7 +186,11 @@ impl Browser {
         let Some(preview) = self
             .quick_preview
             .as_mut()
-            .filter(|p| current.as_ref() == Some(&p.scope) && p.extract.is_none())
+            .filter(|p| {
+                current.as_ref() == Some(&p.scope)
+                    && p.extract.is_none()
+                    && !p.zip_folders.in_folders()
+            })
         else {
             return;
         };
@@ -410,6 +429,8 @@ impl Browser {
             return div();
         }
         let enabled = preview.archive_selected.is_some();
+        let id = preview.id;
+        let flat_generation = preview.zip_folders.generation.clone();
         div()
             .flex()
             .items_center()
@@ -431,7 +452,15 @@ impl Browser {
                     .role(gpui::Role::Button)
                     .when(!enabled, |button| button.opacity(0.55))
                     .on_click(
-                        cx.listener(|this, _, window, cx| this.open_extract_form(window, cx)),
+                        cx.listener(move |this, _, window, cx| {
+                            if this.quick_preview.as_ref().is_some_and(|preview| {
+                                preview.id == id
+                                    && !preview.zip_folders.in_folders()
+                                    && Rc::ptr_eq(&preview.zip_folders.generation, &flat_generation)
+                            }) {
+                                this.open_extract_form(window, cx);
+                            }
+                        }),
                     ),
             )
     }

@@ -6,6 +6,9 @@ mod crop;
 #[cfg(target_os = "linux")]
 #[path = "quick_preview_extract.rs"]
 mod extract;
+#[cfg(target_os = "linux")]
+#[path = "quick_preview_zip_folders.rs"]
+mod zip_folders;
 #[path = "quick_preview_picture.rs"]
 mod picture;
 #[cfg(target_os = "linux")]
@@ -169,6 +172,8 @@ pub(super) struct QuickPreview {
     archive_scroll: UniformListScrollHandle,
     #[cfg(target_os = "linux")]
     archive_selected: Option<usize>,
+    #[cfg(target_os = "linux")]
+    zip_folders: zip_folders::View,
     #[cfg(target_os = "linux")]
     extract: Option<extract::Form>,
     #[cfg(target_os = "linux")]
@@ -355,6 +360,8 @@ impl Browser {
             archive_scroll: UniformListScrollHandle::new(),
             #[cfg(target_os = "linux")]
             archive_selected: None,
+            #[cfg(target_os = "linux")]
+            zip_folders: Default::default(),
             #[cfg(target_os = "linux")]
             extract: None,
             #[cfg(target_os = "linux")]
@@ -653,7 +660,13 @@ impl Browser {
         }
         let (scroll, row) = match &preview.phase {
             Phase::Text { .. } => (preview.text_scroll.clone(), 22.),
-            Phase::Archive(_) => (preview.archive_scroll.0.borrow().base_handle.clone(), 34.),
+            Phase::Archive(_) => {
+                #[cfg(target_os = "linux")]
+                let scroll = preview.zip_folders.scroll().unwrap_or(&preview.archive_scroll);
+                #[cfg(not(target_os = "linux"))]
+                let scroll = &preview.archive_scroll;
+                (scroll.0.borrow().base_handle.clone(), 34.)
+            }
             _ => return,
         };
         let position = scroll.offset();
@@ -666,6 +679,10 @@ impl Browser {
         ) else {
             return;
         };
+        #[cfg(target_os = "linux")]
+        if preview.zip_folders.in_folders() {
+            preview.zip_folders.cancel_press();
+        }
         scroll.set_offset(point(position.x, px(next)));
         cx.stop_propagation();
         cx.notify();
@@ -730,6 +747,8 @@ impl Browser {
         let reduced = self.reduce_motion(cx);
         #[cfg(target_os = "linux")]
         let crop_control = self.visible_crop_control();
+        #[cfg(target_os = "linux")]
+        let zip_folder_owner = self.zip_folder_owner();
         let preview = self.quick_preview.as_mut()?;
         if let Phase::Raster(picture) = &mut preview.phase {
             picture.prepare(window, cx);
@@ -812,13 +831,19 @@ impl Browser {
                         .font_family("monospace")
                         .child(value.clone()),
                 ),
+            #[cfg(target_os = "linux")]
+            Phase::Archive(_) if preview.zip_folders.in_folders() => {
+                Self::zip_folder_body(&preview.zip_folders, zip_folder_owner.clone(), cx)
+                    .unwrap_or_else(div)
+            }
             Phase::Archive(entries) => {
                 let count = entries.entries.len();
                 let members = entries.clone();
                 #[cfg(target_os = "linux")]
-                let (selected, preview_id, browser) = (
+                let (selected, preview_id, flat_generation, browser) = (
                     preview.archive_selected,
                     preview.id,
+                    preview.zip_folders.generation.clone(),
                     cx.entity().downgrade(),
                 );
                 #[cfg(target_os = "linux")]
@@ -892,6 +917,7 @@ impl Browser {
                                             return Self::archive_member_row(
                                                 row,
                                                 preview_id,
+                                                flat_generation.clone(),
                                                 index,
                                                 selected,
                                                 palette.ink,
@@ -978,6 +1004,13 @@ impl Browser {
         let show_close = preview.crop.is_none();
         #[cfg(not(target_os = "linux"))]
         let show_close = true;
+        #[cfg(target_os = "linux")]
+        let header = header.when_some(
+            zip_folder_owner.filter(|_| position >= 1. && pane_width >= 218.),
+            |header, owner| {
+                header.child(Self::zip_folder_switch(owner, preview.zip_folders.in_folders(), cx))
+            },
+        );
         let header = header.when(show_close, |header| {
             header.child(
                 button(cx, "close-preview", "Close")
