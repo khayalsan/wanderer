@@ -2,6 +2,10 @@ use super::*;
 use wanderer_gpui::folder_compare::{self, Pair, ResultKind};
 
 const PAGE: usize = 100;
+const FILTER_WIDTH: f32 = 226.;
+const FILTER_ROW: f32 = 30.;
+const FILTER_GAP: f32 = 4.;
+const REVEAL: f32 = 0.11;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FilterChoice {
@@ -28,6 +32,17 @@ impl FilterChoice {
             Self::All => true,
         }
     }
+    fn index(self) -> usize {
+        FILTERS
+            .iter()
+            .position(|choice| *choice == self)
+            .expect("known comparison filter")
+    }
+
+    fn stepped(self, delta: isize) -> Self {
+        FILTERS[(self.index() as isize + delta).rem_euclid(FILTERS.len() as isize) as usize]
+    }
+
     fn label(self) -> &'static str {
         match self {
             Self::Differences => "Differences",
@@ -35,6 +50,21 @@ impl FilterChoice {
             Self::All => "All names",
         }
     }
+}
+
+struct ComparePicker {
+    cursor: Option<FilterChoice>,
+    opened: Instant,
+    scroll: gpui::ScrollHandle,
+}
+
+fn filter_reveal(elapsed: f32, reduced: bool) -> (f32, f32) {
+    let progress = if reduced {
+        1.
+    } else {
+        (elapsed / REVEAL).clamp(0., 1.)
+    };
+    (FILTER_GAP * progress, 0.72 + 0.28 * progress)
 }
 
 pub(super) struct CompareDialog {
@@ -45,6 +75,7 @@ pub(super) struct CompareDialog {
     totals: [usize; 7],
     filter: FilterChoice,
     page: usize,
+    picker: Option<ComparePicker>,
 }
 
 impl Browser {
@@ -100,6 +131,7 @@ impl Browser {
             totals: [0; 7],
             filter: FilterChoice::Differences,
             page: 0,
+            picker: None,
         });
         self.sort_menu = None;
         self.compare_focus.focus(window, cx);
@@ -141,15 +173,331 @@ impl Browser {
         }
     }
 
-    pub(super) fn compare_overlay(&self, window: &Window, cx: &Context<Self>) -> Option<Div> {
+    fn toggle_compare_picker(&mut self, id: u64, cx: &mut Context<Self>) {
+        if let Some(dialog) = self
+            .compare_dialog
+            .as_mut()
+            .filter(|dialog| dialog.id == id && dialog.rows.is_some())
+        {
+            dialog.picker = if dialog.picker.is_some() {
+                None
+            } else {
+                let scroll = gpui::ScrollHandle::new();
+                scroll.scroll_to_item(dialog.filter.index());
+                Some(ComparePicker {
+                    cursor: None,
+                    opened: Instant::now(),
+                    scroll,
+                })
+            };
+            cx.notify();
+        }
+    }
+
+    fn dismiss_compare_picker(&mut self, id: u64, cx: &mut Context<Self>) -> bool {
+        let removed = self
+            .compare_dialog
+            .as_mut()
+            .filter(|dialog| dialog.id == id)
+            .and_then(|dialog| dialog.picker.take())
+            .is_some();
+        if removed {
+            cx.notify();
+        }
+        removed
+    }
+
+    pub(super) fn escape_compare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.compare_dialog.as_ref().map(|dialog| dialog.id) {
+            if !self.dismiss_compare_picker(id, cx) {
+                self.close_compare(window, cx);
+            }
+        }
+    }
+
+    fn commit_compare_filter(&mut self, id: u64, filter: FilterChoice, cx: &mut Context<Self>) {
+        if !self.dismiss_compare_picker(id, cx) {
+            return;
+        }
+        let dialog = self
+            .compare_dialog
+            .as_mut()
+            .expect("picker belonged to the current dialog");
+        if dialog.filter != filter {
+            dialog.filter = filter;
+            dialog.page = 0;
+        }
+        cx.notify();
+    }
+
+    fn compare_filter_key(&mut self, id: u64, event: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
+        let Some(dialog) = self
+            .compare_dialog
+            .as_mut()
+            .filter(|dialog| dialog.id == id && dialog.rows.is_some())
+        else {
+            return;
+        };
+        let mods = event.keystroke.modifiers;
+        if mods.control || mods.platform || mods.function {
+            return;
+        }
+        let key = event.keystroke.key.as_str();
+        if mods.alt {
+            if key == "down" && dialog.picker.is_none() {
+                self.toggle_compare_picker(id, cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
+        let Some(picker) = dialog.picker.as_mut() else {
+            if key == "down" {
+                self.toggle_compare_picker(id, cx);
+                cx.stop_propagation();
+            }
+            return;
+        };
+        let current = picker.cursor.unwrap_or(dialog.filter);
+        match key {
+            "up" => picker.cursor = Some(current.stepped(-1)),
+            "down" => picker.cursor = Some(current.stepped(1)),
+            "home" => picker.cursor = FILTERS.first().copied(),
+            "end" => picker.cursor = FILTERS.last().copied(),
+            "escape" | "tab" => {
+                self.dismiss_compare_picker(id, cx);
+                cx.stop_propagation();
+                return;
+            }
+            _ => return,
+        }
+        if let Some(choice) = picker.cursor {
+            picker.scroll.scroll_to_item(choice.index());
+        }
+        cx.notify();
+        cx.stop_propagation();
+    }
+
+    fn compare_filter_picker(
+        &self,
+        dialog: &CompareDialog,
+        window: &mut Window,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let palette = workspace_palette::get(cx);
+        let id = dialog.id;
+        let opened = dialog.picker.as_ref();
+        let label = |choice: FilterChoice| {
+            format!("{} ({})", choice.label(), dialog.totals[choice.index()])
+        };
+        let trigger = Rc::new(Cell::new(None::<Bounds<gpui::Pixels>>));
+        let measured = Rc::clone(&trigger);
+        let selected = label(dialog.filter);
+
+        div()
+            .id("compare-filter-picker")
+            .relative()
+            .w(px(FILTER_WIDTH))
+            .max_w_full()
+            .child(
+                div()
+                    .id("compare-filter-trigger")
+                    .w_full()
+                    .h(px(30.))
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(|style| style.bg(rgb(palette.control_hover)))
+                    .justify_between()
+                    .gap_2()
+                    .border_1()
+                    .border_color(rgb(palette.line))
+                    .bg(rgb(palette.toolbar))
+                    .role(gpui::Role::Button)
+                    .aria_label(format!("Show {selected}"))
+                    .aria_expanded(opened.is_some())
+                    .aria_keyshortcuts("Alt+ArrowDown")
+                    .track_focus(&self.compare_focus)
+                    .focus_visible(|style| style.bg(rgb(palette.control_hover)))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .min_w_0()
+                            .child(div().text_xs().text_color(rgb(palette.muted)).child("Show"))
+                            .child(div().truncate().child(selected)),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(palette.muted))
+                            .child(if opened.is_some() { "▴" } else { "▾" }),
+                    )
+                    .when(opened.is_some(), |button| {
+                        button.bg(rgb(palette.accent_soft))
+                    })
+                    .when(dialog.rows.is_none(), |button| {
+                        button
+                            .cursor(gpui::CursorStyle::Arrow)
+                            .text_color(rgb(palette.muted))
+                    })
+                    .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                        // GPUI synthesizes Enter/Space as a single activation on key-up.
+                        // Handling those as raw key-downs as well would reopen the picker.
+                        let selection = this
+                            .compare_dialog
+                            .as_ref()
+                            .filter(|dialog| dialog.id == id && event.is_keyboard())
+                            .and_then(|dialog| {
+                                dialog
+                                    .picker
+                                    .as_ref()
+                                    .map(|picker| picker.cursor.unwrap_or(dialog.filter))
+                            });
+                        if let Some(choice) = selection {
+                            this.commit_compare_filter(id, choice, cx);
+                        } else {
+                            this.toggle_compare_picker(id, cx);
+                        }
+                    }))
+                    .on_key_down(cx.listener(move |this, event, _, cx| {
+                        this.compare_filter_key(id, event, cx)
+                    })),
+            )
+            .when_some(opened, |root, picker| {
+                let elapsed = picker.opened.elapsed().as_secs_f32();
+                let reduced = self.reduce_motion(cx);
+                if !reduced && elapsed < REVEAL {
+                    window.request_animation_frame();
+                }
+                let (gap, opacity) = filter_reveal(elapsed, reduced);
+                let height = f32::from(window.viewport_size().height);
+                let menu_height = (height - 18.)
+                    .max(FILTER_ROW + 10.)
+                    .min(FILTER_ROW * FILTERS.len() as f32 + 10.);
+                root.child(
+                    canvas(
+                        move |bounds, _, _| measured.set(Some(bounds)),
+                        |_, (), _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+                .child(
+                    deferred(
+                        anchored()
+                            .position_mode(AnchoredPositionMode::Local)
+                            .position(point(px(0.), px(gap)))
+                            .snap_to_window_with_margin(px(8.))
+                            .child(
+                                div()
+                                    .id("compare-filter-menu")
+                                    .role(gpui::Role::Menu)
+                                    .aria_label("Show comparison results")
+                                    .w(px(FILTER_WIDTH))
+                                    .max_h(px(menu_height))
+                                    .track_scroll(&picker.scroll)
+                                    .overflow_y_scroll()
+                                    .flex()
+                                    .flex_col()
+                                    .p_1()
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(rgb(palette.line))
+                                    .bg(rgb(palette.toolbar))
+                                    .shadow_lg()
+                                    .opacity(opacity)
+                                    .occlude()
+                                    // Keep key focus on the trigger while interacting with rows.
+                                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_mouse_down(gpui::MouseButton::Right, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_mouse_down_out(cx.listener(
+                                        move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                            if !trigger
+                                                .get()
+                                                .is_some_and(|box_| box_.contains(&event.position))
+                                            {
+                                                this.dismiss_compare_picker(id, cx);
+                                            }
+                                        },
+                                    ))
+                                    .children(FILTERS.into_iter().map(|choice| {
+                                        let active = choice == dialog.filter;
+                                        let hover = palette.control_hover;
+                                        div()
+                                            .id(("compare-filter-option", choice.index()))
+                                            .role(gpui::Role::MenuItem)
+                                            .aria_selected(active)
+                                            .relative()
+                                            .h(px(FILTER_ROW))
+                                            .flex_shrink_0()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .px_2()
+                                            .rounded_md()
+                                            .cursor_pointer()
+                                            .when(picker.cursor.is_none(), |row| {
+                                                row.hover(move |style| style.bg(rgb(hover)))
+                                            })
+                                            .when(picker.cursor == Some(choice), |option| {
+                                                option.bg(rgb(hover))
+                                            })
+                                            .child(label(choice))
+                                            .when(active, |option| {
+                                                option
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(rgb(palette.accent))
+                                                            .child("✓"),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .absolute()
+                                                            .left(px(1.))
+                                                            .top(px(5.))
+                                                            .bottom(px(5.))
+                                                            .w(px(2.))
+                                                            .rounded_full()
+                                                            .bg(rgb(palette.accent)),
+                                                    )
+                                            })
+                                            .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                                                if this
+                                                    .compare_dialog
+                                                    .as_mut()
+                                                    .filter(|dialog| dialog.id == id)
+                                                    .and_then(|dialog| dialog.picker.as_mut())
+                                                    .and_then(|picker| picker.cursor.take())
+                                                    .is_some()
+                                                {
+                                                    cx.notify();
+                                                }
+                                            }))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.commit_compare_filter(id, choice, cx);
+                                            }))
+                                    })),
+                            ),
+                    )
+                    .priority(1),
+                )
+            })
+    }
+
+    pub(super) fn compare_overlay(&self, window: &mut Window, cx: &Context<Self>) -> Option<Div> {
         let palette = crate::workspace_palette::get(cx);
         let dialog = self.compare_dialog.as_ref()?;
         let w = (f32::from(window.viewport_size().width) - 24.).clamp(260., 860.);
         let h = (f32::from(window.viewport_size().height) - 24.).clamp(250., 600.);
-        let count = dialog.totals[FILTERS
-            .iter()
-            .position(|choice| *choice == dialog.filter)
-            .unwrap_or(0)];
+        let count = dialog.totals[dialog.filter.index()];
         let first = dialog.page * PAGE;
         let more = count > first + PAGE;
         let column = |value: String| div().flex_1().min_w_0().truncate().child(value);
@@ -190,7 +538,7 @@ impl Browser {
             )
         };
 
-        Some(div().absolute().inset_0().occlude().key_context("CompareFolders").track_focus(&self.compare_focus)
+        Some(div().absolute().inset_0().occlude().key_context("CompareFolders")
             .bg(rgba(palette.scrim)).flex().items_center().justify_center()
             .child(panel(cx, palette.inspector).w(px(w)).h(px(h)).overflow_hidden().shadow_lg()
                 .child(div().px_4().h(px(48.)).flex_shrink_0().flex().items_center().justify_between()
@@ -200,20 +548,15 @@ impl Browser {
                     .child(column(format!("Left: {}", dialog.left)))
                     .child(column(format!("Right: {}", dialog.right))))
                 .child(div().px_4().py_2().flex_shrink_0().text_xs().text_color(rgb(palette.muted)).child("Direct children only. Matches use size and modified time, not file contents."))
-                .child(div().px_3().pb_2().flex_shrink_0().flex().flex_wrap().gap_1()
-                    .children(FILTERS.into_iter().enumerate().map(|(i, filter)| {
-                        button(cx, ("compare-filter", i), format!("{} ({})", filter.label(), dialog.totals[i]))
-                            .aria_selected(filter == dialog.filter)
-                            .when(filter == dialog.filter, |selected| selected.bg(rgb(palette.accent_soft)))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(dialog)= &mut this.compare_dialog {
-                                    dialog.filter=filter; dialog.page=0; cx.notify();
-                                }
-                            }))
-                    })))
+                .child(div().px_4().pb_2().flex_shrink_0().flex().items_center().gap_3()
+                    .child(self.compare_filter_picker(dialog, window, cx))
+                     .when(dialog.totals[FilterChoice::Kind(ResultKind::NotCompared).index()] > 0, |controls| controls.child(
+                        div().min_w_0().truncate().text_xs().text_color(rgb(palette.muted))
+                            .child(format!("{} not compared", dialog.totals[FilterChoice::Kind(ResultKind::NotCompared).index()]))
+                    )))
                 .child(div().flex_shrink_0().flex().gap_3().px_4().py_1().bg(rgb(palette.toolbar)).text_color(rgb(palette.muted))
                     .children(["Name","Left","Right","Result"].into_iter().map(|s| column(s.into()))))
-                .child(div().id(("compare-scroll", dialog.page)).flex_1().min_h_0().overflow_y_scroll().px_4()
+                .child(div().id(format!("compare-scroll-{}-{}", dialog.filter.index(), dialog.page)).flex_1().min_h_0().overflow_y_scroll().px_4()
                     .when(dialog.rows.is_none(), |body| body.child(div().py_3().child("Comparing folders…")))
                     .when(dialog.rows.is_some() && count == 0, |body| body.child(div().py_3().child(
                         if dialog.filter == FilterChoice::Differences { "No differences in the compared entries." } else { "No names in this group." }
@@ -228,5 +571,30 @@ impl Browser {
                     .when(more, |bar| bar.child(button(cx, "compare-next","Next").on_click(cx.listener(|this, _, _, cx| {
                         if let Some(dialog)= &mut this.compare_dialog { dialog.page+=1; cx.notify(); }
                     })))))))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compare_picker_cycles_all_counted_groups() {
+        for (i, filter) in FILTERS.into_iter().enumerate() {
+            assert_eq!(filter.index(), i);
+            assert!(filter.stepped(1) == FILTERS[(i + 1) % FILTERS.len()]);
+            assert!(filter.stepped(-1) == FILTERS[(i + FILTERS.len() - 1) % FILTERS.len()]);
+        }
+        assert!(FilterChoice::Differences.contains(ResultKind::LeftOnly));
+        assert!(!FilterChoice::Differences.contains(ResultKind::NotCompared));
+        assert!(FilterChoice::All.contains(ResultKind::SameMetadata));
+    }
+
+    #[test]
+    fn reduced_motion_shows_complete_filter_without_animating() {
+        assert_eq!(filter_reveal(0., true), (4., 1.));
+        assert_eq!(filter_reveal(0., false), (0., 0.72));
+        assert_eq!(filter_reveal(REVEAL * 0.5, false).0, 2.);
+        assert_eq!(filter_reveal(REVEAL * 2., false), (4., 1.));
     }
 }

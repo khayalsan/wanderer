@@ -1964,7 +1964,7 @@ impl Render for Browser {
                     return;
                 }
                 if this.compare_dialog.is_some() {
-                    this.close_compare(window, cx);
+                    this.escape_compare(window, cx);
                     return;
                 }
                 if this.workspace_dialog.is_some() {
