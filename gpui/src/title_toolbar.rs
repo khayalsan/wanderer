@@ -67,6 +67,71 @@ pub(super) fn control(
         .when(!compact, |style| style.child(label))
 }
 
+fn navigation_stops(palette: wanderer_gpui::theme_palette::Palette) -> Option<(u32, u32)> {
+    let channels = [16, 8, 0];
+    let mix = |base: u32, extra: u32, percent: u32| {
+        channels.into_iter().fold(0, |acc, shift| {
+            let a = (base >> shift) & 255;
+            let b = (extra >> shift) & 255;
+            acc | (((a * (100 - percent) + b * percent + 50) / 100) << shift)
+        })
+    };
+    let top = mix(palette.toolbar, palette.canvas, 19);
+    let bottom = mix(palette.backdrop, palette.canvas, 7);
+    if top == bottom {
+        return None;
+    }
+    // Each interpolated sRGB channel stays within its endpoint range.
+    // The envelope bounds luminance even for a custom palette whose
+    // channels travel in different directions.
+    let envelope = channels.into_iter().fold(0, |acc, shift| {
+        let a = (top >> shift) & 255;
+        let b = (bottom >> shift) & 255;
+        acc | ((if palette.dark { a.max(b) } else { a.min(b) }) << shift)
+    });
+    let luminance = |color: u32| {
+        let component = |shift| {
+            let c = f64::from((color >> shift) & 255_u32) / 255.;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * component(16) + 0.7152 * component(8) + 0.0722 * component(0)
+    };
+    let background = luminance(envelope) + 0.05;
+    let readable = |fg, threshold| {
+        let foreground = luminance(fg) + 0.05;
+        let ratio = if palette.dark {
+            foreground / background
+        } else {
+            background / foreground
+        };
+        ratio >= threshold
+    };
+    (readable(palette.ink, 4.5)
+        && readable(palette.muted, 4.5)
+        && readable(palette.focus, 3.)
+        && readable(palette.symbol, 3.))
+    .then_some((top, bottom))
+}
+
+pub(super) fn navigation_background(
+    palette: wanderer_gpui::theme_palette::Palette,
+) -> gpui::Background {
+    navigation_stops(palette).map_or_else(
+        || gpui::solid_background(rgb(palette.toolbar)),
+        |(top, bottom)| {
+            gpui::linear_gradient(
+                180.,
+                gpui::linear_color_stop(rgb(top), 0.),
+                gpui::linear_color_stop(rgb(bottom), 1.),
+            )
+        },
+    )
+}
+
 /// Move a single pair only with a current, intrusion-free budget.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) enum Placement {
@@ -286,6 +351,31 @@ pub(super) fn desktop_actions(place: Placement, cx: &Context<Browser>) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn navigation_blend_matches_1_5_and_protects_rail_contrast() {
+        use wanderer_gpui::theme_palette::ThemeChoice;
+        let obsidian = ThemeChoice::Obsidian.preset(true).unwrap();
+        assert_eq!(navigation_stops(obsidian), Some((0x0f1012, 0x050506)));
+        let mut dark = obsidian;
+        dark.backdrop = 0xeeeeee;
+        assert_eq!(navigation_stops(dark), None);
+        let custom = wanderer_gpui::theme_palette::CustomColors::parse(
+            "#0a975c", "#ed1e77", "#486777", "#0fc967",
+        )
+        .unwrap()
+        .derive()
+        .palette;
+        assert_eq!(navigation_stops(custom), None);
+        let mut light = ThemeChoice::Light.preset(false).unwrap();
+        assert_eq!(navigation_stops(light), Some((0xf9fafc, 0xe9ebf1)));
+        light.backdrop = 0x353535;
+        assert_eq!(navigation_stops(light), None);
+        dark = obsidian;
+        dark.canvas = dark.toolbar;
+        dark.backdrop = dark.toolbar;
+        assert_eq!(navigation_stops(dark), None);
+    }
 
     #[test]
     fn pair_fits_exactly_or_leaves_all_existing_commands_in_place() {

@@ -7,7 +7,7 @@ publish = false
 
 [features]
 default = []
-ui = ["dep:gpui", "dep:gpui_platform", "dep:unicode-segmentation"]
+ui = ["dep:gpui", "dep:gpui_platform", "dep:image", "dep:unicode-segmentation"]
 
 [[bin]]
 name = "wanderer-gpui"
@@ -38,6 +38,7 @@ gpui_platform = { version = "=0.3.0", default-features = false, features = ["way
 unicode-segmentation = { version = "1.13", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+image = { version = "=0.25.10", default-features = false, optional = true }
 crc32fast = "=1.5.6"
 flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
 libc = "0.2"

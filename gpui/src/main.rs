@@ -2399,7 +2399,7 @@ impl Render for Browser {
                     .h(px(NAV_HEIGHT))
                     .flex_shrink_0()
                     .px_3()
-                    .bg(rgb(palette.toolbar))
+                    .bg(title_toolbar::navigation_background(palette))
                     .overflow_hidden()
                     .children(nav_left.into_iter().map(|item| item.control(moved)))
                     .child(div().flex_1())

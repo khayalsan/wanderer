@@ -5334,6 +5334,7 @@ dependencies = [
  "flate2",
  "gpui",
  "gpui_platform",
+ "image",
  "libc",
  "libloading",
  "png",

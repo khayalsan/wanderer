@@ -733,6 +733,107 @@ mod tests {
     }
 
     #[test]
+    fn render_projection_takes_the_exact_bgra_allocation_without_a_new_source() {
+        use crate::photo_crop::Transform;
+
+        let source = png(
+            3,
+            1,
+            &[11, 21, 31, 0, 12, 22, 32, 99, 13, 23, 33, 255],
+            false,
+            false,
+        );
+        let f = Fixture::new("Original.png", &source);
+        let original = decode(f.prepare()).unwrap();
+        let (generation, request) = original.request_projection(Transform {
+            turns: 1,
+            flip_x: false,
+            flip_y: true,
+        });
+        let first = original.project_full(request).unwrap();
+        let expected = &[33, 23, 13, 255, 32, 22, 12, 99, 31, 21, 11, 0];
+        let pixels = original.projection_pixels(&generation, &first).unwrap();
+        assert_eq!(pixels.as_bytes(), expected);
+        let allocation = pixels.as_bytes().as_ptr();
+        let rendered = original.take_projection_render(&generation, first).unwrap();
+        let image = original
+            .projection_render_image(&generation, &rendered)
+            .unwrap();
+        assert_eq!(image.frame_count(), 1);
+        assert_eq!((image.size(0).width.0, image.size(0).height.0), (1, 3));
+        let wrapped = image.as_bytes(0).unwrap();
+        assert_eq!(wrapped.as_ptr(), allocation);
+        assert_eq!(wrapped, expected);
+        assert!(!Arc::ptr_eq(image, original.frame()));
+        assert_eq!(
+            original.frame().as_bytes(0).unwrap(),
+            &[31, 21, 11, 0, 32, 22, 12, 99, 33, 23, 13, 255]
+        );
+        assert_eq!(fs::read(&f.source).unwrap(), source);
+        assert_eq!(fs::read_dir(f.source.parent().unwrap()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn render_projection_refuses_cancellation_stale_generation_and_other_frames() {
+        use crate::photo_crop::Transform;
+
+        let source = png(1, 1, &[11, 21, 31, 0], false, false);
+        let f = Fixture::new("Original.png", &source);
+        let original = decode(f.prepare()).unwrap();
+        let other = decode(f.prepare()).unwrap();
+        let transform = Transform {
+            turns: 1,
+            flip_x: false,
+            flip_y: false,
+        };
+        let request = || original.request_projection(transform);
+
+        let (first, job) = request();
+        let projected = original.project_full(job).unwrap();
+        let (second, job) = request();
+        assert!(original.take_projection_render(&second, projected).is_err());
+        let projected = original.project_full(job).unwrap();
+        assert!(other.take_projection_render(&second, projected).is_err());
+
+        let (generation, job) = request();
+        let projected = original.project_full(job).unwrap();
+        generation.cancel();
+        assert!(
+            original
+                .take_projection_render(&generation, projected)
+                .is_err()
+        );
+
+        let (generation, job) = request();
+        let projected = original.project_full(job).unwrap();
+        let rendered = original
+            .take_projection_render(&generation, projected)
+            .unwrap();
+        assert!(
+            original
+                .projection_render_image(&generation, &rendered)
+                .is_ok()
+        );
+        assert!(original.projection_render_image(&first, &rendered).is_err());
+        assert!(
+            other
+                .projection_render_image(&generation, &rendered)
+                .is_err()
+        );
+
+        let (stale, job) = request();
+        let projected = original.project_full(job).unwrap();
+        fs::rename(&f.source, f.source.with_file_name("Moved.png")).unwrap();
+        fs::write(&f.source, &source).unwrap();
+        assert!(original.take_projection_render(&stale, projected).is_err());
+        assert!(
+            original
+                .projection_render_image(&generation, &rendered)
+                .is_err()
+        );
+    }
+
+    #[test]
     fn cancellation_and_same_bytes_replacement_cannot_yield_a_new_frame() {
         let bytes = png(1, 1, &[10, 20, 30, 255], false, false);
         let fixture = Fixture::new("Original.png", &bytes);

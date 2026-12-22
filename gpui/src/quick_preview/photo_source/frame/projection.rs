@@ -30,6 +30,13 @@ pub(super) struct ProjectedFrame {
     pixels: Pixels,
 }
 
+/// Display only. This fresh GPUI image is neither the checked opener nor an
+/// asset-cache entry. Once painted, its owner must retire it when displaced.
+pub(super) struct ProjectedRender {
+    stamp: Arc<Stamp>,
+    image: Arc<RenderImage>,
+}
+
 impl Stamp {
     fn stopped(&self) -> bool {
         self.cancelled.load(Ordering::Relaxed)
@@ -73,6 +80,27 @@ fn full_draft(size: ImageSize, descriptor: Transform) -> Option<PhotoCrop> {
         draft = draft.transform_by(TransformAction::FlipVertical);
     }
     Some(draft)
+}
+
+/// GPUI's own static decoder stores BGRA in image::Frame's RgbaImage
+/// wrapper. from_raw only moves the Vec; from_raw_bgra would swap again.
+fn wrap_bgra(size: ImageSize, layout: Layout, bytes: Vec<u8>) -> Result<Arc<RenderImage>, String> {
+    if !within_frame_budget(size.width, size.height) {
+        return Err(TOO_LARGE.into());
+    }
+    let exact = usize::try_from(size.width)
+        .ok()
+        .and_then(|w| {
+            usize::try_from(size.height)
+                .ok()
+                .and_then(|h| w.checked_mul(h))
+        })
+        .and_then(|pixels| pixels.checked_mul(4));
+    if layout != Layout::Bgra8 || exact != Some(bytes.len()) {
+        return Err(INVALID_CROP.into());
+    }
+    let buffer = image::RgbaImage::from_raw(size.width, size.height, bytes).ok_or(INVALID_CROP)?;
+    Ok(Arc::new(RenderImage::new([image::Frame::new(buffer)])))
 }
 
 impl BoundFrame {
@@ -149,12 +177,73 @@ impl BoundFrame {
         expected: &ProjectionGeneration,
         projected: &'a ProjectedFrame,
     ) -> Result<&'a Pixels, String> {
-        if !Arc::ptr_eq(&expected.0, &projected.stamp) {
+        self.revalidate_projection(expected, &projected.stamp)?;
+        Ok(&projected.pixels)
+    }
+
+    /// Consumes the validated derivative storage. No new full-sized CPU
+    /// buffer, rendering, atlas upload, file output, or approval occurs here.
+    pub(super) fn take_projection_render(
+        &self,
+        expected: &ProjectionGeneration,
+        projected: ProjectedFrame,
+    ) -> Result<ProjectedRender, String> {
+        self.revalidate_projection(expected, &projected.stamp)?;
+        let ProjectedFrame { stamp, pixels } = projected;
+        let image = wrap_bgra(pixels.size(), pixels.layout(), pixels.into_bytes())?;
+        self.revalidate_projection(expected, &stamp)?;
+        Ok(ProjectedRender { stamp, image })
+    }
+
+    /// Only expose the image under the exact current generation/original.
+    /// The future caller checks its own UI scope and retires the displaced
+    /// derivative (not the original) with Window::drop_image after painting.
+    pub(super) fn projection_render_image<'a>(
+        &self,
+        expected: &ProjectionGeneration,
+        projected: &'a ProjectedRender,
+    ) -> Result<&'a Arc<RenderImage>, String> {
+        self.revalidate_projection(expected, &projected.stamp)?;
+        Ok(&projected.image)
+    }
+
+    fn revalidate_projection(
+        &self,
+        expected: &ProjectionGeneration,
+        stamp: &Arc<Stamp>,
+    ) -> Result<(), String> {
+        if !Arc::ptr_eq(&expected.0, stamp) {
             return Err(OBSOLETE.into());
         }
         expected.0.check(&self.frame)?;
         self.revalidate()?;
-        expected.0.check(&self.frame)?;
-        Ok(&projected.pixels)
+        expected.0.check(&self.frame)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn render_wrapper_rejects_wrong_layout_extra_bytes_and_the_frame_caps() {
+        let size = ImageSize {
+            width: 2,
+            height: 1,
+        };
+        for (layout, bytes) in [
+            (Layout::Rgba8, vec![0; 8]),
+            (Layout::Bgra8, vec![]),
+            (Layout::Bgra8, vec![0; 7]),
+            (Layout::Bgra8, vec![0; 9]),
+        ] {
+            assert!(matches!(wrap_bgra(size, layout, bytes), Err(ref err) if err == INVALID_CROP));
+        }
+        for (width, height) in [(0, 1), (2049, 1), (2000, 2001), (u32::MAX, u32::MAX)] {
+            assert!(
+                matches!(wrap_bgra(ImageSize { width, height }, Layout::Bgra8, Vec::new()),
+                Err(ref err) if err == TOO_LARGE)
+            );
+        }
     }
 }
