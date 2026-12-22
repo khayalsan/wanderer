@@ -37,6 +37,8 @@ pub struct DraftSurface {
     y: f64,
     x: Pixels,
     preferred_x: Option<Pixels>,
+    #[cfg(feature = "dev-xkb-ingress")]
+    committed_input: Option<xkb_ingress::Ingress>,
 }
 
 fn supported(ch: char) -> bool {
@@ -101,6 +103,8 @@ impl DraftSurface {
             x: px(0.),
             y: 0.0,
             preferred_x: None,
+            #[cfg(feature = "dev-xkb-ingress")]
+            committed_input: None,
         }
     }
 
@@ -348,6 +352,10 @@ impl DraftSurface {
                 }
             }
             _ if !m.control => {
+                #[cfg(feature = "dev-xkb-ingress")]
+                if self.committed_input.is_some() {
+                    return false;
+                }
                 let Some(text) = key.key_char.as_deref() else {
                     return false;
                 };
@@ -590,3 +598,6 @@ impl DraftSurface {
 
 #[cfg(all(test, target_os = "linux"))]
 mod grapheme_vault;
+
+#[cfg(feature = "dev-xkb-ingress")]
+mod xkb_ingress;

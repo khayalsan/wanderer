@@ -337,3 +337,5 @@ The preview focuses on browsing: tabs, independently navigable split panes, hist
 - The dormant Linux label prototype can append one reviewed revision to an enrolled private namespace. It verifies the same checked history and lock, requires room within the existing scan limits, never replaces an entry, and reports an unverified link separately. It does not activate Tags, create a profile, import 1.5 data, or retry automatically.
 
 - Search subfolders shows a magnifier and caption in roomy panes, a magnifier with a passive mouse hint in compact panes, and the unchanged full caption at intermediate widths. The native Linux/X11 check covered keyboard and mouse activation, dismissal, independent Find, and exact folder scope in both split layouts.
+
+- A default-off Linux/X11 developer test uses the GPUI committed-text callback in the private text-draft Review fixture. Real XKB input exercised repeated and shifted typing, focus cancellation of marked text, and one dead-key composition with one-step Undo and Redo. Exact Review left the synthetic folder unchanged. This does not enable the normal editor, clipboard, saving, or XIM support.

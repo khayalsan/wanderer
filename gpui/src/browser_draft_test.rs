@@ -18,17 +18,32 @@ use wanderer_gpui::{
 
 mod copy;
 mod typed_review;
+#[cfg(feature = "dev-xkb-ingress")]
+mod xkb_input;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scenario {
     Draft,
     FixedCopy,
     TypedReview,
+    #[cfg(feature = "dev-xkb-ingress")]
+    XkbReview,
 }
 
 const SOURCE: &str = "Synthetic draft.txt";
 const PEER_FILE: &str = "Peer note.txt";
 const ORIGINAL: &[u8] = b"\xef\xbb\xbfSynthetic draft\r\nAnother line\nLast line";
+
+impl Scenario {
+    fn typed(self) -> bool {
+        match self {
+            Self::TypedReview => true,
+            #[cfg(feature = "dev-xkb-ingress")]
+            Self::XkbReview => true,
+            _ => false,
+        }
+    }
+}
 
 #[derive(Clone)]
 struct PaneWitness {
@@ -144,6 +159,8 @@ struct DraftView {
     closed: bool,
     close_requests: u32,
     prompts: u32,
+    #[cfg(feature = "dev-xkb-ingress")]
+    _input_observers: Option<[Subscription; 2]>,
 }
 
 impl EventEmitter<Dismissed> for DraftView {}
@@ -163,8 +180,13 @@ impl DraftView {
         if self.closed {
             return;
         }
+        #[cfg(feature = "dev-xkb-ingress")]
+        self.surface.dev_cancel_input();
         if intent == CloseIntent::Modal {
-            if self.typed.as_ref().is_some_and(typed_review::Form::has_review)
+            if self
+                .typed
+                .as_ref()
+                .is_some_and(typed_review::Form::has_review)
                 && self.pending.is_none()
             {
                 self.typed_back(window, cx);
@@ -427,19 +449,27 @@ impl Browser {
             return;
         };
         let is_copy = scenario == Scenario::FixedCopy;
-        let view = cx.new(|cx| DraftView {
-            epoch,
-            held_snapshot: Arc::new(held),
-            copy: is_copy.then(copy::Mode::default),
-            typed: (scenario == Scenario::TypedReview)
-                .then(|| typed_review::Form::new(window, cx)),
-            surface: DraftSurface::new(draft, cx.focus_handle()),
-            controls: cx.focus_handle(),
-            gate: Default::default(),
-            pending: None,
-            closed: false,
-            close_requests: 0,
-            prompts: 0,
+        let view = cx.new(|cx| {
+            let surface = DraftSurface::new(draft, cx.focus_handle());
+            #[cfg(feature = "dev-xkb-ingress")]
+            let (surface, input_observers) = xkb_input::configure(surface, scenario, window, cx);
+            DraftView {
+                epoch,
+                held_snapshot: Arc::new(held),
+                copy: is_copy.then(copy::Mode::default),
+                typed: scenario
+                    .typed()
+                    .then(|| typed_review::Form::new(window, cx)),
+                surface,
+                controls: cx.focus_handle(),
+                gate: Default::default(),
+                pending: None,
+                closed: false,
+                close_requests: 0,
+                prompts: 0,
+                #[cfg(feature = "dev-xkb-ingress")]
+                _input_observers: input_observers,
+            }
         });
         if !view.read(cx).surface.supported_document() {
             return;
@@ -671,6 +701,14 @@ fn actual_browser_typed_review_x11() {
     actual_browser_draft(Scenario::TypedReview);
 }
 
+#[cfg(feature = "dev-xkb-ingress")]
+#[test]
+#[ignore = "private no-XIM XKB driver with disposable Xauthority and known keymap"]
+fn actual_browser_xkb_review_x11() {
+    assert_eq!(std::env::var("XMODIFIERS").as_deref(), Ok("@im=none"));
+    actual_browser_draft(Scenario::XkbReview);
+}
+
 fn actual_browser_draft(scenario: Scenario) {
     let is_copy = scenario == Scenario::FixedCopy;
     let (prefix, title) = match scenario {
@@ -685,6 +723,11 @@ fn actual_browser_draft(scenario: Scenario) {
         Scenario::TypedReview => (
             "wanderer-browser-typed-native.",
             "Wanderer Typed Review Browser",
+        ),
+        #[cfg(feature = "dev-xkb-ingress")]
+        Scenario::XkbReview => (
+            "wanderer-browser-xkb-native.",
+            "Wanderer XKB Review Browser",
         ),
     };
     let root = PathBuf::from(

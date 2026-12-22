@@ -9,6 +9,7 @@ publish = false
 default = []
 ui = ["dep:gpui", "dep:gpui_platform", "dep:image", "dep:unicode-segmentation"]
 dev-crop-scene = ["ui"]
+dev-xkb-ingress = ["ui"]
 dev-x11-copy-offer = ["dep:x11rb"]
 
 [[bin]]

@@ -104,6 +104,10 @@ impl DraftView {
         {
             return;
         }
+        #[cfg(feature = "dev-xkb-ingress")]
+        if self.surface.dev_input_is_marked() {
+            return;
+        }
         let draft = self.surface.draft();
         if !draft.dirty() || !self.surface.supported_document() {
             return;
@@ -180,6 +184,12 @@ impl DraftView {
             form.name.read(cx).focus.clone(),
             form.review.clone(),
         ];
+        #[cfg(feature = "dev-xkb-ingress")]
+        let paint = self.surface.dev_input_status().map(|_| {
+            super::xkb_input::register as wanderer_gpui::draft_surface::SurfacePainted<DraftView>
+        });
+        #[cfg(not(feature = "dev-xkb-ingress"))]
+        let paint = None;
         body = body
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                 let stroke = &event.keystroke;
@@ -206,7 +216,7 @@ impl DraftView {
                 |view| &mut view.surface,
                 "typed-draft-editor",
                 "Synthetic typed draft",
-                None,
+                paint,
             ))
             .child(div().child("New .txt name"))
             .child(form.name.clone())
@@ -216,6 +226,10 @@ impl DraftView {
                     .role(gpui::Role::Button)
                     .on_click(cx.listener(|this, _, window, cx| this.typed_review(window, cx))),
             );
+        #[cfg(feature = "dev-xkb-ingress")]
+        if let Some(status) = self.surface.dev_input_status() {
+            body = body.child(div().id("draft-native-ingress-state").child(status));
+        }
         if let Some(error) = &form.error {
             body = body.child(
                 div()
