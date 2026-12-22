@@ -31,6 +31,8 @@ mod folder_compare_view;
 mod folder_tree_view;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod details_photo_view;
+#[cfg(target_os = "linux")]
+mod details_quick_preview;
 mod details_surface;
 mod folder_usage_view;
 mod marquee_view;
@@ -291,6 +293,8 @@ struct Browser {
     quick_preview: Option<quick_preview_view::QuickPreview>,
     preview_anchor: quick_preview_view::PreviewAnchor,
     preview_focus: FocusHandle,
+    #[cfg(target_os = "linux")]
+    details_quick_preview: details_quick_preview::DetailsQuickPreview,
     preview_epoch: u64,
     preview_reader_busy: bool,
     #[cfg(target_os = "linux")]
@@ -420,6 +424,8 @@ impl Browser {
             quick_preview: None,
             preview_anchor: Default::default(),
             preview_focus: cx.focus_handle(),
+            #[cfg(target_os = "linux")]
+            details_quick_preview: details_quick_preview::DetailsQuickPreview::new(window, cx),
             preview_epoch: 0,
             preview_reader_busy: false,
             #[cfg(target_os = "linux")]
@@ -2347,6 +2353,8 @@ impl Render for Browser {
             ordinary_details_visible
                 && !self.native_tags.as_ref().is_some_and(browser_tags_test::Fixture::owns_input)
         };
+        #[cfg(target_os = "linux")]
+        self.sync_details_quick_preview(&frame, ordinary_details_visible, window);
         self.sync_folder_usage(ordinary_details_visible, cx);
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         self.sync_details_photo(ordinary_details_visible, window, cx);
@@ -2657,7 +2665,13 @@ impl Render for Browser {
                                     "Location",
                                     folder.name.clone(),
                                     Some(folder.display_path.clone()),
-                                )),
+                                ))
+                                .children({
+                                    #[cfg(target_os = "linux")]
+                                    { self.details_quick_preview_control(cx) }
+                                    #[cfg(not(target_os = "linux"))]
+                                    { None::<Stateful<Div>> }
+                                }),
                         )
                     },
                 )
@@ -2751,7 +2765,23 @@ impl Render for Browser {
             .on_key_up(cx.listener(Browser::measured_key_up))
             .on_modifiers_changed(cx.listener(Browser::measured_modifiers))
             .on_key_down(cx.listener(Browser::crumb_picker_key_down))
-            .on_key_up(cx.listener(Browser::crumb_picker_key_up));
+            .on_key_up(cx.listener(Browser::crumb_picker_key_up))
+            // Passive revocation only. Existing routing and button ownership
+            // stay with the same controls; nothing consumes these events.
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| {
+                this.details_quick_preview.revoke();
+            }))
+            .capture_any_mouse_up(cx.listener(|this, event: &gpui::MouseUpEvent, _, _| {
+                if event.button != gpui::MouseButton::Left || event.modifiers.modified() {
+                    this.details_quick_preview.revoke();
+                }
+            }))
+            .capture_key_down(cx.listener(|this, _, _, _| {
+                this.details_quick_preview.revoke();
+            }))
+            .on_modifiers_changed(cx.listener(|this, _, _, _| {
+                this.details_quick_preview.revoke();
+            }));
         #[cfg(all(test, target_os = "linux"))]
         let root = root
             .children(self.native_fence.as_ref().map(browser_fence_test::Probe::capture))
