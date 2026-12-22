@@ -148,6 +148,10 @@ impl SearchView {
             {
                 order.push(input(5));
             }
+            let result_stop = self.result_tab_stop(window);
+            if let Some((_, handle)) = &result_stop {
+                order.push(handle.clone());
+            }
             let step = if modifiers.shift { order.len() - 1 } else { 1 };
             let next = order
                 .iter()
@@ -155,7 +159,13 @@ impl SearchView {
                 .map_or(if modifiers.shift { order.len() - 1 } else { 0 }, |at| {
                     (at + step) % order.len()
                 });
-            order[next].focus(window, cx);
+            if let Some((index, _)) = result_stop
+                && next == order.len() - 1
+            {
+                self.focus_result(index, window, cx);
+            } else {
+                order[next].focus(window, cx);
+            }
             return true;
         }
         if names

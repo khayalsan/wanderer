@@ -355,3 +355,5 @@ The preview focuses on browsing: tabs, independently navigable split panes, hist
 - Native Linux terminal selection also admits the precomposed Azerbaijani letters Ə, ə, Ğ, ğ, İ, ı, Ş and ş when they match the checked painted cells. Private Linux/X11 tested exact UTF-8 through reverse selection and the final cell. Unsupported rows still refuse without changing the clipboard, and Ctrl+C still interrupts.
 
 - Folder Compare shows each side’s local modified date and time down to the second for uniquely named files. It uses the checked listing and never compares contents. Linux/X11 verified equal-size files with different timestamps, matching metadata with different contents, both split directions, and the narrower dialog without reading file payloads.
+
+- Search results have a keyboard stop after the existing filter controls. Use Up or Down to move to a result and Enter to reveal that exact result in its folder. Changing the query or filters makes the previous results read-only until the next search. Linux/X11 verified duplicate names, scrolling, stale results, paired Enter, and preservation of the other pane’s selection.

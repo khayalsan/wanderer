@@ -3,6 +3,8 @@ use crate::find_input::{FindEvent, FindInput};
 use chrono::Datelike;
 #[path = "search_calendar.rs"]
 mod calendar;
+#[path = "search_result_controls.rs"]
+mod result_controls;
 #[path = "search_type_segments.rs"]
 mod segments;
 use gpui::{Context, Entity, EventEmitter, Render, Subscription, Window, div, prelude::*, px, rgb};
@@ -332,7 +334,9 @@ pub struct SearchView {
     date_issue: Option<String>,
     gate: RunGate,
     searching: bool,
-    result: Option<ViewResult>,
+    result: Option<result_controls::Batch>,
+    result_scroll: gpui::ScrollHandle,
+    result_press: Option<result_controls::ResultPress>,
     applied: String,
     applied_query: String,
     error: Option<String>,
@@ -407,7 +411,7 @@ impl SearchView {
                         FindEvent::Done if index == 2 => {
                             this.date_issue = local_midnight(&this.draft.fields[2]).err();
                         }
-                        FindEvent::Done => this.run(cx),
+                        FindEvent::Done => this.run(window, cx),
                         FindEvent::Dismiss => {
                             if !this.dismiss_calendar(window, cx) {
                                 cx.emit(SearchViewEvent::Close);
@@ -420,6 +424,17 @@ impl SearchView {
             inputs.push(input);
             subscriptions.push(subscription);
         }
+        subscriptions.push(cx.observe_window_activation(window, |this, window, _| {
+            if !window.is_window_active() {
+                this.cancel_result_press();
+            }
+        }));
+        subscriptions.push(cx.observe_window_bounds(window, |this, _, _| {
+            this.cancel_result_press();
+        }));
+        subscriptions.push(cx.observe_window_visibility(window, |this, _, _, _| {
+            this.cancel_result_press();
+        }));
         Self {
             scope,
             indexed,
@@ -433,6 +448,8 @@ impl SearchView {
             gate: RunGate::default(),
             searching: false,
             result: None,
+            result_scroll: Default::default(),
+            result_press: None,
             applied: String::new(),
             applied_query: String::new(),
             error: None,
@@ -453,7 +470,10 @@ impl SearchView {
     }
 
     pub(super) fn reveal_revision(&self) -> Option<u64> {
-        (!self.searching && self.result.is_some()).then_some(self.gate.revision)
+        self.result
+            .as_ref()
+            .filter(|batch| !self.searching && self.gate.accepts(batch.revision()))
+            .map(result_controls::Batch::revision)
     }
 
     pub(super) fn report_reveal_failure(&mut self, cx: &mut Context<Self>) {
@@ -462,6 +482,7 @@ impl SearchView {
     }
 
     fn invalidate(&mut self) {
+        self.cancel_result_press();
         self.gate.cancel();
         self.searching = false;
         self.error = None;
@@ -489,10 +510,11 @@ impl SearchView {
         }
     }
 
-    fn run(&mut self, cx: &mut Context<Self>) {
+    fn run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.calendar.is_some() {
             return;
         }
+        self.return_result_focus_to_query(window, cx);
         self.preset_message = None;
         self.presets_open = false;
         self.removing_preset = None;
@@ -534,7 +556,8 @@ impl SearchView {
                     Ok(result) => {
                         view.applied_query = view.draft.fields[0].clone();
                         view.applied = description;
-                        view.result = Some(result);
+                        view.result = Some(result_controls::Batch::new(revision, result, cx));
+                        view.result_scroll = Default::default();
                         view.submitted = (!view.indexed).then_some(submitted);
                         view.error = None;
                     }
@@ -546,7 +569,9 @@ impl SearchView {
         .detach();
     }
 
-    fn toggle_presets(&mut self, cx: &mut Context<Self>) {
+    fn toggle_presets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.return_result_focus_to_query(window, cx);
+        self.cancel_result_press();
         self.presets_open = !self.presets_open;
         self.removing_preset = None;
         cx.notify();
@@ -842,33 +867,6 @@ impl SearchView {
             .child(label.into())
     }
 
-    fn result_row(
-        index: usize,
-        name: String,
-        parent: String,
-        cx: &Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
-        let palette = crate::workspace_palette::get(cx);
-        div()
-            .id(("search-hit", index))
-            .w_full()
-            .p_2()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .role(gpui::Role::Button)
-            .cursor_pointer()
-            .hover(|style| style.bg(rgb(palette.file_hover)))
-            .child(div().truncate().text_color(rgb(palette.ink)).child(name))
-            .child(
-                div()
-                    .truncate()
-                    .text_xs()
-                    .text_color(rgb(palette.muted))
-                    .child(parent),
-            )
-    }
-
     fn field(&self, cx: &gpui::App, index: usize, label: &'static str) -> gpui::Div {
         let palette = crate::workspace_palette::get(cx);
         div()
@@ -890,9 +888,10 @@ impl Render for SearchView {
             "Searching…".to_string()
         } else if let Some(error) = &self.error {
             error.clone()
-        } else if let Some(result) = &self.result {
+        } else if let Some(batch) = &self.result {
+            let result = batch.result();
             format!(
-                "{} {} for “{}”{}",
+                "{} {} for “{}”{}{}",
                 result.count(),
                 if result.count() == 1 {
                     "match"
@@ -904,7 +903,12 @@ impl Render for SearchView {
                     " · Search incomplete"
                 } else {
                     ""
-                }
+                },
+                if self.reveal_revision().is_none() {
+                    " · Run Search to refresh"
+                } else {
+                    ""
+                },
             )
         } else {
             if self.indexed {
@@ -916,61 +920,30 @@ impl Render for SearchView {
                 "Enter a name to search this folder and its subfolders.".into()
             }
         };
-        let rows: Vec<_> = match &self.result {
-            Some(ViewResult::Scoped(result)) => result
-                .hits
-                .iter()
-                .enumerate()
-                .map(|(index, hit)| {
-                    let name = hit.name.clone();
-                    let parent = hit.parent.clone();
-                    let path = hit.path.clone();
-                    let hidden = name.starts_with('.');
-                    let directory = hit.directory;
-                    Self::result_row(index, name, hit.parent.clone(), cx).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            if hidden {
-                                this.error =
-                                    Some("This result is hidden in the current file view.".into());
-                                cx.notify();
-                                return;
-                            }
-                            cx.emit(SearchViewEvent::ShowInFolder {
-                                parent: parent.clone(),
-                                path: path.clone(),
-                                directory,
-                            });
-                        },
-                    ))
-                })
-                .collect(),
-            Some(ViewResult::Indexed(result)) => result
-                .hits
-                .iter()
-                .enumerate()
-                .map(|(index, hit)| {
-                    let target = hit.clone();
-                    Self::result_row(
-                        index,
-                        hit.name.clone(),
-                        hit.parent().display().to_string(),
-                        cx,
-                    )
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(SearchViewEvent::RevealIndexed(target.clone()))
-                    }))
-                })
-                .collect(),
-            None => Vec::new(),
-        };
+        let rows = self.result_rows(window, cx);
+        let result_frame = self.result.as_ref().map_or(0, result_controls::Batch::revision);
         let calendar = self.calendar_popup(window, cx);
         div()
             .size_full()
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.cancel_result_press()))
+            .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, _| {
+                if event.keystroke.key != "enter" || event.keystroke.modifiers.modified() {
+                    this.cancel_result_press();
+                }
+            }))
+            .on_modifiers_changed(cx.listener(|this, event: &gpui::ModifiersChangedEvent, _, _| {
+                if event.modifiers.modified() {
+                    this.cancel_result_press();
+                }
+            }))
+            .on_key_up(cx.listener(Self::search_result_key_up))
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" && this.calendar.is_none() {
                     cx.emit(SearchViewEvent::Close);
                     cx.stop_propagation();
-                } else if this.search_draft_key(event, window, cx) {
+                } else if this.search_result_key(event, window, cx)
+                    || this.search_draft_key(event, window, cx)
+                {
                     cx.stop_propagation();
                 } else {
                     this.search_calendar_key(event, window, cx);
@@ -1048,7 +1021,8 @@ impl Render for SearchView {
                                 "Hidden: off"
                             },
                         )
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.return_result_focus_to_query(window, cx);
                             this.draft.hidden = !this.draft.hidden;
                             this.invalidate();
                             cx.notify();
@@ -1065,7 +1039,8 @@ impl Render for SearchView {
                         .child(div().flex_1().child(self.field(cx, 3, "Minimum file size")))
                         .child(
                             Self::button(cx, "min-unit", self.draft.min_unit.label()).on_click(
-                                cx.listener(|this, _, _, cx| {
+                                cx.listener(|this, _, window, cx| {
+                                    this.return_result_focus_to_query(window, cx);
                                     this.draft.min_unit = this.draft.min_unit.next();
                                     this.invalidate();
                                     cx.notify();
@@ -1075,7 +1050,8 @@ impl Render for SearchView {
                         .child(div().flex_1().child(self.field(cx, 4, "Maximum file size")))
                         .child(
                             Self::button(cx, "max-unit", self.draft.max_unit.label()).on_click(
-                                cx.listener(|this, _, _, cx| {
+                                cx.listener(|this, _, window, cx| {
+                                    this.return_result_focus_to_query(window, cx);
                                     this.draft.max_unit = this.draft.max_unit.next();
                                     this.invalidate();
                                     cx.notify();
@@ -1092,7 +1068,7 @@ impl Render for SearchView {
                         Self::button(cx, "search-run", "Search")
                             .bg(rgb(palette.accent_soft))
                             .text_color(rgb(palette.accent))
-                            .on_click(cx.listener(|this, _, _, cx| this.run(cx))),
+                            .on_click(cx.listener(|this, _, window, cx| this.run(window, cx))),
                     )
                     .when(!self.indexed, |row| row.child(
                         Self::button(cx,
@@ -1103,7 +1079,7 @@ impl Render for SearchView {
                                 "Saved searches"
                             },
                         )
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_presets(cx))),
+                        .on_click(cx.listener(|this, _, window, cx| this.toggle_presets(window, cx))),
                     ))
                     .when(self.searching, |v| {
                         v.child(
@@ -1138,7 +1114,9 @@ impl Render for SearchView {
                 })
                 .child(
                     div()
-                        .id("search-results")
+                        .id(("search-results", result_frame))
+                        .track_scroll(&self.result_scroll)
+                        .on_scroll(cx.listener(|this, _, _, _| this.cancel_result_press()))
                         .flex_1()
                         .min_h_0()
                         .overflow_y_scroll()

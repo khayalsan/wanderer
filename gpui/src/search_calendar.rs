@@ -162,6 +162,7 @@ impl SearchView {
             error: None,
         };
         calendar.focus_control(Control::Days, window, cx);
+        self.cancel_result_press();
         self.calendar = Some(calendar);
         cx.notify();
     }
@@ -170,6 +171,7 @@ impl SearchView {
         if self.calendar.take().is_none() {
             return false;
         }
+        self.cancel_result_press();
         self.inputs[2].read(cx).focus.clone().focus(window, cx);
         cx.notify();
         true
