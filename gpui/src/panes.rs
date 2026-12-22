@@ -95,13 +95,13 @@ impl EditPathOrigin {
 
 /// Scoped to uninterrupted activation of the current checked folder.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SearchRevealOrigin {
+pub struct ActiveFolderOrigin {
     location: EditPathOrigin,
     pane_activation: u64,
     tab_activation: u64,
 }
 
-impl SearchRevealOrigin {
+impl ActiveFolderOrigin {
     pub fn folder(&self) -> &Path {
         self.location.base()
     }
@@ -335,29 +335,29 @@ impl Panes {
         })
     }
 
-    pub fn search_reveal_origin(&self) -> Option<SearchRevealOrigin> {
-        Some(SearchRevealOrigin {
+    pub fn active_folder_origin(&self) -> Option<ActiveFolderOrigin> {
+        Some(ActiveFolderOrigin {
             location: self.edit_path_origin()?,
             pane_activation: self.active_revision,
             tab_activation: self.active().activation(),
         })
     }
 
-    pub fn is_search_reveal_current(&self, origin: &SearchRevealOrigin) -> bool {
-        self.search_reveal_origin().as_ref() == Some(origin)
+    pub fn is_active_folder_current(&self, origin: &ActiveFolderOrigin) -> bool {
+        self.active_folder_origin().as_ref() == Some(origin)
     }
 
     /// No navigation, filter changes, or ordinary-action nomination on a
     /// stale or missing result. The caller supplies a newly checked listing.
     pub fn commit_search_reveal(
         &mut self,
-        origin: &SearchRevealOrigin,
+        origin: &ActiveFolderOrigin,
         location: Location,
         parent: &Path,
         hit: &Path,
         kind: Kind,
     ) -> Option<usize> {
-        if !self.is_search_reveal_current(origin)
+        if !self.is_active_folder_current(origin)
             || location.path != parent
             || hit.parent() != Some(parent)
             || kind == Kind::Link
@@ -945,7 +945,7 @@ mod tests {
         let choice = panes.visual_selection_origin(left).unwrap();
         assert!(panes.choose_visible_single(&choice, &old));
         let (ordinary, _) = panes.ordinary_selection_origin().unwrap();
-        let origin = panes.search_reveal_origin().unwrap();
+        let origin = panes.active_folder_origin().unwrap();
         assert_eq!(panes.active().tab().display_index(&hit), None);
 
         let mut missing = listed_fixture();
@@ -1015,7 +1015,7 @@ mod tests {
         assert_eq!(tab.view.filter, Filter::All);
         assert!(!tab.folder_types().is_active());
         assert!(panes.ordinary_selection_origin().is_none());
-        assert!(!panes.is_search_reveal_current(&origin));
+        assert!(!panes.is_active_folder_current(&origin));
         let right = panes.get(right).unwrap().tab();
         assert_eq!(*right.folder_types(), txt);
         assert_eq!(right.query(), "notes");
@@ -1034,7 +1034,7 @@ mod tests {
         let txt = FolderTypes::checked(false, [".txt"]).unwrap();
         assert!(panes.set_folder_types(&panes.folder_types_origin().unwrap(), txt.clone()));
 
-        let origin = panes.search_reveal_origin().unwrap();
+        let origin = panes.active_folder_origin().unwrap();
         assert!(panes.activate(right));
         assert!(panes.activate(left));
         assert_eq!(
@@ -1042,7 +1042,7 @@ mod tests {
             None
         );
 
-        let origin = panes.search_reveal_origin().unwrap();
+        let origin = panes.active_folder_origin().unwrap();
         panes.active_mut().open_tab();
         panes.active_mut().activate(tab);
         assert_eq!(
@@ -1050,7 +1050,7 @@ mod tests {
             None
         );
 
-        let origin = panes.search_reveal_origin().unwrap();
+        let origin = panes.active_folder_origin().unwrap();
         let newer = panes.begin(left, parent.into(), Intent::Refresh).unwrap();
         assert_eq!(
             panes.commit_search_reveal(&origin, listed_fixture(), parent, &hit, Kind::File),
@@ -1063,7 +1063,7 @@ mod tests {
         );
         assert_eq!(*panes.active().tab().folder_types(), txt);
 
-        let origin = panes.search_reveal_origin().unwrap();
+        let origin = panes.active_folder_origin().unwrap();
         let mut replacement = Panes::new();
         open_listed_fixture(&mut replacement, left);
         assert_eq!(

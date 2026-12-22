@@ -1,23 +1,27 @@
 //! Plain Tab travels through only the active file pane's visible controls.
 use super::*;
-use wanderer_gpui::panes::EditPathOrigin;
+use wanderer_gpui::panes::ActiveFolderOrigin;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Tool {
     List,
     Grid,
     Find,
+    Search,
     Types,
+    NewFolder,
     Sort,
     Hidden,
 }
 
 impl Tool {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 8] = [
         Self::List,
         Self::Grid,
         Self::Find,
+        Self::Search,
         Self::Types,
+        Self::NewFolder,
         Self::Sort,
         Self::Hidden,
     ];
@@ -25,7 +29,7 @@ impl Tool {
 
 pub(super) struct FileToolbarFocus {
     handles: [FocusHandle; Tool::ALL.len()],
-    origin: Option<EditPathOrigin>,
+    origin: Option<ActiveFolderOrigin>,
 }
 
 impl FileToolbarFocus {
@@ -43,7 +47,14 @@ impl FileToolbarFocus {
     }
 }
 
-fn toolbar_order(find: bool, split: bool, hidden: bool) -> Vec<Tool> {
+#[derive(Clone, Copy)]
+pub(super) enum FolderAction {
+    Search,
+    #[cfg(target_os = "linux")]
+    NewFolder,
+}
+
+fn toolbar_order(find: bool, split: bool, hidden: bool, new_folder: bool) -> Vec<Tool> {
     let mut order = Vec::with_capacity(Tool::ALL.len());
     if split && hidden {
         order.push(Tool::Hidden);
@@ -52,7 +63,11 @@ fn toolbar_order(find: bool, split: bool, hidden: bool) -> Vec<Tool> {
     if find {
         order.push(Tool::Find);
     }
-    order.extend([Tool::Types, Tool::Sort]);
+    order.extend([Tool::Search, Tool::Types]);
+    if new_folder {
+        order.push(Tool::NewFolder);
+    }
+    order.push(Tool::Sort);
     if !split && hidden {
         order.push(Tool::Hidden);
     }
@@ -86,12 +101,60 @@ impl Browser {
             || self.dock_drag.is_some()
     }
 
-    fn toolbar_tools(&self, origin: &EditPathOrigin) -> Vec<Tool> {
+    fn toolbar_tools(&self, origin: &ActiveFolderOrigin) -> Vec<Tool> {
         toolbar_order(
             !self.find.contains_key(&origin.key()),
             self.state.other_id().is_some(),
             cfg!(target_os = "linux"),
+            cfg!(target_os = "linux"),
         )
+    }
+
+    pub(super) fn folder_toolbar_action(
+        &self,
+        pane: PaneId,
+        action: FolderAction,
+        compact: bool,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let origin = self
+            .state
+            .active_folder_origin()
+            .filter(|origin| origin.key().0 == pane)?;
+        let (tool, id, label, full_label) = match action {
+            FolderAction::Search => (
+                Tool::Search,
+                "subfolder-search",
+                if compact {
+                    "Search"
+                } else {
+                    "Search subfolders"
+                },
+                "Search subfolders",
+            ),
+            #[cfg(target_os = "linux")]
+            FolderAction::NewFolder => (Tool::NewFolder, "new-folder", "New folder", "New folder"),
+        };
+        let palette = workspace_palette::get(cx);
+        let control = button(cx, id, label)
+            .flex_shrink_0()
+            .border_1()
+            .border_color(rgb(palette.line))
+            .role(gpui::Role::Button)
+            .aria_label(full_label)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                // A GPUI mouse press can activate a pane before its click.
+                // Never retarget this button to whichever pane ended active.
+                if !this.state.is_active_folder_current(&origin) || this.file_keyboard_blocked() {
+                    return;
+                }
+                match action {
+                    FolderAction::Search => this.open_search_dialog(window, cx),
+                    #[cfg(target_os = "linux")]
+                    FolderAction::NewFolder => this.open_new_folder(window, cx),
+                }
+            }));
+        Some(self.file_toolbar_tool(pane, tool, control, cx))
     }
 
     pub(super) fn file_toolbar_tool(
@@ -102,7 +165,7 @@ impl Browser {
         cx: &App,
     ) -> Stateful<Div> {
         // There must be only one copy of each handle in the painted tree.
-        if pane != self.state.active_id() || self.state.edit_path_origin().is_none() {
+        if pane != self.state.active_id() || self.state.active_folder_origin().is_none() {
             return button;
         }
         let palette = workspace_palette::get(cx);
@@ -131,7 +194,7 @@ impl Browser {
             .origin
             .as_ref()
             .is_some_and(|origin| {
-                self.state.is_edit_path_current(origin)
+                self.state.is_active_folder_current(origin)
                     && self.toolbar_tools(origin).contains(&current)
             });
         if !valid || self.file_keyboard_blocked() {
@@ -172,7 +235,7 @@ impl Browser {
             cx.stop_propagation();
             return;
         }
-        let Some(origin) = self.state.edit_path_origin() else {
+        let Some(origin) = self.state.active_folder_origin() else {
             return;
         };
         if current.is_some() && self.file_toolbar_focus.origin.as_ref() != Some(&origin) {
@@ -203,20 +266,23 @@ mod tests {
     #[test]
     fn toolbar_traversal_follows_visible_order_and_exits_at_edges() {
         use Tool::*;
-        let split = toolbar_order(true, true, true);
-        assert_eq!(split, [Hidden, List, Grid, Find, Types, Sort]);
+        let split = toolbar_order(true, true, true, true);
+        assert_eq!(
+            split,
+            [Hidden, List, Grid, Find, Search, Types, NewFolder, Sort]
+        );
         assert_eq!(next(&split, None, false), Some(Hidden));
         assert_eq!(next(&split, None, true), Some(Sort));
         assert_eq!(next(&split, Some(Hidden), true), None);
         assert_eq!(next(&split, Some(Sort), false), None);
         assert_eq!(next(&split, Some(List), false), Some(Grid));
         assert_eq!(
-            toolbar_order(false, false, true),
-            [List, Grid, Types, Sort, Hidden]
+            toolbar_order(false, false, true, true),
+            [List, Grid, Search, Types, NewFolder, Sort, Hidden]
         );
-        let windows = toolbar_order(false, true, false);
-        assert_eq!(windows, [List, Grid, Types, Sort]);
-        assert_eq!(next(&windows, Some(Grid), false), Some(Types));
+        let windows = toolbar_order(false, true, false, false);
+        assert_eq!(windows, [List, Grid, Search, Types, Sort]);
+        assert_eq!(next(&windows, Some(Grid), false), Some(Search));
         assert_eq!(next(&windows, Some(Hidden), true), None);
     }
 }

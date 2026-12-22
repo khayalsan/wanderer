@@ -17,6 +17,7 @@ mod folder_compare_view;
 mod folder_tree_view;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod details_photo_view;
+mod details_surface;
 mod folder_usage_view;
 mod marquee_view;
 mod named_workspace_view;
@@ -1591,7 +1592,9 @@ impl Browser {
                     .py(px(3.))
                     .border_b_1()
                     .border_color(rgb(palette.line))
+                    .justify_end()
                     .child(self.view_switch(pane, view.layout, view_slot, palette, cx))
+                    .child(div().flex_1().min_w_0())
                     .when(current.is_some() && find.is_none(), |toolbar| {
                         let button = button(cx, "find-folder", "Find")
                             .role(gpui::Role::Button)
@@ -1602,13 +1605,33 @@ impl Browser {
                             }));
                         toolbar.child(self.file_toolbar_tool(pane, Tool::Find, button, cx))
                     })
-                    .child(div().flex_1().min_w_0())
+                    .children(self.folder_toolbar_action(
+                        pane,
+                        file_toolbar_focus::FolderAction::Search,
+                        width < 540.,
+                        cx,
+                    ))
                     .when(current.is_some(), |toolbar| {
                         let types = tab.folder_types();
                         let selected_types = types.extensions().len() + usize::from(types.folders());
                         toolbar.child(self.type_picker(
                             pane, view.filter, selected_types, !tab.pending, cx,
                         ))
+                    })
+                    .children({
+                        #[cfg(target_os = "linux")]
+                        {
+                            self.folder_toolbar_action(
+                                pane,
+                                file_toolbar_focus::FolderAction::NewFolder,
+                                false,
+                                cx,
+                            )
+                        }
+                        #[cfg(not(target_os = "linux"))]
+                        {
+                            None::<Stateful<Div>>
+                        }
                     })
                     .when(current.is_some(), |toolbar| {
                         toolbar.child(self.sort_picker(pane, view, !tab.pending, cx))
@@ -2021,11 +2044,16 @@ impl Render for Browser {
         let details_empty = chosen.is_none() && visual_count == 0;
         let details_view = || {
             self.workspace_panel(cx, palette.inspector)
+                .relative()
                 .size_full()
                 .overflow_hidden()
                 .flex_shrink_0()
                 .p_3()
                 .gap_2()
+                .children(details_surface::wash(
+                    self.settings.panel_layout().is_islands(),
+                    palette,
+                ))
                 .child(self.dock_header(Dock::Details, cx))
                 .children({
                     #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -2374,23 +2402,6 @@ impl Render for Browser {
                     })
                     .children(crumbs)
                     .child(div().flex_1())
-                    .children({
-                        #[cfg(target_os = "linux")]
-                        {
-                            (current.is_some() && !tab.pending).then(|| {
-                                button(cx, "new-folder", "New Folder")
-                                    .flex_shrink_0()
-                                    .role(gpui::Role::Button)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_new_folder(window, cx)
-                                    }))
-                            })
-                        }
-                        #[cfg(not(target_os = "linux"))]
-                        {
-                            None::<Stateful<Div>>
-                        }
-                    })
                     .when(self.can_batch_rename(), |nav| {
                         nav.child(
                             button(cx, "batch-rename-preview", "Rename preview").on_click(
@@ -2428,15 +2439,6 @@ impl Render for Browser {
                             button(cx, "file-action", "Copy / move").on_click(cx.listener(
                                 |this, _, window, cx| this.open_file_action_dialog(window, cx),
                             )),
-                        )
-                    })
-                    .when(current.is_some(), |nav| {
-                        nav.child(
-                            button(cx, "subfolder-search", "Search subfolders").on_click(
-                                cx.listener(|this, _, window, cx| {
-                                    this.open_search_dialog(window, cx)
-                                }),
-                            ),
                         )
                     })
                     .when(has_right && frame.width >= ACROSS_MIN_WIDTH, |nav| {

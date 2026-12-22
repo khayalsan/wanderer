@@ -1,7 +1,7 @@
 use super::*;
 use wanderer_gpui::{
     new_folder::{self, Creation, ReviewedParent},
-    panes::EditPathOrigin,
+    panes::ActiveFolderOrigin,
 };
 
 const STALE: &str = "The active folder changed. Reopen New Folder to review it again.";
@@ -15,7 +15,7 @@ enum Phase {
 
 pub(super) struct NewFolderDialog {
     lifetime: Rc<()>,
-    origin: EditPathOrigin,
+    origin: ActiveFolderOrigin,
     parent_label: SharedString,
     input: Entity<FindInput>,
     cancel: FocusHandle,
@@ -44,7 +44,7 @@ impl Browser {
         }
         let (Some(home), Some(origin), Some(location)) = (
             self.home.clone(),
-            self.state.edit_path_origin(),
+            self.state.active_folder_origin(),
             self.state.active().tab().location.as_ref(),
         ) else {
             return;
@@ -55,7 +55,7 @@ impl Browser {
             .map(|ch| if ch.is_control() { '�' } else { ch })
             .collect::<String>()
             .into();
-        let path = origin.base().to_path_buf();
+        let path = origin.folder().to_path_buf();
         self.cancel_tab_drag(cx);
         self.cancel_sidebar_drag(cx);
         self.cancel_dock_drag(cx);
@@ -114,7 +114,7 @@ impl Browser {
                     return;
                 };
                 match result {
-                    Ok(reviewed) if this.state.is_edit_path_current(&dialog.origin) => {
+                    Ok(reviewed) if this.state.is_active_folder_current(&dialog.origin) => {
                         dialog.phase = Phase::Ready(reviewed);
                     }
                     result => {
@@ -138,8 +138,10 @@ impl Browser {
         {
             return;
         }
-        if self.new_folder.take().is_some() {
-            self.focus.focus(window, cx);
+        if let Some(dialog) = self.new_folder.take() {
+            if self.state.is_active_folder_current(&dialog.origin) {
+                self.focus.focus(window, cx);
+            }
             cx.notify();
         }
     }
@@ -152,7 +154,7 @@ impl Browser {
         else {
             return;
         };
-        if !self.state.is_edit_path_current(&dialog.origin) {
+        if !self.state.is_active_folder_current(&dialog.origin) {
             dialog.phase = Phase::Finished;
             dialog.status = Some(STALE.into());
             dialog.cancel.focus(window, cx);
@@ -190,11 +192,11 @@ impl Browser {
                 };
                 dialog.phase = Phase::Finished;
                 match result {
-                    Ok(Creation::Created(_)) if this.state.is_edit_path_current(&dialog.origin) => {
+                    Ok(Creation::Created(_)) if this.state.is_active_folder_current(&dialog.origin) => {
                         // Refresh the reviewed parent only. The returned child path
                         // isn't a selection or navigation receipt.
                         let pane = dialog.origin.key().0;
-                        let parent = dialog.origin.base().to_path_buf();
+                        let parent = dialog.origin.folder().to_path_buf();
                         this.close_new_folder(window, cx);
                         this.go_in(pane, parent, Intent::Refresh, cx);
                         return;

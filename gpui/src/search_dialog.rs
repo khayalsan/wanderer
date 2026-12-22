@@ -2,10 +2,10 @@
 //! its uninterrupted source pane/tab; it is not a file-action target.
 use super::*;
 use search_view::{SearchView, SearchViewEvent};
-use wanderer_gpui::panes::SearchRevealOrigin;
+use wanderer_gpui::panes::ActiveFolderOrigin;
 
 pub(super) struct SearchDialog {
-    scope: SearchRevealOrigin,
+    scope: ActiveFolderOrigin,
     revealing: bool,
     indexed: bool,
     view: Entity<SearchView>,
@@ -40,7 +40,7 @@ impl Browser {
         if self.appimage_dialog.is_some() {
             return;
         }
-        let Some(scope) = self.state.search_reveal_origin() else {
+        let Some(scope) = self.state.active_folder_origin() else {
             return;
         };
         if let Some(dialog) = self
@@ -113,7 +113,7 @@ impl Browser {
 
     fn reveal_indexed_result(
         &mut self,
-        origin: &SearchRevealOrigin,
+        origin: &ActiveFolderOrigin,
         hit: wanderer_gpui::indexed_search::Hit,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -138,7 +138,7 @@ impl Browser {
 
     fn reveal_search_result(
         &mut self,
-        origin: &SearchRevealOrigin,
+        origin: &ActiveFolderOrigin,
         parent: &str,
         path: &str,
         directory: bool,
@@ -171,7 +171,7 @@ impl Browser {
 
     fn read_search_reveal(
         &mut self,
-        origin: &SearchRevealOrigin,
+        origin: &ActiveFolderOrigin,
         parent: PathBuf,
         hit: PathBuf,
         kind: Kind,
@@ -179,7 +179,7 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.state.is_search_reveal_current(origin) {
+        if !self.state.is_active_folder_current(origin) {
             self.close_search_dialog(window, cx);
             return;
         }
@@ -212,7 +212,7 @@ impl Browser {
                 if view.read(cx).reveal_revision() != Some(revision) {
                     return;
                 }
-                if !this.state.is_search_reveal_current(&origin) {
+                if !this.state.is_active_folder_current(&origin) {
                     this.close_search_dialog(window, cx);
                     return;
                 }
@@ -253,7 +253,7 @@ impl Browser {
         if self
             .search_dialog
             .as_ref()
-            .is_some_and(|dialog| !self.state.is_search_reveal_current(&dialog.scope))
+            .is_some_and(|dialog| !self.state.is_active_folder_current(&dialog.scope))
         {
             self.close_search_dialog(window, cx);
         }
@@ -306,20 +306,20 @@ mod tests {
             .begin(PaneId::Primary, "/one".into(), Intent::Open)
             .unwrap();
         assert!(panes.finish(read, Ok(location("/one"))));
-        let scope = panes.search_reveal_origin().unwrap();
-        assert!(panes.is_search_reveal_current(&scope));
+        let scope = panes.active_folder_origin().unwrap();
+        assert!(panes.is_active_folder_current(&scope));
         let other = panes.open_split();
         panes.activate(other);
-        assert!(!panes.is_search_reveal_current(&scope));
+        assert!(!panes.is_active_folder_current(&scope));
         panes.activate(PaneId::Primary);
         panes.primary_mut().open_tab();
-        assert!(!panes.is_search_reveal_current(&scope));
+        assert!(!panes.is_active_folder_current(&scope));
         panes.primary_mut().activate(scope.key().1);
         let read = panes
             .begin(PaneId::Primary, "/two".into(), Intent::Open)
             .unwrap();
-        assert!(!panes.is_search_reveal_current(&scope));
+        assert!(!panes.is_active_folder_current(&scope));
         assert!(panes.finish(read, Ok(location("/two"))));
-        assert!(!panes.is_search_reveal_current(&scope));
+        assert!(!panes.is_active_folder_current(&scope));
     }
 }
