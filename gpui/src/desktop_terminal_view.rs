@@ -23,10 +23,13 @@ impl Browser {
             return None;
         }
         let tab = self.state.active().tab();
+        if tab.visual_selection_active() {
+            return None;
+        }
         let folder = tab.location.as_ref().filter(|_| !tab.pending)?;
         Some(
-            tab.visible_rows()
-                .find(|row| row.kind == Kind::Folder && tab.chosen.as_ref() == Some(&row.path))
+            tab.actionable_single()
+                .filter(|row| row.kind == Kind::Folder)
                 .map_or_else(|| folder.path.clone(), |row| row.path.clone()),
         )
     }

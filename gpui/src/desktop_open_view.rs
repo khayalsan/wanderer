@@ -41,11 +41,9 @@ impl Browser {
         }
         let pane = self.state.active_id();
         let tab = self.state.active().tab();
-        if tab.pending
-            || tab.chosen.as_ref() != Some(&path)
-            || !tab
-                .visible_rows()
-                .any(|row| row.kind == Kind::File && row.path == path)
+        if tab
+            .actionable_single()
+            .is_none_or(|row| row.kind != Kind::File || row.path != path)
         {
             return;
         }
@@ -92,11 +90,9 @@ impl Browser {
         let tab = self.state.active().tab();
         if self.default_document.opening.is_some()
             || self.workspace_modal_open()
-            || tab.pending
-            || tab.chosen.as_ref() != Some(&path)
-            || !tab
-                .visible_rows()
-                .any(|row| row.kind == Kind::File && row.path == path)
+            || tab
+                .actionable_single()
+                .is_none_or(|row| row.kind != Kind::File || row.path != path)
             || !wanderer_gpui::desktop_open::supports_linux_default(&path)
         {
             return;
@@ -128,7 +124,7 @@ impl Browser {
     }
 
     pub(super) fn linux_document_status(&self, pane: PaneId) -> Option<String> {
-        let chosen = self.state.get(pane)?.tab().chosen.as_ref()?;
+        let chosen = &self.state.get(pane)?.tab().actionable_single()?.path;
         if self.default_document.opening.as_ref() == Some(chosen) {
             return Some("Opening document…".into());
         }

@@ -181,31 +181,32 @@ impl Browser {
 
     pub(super) fn row_context(
         &mut self,
-        pane: PaneId,
+        view: &VisualSelectionOrigin,
         path: PathBuf,
         point: gpui::Point<gpui::Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.workspace_modal_open() || !self.state.activate(pane) {
+        self.last_plain_row_click = None;
+        let pane = view.pane();
+        if self.workspace_modal_open()
+            || self
+                .state
+                .get(pane)
+                .is_none_or(|workspace| workspace.tab().visual_selection_active())
+            || !self.state.choose_visible_single(view, &path)
+            || !self.state.activate(pane)
+        {
             return;
         }
         let Some(origin) = self.state.edit_path_origin() else {
             return;
         };
-        let Some(kind) = self
-            .state
-            .active()
-            .tab()
-            .visible_rows()
-            .find(|row| row.path == path)
-            .map(|row| row.kind)
-        else {
+        let Some(row) = self.state.active().tab().actionable_single() else {
             return;
         };
-        self.state.active_mut().tab_mut().chosen = Some(path.clone());
         let subject = Subject::FileRow {
-            kind,
+            kind: row.kind,
             #[cfg(target_os = "linux")]
             can_open_document: wanderer_gpui::desktop_open::supports_linux_default(&path),
         };
@@ -292,10 +293,17 @@ impl Browser {
 
     pub(super) fn keyboard_row_context(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let pane = self.state.active_id();
+        let tab = self.state.active().tab();
+        if tab.visual_selection_active() {
+            return;
+        }
         let viewport = window.viewport_size();
         let center = point(viewport.width / 2., viewport.height / 2.);
-        if let Some(path) = self.state.active().tab().chosen.clone() {
-            self.row_context(pane, path, center, window, cx);
+        if let Some(row) = tab.actionable_single() {
+            let path = row.path.clone();
+            if let Some(view) = self.state.visual_selection_origin(pane) {
+                self.row_context(&view, path, center, window, cx);
+            }
         } else {
             self.background_context(pane, center, window, cx);
         }
@@ -323,10 +331,9 @@ impl Browser {
         match menu.subject {
             Subject::FileRow { kind, .. } => {
                 let tab = self.state.active().tab();
-                if tab.chosen.as_ref() != Some(&menu.row)
-                    || !tab
-                        .visible_rows()
-                        .any(|row| row.path == menu.row && row.kind == kind)
+                if tab
+                    .actionable_single()
+                    .is_none_or(|row| row.path != menu.row || row.kind != kind)
                 {
                     return;
                 }

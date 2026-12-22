@@ -45,11 +45,9 @@ impl Browser {
             return;
         }
         let tab = self.state.active().tab();
-        if tab.pending
-            || tab.chosen.as_ref() != Some(&source)
-            || !tab
-                .visible_rows()
-                .any(|row| row.path == source && row.kind == Kind::File)
+        if tab
+            .actionable_single()
+            .is_none_or(|row| row.path != source || row.kind != Kind::File)
         {
             return;
         }

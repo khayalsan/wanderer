@@ -84,9 +84,10 @@ fn key_scroll(key: &str, current: f32, limit: f32, viewport: f32, row: f32) -> O
 impl Browser {
     fn preview_scope(&self) -> Option<Scope> {
         let tab = self.state.active().tab();
-        let path = tab.chosen.as_ref().filter(|_| !tab.pending)?;
-        tab.visible_rows()
-            .find(|row| row.kind == Kind::File && &row.path == path)?;
+        let path = &tab
+            .actionable_single()
+            .filter(|row| row.kind == Kind::File)?
+            .path;
         Some(Scope {
             pane: self.state.active_id(),
             tab: tab.id,
@@ -99,6 +100,7 @@ impl Browser {
         let scope = (pane == self.state.active_id()
             && row.kind == Kind::File
             && !tab.pending
+            && !tab.visual_selection_active()
             && tab.chosen.as_ref() == Some(&row.path))
         .then(|| Scope {
             pane,

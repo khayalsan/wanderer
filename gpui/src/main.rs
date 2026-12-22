@@ -21,6 +21,7 @@ mod new_folder_view;
 mod path_edit_view;
 mod quick_preview_view;
 mod row_menu;
+mod row_selection_view;
 mod search_dialog;
 mod search_view;
 mod session_view;
@@ -60,7 +61,7 @@ use wanderer_gpui::{
     folder_view::{Filter, FolderView, Layout, Sort},
     navigation::{self, Kind, Row},
     pane_zoom::{Zoom, anchored_scroll},
-    panes::{PaneId, Panes},
+    panes::{PaneId, Panes, VisualSelectionOrigin},
     shortcut_keys, shortcut_preferences,
     split_layout::{ACROSS_MIN_WIDTH, Axis, DIVIDER, SplitGeometry, SplitLayout},
     workspace::Intent,
@@ -84,6 +85,11 @@ actions!(
         SelectDown,
         SelectLeft,
         SelectRight,
+        ExtendSelectUp,
+        ExtendSelectDown,
+        ExtendSelectLeft,
+        ExtendSelectRight,
+        ToggleFocusedSelection,
         ListView,
         GridView,
         FindInFolder,
@@ -231,6 +237,7 @@ struct Browser {
     search_dialog: Option<search_dialog::SearchDialog>,
     path_edit: Option<path_edit_view::PathEditor>,
     row_menu: Option<row_menu::RowMenu>,
+    last_plain_row_click: Option<row_selection_view::PlainRowClick>,
     #[cfg(target_os = "linux")]
     new_folder: Option<new_folder_view::NewFolderDialog>,
     quick_preview: Option<quick_preview_view::QuickPreview>,
@@ -325,6 +332,7 @@ impl Browser {
             search_dialog: None,
             path_edit: None,
             row_menu: None,
+            last_plain_row_click: None,
             #[cfg(target_os = "linux")]
             new_folder: None,
             quick_preview: None,
@@ -487,10 +495,15 @@ impl Browser {
                                         .iter()
                                         .any(|row| row.path == hit && row.kind != Kind::Link)
                                 }) {
+                                    let changed_filter = tab.view.filter != Filter::All;
                                     tab.view.filter = Filter::All;
-                                    tab.set_query(String::new());
-                                    tab.chosen = Some(hit.clone());
-                                    selected = tab.visible_rows().position(|row| row.path == hit);
+                                    if !tab.set_query(String::new()) && changed_filter {
+                                        tab.refresh_view();
+                                    }
+                                    if tab.choose_visible_single(&hit) {
+                                        selected =
+                                            tab.visible_rows().position(|row| row.path == hit);
+                                    }
                                 } else {
                                     tab.error = Some(
                                         "Search result changed or is hidden in this folder.".into(),
@@ -601,14 +614,8 @@ impl Browser {
     fn open_selection(&mut self, cx: &mut Context<Self>) {
         let tab = self.state.active().tab();
         let target = tab
-            .chosen
-            .as_ref()
-            .filter(|_| !tab.pending)
-            .and_then(|chosen| {
-                tab.visible_rows()
-                    .find(|row| &row.path == chosen)
-                    .map(|row| (row.kind, row.path.clone()))
-            });
+            .actionable_single()
+            .map(|row| (row.kind, row.path.clone()));
         match target {
             Some((Kind::Folder, path)) => self.go(path, Intent::Open, cx),
             #[cfg(target_os = "linux")]
@@ -1106,60 +1113,10 @@ impl Browser {
             .geometry(tab.view.layout, width)
             .columns;
         let selected = tab
-            .chosen
-            .as_ref()
-            .and_then(|chosen| tab.visible_rows().position(|row| &row.path == chosen));
+            .visual_focus()
+            .and_then(|focus| tab.visible_rows().position(|row| row.path == focus));
         let handle = self.scroll.entry((pane, tab.id)).or_default();
         handle.scroll_to_item(selected.unwrap_or(0) / stride, ScrollStrategy::Top);
-        cx.notify();
-    }
-
-    fn select_row(
-        &mut self,
-        delta: isize,
-        vertical: bool,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
-        let pane = self.state.active_id();
-        let width = self.file_width(pane, window);
-        let tab = self.state.active_mut().tab_mut();
-        if !vertical && tab.view.layout == Layout::List {
-            return;
-        }
-        let stride = self.zoom[zoom_owner(pane)]
-            .level
-            .geometry(tab.view.layout, width)
-            .columns;
-        let order = tab.visible_order();
-        let Some(folder) = &tab.location else {
-            return;
-        };
-        if order.is_empty() {
-            return;
-        }
-        let current = tab
-            .chosen
-            .as_ref()
-            .and_then(|chosen| order.iter().position(|&i| &folder.rows[i].path == chosen));
-        let offset = delta * if vertical { stride as isize } else { 1 };
-        let index = match current {
-            Some(at) => at.saturating_add_signed(offset).min(order.len() - 1),
-            None if delta > 0 => 0,
-            None => order.len() - 1,
-        };
-        tab.chosen = Some(folder.rows[order[index]].path.clone());
-        self.scroll
-            .entry((pane, tab.id))
-            .or_default()
-            .scroll_to_item(
-                index / stride,
-                if delta > 0 {
-                    ScrollStrategy::Bottom
-                } else {
-                    ScrollStrategy::Top
-                },
-            );
         cx.notify();
     }
 
@@ -1190,18 +1147,29 @@ impl Browser {
         index: usize,
         grid: bool,
         zoom: Zoom,
+        origin: Option<&VisualSelectionOrigin>,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let palette = crate::workspace_palette::get(cx);
-        let selected = self
-            .state
-            .get(pane)
-            .is_some_and(|workspace| workspace.tab().chosen.as_ref() == Some(&row.path));
+        let tab = self.state.get(pane).map(|workspace| workspace.tab());
+        let selected = tab.is_some_and(|tab| tab.visual_selected(&row.path));
+        let visual_mode = tab.is_some_and(|tab| tab.visual_selection_active());
+        let focused = tab.is_some_and(|tab| {
+            if visual_mode {
+                tab.visual_focus() == Some(row.path.as_path())
+            } else {
+                selected
+            }
+        });
         let path = row.path.clone();
         let menu_path = path.clone();
+        let click_origin = origin.cloned();
+        let menu_origin = origin.cloned();
         let icon = |width| self.preview_icon(pane, row, width, cx);
         div()
             .id(("file-row", index))
+            .role(gpui::Role::ListBoxOption)
+            .aria_selected(selected)
             .flex()
             .items_center()
             .gap_2()
@@ -1210,12 +1178,11 @@ impl Browser {
             .rounded_md()
             .border_l_2()
             .border_color(rgba(0))
-            .hover(|style| style.bg(rgb(palette.file_hover)))
-            .when(selected, |style| {
-                style
-                    .bg(rgb(palette.accent_soft))
-                    .border_color(rgb(palette.accent))
+            .when(!visual_mode || !selected, |row| {
+                row.hover(|style| style.bg(rgb(palette.file_hover)))
             })
+            .when(selected, |style| style.bg(rgb(palette.accent_soft)))
+            .when(focused, |style| style.border_color(rgb(palette.accent)))
             .when(grid, |tile| {
                 tile.w(px(zoom.pixels(112.) - 6.))
                     .h(px(zoom.pixels(97.) - 6.))
@@ -1253,29 +1220,20 @@ impl Browser {
                             .child(file_size(row.size)),
                     )
             })
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(
                 gpui::MouseButton::Right,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
-                    this.row_context(pane, menu_path.clone(), event.position, window, cx);
+                    if let Some(origin) = &menu_origin {
+                        this.row_context(origin, menu_path.clone(), event.position, window, cx);
+                    }
                     cx.stop_propagation();
                 }),
             )
             .on_click(
                 cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                    if !this.state.activate(pane) {
-                        return;
-                    }
-                    this.focus.focus(window, cx);
-                    let tab = this.state.active_mut().tab_mut();
-                    if !tab.visible_rows().any(|row| row.path == path) {
-                        cx.notify();
-                        return;
-                    }
-                    tab.chosen = Some(path.clone());
-                    if event.click_count() > 1 {
-                        this.open_selection(cx);
-                    } else {
-                        cx.notify();
+                    if let Some(origin) = &click_origin {
+                        this.click_visible_row(origin, &path, event, window, cx);
                     }
                 }),
             )
@@ -1351,6 +1309,7 @@ impl Browser {
         let active_tab = tab.id;
         let current = tab.location.clone();
         let order = tab.visible_order();
+        let selection_origin = self.state.visual_selection_origin(pane);
         let count = order.len();
         let total = current.as_ref().map_or(0, |folder| folder.rows.len());
         let view = tab.view;
@@ -1368,6 +1327,8 @@ impl Browser {
             .unwrap_or_else(|| {
                 if current.is_none() && tab.pending {
                     "Opening folder…".into()
+                } else if tab.visual_selection_active() && tab.visual_selection_count() > 0 {
+                    format!("{} selected", tab.visual_selection_count())
                 } else if count != total {
                     format!("{count} of {total} items")
                 } else {
@@ -1582,6 +1543,7 @@ impl Browser {
                                                                 i,
                                                                 grid,
                                                                 zoom,
+                                                                selection_origin.as_ref(),
                                                                 cx,
                                                             )
                                                         }))
@@ -1790,10 +1752,8 @@ impl Render for Browser {
         let tabs = self.tab_strip(window, cx);
         let tab = self.state.active().tab();
         let current = tab.location.clone();
-        let chosen = tab
-            .chosen
-            .as_ref()
-            .and_then(|chosen| tab.visible_rows().find(|row| &row.path == chosen));
+        let chosen = tab.actionable_single();
+        let visual_count = tab.visual_selection_count();
         let crumbs = current
             .iter()
             .flat_map(|folder| folder.crumbs.iter())
@@ -1879,11 +1839,13 @@ impl Render for Browser {
                 .p_3()
                 .gap_2()
                 .child(self.dock_header(Dock::Details, cx))
-                .child(
-                    div()
-                        .truncate()
-                        .child(chosen.map_or("Nothing selected".into(), |row| row.name.clone())),
-                )
+                .child(div().truncate().child(
+                    if visual_count > 0 && tab.visual_selection_active() {
+                        format!("{visual_count} selected")
+                    } else {
+                        chosen.map_or("Nothing selected".into(), |row| row.name.clone())
+                    },
+                ))
                 .when_some(chosen, |view, row| {
                     view.child(div().text_color(rgb(palette.muted)).child(match row.kind {
                         Kind::Folder => "Folder".into(),
@@ -2093,19 +2055,34 @@ impl Render for Browser {
             }))
             .on_action(cx.listener(|this, _: &SelectUp, window, cx| {
                 if !this.move_sort_cursor(-1, cx) {
-                    this.select_row(-1, true, window, cx);
+                    this.select_row(-1, true, false, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &SelectDown, window, cx| {
                 if !this.move_sort_cursor(1, cx) {
-                    this.select_row(1, true, window, cx);
+                    this.select_row(1, true, false, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &SelectLeft, window, cx| {
-                this.select_row(-1, false, window, cx)
+                this.select_row(-1, false, false, window, cx)
             }))
             .on_action(cx.listener(|this, _: &SelectRight, window, cx| {
-                this.select_row(1, false, window, cx)
+                this.select_row(1, false, false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ExtendSelectUp, window, cx| {
+                this.select_row(-1, true, true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ExtendSelectDown, window, cx| {
+                this.select_row(1, true, true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ExtendSelectLeft, window, cx| {
+                this.select_row(-1, false, true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ExtendSelectRight, window, cx| {
+                this.select_row(1, false, true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleFocusedSelection, _, cx| {
+                this.toggle_focused_row_membership(cx)
             }))
             .on_action(cx.listener(|this, _: &ToggleSplit, _, cx| this.toggle_split(cx)))
             .on_action(cx.listener(|this, _: &SwitchPane, window, cx| {
@@ -2401,7 +2378,13 @@ fn build_startup_keys(
         }};
     }
     let tab_keys = "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport";
+    let row_keys = "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport";
     Some([
+        fixed!("shift-up", ExtendSelectUp, Some(row_keys)),
+        fixed!("shift-down", ExtendSelectDown, Some(row_keys)),
+        fixed!("shift-left", ExtendSelectLeft, Some(row_keys)),
+        fixed!("shift-right", ExtendSelectRight, Some(row_keys)),
+        fixed!("ctrl-space", ToggleFocusedSelection, Some(row_keys)),
         fixed!("alt-down", OpenTypePicker, Some(tab_keys)),
         user!(NextTab, NextTab, Some(tab_keys)),
         user!(PreviousTab, PreviousTab, Some(tab_keys)),

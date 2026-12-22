@@ -20,10 +20,7 @@ impl Browser {
         let Some(home) = self.home.clone() else {
             return;
         };
-        let Some(file) = tab.chosen.as_ref().and_then(|path| {
-            tab.visible_rows()
-                .find(|row| row.kind == Kind::File && &row.path == path)
-        }) else {
+        let Some(file) = tab.actionable_single().filter(|row| row.kind == Kind::File) else {
             return;
         };
         let slim_folder =

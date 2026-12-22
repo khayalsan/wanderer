@@ -57,6 +57,12 @@ pub struct VisualSelectionOrigin {
     order: Arc<[usize]>,
 }
 
+impl VisualSelectionOrigin {
+    pub fn pane(&self) -> PaneId {
+        self.pane
+    }
+}
+
 /// The active, committed location at the moment Edit path opened. No
 /// background result may navigate a replaced workspace, tab, or pane.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -186,37 +192,48 @@ impl Panes {
         })
     }
 
+    /// Check the exact pane view without mutating or activating anything.
+    pub fn is_visual_selection_current(&self, origin: &VisualSelectionOrigin) -> bool {
+        if self.lifetime != origin.lifetime {
+            return false;
+        }
+        let Some(pane) = self.get(origin.pane) else {
+            return false;
+        };
+        let tab = pane.tab();
+        pane.activation() == origin.activation
+            && tab.id == origin.tab
+            && !tab.pending
+            && tab.navigation_revision() == origin.revision
+            && tab.view == origin.view
+            && tab
+                .location
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, &origin.location))
+            && Arc::ptr_eq(&tab.visible_order(), &origin.order)
+    }
+
     /// A stale click cannot mutate a different tab or silently activate a
-    /// pane. Only an exact displayed row in this unchanged view is eligible.
+    /// pane. Modified selection is visual-only, even with just one member.
     pub fn edit_visual_selection(
         &mut self,
         origin: &VisualSelectionOrigin,
         path: &Path,
         edit: SelectionEdit,
     ) -> bool {
-        if self.lifetime != origin.lifetime {
-            return false;
-        }
-        let Some(pane) = self.get_mut(origin.pane) else {
-            return false;
-        };
-        if pane.activation() != origin.activation {
-            return false;
-        }
-        let tab = pane.tab_mut();
-        if tab.id != origin.tab
-            || tab.pending
-            || tab.navigation_revision() != origin.revision
-            || tab.view != origin.view
-            || !tab
-                .location
-                .as_ref()
-                .is_some_and(|current| Arc::ptr_eq(current, &origin.location))
-            || !Arc::ptr_eq(&tab.visible_order(), &origin.order)
-        {
-            return false;
-        }
-        tab.edit_visual_selection(path, edit)
+        self.is_visual_selection_current(origin)
+            && self
+                .get_mut(origin.pane)
+                .is_some_and(|pane| pane.tab_mut().edit_visual_selection(path, edit))
+    }
+
+    /// An explicit ordinary choice may restore a legacy singleton, but
+    /// only for an exact row in the same displayed view.
+    pub fn choose_visible_single(&mut self, origin: &VisualSelectionOrigin, path: &Path) -> bool {
+        self.is_visual_selection_current(origin)
+            && self
+                .get_mut(origin.pane)
+                .is_some_and(|pane| pane.tab_mut().choose_visible_single(path))
     }
 
     pub fn edit_path_origin(&self) -> Option<EditPathOrigin> {
@@ -353,6 +370,16 @@ mod tests {
             tab.chosen.is_none(),
             "visual singleton is not a legacy action target"
         );
+        assert!(tab.actionable_single().is_none());
+        assert!(panes.choose_visible_single(&shown, notes));
+        let tab = panes.primary().tab();
+        assert!(!tab.visual_selection_active());
+        assert_eq!(tab.chosen.as_deref(), Some(notes));
+        assert_eq!(
+            tab.actionable_single().map(|row| row.path.as_path()),
+            Some(notes)
+        );
+        assert_eq!(tab.visual_selection_count(), 1);
     }
 
     #[test]

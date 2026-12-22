@@ -118,6 +118,31 @@ impl Tab {
         )
     }
 
+    pub fn visual_selection_active(&self) -> bool {
+        self.visual_selection.is_some()
+    }
+
+    /// The single row eligible to enter the legacy checked action UI.
+    /// A visual-only group, focus, or singleton never supplies this row.
+    pub fn actionable_single(&self) -> Option<&Row> {
+        if self.pending || self.visual_selection_active() {
+            return None;
+        }
+        let chosen = self.chosen.as_ref()?;
+        self.visible_rows().find(|row| &row.path == chosen)
+    }
+
+    /// An ordinary, explicit single-row choice returns to the legacy
+    /// checked action workflow. Range/toggle edits never call this.
+    pub fn choose_visible_single(&mut self, path: &Path) -> bool {
+        if self.pending || !self.visible_rows().any(|row| row.path == path) {
+            return false;
+        }
+        self.visual_selection = None;
+        self.chosen = Some(path.to_owned());
+        true
+    }
+
     /// Called only after Panes validates the input's exact view token.
     pub(crate) fn edit_visual_selection(&mut self, path: &Path, edit: SelectionEdit) -> bool {
         let Some(folder) = self.location.as_ref().filter(|_| !self.pending) else {

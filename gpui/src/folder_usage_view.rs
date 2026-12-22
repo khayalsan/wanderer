@@ -104,9 +104,10 @@ impl Browser {
     fn folder_usage_scope(&self) -> Option<Scope> {
         let origin = self.state.edit_path_origin()?;
         let tab = self.state.active().tab();
-        let target = tab.chosen.as_ref()?;
-        tab.visible_rows()
-            .find(|row| row.kind == Kind::Folder && &row.path == target)?;
+        let target = &tab
+            .actionable_single()
+            .filter(|row| row.kind == Kind::Folder)?
+            .path;
         Some(Scope {
             origin,
             path: target.clone(),

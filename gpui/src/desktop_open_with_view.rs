@@ -38,12 +38,11 @@ impl LinuxAppPicker {
 }
 
 fn visible_selection(state: &Panes, path: &std::path::Path) -> bool {
-    let tab = state.active().tab();
-    !tab.pending
-        && tab.chosen.as_deref() == Some(path)
-        && tab
-            .visible_rows()
-            .any(|row| row.kind == Kind::File && row.path == path)
+    state
+        .active()
+        .tab()
+        .actionable_single()
+        .is_some_and(|row| row.kind == Kind::File && row.path == path)
 }
 
 fn path_label(path: &std::path::Path) -> String {

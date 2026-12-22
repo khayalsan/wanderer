@@ -139,6 +139,7 @@ impl Browser {
     pub(super) fn can_batch_rename(&self) -> bool {
         let tab = self.state.active().tab();
         !tab.pending
+            && !tab.visual_selection_active()
             && tab
                 .visible_rows()
                 .filter(|r| r.kind == Kind::File)
@@ -175,10 +176,11 @@ impl Browser {
             row.kind == Kind::File
                 && row.path.file_name().and_then(|name| name.to_str()) == Some(row.name.as_str())
         });
+        let chosen = tab.actionable_single().map(|row| &row.path);
         let sources: Vec<_> = eligible
             .by_ref()
             .take(MAX_FILES)
-            .map(|row| (row.name.clone(), tab.chosen.as_ref() == Some(&row.path)))
+            .map(|row| (row.name.clone(), chosen == Some(&row.path)))
             .collect();
         if sources.len() < 2 {
             return;
