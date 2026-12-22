@@ -2811,6 +2811,11 @@ impl Render for Browser {
             }))
             .on_action(cx.listener(|this, _: &FocusDivider, window, cx| {
                 this.sort_menu = None;
+                #[cfg(target_os = "linux")]
+                if this.sidebar_keyboard_focused(window) {
+                    this.leave_sidebar_keyboard(window, cx);
+                    return;
+                }
                 let frame = this.file_frame(window);
                 let mut available = vec![];
                 if frame.split.is_some() {
@@ -2832,11 +2837,15 @@ impl Render for Browser {
                     .iter()
                     .position(|focus| focus.is_focused(window))
                     .map_or(0, |index| index + 1);
-                available
-                    .get(next)
-                    .copied()
-                    .unwrap_or(&this.focus)
-                    .focus(window, cx);
+                if let Some(next) = available.get(next).copied() {
+                    next.focus(window, cx);
+                } else {
+                    #[cfg(target_os = "linux")]
+                    if this.enter_sidebar_keyboard(window, cx) {
+                        return;
+                    }
+                    this.focus.focus(window, cx);
+                }
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleQuickPreview, window, cx| {
@@ -3086,8 +3095,8 @@ fn build_startup_keys(
     }
     let dock_toggle_keys = "Wanderer && !EmbeddedTerminal && !FindInput && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport";
     let tab_keys = "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport";
-    let row_keys = "Wanderer && !FilePaneToolbar && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport";
-    let preview_base = "Wanderer && !PhotoCrop && !PhotoCropControl && !DetailsPhotoControl && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport";
+    let row_keys = "Wanderer && !SidebarRow && !FilePaneToolbar && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport";
+    let preview_base = "Wanderer && !SidebarRow && !PhotoCrop && !PhotoCropControl && !DetailsPhotoControl && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport";
     let preview_on_space = prefs.map_or(Some(shortcut_keys::PREVIEW), |prefs| {
         prefs.effective(shortcut_keys::ShortcutAction::Preview)
     }) == Some("space");
@@ -3139,7 +3148,7 @@ fn build_startup_keys(
             Preview,
             ToggleQuickPreview,
             Some(if preview_on_space {
-                "Wanderer && !PhotoCrop && !PhotoCropControl && !DetailsPhotoControl && !FilePaneToolbar && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport"
+                "Wanderer && !SidebarRow && !PhotoCrop && !PhotoCropControl && !DetailsPhotoControl && !FilePaneToolbar && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport"
             } else {
                 preview_base
             }),
@@ -3152,7 +3161,7 @@ fn build_startup_keys(
         fixed!(
             "escape",
             DismissSort,
-            Some("Wanderer && !FilePaneToolbar && !FindInput && !SplitDivider && !DockDivider && !FolderTree && !PhotoCrop"),
+            Some("Wanderer && !SidebarRow && !FilePaneToolbar && !FindInput && !SplitDivider && !DockDivider && !FolderTree && !PhotoCrop"),
         ),
         user!(
             NewTab,
@@ -3200,21 +3209,21 @@ fn build_startup_keys(
             "enter",
             OpenFolder,
             Some(
-                "Wanderer && !DetailsPhotoControl && !FilePaneToolbar && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
+                "Wanderer && !SidebarRow && !DetailsPhotoControl && !FilePaneToolbar && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
             ),
         ),
         fixed!(
             "up",
             SelectUp,
             Some(
-                "Wanderer && !FilePaneToolbar && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
+                "Wanderer && !SidebarRow && !FilePaneToolbar && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
             ),
         ),
         fixed!(
             "down",
             SelectDown,
             Some(
-                "Wanderer && !FilePaneToolbar && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
+                "Wanderer && !SidebarRow && !FilePaneToolbar && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
             ),
         ),
         user!(
@@ -3235,14 +3244,14 @@ fn build_startup_keys(
             "left",
             SelectLeft,
             Some(
-                "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
+                "Wanderer && !SidebarRow && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
             ),
         ),
         fixed!(
             "right",
             SelectRight,
             Some(
-                "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
+                "Wanderer && !SidebarRow && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport",
             ),
         ),
         user!(

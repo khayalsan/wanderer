@@ -17,6 +17,9 @@ use wanderer_gpui::{
     workspace::Intent,
 };
 
+#[cfg(target_os = "linux")]
+mod keyboard;
+
 const ROW: f32 = 30.;
 const GAP: f32 = 4.;
 
@@ -38,6 +41,8 @@ pub struct Sidebar {
     preview: Option<SidebarPrefs>,
     #[cfg(target_os = "linux")]
     tab_row_revision: u64,
+    #[cfg(target_os = "linux")]
+    keyboard: keyboard::State,
     store: Option<SidebarStore>,
     saving: bool,
     error: Option<&'static str>,
@@ -359,6 +364,8 @@ impl Browser {
     }
 
     pub fn sidebar_view(&mut self, width: f32, window: &mut Window, cx: &Context<Self>) -> Div {
+        #[cfg(target_os = "linux")]
+        self.sidebar.keyboard.begin_frame();
         let palette = crate::workspace_palette::get(cx);
         let prefs = self.sidebar.preview.as_ref().unwrap_or(&self.sidebar.prefs);
         let places = prefs
@@ -632,6 +639,8 @@ impl Browser {
         let open = path.clone();
         let remove = path.clone();
         let context = path.clone();
+        #[cfg(target_os = "linux")]
+        let keyboard_handle = self.sidebar.keyboard.handle(section, &path);
         let move_row = |name: &'static str, glyph: &'static str, delta: isize, enabled: bool| {
             let path = path.clone();
             button(cx, name, glyph)
@@ -649,24 +658,48 @@ impl Browser {
                     }
                 }))
         };
-        div()
-            .id(id)
-            .flex()
+        let open_button = button(cx, "open", "")
+            .flex_1()
             .min_w_0()
+            .justify_start()
+            .aria_label(format!("Open {label}"));
+        #[cfg(target_os = "linux")]
+        let open_button = open_button
+            .role(gpui::Role::Button)
+            .aria_keyshortcuts("Shift+F10")
+            .when_some(keyboard_handle, |button, focus| {
+                button
+                    .track_focus(focus)
+                    .key_context("SidebarRow")
+                    .focus_visible(|style| style.bg(rgb(palette.control_hover)))
+                    .on_key_down(cx.listener(Browser::sidebar_keyboard_key))
+            });
+        let row = div().id(id).flex();
+        #[cfg(target_os = "linux")]
+        let row = row.relative().child(keyboard::note_row(
+            self.sidebar.keyboard.painted(),
+            section,
+            path.clone(),
+            keyboard_handle.is_some(),
+        ));
+        row.min_w_0()
             .items_center()
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    this.sidebar_context(section, context.clone(), event.position, window, cx);
+                    this.sidebar_context(
+                        section,
+                        context.clone(),
+                        event.position,
+                        false,
+                        window,
+                        cx,
+                    );
                 }),
             )
             .child(
-                button(cx, "open", "")
-                    .flex_1()
-                    .min_w_0()
-                    .justify_start()
-                    .aria_label(format!("Open {label}"))
+                open_button
                     .when(current, |button| button.aria_description("Current folder"))
                     // Keep the drag fill on the lifted row and the action
                     // controls outside of the ordinary location highlight.
@@ -716,7 +749,11 @@ impl Browser {
                             }
                         }),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _event, _, cx| {
+                        #[cfg(target_os = "linux")]
+                        if matches!(_event, gpui::ClickEvent::Keyboard(_)) {
+                            return;
+                        }
                         // A read can update its originating pane, never the saved sidebar.
                         this.go(open.clone(), Intent::Open, cx);
                     })),

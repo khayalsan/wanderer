@@ -179,6 +179,8 @@ pub(super) struct RowMenu {
     #[cfg(target_os = "linux")]
     sidebar_tab_origin: Option<(ActiveFolderOrigin, u64)>,
     #[cfg(target_os = "linux")]
+    restore_sidebar_keyboard: bool,
+    #[cfg(target_os = "linux")]
     _sidebar_tab_bounds: Option<Subscription>,
 }
 
@@ -277,6 +279,7 @@ impl Browser {
         section: Section,
         path: PathBuf,
         point: gpui::Point<gpui::Pixels>,
+        _restore_sidebar_keyboard: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -300,6 +303,10 @@ impl Browser {
             window,
             cx,
         );
+        #[cfg(target_os = "linux")]
+        if _restore_sidebar_keyboard && let Some(menu) = &mut self.row_menu {
+            menu.restore_sidebar_keyboard = true;
+        }
     }
 
     fn open_row_menu(
@@ -363,12 +370,18 @@ impl Browser {
             #[cfg(target_os = "linux")]
             sidebar_tab_origin,
             #[cfg(target_os = "linux")]
+            restore_sidebar_keyboard: false,
+            #[cfg(target_os = "linux")]
             _sidebar_tab_bounds: sidebar_tab_bounds,
         });
         cx.notify();
     }
 
     pub(super) fn keyboard_row_context(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        if self.open_focused_sidebar_context(window, cx) {
+            return;
+        }
         let pane = self.state.active_id();
         let tab = self.state.active().tab();
         if tab.visual_selection_active() {
@@ -557,7 +570,16 @@ impl Browser {
                                     let action = actions[menu.current];
                                     this.commit_row_menu(action, &keyboard_instance, w, cx);
                                 }
-                                "escape" | "tab" => this.dismiss_row_menu(w, cx),
+                                "escape" => {
+                                    #[cfg(target_os = "linux")]
+                                    let restore = menu.restore_sidebar_keyboard;
+                                    this.dismiss_row_menu(w, cx);
+                                    #[cfg(target_os = "linux")]
+                                    if restore {
+                                        this.restore_sidebar_keyboard(w, cx);
+                                    }
+                                }
+                                "tab" => this.dismiss_row_menu(w, cx),
                                 _ => {}
                             }
                             cx.stop_propagation();
