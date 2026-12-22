@@ -14,6 +14,8 @@ use std::{
 };
 use wanderer_gpui::terminal_linux_pty::TerminalState;
 
+mod selection;
+
 const OWNER: &str = "gpui-window";
 const LINE_HEIGHT: f32 = 17.;
 const GRIP_HEIGHT: f32 = 8.;
@@ -128,6 +130,8 @@ pub(super) struct TerminalPane {
     output: Arc<Mutex<Output>>,
     notice: Option<&'static str>,
     from_latest: usize,
+    selection: Option<selection::Slot>,
+    _selection_watch: Option<(Subscription, Subscription)>,
 }
 
 impl Drop for TerminalPane {
@@ -137,7 +141,14 @@ impl Drop for TerminalPane {
 }
 
 impl TerminalPane {
+    fn revoke_selection(&self) {
+        if let Some(selection) = &self.selection {
+            selection.borrow_mut().revoke();
+        }
+    }
+
     fn scroll_history(&mut self, amount: isize, rows: usize) {
+        self.revoke_selection();
         if let Ok(data) = self.output.lock() {
             let max = data.history.plain().lines().count().saturating_sub(rows);
             self.from_latest = self.from_latest.saturating_add_signed(amount).min(max);
@@ -381,6 +392,7 @@ impl Browser {
         let Some(terminal) = self.terminal.as_mut() else {
             return;
         };
+        terminal.revoke_selection();
         // Moving changes the view slot only. The same PTY and FocusHandles
         // stay alive, and this preference belongs only to the current window.
         if let Some(drag) = terminal.drag.take() {
@@ -470,6 +482,23 @@ impl Browser {
         let closing = Arc::new(AtomicBool::new(false));
         let clear_scrollback = Arc::new(AtomicBool::new(false));
         let output = Arc::new(Mutex::new(Output::default()));
+        let selection: Option<selection::Slot> =
+            (cx.compositor_name() == "X11").then(Default::default);
+        let selection_watch = selection.as_ref().map(|slot| {
+            let focus_slot = slot.clone();
+            let blur = cx.on_blur(&focus, window, move |_, _, cx| {
+                if focus_slot.borrow_mut().revoke() {
+                    cx.notify();
+                }
+            });
+            let active_slot = slot.clone();
+            let activation = cx.observe_window_activation(window, move |_, window, cx| {
+                if !window.is_window_active() && active_slot.borrow_mut().revoke() {
+                    cx.notify();
+                }
+            });
+            (blur, activation)
+        });
         self.terminal = Some(TerminalPane {
             focus: focus.clone(),
             grip_focus: cx.focus_handle(),
@@ -487,6 +516,8 @@ impl Browser {
             output: output.clone(),
             notice: None,
             from_latest: 0,
+            selection,
+            _selection_watch: selection_watch,
         });
         dimensions.store(
             self.terminal_grid(window, false).pty_dimensions(),
@@ -588,6 +619,7 @@ impl Browser {
                 gpui::MouseButton::Left,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
                     if let Some(pane) = this.terminal.as_mut() {
+                        pane.revoke_selection();
                         pane.grip_focus.focus(window, cx);
                         pane.drag = Some(HeightDrag {
                             pointer: f32::from(event.position.y),
@@ -713,15 +745,20 @@ impl Browser {
         if !window.is_window_active() || self.workspace_modal_open() {
             return;
         }
-        let Some(terminal) = self.terminal.as_mut().filter(|terminal| {
-            Arc::ptr_eq(&terminal.output, output) && !terminal.resizing()
-        }) else {
+        let Some(terminal) = self
+            .terminal
+            .as_mut()
+            .filter(|terminal| Arc::ptr_eq(&terminal.output, output) && !terminal.resizing())
+        else {
             return;
         };
-        let has_scrollback = terminal.output.lock().ok().is_some_and(|data| {
-            data.has_scrollback && !data.ended
-        });
+        let has_scrollback = terminal
+            .output
+            .lock()
+            .ok()
+            .is_some_and(|data| data.has_scrollback && !data.ended);
         if has_scrollback {
+            terminal.revoke_selection();
             terminal.clear_scrollback.store(true, Ordering::Release);
             terminal.from_latest = 0;
             terminal.focus.focus(window, cx);
@@ -736,7 +773,7 @@ impl Browser {
     ) -> Option<Div> {
         let palette = crate::workspace_palette::get(cx);
         let terminal = self.terminal.as_ref()?;
-        let (live, history, status, ended, has_scrollback) = terminal
+        let (live, history, status, ended, has_scrollback, revision) = terminal
             .output
             .lock()
             .ok()
@@ -747,6 +784,7 @@ impl Browser {
                     data.status.clone(),
                     data.ended,
                     data.has_scrollback,
+                    data.revision,
                 )
             })
             .unwrap_or_default();
@@ -801,6 +839,36 @@ impl Browser {
         let focused = terminal.focused(window);
         let inset = self.settings.panel_layout().inset();
         let edge = self.terminal_edge;
+        let pointer_receipt = terminal
+            .selection
+            .as_ref()
+            .map(|slot| (slot.clone(), std::rc::Rc::new(())));
+        let shortcut_receipt = pointer_receipt.clone();
+        let painted_screen = if let Some((slot, paint)) = pointer_receipt.clone() {
+            selection::Screen {
+                text: painted_screen,
+                plain: button_screen.clone(),
+                basis: selection::ScreenBasis {
+                    revision,
+                    source: source.clone(),
+                    from_latest: terminal.from_latest,
+                    edge,
+                    inset,
+                    height: self.embedded_terminal_height(window),
+                    viewport: window.viewport_size(),
+                    scale: window.scale_factor(),
+                    rows: grid.rows,
+                    columns: grid.columns,
+                },
+                paint,
+                slot,
+                browser: cx.entity().downgrade(),
+                highlight: rgba((palette.accent << 8) | 0x52),
+            }
+            .into_any_element()
+        } else {
+            painted_screen.into_any_element()
+        };
         let grip = self.terminal_grip(window, cx, terminal);
         let (grip_before, grip_after) = edge.opposite().surround(Some(grip));
         Some(
@@ -873,6 +941,7 @@ impl Browser {
                                                         && !live.resizing()
                                                         && live.from_latest != 0
                                                 ) else { return };
+                                                current.revoke_selection();
                                                 current.from_latest = 0;
                                                 current.focus.focus(window, cx);
                                                 cx.notify();
@@ -957,10 +1026,15 @@ impl Browser {
                                 }))
                                 .on_mouse_down(
                                     gpui::MouseButton::Left,
-                                    cx.listener(|this, _, window, cx| {
+                                    cx.listener(move |this, event, window, cx| {
                                         if let Some(terminal) = this.terminal.as_ref() {
                                             terminal.focus.focus(window, cx);
                                             cx.notify();
+                                        }
+                                        if let Some((slot, paint)) = &pointer_receipt {
+                                            this.terminal_selection_press(
+                                                slot, paint, event, window, cx,
+                                            );
                                         }
                                     }),
                                 )
@@ -969,7 +1043,13 @@ impl Browser {
                                         cx.stop_propagation();
                                         if copy_keystroke(&event.keystroke) {
                                             if !event.is_held {
-                                                copy_output(&shortcut_screen, cx);
+                                                if let Some((slot, paint)) = &shortcut_receipt {
+                                                    this.copy_terminal_selection(
+                                                        slot, paint, window, cx,
+                                                    );
+                                                } else {
+                                                    copy_output(&shortcut_screen, cx);
+                                                }
                                             }
                                             return; // Never emit this shortcut to the shell.
                                         }
@@ -1014,6 +1094,7 @@ impl Browser {
                                             }
                                         }
                                         if let Some(bytes) = key_bytes(&event.keystroke) {
+                                            terminal.revoke_selection();
                                             terminal.from_latest = 0;
                                             terminal.notice = match terminal.input.try_send(bytes) {
                                                 Ok(()) => None,
