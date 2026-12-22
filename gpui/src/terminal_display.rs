@@ -1,5 +1,5 @@
 //! Bounded, display-only PTY output for line-oriented shells. This is not a
-//! VT emulator: only an allowlisted ANSI foreground subset, no alternate
+//! VT emulator: only allowlisted 16-color ANSI paint, no alternate
 //! screen, mode switches, grapheme/wide-cell layout, or terminal replies.
 //! OSC/DCS/APC/PM/SOS payloads remain inert.
 
@@ -15,18 +15,24 @@ const CSI_FIELDS: usize = 8;
 const MAX_COLOR_RUNS: usize = 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Foreground(u8);
+pub(crate) struct AnsiColor(u8);
 
-impl Foreground {
+impl AnsiColor {
     pub(crate) fn index(self) -> usize {
         usize::from(self.0)
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Colors {
+    pub foreground: Option<AnsiColor>,
+    pub background: Option<AnsiColor>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ColorRun {
     pub bytes: Range<usize>,
-    pub foreground: Foreground,
+    pub colors: Colors,
 }
 
 #[derive(Default)]
@@ -44,15 +50,15 @@ impl PaintedText {
         self.colors.iter()
     }
 
-    fn push(&mut self, ch: char, foreground: Option<Foreground>) {
+    fn push(&mut self, ch: char, colors: Colors) {
         let start = self.plain.len();
         self.plain.push(ch);
-        let Some(foreground) = foreground else {
+        if colors == Colors::default() {
             return;
-        };
+        }
         let end = self.plain.len();
         if let Some(last) = self.colors.back_mut()
-            && last.foreground == foreground
+            && last.colors == colors
             && last.bytes.end == start
         {
             last.bytes.end = end;
@@ -63,7 +69,7 @@ impl PaintedText {
         }
         self.colors.push_back(ColorRun {
             bytes: start..end,
-            foreground,
+            colors,
         });
     }
 
@@ -86,7 +92,7 @@ impl PaintedText {
                 continue;
             }
             if index != start {
-                output.push('\n', None);
+                output.push('\n', Colors::default());
             }
             for (at, ch) in line
                 .char_indices()
@@ -97,11 +103,11 @@ impl PaintedText {
                 while colors.peek().is_some_and(|run| run.bytes.end <= source) {
                     colors.next();
                 }
-                let foreground = colors
+                let colors = colors
                     .peek()
                     .filter(|run| run.bytes.contains(&source))
-                    .map(|run| run.foreground);
-                output.push(ch, foreground);
+                    .map_or_else(Colors::default, |run| run.colors);
+                output.push(ch, colors);
             }
         }
         output
@@ -111,14 +117,14 @@ impl PaintedText {
 #[derive(Clone, Copy)]
 struct Cell {
     ch: char,
-    foreground: Option<Foreground>,
+    colors: Colors,
 }
 
 impl Default for Cell {
     fn default() -> Self {
         Self {
             ch: ' ',
-            foreground: None,
+            colors: Colors::default(),
         }
     }
 }
@@ -162,7 +168,7 @@ pub(crate) struct TerminalDisplay {
     col: usize,
     wrap: bool,
     state: State,
-    foreground: Option<Foreground>,
+    colors: Colors,
     utf8: [u8; 4],
     utf8_len: usize,
     utf8_total: usize,
@@ -181,7 +187,7 @@ impl TerminalDisplay {
             col: 0,
             wrap: false,
             state: State::Ground,
-            foreground: None,
+            colors: Colors::default(),
             utf8: [0; 4],
             utf8_len: 0,
             utf8_total: 0,
@@ -217,7 +223,7 @@ impl TerminalDisplay {
     // interpreting payload bytes as visible terminal text.
     pub(crate) fn note_gap(&mut self) {
         self.utf8_len = 0;
-        self.foreground = None;
+        self.colors = Colors::default();
         if !matches!(self.state, State::ControlString { .. }) {
             self.state = State::Ground;
         }
@@ -256,14 +262,16 @@ impl TerminalDisplay {
             .enumerate()
         {
             if index != 0 {
-                output.push('\n', None);
+                output.push('\n', Colors::default());
             }
+            // Preserve the existing line-oriented text projection. Paint
+            // doesn't promote trailing/erased cells into output or Copy.
             let trimmed = line
                 .iter()
                 .rposition(|cell| cell.ch != ' ')
                 .map_or(0, |last| last + 1);
             for cell in &line[..trimmed] {
-                output.push(cell.ch, cell.foreground);
+                output.push(cell.ch, cell.colors);
             }
         }
         output
@@ -306,7 +314,7 @@ impl TerminalDisplay {
         }
         line[self.col] = Cell {
             ch,
-            foreground: self.foreground,
+            colors: self.colors,
         };
         if self.col + 1 == self.cols {
             self.wrap = true;
@@ -434,19 +442,23 @@ impl TerminalDisplay {
     }
 
     fn sgr(&mut self, csi: &Csi) {
-        // Apply an entirely supported list atomically. In particular, never
-        // read the numeric components of RGB/indexed colors (38;...) as a
-        // separate standard foreground or reset.
-        let mut foreground = self.foreground;
+        // Apply an entirely supported list atomically. Never reinterpret
+        // components of RGB/indexed sequences (38;... and 48;...) as basic
+        // colors or resets, or accept partially understood attributes.
+        let mut colors = self.colors;
         for &parameter in &csi.values[..=csi.field] {
-            foreground = match parameter {
-                0 | 39 => None,
-                30..=37 => Some(Foreground((parameter - 30) as u8)),
-                90..=97 => Some(Foreground((parameter - 90 + 8) as u8)),
+            match parameter {
+                0 => colors = Colors::default(),
+                39 => colors.foreground = None,
+                49 => colors.background = None,
+                30..=37 => colors.foreground = Some(AnsiColor((parameter - 30) as u8)),
+                90..=97 => colors.foreground = Some(AnsiColor((parameter - 90 + 8) as u8)),
+                40..=47 => colors.background = Some(AnsiColor((parameter - 40) as u8)),
+                100..=107 => colors.background = Some(AnsiColor((parameter - 100 + 8) as u8)),
                 _ => return,
-            };
+            }
         }
-        self.foreground = foreground;
+        self.colors = colors;
     }
 
     fn csi(&mut self, csi: Csi, final_byte: u8) {
@@ -601,8 +613,101 @@ mod tests {
     fn runs(frame: &PaintedText) -> Vec<(&str, usize)> {
         frame
             .colors()
-            .map(|run| (&frame.plain()[run.bytes.clone()], run.foreground.index()))
+            .filter_map(|run| {
+                Some((
+                    &frame.plain()[run.bytes.clone()],
+                    run.colors.foreground?.index(),
+                ))
+            })
             .collect()
+    }
+
+    fn painted_runs(frame: &PaintedText) -> Vec<(&str, Option<usize>, Option<usize>)> {
+        frame
+            .colors()
+            .map(|run| {
+                (
+                    &frame.plain()[run.bytes.clone()],
+                    run.colors.foreground.map(AnsiColor::index),
+                    run.colors.background.map(AnsiColor::index),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn background_base_bright_and_channel_resets_keep_original_copy_bytes() {
+        let plain = "aÉ 中bcdegf";
+        let mut display = TerminalDisplay::new(4, 40);
+        let formatted = "a\x1b[41mÉ \x1b[32;104m中\x1b[39mb\x1b[31mcd\x1b[49me\x1b[106mg\x1b[0mf";
+        for byte in formatted.bytes() {
+            display.feed(&[byte]);
+        }
+        let drawn = display.painted_text(true);
+        assert_eq!(drawn.plain().as_bytes(), plain.as_bytes());
+        assert_eq!(
+            painted_runs(&drawn),
+            vec![
+                ("É ", None, Some(1)),
+                ("中", Some(2), Some(12)),
+                ("b", None, Some(12)),
+                ("cd", Some(1), Some(12)),
+                ("e", Some(1), None),
+                ("g", Some(1), Some(14)),
+            ]
+        );
+        let clipped = drawn.visible(0, 1, 4);
+        assert_eq!(clipped.plain().as_bytes(), "aÉ 中".as_bytes());
+        assert_eq!(
+            painted_runs(&clipped),
+            vec![("É ", None, Some(1)), ("中", Some(2), Some(12)),]
+        );
+    }
+
+    #[test]
+    fn backgrounds_are_bounded_and_do_not_turn_unsupported_attributes_into_colors() {
+        let mut d = TerminalDisplay::new(5, 320);
+        for n in 0..1500 {
+            d.feed(if n % 2 == 0 {
+                b"\x1b[101mX"
+            } else {
+                b"\x1b[46mY"
+            });
+        }
+        let line = d.painted_text(false);
+        assert_eq!(line.colors().count(), MAX_COLOR_RUNS);
+        assert_eq!(line.plain().chars().filter(|ch| *ch != '\n').count(), 1500);
+        assert_eq!(
+            painted_runs(&line.visible(0, 1, 3)),
+            vec![
+                ("X", None, Some(9)),
+                ("Y", None, Some(6)),
+                ("X", None, Some(9)),
+            ]
+        );
+        let mut d = TerminalDisplay::new(3, 32);
+        d.feed(b"\x1b[31;44mA\x1b[48;2;0;42;49mB\x1b[38;5;101mC\x1b[48:5:47mD\x1b[0;1;47mE");
+        assert_eq!(
+            painted_runs(&d.painted_text(false)),
+            vec![("ABCDE", Some(1), Some(4))]
+        );
+        d.note_gap();
+        d.feed(b"new");
+        let frame = d.painted_text(false);
+        assert_eq!(frame.plain(), "ABCDE\nnew");
+        assert_eq!(painted_runs(&frame), vec![("ABCDE", Some(1), Some(4))]);
+    }
+
+    #[test]
+    fn background_paint_does_not_change_erase_or_trailing_space_copy() {
+        let mut display = TerminalDisplay::new(4, 40);
+        display.feed(b"\x1b[46mMY LINE  \r\n\x1b[49mplain\x1b[1;1H\x1b[3X");
+        let frame = display.painted_text(false);
+        assert_eq!(frame.plain(), "   LINE\nplain");
+        assert_eq!(painted_runs(&frame), vec![("LINE", None, Some(6))]);
+        display.feed(b"\x1b[1m\x1b[100m\x1b[1;1H\x1b[2K");
+        assert_eq!(painted_runs(&display.painted_text(false)), vec![]);
+        assert_eq!(display.painted_text(false).plain(), "\nplain");
     }
 
     #[test]
@@ -626,7 +731,7 @@ mod tests {
     #[test]
     fn no_subparameter_of_unsupported_sgr_or_control_strings_becomes_a_color() {
         let mut d = TerminalDisplay::new(2, 32);
-        d.feed(b"\x1b[32mgreen\x1b[38;5;31mA\x1b[38:2:95:33:0mB\x1b[0;41;31mC");
+        d.feed(b"\x1b[32mgreen\x1b[38;5;31mA\x1b[38:2:95:33:0mB\x1b[0;41;1;31mC");
         d.feed(b"\x1b[1;31mD\x1b[1;2;3;4;5;6;7;8;91mE\x1b]title\x1b[31m\x07F\x1b[6nG");
         d.feed(b"\x1b[39mdefault");
         let drawn = d.painted_text(false);
@@ -683,9 +788,21 @@ mod tests {
         assert_eq!(history.visible(1000, 2, 7).plain(), "previou\nline-1");
         assert_eq!(history.visible(0, 0, 7).plain(), "");
         let mut corrupt = PaintedText::default();
-        corrupt.push('A', None);
-        corrupt.push('\u{7f}', Some(Foreground(6)));
-        corrupt.push('é', Some(Foreground(6)));
+        corrupt.push('A', Colors::default());
+        corrupt.push(
+            '\u{7f}',
+            Colors {
+                foreground: Some(AnsiColor(6)),
+                background: None,
+            },
+        );
+        corrupt.push(
+            'é',
+            Colors {
+                foreground: Some(AnsiColor(6)),
+                background: None,
+            },
+        );
         let cleaned = corrupt.visible(0, 1, 2);
         assert_eq!(cleaned.plain(), "Aé");
         assert_eq!(runs(&cleaned), vec![("é", 6)]);

@@ -148,6 +148,7 @@ pub mod panes;
 pub mod path_suggestions;
 pub mod photo_crop;
 pub mod photo_pixels;
+pub mod photo_png;
 mod profile;
 #[cfg(target_os = "linux")]
 pub mod checked_text_draft;

@@ -160,22 +160,43 @@ fn foreground_ink(palette: wanderer_gpui::theme_palette::Palette) -> [u32; 16] {
     ];
     let colors = if palette.dark { DARK } else { LIGHT };
     let canvas = luminance(palette.canvas);
-    let endpoint = if contrast(1., canvas) > contrast(0., canvas) {
-        255
-    } else {
-        0
-    };
+    let endpoint = contrasting_endpoint(canvas);
     colors.map(|base| {
         (0..=16)
-            .map(|step| {
-                [16, 8, 0].into_iter().fold(0, |rgb, shift| {
-                    let byte = ((base >> shift) & 255) * (16 - step) + endpoint * step;
-                    rgb | ((byte / 16) << shift)
-                })
-            })
+            .map(|step| mix_rgb(base, endpoint, step))
             .find(|candidate| contrast(luminance(*candidate), canvas) >= 4.5)
             .unwrap_or(palette.ink)
     })
+}
+
+fn mix_rgb(base: u32, target: u32, amount: u32) -> u32 {
+    [16, 8, 0].into_iter().fold(0, |rgb, shift| {
+        let byte = ((base >> shift) & 255) * (16 - amount) + ((target >> shift) & 255) * amount;
+        rgb | ((byte / 16) << shift)
+    })
+}
+
+fn background_ink(canvas: u32, roles: [u32; 16]) -> [u32; 16] {
+    // Backgrounds are quiet variants of the existing trusted ANSI hue
+    // roles, not raw colors or palette changes supplied by the terminal.
+    std::array::from_fn(|index| mix_rgb(canvas, roles[index], if index < 8 { 6 } else { 9 }))
+}
+
+fn contrasting_endpoint(background: f32) -> u32 {
+    if contrast(1., background) > contrast(0., background) {
+        0xffffff
+    } else {
+        0
+    }
+}
+
+fn background_text_ink(preferred: u32, background: u32) -> u32 {
+    let background = luminance(background);
+    if contrast(luminance(preferred), background) >= 4.5 {
+        preferred
+    } else {
+        contrasting_endpoint(background)
+    }
 }
 
 fn luminance(rgb: u32) -> f32 {
@@ -679,12 +700,26 @@ impl Browser {
         let has_output = !button_screen.is_empty();
         let painted_screen = gpui::StyledText::new(button_screen.clone());
         let painted_screen = if screen.colors().next().is_some() {
-            let colors = foreground_ink(palette);
+            let foregrounds = foreground_ink(palette);
+            let backgrounds = background_ink(palette.canvas, foregrounds);
             painted_screen.with_highlights(screen.colors().map(|run| {
+                let explicit = run
+                    .colors
+                    .foreground
+                    .map(|color| foregrounds[color.index()]);
+                let background = run
+                    .colors
+                    .background
+                    .map(|color| backgrounds[color.index()]);
+                let foreground = match background {
+                    Some(fill) => Some(background_text_ink(explicit.unwrap_or(palette.ink), fill)),
+                    None => explicit,
+                };
                 (
                     run.bytes.clone(),
                     gpui::HighlightStyle {
-                        color: Some(rgb(colors[run.foreground.index()]).into()),
+                        color: foreground.map(|color| rgb(color).into()),
+                        background_color: background.map(|color| rgb(color).into()),
                         ..Default::default()
                     },
                 )
@@ -957,6 +992,35 @@ mod tests {
         ));
         assert!(key_bytes(&copy).is_none());
         assert_eq!(key_bytes(&interrupt), Some(vec![3]));
+    }
+
+    #[test]
+    fn ansi_backgrounds_remain_readable_in_light_and_dark_palettes() {
+        use wanderer_gpui::theme_palette::ThemeChoice;
+        for theme in ThemeChoice::ALL {
+            for dark in [false, true] {
+                let Some(palette) = theme.preset(dark) else {
+                    continue;
+                };
+                let foregrounds = foreground_ink(palette);
+                let backgrounds = background_ink(palette.canvas, foregrounds);
+                for hue in 0..8 {
+                    assert_ne!(backgrounds[hue], backgrounds[hue + 8], "{}", theme.label());
+                    assert_ne!(backgrounds[hue], palette.canvas, "{}", theme.label());
+                }
+                assert_ne!(backgrounds[1], backgrounds[2], "{}", theme.label());
+                for fill in backgrounds {
+                    for requested in foregrounds.into_iter().chain([palette.ink]) {
+                        let ink = background_text_ink(requested, fill);
+                        let measured = contrast(luminance(ink), luminance(fill));
+                        assert!(measured >= 4.5, "{}: {measured}", theme.label());
+                        if contrast(luminance(requested), luminance(fill)) >= 4.5 {
+                            assert_eq!(ink, requested, "{}", theme.label());
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
