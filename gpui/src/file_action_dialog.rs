@@ -23,6 +23,20 @@ impl Browser {
         let Some(file) = tab.actionable_single().filter(|row| row.kind == Kind::File) else {
             return;
         };
+        #[cfg(target_os = "linux")]
+        let numbered = self
+            .state
+            .ordinary_selection_origin()
+            .zip(self.state.visual_selection_origin(pane))
+            .and_then(|((ordinary, live), projection)| {
+                if !std::ptr::eq(file, live) {
+                    return None;
+                }
+                let proposal = wanderer_gpui::file_action_request::NumberedDuplicate::from_snapshot(
+                    pane, location, live,
+                )?;
+                Some((proposal, ordinary, projection))
+            });
         let slim_folder =
             |location: &wanderer_gpui::navigation::Location| wanderer_gpui::navigation::Location {
                 name: location.name.clone(),
@@ -62,6 +76,28 @@ impl Browser {
         self.sort_menu = None;
         let view = cx.new(|cx| FileActionView::new(home, pane, source, folders, cx));
         view.update(cx, |view, cx| view.select_current_file(cx));
+        #[cfg(target_os = "linux")]
+        if let Some((proposal, ordinary, projection)) = numbered {
+            let browser = cx.entity().downgrade();
+            let owning_view = view.downgrade();
+            view.update(cx, |view, _| {
+                view.offer_numbered_duplicate(proposal, move |cx| {
+                    let Some((browser, owning_view)) = browser.upgrade().zip(owning_view.upgrade())
+                    else {
+                        return false;
+                    };
+                    let browser = browser.read(cx);
+                    browser.file_action_dialog.as_ref().is_some_and(|dialog| {
+                        dialog.view == owning_view
+                            && browser.state.is_visual_selection_current(&projection)
+                            && browser
+                                .state
+                                .ordinary_selection_origin()
+                                .is_some_and(|(current, _)| current == ordinary)
+                    })
+                });
+            });
+        }
         let sub = cx.subscribe_in(
             &view,
             window,

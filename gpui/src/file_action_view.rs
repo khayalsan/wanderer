@@ -11,6 +11,11 @@ use gpui::{
 };
 use std::path::{Path, PathBuf};
 
+#[cfg(target_os = "linux")]
+use crate::file_action_request::NumberedDuplicate;
+#[cfg(target_os = "linux")]
+type NumberedOriginCheck = Box<dyn Fn(&gpui::App) -> bool>;
+
 const INK: u32 = 0xf0f1f4;
 const MUTED: u32 = 0xb5b8c4;
 const SURFACE: u32 = 0x141519;
@@ -31,6 +36,8 @@ pub struct FileActionView {
     sources: Vec<Row>,
     folders: Vec<Location>,
     history_error: bool,
+    #[cfg(target_os = "linux")]
+    numbered: Option<(NumberedDuplicate, NumberedOriginCheck)>,
 }
 impl EventEmitter<ActionEvent> for FileActionView {}
 
@@ -61,7 +68,30 @@ impl FileActionView {
                 .collect(),
             folders: destinations,
             history_error: false,
+            #[cfg(target_os = "linux")]
+            numbered: None,
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn offer_numbered_duplicate(
+        &mut self,
+        proposal: NumberedDuplicate,
+        current_origin: impl Fn(&gpui::App) -> bool + 'static,
+    ) {
+        self.numbered = Some((proposal, Box::new(current_origin)));
+    }
+
+    #[cfg(target_os = "linux")]
+    fn choose_numbered_duplicate(&mut self, cx: &mut Context<Self>) {
+        let Some((proposal, current_origin)) = self.numbered.as_ref() else {
+            return;
+        };
+        if self.draft.choose_numbered_duplicate(proposal) && !current_origin(cx) {
+            self.draft.refuse_stale_numbered_duplicate();
+            self.numbered = None;
+        }
+        cx.notify();
     }
 
     pub fn select_current_file(&mut self, cx: &mut Context<Self>) {
@@ -95,6 +125,10 @@ impl FileActionView {
         }
         self.draft.replace_pane(pane);
         self.history_error = false;
+        #[cfg(target_os = "linux")]
+        {
+            self.numbered = None;
+        }
         self.sources = source_location
             .rows
             .into_iter()
@@ -113,6 +147,12 @@ impl FileActionView {
 
     fn choose_folder(&mut self, index: usize, cx: &mut Context<Self>) {
         if let Some(folder) = self.folders.get(index) {
+            #[cfg(target_os = "linux")]
+            if !self.working()
+                && self.draft.source().and_then(Path::parent) != Some(folder.path.as_path())
+            {
+                self.numbered = None;
+            }
             self.draft.choose_folder(folder);
             cx.notify();
         }
@@ -127,9 +167,29 @@ impl FileActionView {
         if !matches!(self.draft.status(), Status::Ready) {
             return;
         }
+        #[cfg(target_os = "linux")]
+        let numbered = self.draft.is_numbered_duplicate();
+        #[cfg(target_os = "linux")]
+        if numbered {
+            let approved = self.numbered.as_ref().is_some_and(|(proposal, current_origin)| {
+                proposal.matches_draft(&self.draft)
+                    && self.draft.name() == Some(proposal.name())
+                    && current_origin(cx)
+            });
+            if !approved {
+                self.draft.refuse_stale_numbered_duplicate();
+                self.numbered = None;
+                cx.notify();
+                return;
+            }
+        }
         let Ok(request) = self.draft.begin(action, &self.home) else {
             return;
         };
+        #[cfg(target_os = "linux")]
+        if numbered {
+            self.numbered = None;
+        }
         let work = request.clone();
         self.history_error = false;
         let job = cx.background_executor().spawn(async move {
@@ -268,11 +328,37 @@ impl Render for FileActionView {
             }
         }
 
+        #[cfg(target_os = "linux")]
+        if let Some((proposal, _)) = self.numbered.as_ref().filter(|(proposal, _)| {
+            proposal.matches_draft(&self.draft) && !self.working()
+        }) {
+            let selected = self.draft.is_numbered_duplicate();
+            names = names.child(
+                choice(
+                    "numbered-duplicate-name",
+                    format!("{} (Copy only)", proposal.name()),
+                    selected,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.choose_numbered_duplicate(cx)))
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                    if activated(event) {
+                        this.choose_numbered_duplicate(cx);
+                    }
+                })),
+            );
+        }
+        #[cfg(target_os = "linux")]
+        let numbered = self.draft.is_numbered_duplicate();
+        #[cfg(not(target_os = "linux"))]
+        let numbered = false;
         let status = match self.draft.status() {
             Status::Choose => {
                 "For another folder, open it in a tab or split pane first.".to_owned()
             }
             Status::Ready => "Ready".to_owned(),
+            Status::Working if numbered => {
+                format!("Copying as {}…", self.draft.name().unwrap_or(""))
+            }
             Status::Working => "Working…".to_owned(),
             Status::Succeeded { action, path } => format!(
                 "{} to {}",
@@ -290,6 +376,7 @@ impl Render for FileActionView {
             Status::Failed(error) => error.clone(),
         };
         let ready = matches!(self.draft.status(), Status::Ready);
+        let move_ready = ready && !numbered;
         div()
             .key_context("FileActionDialog")
             .track_focus(&self.focus)
@@ -328,7 +415,7 @@ impl Render for FileActionView {
                     )
                     .child(
                         choice("move-action", "Move".into(), false)
-                            .when(ready, |button| {
+                            .when(move_ready, |button| {
                                 button
                                     .on_click(
                                         cx.listener(|this, _, _, cx| this.submit(Action::Move, cx)),
@@ -341,7 +428,7 @@ impl Render for FileActionView {
                                         },
                                     ))
                             })
-                            .when(!ready, |button| button.text_color(rgb(MUTED))),
+                            .when(!move_ready, |button| button.text_color(rgb(MUTED))),
                     ),
             )
             .child(div().text_color(rgb(MUTED)).child(status))

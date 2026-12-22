@@ -32,6 +32,85 @@ pub struct Request {
     pub name: String,
 }
 
+/// One reviewed possible leaf for Copy back to the source's checked folder.
+/// Listing metadata does not guarantee availability or hold a filesystem ID.
+#[cfg(target_os = "linux")]
+pub struct NumberedDuplicate {
+    pane: PaneId,
+    source: PathBuf,
+    folder: PathBuf,
+    name: String,
+}
+
+#[cfg(target_os = "linux")]
+fn safe_duplicate_leaf(name: &str) -> bool {
+    const MAX_LEAF_BYTES: usize = 255;
+    !name.is_empty()
+        && name.len() <= MAX_LEAF_BYTES
+        && !name.starts_with('.')
+        && !name.ends_with(['.', ' '])
+        && !name.contains(['/', '\\'])
+        && !name.chars().any(char::is_control)
+        && Path::new(name).file_name() == Some(std::ffi::OsStr::new(name))
+}
+
+#[cfg(target_os = "linux")]
+impl NumberedDuplicate {
+    pub fn from_snapshot(pane: PaneId, folder: &Location, source: &Row) -> Option<Self> {
+        use std::{collections::HashSet, ffi::OsStr};
+
+        const MAX_ROWS: usize = 16_384;
+        const MAX_SUFFIX: u8 = 100;
+        if folder.rows.len() > MAX_ROWS
+            || source.kind != Kind::File
+            || source.path.parent() != Some(folder.path.as_path())
+            || source.path.file_name() != Some(OsStr::new(&source.name))
+            || !safe_duplicate_leaf(&source.name)
+            || !folder.rows.iter().any(|row| std::ptr::eq(row, source))
+        {
+            return None;
+        }
+        let stem = source.path.file_stem()?.to_str()?;
+        let suffix = source.path.extension().and_then(OsStr::to_str);
+        let leaf = |number: u8| {
+            let copy = if number == 1 {
+                format!("{stem} copy")
+            } else {
+                format!("{stem} copy {number}")
+            };
+            match suffix {
+                Some(extension) => format!("{copy}.{extension}"),
+                None => copy,
+            }
+        };
+        let occupied: HashSet<&str> = folder.rows.iter().map(|row| row.name.as_str()).collect();
+        let first = leaf(1);
+        if !safe_duplicate_leaf(&first) || !occupied.contains(first.as_str()) {
+            return None;
+        }
+        let name = (2..=MAX_SUFFIX)
+            .map(leaf)
+            .take_while(|name| safe_duplicate_leaf(name))
+            .find(|name| !occupied.contains(name.as_str()))?;
+        Some(Self {
+            pane,
+            source: source.path.clone(),
+            folder: folder.path.clone(),
+            name,
+        })
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn matches_draft(&self, draft: &Draft) -> bool {
+        draft.pane == self.pane
+            && draft.source() == Some(self.source.as_path())
+            && draft.folder() == Some(self.folder.as_path())
+    }
+}
+
 pub struct Draft {
     pane: PaneId,
     revision: u64,
@@ -39,6 +118,8 @@ pub struct Draft {
     folder: Option<PathBuf>,
     name: Option<String>,
     status: Status,
+    #[cfg(target_os = "linux")]
+    numbered_duplicate: bool,
 }
 
 impl Draft {
@@ -50,6 +131,8 @@ impl Draft {
             folder: None,
             name: None,
             status: Status::Choose,
+            #[cfg(target_os = "linux")]
+            numbered_duplicate: false,
         }
     }
 
@@ -72,6 +155,10 @@ impl Draft {
         self.source = None;
         self.folder = None;
         self.name = None;
+        #[cfg(target_os = "linux")]
+        {
+            self.numbered_duplicate = false;
+        }
         self.status = Status::Choose;
     }
 
@@ -89,6 +176,10 @@ impl Draft {
         self.bump();
         self.source = Some(row.path.clone());
         self.name = None;
+        #[cfg(target_os = "linux")]
+        {
+            self.numbered_duplicate = false;
+        }
         self.update_ready();
         Ok(())
     }
@@ -98,6 +189,11 @@ impl Draft {
             return;
         }
         self.bump();
+        #[cfg(target_os = "linux")]
+        if self.numbered_duplicate {
+            self.name = None;
+            self.numbered_duplicate = false;
+        }
         self.folder = Some(location.path.clone());
         self.update_ready();
     }
@@ -120,8 +216,39 @@ impl Draft {
         }
         self.bump();
         self.name = Some(name);
+        #[cfg(target_os = "linux")]
+        {
+            self.numbered_duplicate = false;
+        }
         self.update_ready();
         Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn choose_numbered_duplicate(&mut self, proposal: &NumberedDuplicate) -> bool {
+        if !proposal.matches_draft(self) || self.choose_name(proposal.name.clone()).is_err() {
+            return false;
+        }
+        self.numbered_duplicate = true;
+        true
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn is_numbered_duplicate(&self) -> bool {
+        self.numbered_duplicate
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn refuse_stale_numbered_duplicate(&mut self) {
+        if self.numbered_duplicate && self.status != Status::Working {
+            self.bump();
+            self.numbered_duplicate = false;
+            self.name = None;
+            self.status = Status::Failed(
+                "The folder or selection changed. Open Copy / Move again to review this copy."
+                    .into(),
+            );
+        }
     }
 
     /// Only a deliberate Copy or Move action should call begin.
@@ -132,6 +259,12 @@ impl Draft {
         let source = self.source.clone().ok_or("Choose a regular file")?;
         let folder = self.folder.clone().ok_or("Choose a destination folder")?;
         let name = self.name.clone().ok_or("Choose a file name")?;
+        #[cfg(target_os = "linux")]
+        if self.numbered_duplicate
+            && (action != Action::Copy || source.parent() != Some(folder.as_path()))
+        {
+            return Err("A numbered duplicate can only be copied in its source folder".into());
+        }
         self.status = Status::Working;
         Ok(Request {
             pane: self.pane,
@@ -152,6 +285,11 @@ impl Draft {
             || self.status != Status::Working
         {
             return false;
+        }
+        #[cfg(target_os = "linux")]
+        if self.numbered_duplicate {
+            self.numbered_duplicate = false;
+            self.name = None;
         }
         self.status = match result {
             Ok(path) => Status::Succeeded {
@@ -219,6 +357,116 @@ mod tests {
         let from = crate::navigation::read_location(home.path(), &from).unwrap();
         let to = crate::navigation::read_location(home.path(), &to).unwrap();
         (home, from, to)
+    }
+
+    fn snapshot_with_occupied_copy(from: &mut Location) {
+        for name in ["memo copy.txt", "memo copy 2.txt"] {
+            from.rows.push(Row {
+                name: name.into(),
+                path: from.path.join(name),
+                // Any listed kind occupies the leaf.
+                kind: Kind::Folder,
+                size: None,
+                modified: None,
+            });
+        }
+    }
+
+    #[test]
+    fn numbered_duplicate_nomination_is_pure_exact_and_bounded() {
+        let (_, mut from, _) = setup();
+        assert!(NumberedDuplicate::from_snapshot(PaneId::Primary, &from, &from.rows[0]).is_none());
+        snapshot_with_occupied_copy(&mut from);
+        let source = &from.rows[0];
+        // Same values do not substitute for the exact committed singleton.
+        assert!(NumberedDuplicate::from_snapshot(PaneId::Primary, &from, &source.clone()).is_none());
+        assert_eq!(
+            NumberedDuplicate::from_snapshot(PaneId::Primary, &from, source)
+                .unwrap()
+                .name(),
+            "memo copy 3.txt"
+        );
+        for number in 3..=100 {
+            let mut occupied = from.rows[1].clone();
+            occupied.name = format!("memo copy {number}.txt");
+            occupied.path = from.path.join(&occupied.name);
+            from.rows.push(occupied);
+        }
+        assert!(NumberedDuplicate::from_snapshot(PaneId::Primary, &from, &from.rows[0]).is_none());
+
+        let ordinary = from.rows[1].clone();
+        from.rows.resize(16_385, ordinary);
+        assert!(NumberedDuplicate::from_snapshot(PaneId::Primary, &from, &from.rows[0]).is_none());
+        from.rows.truncate(3);
+        let oversized = format!("{}.txt", "a".repeat(247));
+        from.rows[0].name = oversized.clone();
+        from.rows[0].path = from.path.join(&oversized);
+        from.rows[1].name = format!("{} copy.txt", "a".repeat(247));
+        assert!(NumberedDuplicate::from_snapshot(PaneId::Primary, &from, &from.rows[0]).is_none());
+
+        for bad in [
+            "memo.txt/",
+            "memo.txt/.",
+            "nested/memo.txt",
+            "nested\\memo.txt",
+            ".memo.txt",
+            "memo.txt ",
+            "memo.txt.",
+            "memo\x00.txt",
+        ] {
+            assert!(!safe_duplicate_leaf(bad));
+        }
+        assert!(safe_duplicate_leaf("memo copy 3.txt"));
+    }
+
+    #[test]
+    fn reviewed_numbered_duplicate_is_copy_only_consumed_and_never_retries() {
+        let (home, mut from, to) = setup();
+        fs::write(from.path.join("memo copy.txt"), b"keep first").unwrap();
+        fs::write(from.path.join("memo copy 2.txt"), b"keep second").unwrap();
+        from = crate::navigation::read_location(home.path(), &from.path).unwrap();
+        let source = from.rows.iter().find(|row| row.name == "memo.txt").unwrap();
+        let proposal = NumberedDuplicate::from_snapshot(PaneId::Primary, &from, source).unwrap();
+        let late = from.path.join(proposal.name());
+        let later = from.path.join("memo copy 4.txt");
+
+        let mut draft = Draft::new(PaneId::Primary);
+        draft.choose_file(source).unwrap();
+        draft.choose_folder(&to);
+        assert!(!draft.choose_numbered_duplicate(&proposal));
+        draft.choose_folder(&from);
+        assert!(draft.choose_numbered_duplicate(&proposal));
+        assert!(draft.begin(Action::Move, home.path()).is_err());
+        draft.choose_folder(&to);
+        assert!(!draft.is_numbered_duplicate());
+        assert!(draft.begin(Action::Copy, home.path()).is_err());
+        draft.choose_folder(&from);
+        assert!(draft.choose_numbered_duplicate(&proposal));
+        assert!(!late.exists());
+        let request = draft.begin(Action::Copy, home.path()).unwrap();
+        assert_eq!(request.name, "memo copy 3.txt");
+        fs::write(&late, b"late sentinel").unwrap();
+        let outcome = execute(&request);
+        assert!(draft.finish(&request, &outcome));
+        assert_eq!(draft.status(), &Status::Conflict);
+        assert!(draft.begin(Action::Copy, home.path()).is_err());
+        assert_eq!(fs::read(&late).unwrap(), b"late sentinel");
+        assert!(!later.exists());
+
+        fs::remove_file(&late).unwrap();
+        let mut clean_draft = Draft::new(PaneId::Primary);
+        clean_draft.choose_file(source).unwrap();
+        clean_draft.choose_folder(&from);
+        assert!(clean_draft.choose_numbered_duplicate(&proposal));
+        let request = clean_draft.begin(Action::Copy, home.path()).unwrap();
+        let outcome = execute(&request);
+        assert!(clean_draft.finish(&request, &outcome));
+        assert_eq!(outcome.unwrap(), late);
+        assert_eq!(fs::read(&late).unwrap(), b"synthetic bytes");
+        assert_eq!(fs::read(&source.path).unwrap(), b"synthetic bytes");
+        assert_eq!(fs::read(from.path.join("memo copy.txt")).unwrap(), b"keep first");
+        assert_eq!(fs::read(from.path.join("memo copy 2.txt")).unwrap(), b"keep second");
+        assert!(clean_draft.begin(Action::Copy, home.path()).is_err());
     }
 
     #[test]
