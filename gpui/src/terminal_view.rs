@@ -956,7 +956,11 @@ impl Browser {
                                             .flex_shrink_0()
                                             .role(gpui::Role::Button)
                                             .aria_label("Copy visible terminal output")
-                                            .aria_keyshortcuts("Control+Shift+C")
+                                            .aria_description(if terminal.selection.is_some() {
+                                                "In the terminal, select text and press Control+Shift+C to copy the selection. Control+C interrupts the shell."
+                                            } else {
+                                                "In the terminal, Control+Shift+C copies visible output. Control+C interrupts the shell."
+                                            })
                                             .on_click(cx.listener(move |_, _, _, cx| {
                                                 copy_output(&button_screen, cx);
                                             })),
