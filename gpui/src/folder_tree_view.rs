@@ -35,6 +35,10 @@ impl Browser {
         cx.notify();
     }
 
+    pub(super) fn tree_focus_active(&self, window: &Window) -> bool {
+        self.tree.focus.is_focused(window)
+    }
+
     pub(super) fn sync_tree(&mut self, cx: &mut Context<Self>) {
         if !self.tree.open {
             return;

@@ -68,7 +68,7 @@ use std::{
 };
 use wanderer_gpui::{
     dock_placement::{DockResizer, Geometry as DockGeometry, Layout as DockLayout, Panel, Rect},
-    dock_widths::{Dock, DockFrame, DockWidths},
+    dock_widths::{Dock, DockFrame, DockVisibility, DockWidths},
     folder_view::{Filter, FolderView, Layout, Sort},
     list_columns::{ModifiedColumn, modified_label},
     navigation::{self, Kind, Row},
@@ -117,6 +117,8 @@ actions!(
         DividerCancel,
         FocusDivider,
         ToggleSplit,
+        TogglePlaces,
+        ToggleDetails,
         SwitchPane,
         OpenSettings,
         OpenTypePicker,
@@ -285,6 +287,7 @@ struct Browser {
     divider_focus: FocusHandle,
     resize: Option<ResizeGesture>,
     dock_widths: DockWidths,
+    dock_visibility: DockVisibility,
     dock_focus: [FocusHandle; 2],
     dock_resize: Option<DockGesture>,
     dock_drag: Option<dock_view::DockDrag>,
@@ -391,6 +394,7 @@ impl Browser {
             divider_focus: cx.focus_handle(),
             resize: None,
             dock_widths,
+            dock_visibility: DockVisibility::default(),
             dock_focus: [cx.focus_handle(), cx.focus_handle()],
             dock_resize: None,
             dock_drag: None,
@@ -660,7 +664,7 @@ impl Browser {
     fn file_frame(&self, window: &Window) -> FileFrame {
         let area = self.dock_area(window);
         let split_files = self.state.other_id().is_some();
-        let docks = self.dock_widths.frame(area.width, split_files);
+        let docks = self.dock_widths.frame_masked(area.width, split_files, self.dock_visibility);
         let placement = self
             .dock_drag
             .as_ref()
@@ -669,7 +673,7 @@ impl Browser {
             .or_else(|| {
                 self.dock_layout
                     .as_ref()
-                    .and_then(|layout| layout.geometry(area, split_files))
+                    .and_then(|layout| layout.geometry_masked(area, split_files, self.dock_visibility))
             });
         let (width, height) = placement
             .and_then(|g| g.panel(Panel::Files))
@@ -715,6 +719,51 @@ impl Browser {
         }
     }
 
+    fn toggle_dock_visibility(&mut self, dock: Dock, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_keyboard_blocked()
+            || self.marquee.is_some()
+            || self.tab_motion.grabbing()
+            || self.sidebar.grabbing()
+            || cx.has_active_drag()
+        {
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if self.terminal.as_ref().is_some_and(|terminal| terminal.resizing()) {
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        let keep_terminal_focus = self
+            .terminal
+            .as_ref()
+            .is_some_and(|terminal| terminal.focused_handle(window).is_some());
+        #[cfg(not(target_os = "linux"))]
+        let keep_terminal_focus = false;
+        self.dock_visibility = self.dock_visibility.with(dock, !self.dock_visibility.requested(dock));
+        if !keep_terminal_focus {
+            self.focus.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn custom_dock_resizer(&self, dock: Dock, frame: FileFrame) -> Option<DockResizer> {
+        if !self.dock_visibility.is_all() || frame.placement.is_none() {
+            return None;
+        }
+        self.dock_layout
+            .as_ref()?
+            .dock_resizer(dock, frame.area, frame.split.is_some())
+    }
+
+    fn dock_can_resize(&self, dock: Dock, frame: FileFrame) -> bool {
+        self.dock_drag.is_none()
+            && if frame.placement.is_some() {
+                self.custom_dock_resizer(dock, frame).is_some()
+            } else {
+                frame.docks.max(dock).is_some()
+            }
+    }
+
     fn adjust_dock(
         &mut self,
         dock: Dock,
@@ -723,11 +772,10 @@ impl Browser {
         step: impl FnOnce(f32, f32) -> f32,
     ) {
         let frame = self.file_frame(window);
-        let custom = self.dock_layout.as_ref().and_then(|layout| {
-            frame
-                .placement
-                .and_then(|_| layout.dock_resizer(dock, frame.area, frame.split.is_some()))
-        });
+        if !self.dock_can_resize(dock, frame) {
+            return;
+        }
+        let custom = self.custom_dock_resizer(dock, frame);
         let range = custom
             .map(|r| (r.size, r.min, r.max))
             .or_else(|| Some((frame.docks.width(dock)?, dock.min(), frame.docks.max(dock)?)));
@@ -2138,7 +2186,7 @@ impl Render for Browser {
             self.cancel_dock_resize();
         }
         for (index, dock) in Dock::ALL.into_iter().enumerate() {
-            if frame.panel(Panel::Dock(dock)).is_none() {
+            if !self.dock_can_resize(dock, frame) {
                 if self
                     .dock_resize
                     .as_ref()
@@ -2151,7 +2199,13 @@ impl Render for Browser {
                 }
             }
         }
-        self.sync_tree(cx);
+        let places_visible = frame.panel(Panel::Dock(Dock::Places)).is_some()
+            || self.dock_drag.as_ref().is_some_and(|drag| drag.lifted && drag.dock == Dock::Places);
+        if places_visible {
+            self.sync_tree(cx);
+        } else if self.tree_focus_active(window) && !self.workspace_modal_open() {
+            self.focus.focus(window, cx);
+        }
         self.checkpoint_session(cx);
         let lift = self
             .dock_drag
@@ -2264,9 +2318,7 @@ impl Render for Browser {
             }
         } else if self.dock_drag.is_none() {
             for dock in Dock::ALL {
-                let Some(resizer) = self.dock_layout.as_ref().and_then(|layout| {
-                    layout.dock_resizer(dock, frame.area, frame.split.is_some())
-                }) else {
+                let Some(resizer) = self.custom_dock_resizer(dock, frame) else {
                     continue;
                 };
                 body = body.child(
@@ -2384,7 +2436,7 @@ impl Render for Browser {
         let (mut nav_left, nav_right) = self.nav_contents(
             current.is_some() && !tab.pending,
             chosen.is_some_and(|row| row.kind == Kind::File),
-            sidebar_rect.is_some(),
+            [sidebar_rect.is_some(), details_visible],
             has_right,
             frame.width,
             crumbs,
@@ -2507,10 +2559,7 @@ impl Render for Browser {
                         .into_iter()
                         .enumerate()
                         .filter_map(|(index, dock)| {
-                            frame
-                                .panel(Panel::Dock(dock))
-                                .is_some()
-                                .then_some(&this.dock_focus[index])
+                            this.dock_can_resize(dock, frame).then_some(&this.dock_focus[index])
                         }),
                 );
                 #[cfg(target_os = "linux")]
@@ -2596,6 +2645,12 @@ impl Render for Browser {
                 this.toggle_focused_row_membership(cx)
             }))
             .on_action(cx.listener(|this, _: &ToggleSplit, _, cx| this.toggle_split(cx)))
+            .on_action(cx.listener(|this, _: &TogglePlaces, window, cx| {
+                this.toggle_dock_visibility(Dock::Places, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleDetails, window, cx| {
+                this.toggle_dock_visibility(Dock::Details, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &SwitchPane, window, cx| {
                 this.focus.focus(window, cx);
                 this.switch_pane(cx);
@@ -2746,6 +2801,7 @@ fn build_startup_keys(
             }
         }};
     }
+    let dock_toggle_keys = "Wanderer && !EmbeddedTerminal && !FindInput && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport";
     let tab_keys = "Wanderer && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport";
     let row_keys = "Wanderer && !FilePaneToolbar && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !QuickPreview && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport";
     let preview_base = "Wanderer && !PhotoCrop && !PhotoCropControl && !DetailsPhotoControl && !FindInput && !SplitDivider && !DockDivider && !FileActionDialog && !FolderTree && !FileActivity && !NamedWorkspace && !CompareFolders && !AppImageExport";
@@ -2759,6 +2815,8 @@ fn build_startup_keys(
         fixed!("shift-right", ExtendSelectRight, Some(row_keys)),
         fixed!("ctrl-space", ToggleFocusedSelection, Some(row_keys)),
         fixed!("alt-down", OpenTypePicker, Some(tab_keys)),
+        user!(Sidebar, TogglePlaces, Some(dock_toggle_keys)),
+        user!(Details, ToggleDetails, Some(dock_toggle_keys)),
         user!(NextTab, NextTab, Some(tab_keys)),
         user!(PreviousTab, PreviousTab, Some(tab_keys)),
         user!(EditPath, EditPath, Some(tab_keys)),

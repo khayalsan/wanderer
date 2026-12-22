@@ -128,6 +128,7 @@ impl FrozenRotation {
 
 #[cfg(test)]
 mod tests {
+    mod synthetic_save;
     use super::*;
     use crate::photo_crop::Field;
     use crate::quick_preview::photo_source::frame::tests::{Fixture, decode, decode_proposal, png};

@@ -1,6 +1,6 @@
 //! Shared geometry for a live preview and its eventual commit. No view state lives here.
 use crate::{
-    dock_widths::Dock,
+    dock_widths::{Dock, DockVisibility},
     split_layout::{ACROSS_MIN_WIDTH, Axis, DIVIDER},
 };
 
@@ -380,6 +380,31 @@ impl Layout {
         Some(out)
     }
 
+    /// Paint-only projection. Remove manually hidden leaves from a temporary
+    /// tree and collapse their now-vacant splits. The stored layout and its
+    /// preferences stay complete; the resulting geometry does not authorize
+    /// dragging or resizing a projected custom dock.
+    pub fn geometry_masked(
+        &self,
+        area: Rect,
+        split_files: bool,
+        visibility: DockVisibility,
+    ) -> Option<Geometry> {
+        if visibility.is_all() {
+            return self.geometry(area, split_files);
+        }
+        if !area.valid() || !self.valid() {
+            return None;
+        }
+        let mut visible = self.0.clone();
+        for dock in Dock::ALL {
+            if !visibility.requested(dock) {
+                visible = visible.detach(Panel::Dock(dock))?;
+            }
+        }
+        Self(visible).geometry(area, split_files)
+    }
+
     pub fn dock_resizer(&self, dock: Dock, area: Rect, split_files: bool) -> Option<DockResizer> {
         let geometry = self.geometry(area, split_files)?;
         let dock_rect = geometry.panel(Panel::Dock(dock))?;
@@ -564,6 +589,133 @@ mod tests {
 
     const PLACES: Panel = Panel::Dock(Dock::Places);
     const DETAILS: Panel = Panel::Dock(Dock::Details);
+
+    fn nested_right() -> Layout {
+        // The two docks share an outer right stack, and Places is above Details.
+        Layout(Node::join(
+            Node::Leaf(Panel::Files),
+            Node::join(Node::Leaf(DETAILS), Node::Leaf(PLACES), Edge::Top, 172.),
+            Edge::Right,
+            228.,
+        ))
+    }
+
+    #[test]
+    fn hiding_nested_docks_collapses_only_the_vacant_splits_and_keeps_saved_placement() {
+        let saved = nested_right();
+        let stored = serde_json::to_vec(&saved).unwrap();
+        let area = Rect {
+            x: 17.,
+            y: 23.,
+            width: 1100.,
+            height: 650.,
+        };
+        for split in [false, true] {
+            let all = saved.geometry(area, split).unwrap();
+            assert_eq!(
+                saved.geometry_masked(area, split, DockVisibility::ALL),
+                Some(all.clone())
+            );
+            let right_rect = Rect {
+                x: 889.,
+                y: 23.,
+                width: 228.,
+                height: 650.,
+            };
+            let files = Rect {
+                x: 17.,
+                y: 23.,
+                width: 864.,
+                height: 650.,
+            };
+            for (hidden, still_visible) in [(Dock::Places, DETAILS), (Dock::Details, PLACES)] {
+                let requested = DockVisibility::ALL.with(hidden, false);
+                let fitted = saved.geometry_masked(area, split, requested).unwrap();
+                assert_eq!(fitted.panel(Panel::Dock(hidden)), None);
+                assert_eq!(fitted.panel(still_visible), Some(right_rect));
+                assert_eq!(fitted.panel(Panel::Files), Some(files));
+                assert_eq!(
+                    saved.geometry_masked(area, split, requested.with(hidden, true)),
+                    Some(all.clone()),
+                );
+            }
+            let no_docks = saved
+                .geometry_masked(area, split, DockVisibility::NONE)
+                .unwrap();
+            assert_eq!(no_docks.panel(Panel::Files), Some(area));
+            assert_eq!(no_docks.panel(PLACES), None);
+            assert_eq!(no_docks.panel(DETAILS), None);
+            assert_eq!(serde_json::to_vec(&saved).unwrap(), stored);
+            assert!(saved.valid());
+        }
+    }
+
+    #[test]
+    fn masked_placement_can_fit_a_tighter_frame_without_lying_about_hidden_docks() {
+        let layout = Layout::sides(195., 240.);
+        let details_only = DockVisibility::ALL.with(Dock::Places, false);
+        for split in [false, true] {
+            let narrow = Rect::workspace(690., 590.);
+            assert!(
+                layout
+                    .geometry_masked(narrow, split, DockVisibility::ALL)
+                    .is_none()
+            );
+            let projected = layout.geometry_masked(narrow, split, details_only).unwrap();
+            assert_eq!(projected.panel(PLACES), None);
+            let details = projected.panel(DETAILS).unwrap();
+            let files = projected.panel(Panel::Files).unwrap();
+            assert!(details.width >= Dock::Details.min());
+            assert_eq!(files.width + DIVIDER + details.width, narrow.width);
+            assert_eq!(details.x + details.width, narrow.width);
+            let too_tight = Rect::workspace(550., 590.);
+            assert!(details_only.requested(Dock::Details));
+            assert!(
+                layout
+                    .geometry_masked(too_tight, split, details_only)
+                    .is_none()
+            );
+            assert_eq!(
+                layout.geometry_masked(Rect::workspace(1200., 590.), split, DockVisibility::ALL),
+                layout.geometry(Rect::workspace(1200., 590.), split),
+            );
+
+            let nested = nested_right();
+            let short = Rect::workspace(1100., 194.);
+            assert!(
+                nested
+                    .geometry_masked(short, split, DockVisibility::ALL)
+                    .is_none()
+            );
+            let projected = nested.geometry_masked(short, split, details_only).unwrap();
+            assert_eq!(projected.panel(DETAILS).unwrap().height, short.height);
+            assert_eq!(projected.panel(PLACES), None);
+        }
+    }
+
+    #[test]
+    fn invalid_viewports_are_not_projected_even_with_no_docks() {
+        let layout = nested_right();
+        for bad in [
+            Rect::workspace(-1., 600.),
+            Rect::workspace(1200., f32::NAN),
+            Rect::workspace(f32::INFINITY, 600.),
+            Rect {
+                x: f32::NAN,
+                ..Rect::workspace(1200., 600.)
+            },
+        ] {
+            for mask in [
+                DockVisibility::ALL,
+                DockVisibility::NONE,
+                DockVisibility::ALL.with(Dock::Details, false),
+            ] {
+                for split in [false, true] {
+                    assert_eq!(layout.geometry_masked(bad, split, mask), None);
+                }
+            }
+        }
+    }
 
     #[test]
     fn source_is_removed_and_reinserted_only_once_using_its_measured_width() {

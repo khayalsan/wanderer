@@ -19,6 +19,8 @@ pub(super) enum Glyph {
     Back,
     Forward,
     Parent,
+    Places,
+    Details,
     Search,
     #[cfg(target_os = "linux")]
     Terminal,
@@ -31,6 +33,8 @@ impl Glyph {
             Self::Back => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m14.5 5-7 7 7 7"/></svg>"#,
             Self::Forward => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m9.5 5 7 7-7 7"/></svg>"#,
             Self::Parent => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m6 15 6-6 6 6"/></svg>"#,
+            Self::Places => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3" width="19" height="18" rx="2.5"/><path d="M8.5 3v18"/></svg>"#,
+            Self::Details => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01" stroke-width="2.6"/></svg>"#,
             Self::Search => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.8" cy="10.8" r="6.6"/><path d="m16 16 5 5"/></svg>"#,
             #[cfg(target_os = "linux")]
             Self::Terminal => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="19" height="16" rx="2.5"/><path d="m6.5 9 3 3-3 3M12 16h5"/></svg>"#,
@@ -233,6 +237,50 @@ pub(super) fn nav_label(
         control,
         current: is_current.then_some((id, accessible)),
         fixed_icon: false,
+        ancestor_mark: false,
+    }
+}
+
+fn dock_visibility_item(
+    dock: Dock,
+    requested: bool,
+    rendered: bool,
+    cx: &Context<Browser>,
+) -> NavItem {
+    let (id, name, glyph) = match dock {
+        Dock::Places => ("toggle-places-dock", "Places", Glyph::Places),
+        Dock::Details => ("toggle-details-dock", "Details", Glyph::Details),
+    };
+    let palette = workspace_palette::get(cx);
+    let label = if rendered {
+        format!("Hide {name}")
+    } else if requested {
+        format!("{name} is set to show when there is room; turn off {name}")
+    } else {
+        format!("Show {name}")
+    };
+    let control = control(cx, id, name, glyph, false, true)
+        .aria_label(label.clone())
+        .aria_toggled(if requested {
+            gpui::Toggled::True
+        } else {
+            gpui::Toggled::False
+        })
+        .when(rendered, |button| button.bg(rgb(palette.accent_soft)))
+        .on_click(cx.listener(move |browser, event, window, cx| {
+            if let gpui::ClickEvent::Mouse(event) = event
+                && (event.down.button != gpui::MouseButton::Left
+                    || event.up.button != gpui::MouseButton::Left)
+            {
+                return;
+            }
+            browser.toggle_dock_visibility(dock, window, cx);
+        }));
+    NavItem {
+        label: label.into(),
+        control,
+        current: None,
+        fixed_icon: true,
         ancestor_mark: false,
     }
 }
@@ -820,52 +868,68 @@ impl Browser {
         &self,
         path_ready: bool,
         has_chosen_file: bool,
-        has_sidebar: bool,
+        docks_rendered: [bool; 2],
         has_right: bool,
         file_width: f32,
         crumbs: Vec<NavItem>,
         cx: &Context<Self>,
     ) -> (Vec<NavItem>, Vec<NavItem>) {
+        let [has_sidebar, has_details] = docks_rendered;
         let history = self.state.active().tab();
         let scope = self.state.active_folder_origin();
-        let mut left = [
-            (
-                "back",
-                "Back",
-                Glyph::Back,
-                Intent::Back,
-                history.back().is_some(),
-            ),
-            (
-                "forward",
-                "Forward",
-                Glyph::Forward,
-                Intent::Forward,
-                history.forward().is_some(),
-            ),
-            (
-                "up",
-                "Parent folder",
-                Glyph::Parent,
-                Intent::Open,
-                history
-                    .location
-                    .as_ref()
-                    .is_some_and(|folder| folder.parent.is_some()),
-            ),
-        ]
-        .into_iter()
-        .map(|(id, label, glyph, intent, available)| {
-            history_item(
-                id,
-                label,
-                glyph,
-                intent,
-                scope.clone().filter(|_| available),
-                cx,
-            )
-        })
-        .collect::<Vec<_>>();
+        let mut left = vec![dock_visibility_item(
+            Dock::Places,
+            self.dock_visibility.requested(Dock::Places),
+            has_sidebar,
+            cx,
+        )];
+        // Both opt-in controls live in the mandatory prefix. Even if the
+        // action bank is cramped, it must be possible to show a dock again.
+        left.push(dock_visibility_item(
+            Dock::Details,
+            self.dock_visibility.requested(Dock::Details),
+            has_details,
+            cx,
+        ));
+        left.extend(
+            [
+                (
+                    "back",
+                    "Back",
+                    Glyph::Back,
+                    Intent::Back,
+                    history.back().is_some(),
+                ),
+                (
+                    "forward",
+                    "Forward",
+                    Glyph::Forward,
+                    Intent::Forward,
+                    history.forward().is_some(),
+                ),
+                (
+                    "up",
+                    "Parent folder",
+                    Glyph::Parent,
+                    Intent::Open,
+                    history
+                        .location
+                        .as_ref()
+                        .is_some_and(|folder| folder.parent.is_some()),
+                ),
+            ]
+            .into_iter()
+            .map(|(id, label, glyph, intent, available)| {
+                history_item(
+                    id,
+                    label,
+                    glyph,
+                    intent,
+                    scope.clone().filter(|_| available),
+                    cx,
+                )
+            }),
+        );
         if path_ready {
             left.push(nav_item(cx, "edit-path", "Path", |control| {
                 control

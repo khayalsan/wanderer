@@ -58,6 +58,8 @@ shortcuts! {
     LIST: List("list"), "ctrl-1" => "List view",
     GRID: Grid("grid"), "ctrl-2" => "Grid view",
     PREVIEW: Preview("preview"), "space" => "Quick Preview",
+    SIDEBAR: Sidebar("sidebar"), "ctrl-b" => "Toggle Places",
+    DETAILS: Details("details"), "ctrl-i" => "Toggle Details",
     SPLIT: ToggleSplit("split"), "ctrl-shift-f6" => "Toggle split view",
     PANE: SwitchPane("pane"), "f6" => "Switch pane",
     DIVIDER: FocusDivider("divider"), "ctrl-f6" => "Focus workspace dividers",

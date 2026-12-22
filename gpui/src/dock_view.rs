@@ -139,7 +139,7 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.dock_drag.is_some() {
+        if self.dock_drag.is_some() || !self.dock_visibility.is_all() {
             return;
         }
         let frame = self.file_frame(window);
@@ -215,18 +215,23 @@ impl Browser {
             .flex()
             .items_center()
             .rounded_sm()
-            .cursor(gpui::CursorStyle::OpenHand)
-            .hover(|header| header.bg(rgb(palette.file_hover)))
+            .when(self.dock_visibility.is_all(), |header| {
+                header
+                    .cursor(gpui::CursorStyle::OpenHand)
+                    .hover(|header| header.bg(rgb(palette.file_hover)))
+            })
             .text_xs()
             .text_color(rgb(palette.muted))
             .child(name)
-            .on_mouse_down(
-                gpui::MouseButton::Left,
-                cx.listener(move |browser, event: &gpui::MouseDownEvent, window, cx| {
-                    browser.begin_dock_drag(dock, event.position, window, cx);
-                    cx.stop_propagation();
-                }),
-            )
+            .when(self.dock_visibility.is_all(), |header| {
+                header.on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(move |browser, event: &gpui::MouseDownEvent, window, cx| {
+                        browser.begin_dock_drag(dock, event.position, window, cx);
+                        cx.stop_propagation();
+                    }),
+                )
+            })
     }
 
     pub(super) fn dock_drag_events(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -269,7 +274,8 @@ impl Browser {
                         };
                         if gesture.lifted {
                             let surface = browser.dock_surface(window);
-                            if gesture.position(event.position, surface)
+                            if browser.dock_visibility.is_all()
+                                && gesture.position(event.position, surface)
                                 && let Some(next) = gesture
                                     .candidate(surface.area, browser.state.other_id().is_some())
                             {

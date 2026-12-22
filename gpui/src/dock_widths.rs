@@ -10,7 +10,7 @@ pub enum Dock {
 impl Dock {
     pub const ALL: [Self; 2] = [Self::Places, Self::Details];
 
-    fn index(self) -> usize {
+    const fn index(self) -> usize {
         match self {
             Self::Places => 0,
             Self::Details => 1,
@@ -29,6 +29,35 @@ impl Dock {
             Self::Places => 1.,
             Self::Details => -1.,
         }
+    }
+}
+
+/// Requested, transient dock visibility. A requested dock may still be
+/// absent from fitted geometry if the viewport cannot display it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DockVisibility([bool; 2]);
+
+impl DockVisibility {
+    pub const ALL: Self = Self([true, true]);
+    pub const NONE: Self = Self([false, false]);
+
+    pub const fn requested(self, dock: Dock) -> bool {
+        self.0[dock.index()]
+    }
+
+    pub const fn with(mut self, dock: Dock, requested: bool) -> Self {
+        self.0[dock.index()] = requested;
+        self
+    }
+
+    pub const fn is_all(self) -> bool {
+        self.0[0] && self.0[1]
+    }
+}
+
+impl Default for DockVisibility {
+    fn default() -> Self {
+        Self::ALL
     }
 }
 
@@ -86,12 +115,32 @@ impl DockWidths {
     }
 
     pub fn frame(self, available: f32, split: bool) -> DockFrame {
+        self.frame_masked(available, split, DockVisibility::ALL)
+    }
+
+    /// Give space only to requested docks, without changing their saved
+    /// widths. The resulting widths and grip limits describe the fitted
+    /// layout, so a missing effective width can also mean auto-hidden.
+    pub fn frame_masked(
+        self,
+        available: f32,
+        split: bool,
+        visibility: DockVisibility,
+    ) -> DockFrame {
+        let available = if available.is_finite() && available >= 0. {
+            available
+        } else {
+            0.
+        };
         let reserve = if split { ACROSS_MIN_WIDTH } else { SINGLE_MIN };
         let mut surplus = (available - reserve).max(0.);
         let mut widths = [None; 2];
         // First budget both minimums and both grips, then restore preferred widths.
         // Giving Places first claim keeps its navigation usable longest.
         for dock in Dock::ALL {
+            if !visibility.requested(dock) {
+                continue;
+            }
             let slot = dock.min() + DIVIDER;
             if surplus < slot {
                 break;
@@ -124,6 +173,109 @@ impl DockWidths {
 mod tests {
     use super::*;
     use crate::split_layout::{Axis, SplitLayout};
+
+    #[test]
+    fn all_requested_matches_the_pre_mask_width_budget_exactly() {
+        let expected = |widths: DockWidths, available: f32, split: bool| {
+            // Two-phase production budget from before manual visibility.
+            let reserve = if split { ACROSS_MIN_WIDTH } else { SINGLE_MIN };
+            let mut surplus = (available - reserve).max(0.);
+            let mut effective = [None, None];
+            for dock in Dock::ALL {
+                let slot = dock.min() + DIVIDER;
+                if surplus < slot {
+                    break;
+                }
+                surplus -= slot;
+                effective[dock.index()] = Some(dock.min());
+            }
+            for dock in Dock::ALL {
+                if let Some(width) = &mut effective[dock.index()] {
+                    let extra = (widths.preferred(dock) - *width).min(surplus);
+                    *width += extra;
+                    surplus -= extra;
+                }
+            }
+            let occupied = effective.iter().flatten().map(|w| w + DIVIDER).sum::<f32>();
+            (effective, available - occupied)
+        };
+        for split in [false, true] {
+            for widths in [
+                DockWidths::default(),
+                DockWidths([144., 420.]),
+                DockWidths([313., 192.]),
+            ] {
+                for viewport in 0..=1600 {
+                    for fraction in [0., 0.25, 0.75] {
+                        let width = viewport as f32 + fraction;
+                        let old = expected(widths, width, split);
+                        let masked = widths.frame_masked(width, split, DockVisibility::ALL);
+                        assert_eq!((masked.widths, masked.center), old, "{width}, {split}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn manual_mask_and_effective_auto_hiding_are_independent() {
+        let widths = DockWidths([284., 232.]);
+        let details_requested = DockVisibility::ALL.with(Dock::Places, false);
+        assert!(!details_requested.requested(Dock::Places));
+        assert!(details_requested.requested(Dock::Details));
+        assert!(!details_requested.is_all());
+        for split in [false, true] {
+            let reserve = if split { ACROSS_MIN_WIDTH } else { SINGLE_MIN };
+            let tight = reserve + 176.;
+            // With both requested, Places gets the scarce budget. Hide it
+            // deliberately and honor Details without altering either width.
+            let fitted = widths.frame_masked(tight, split, DockVisibility::default());
+            assert!(DockVisibility::default().requested(Dock::Details));
+            assert_eq!(fitted.width(Dock::Places), Some(168.));
+            assert_eq!(fitted.width(Dock::Details), None);
+            let masked = widths.frame_masked(tight, split, details_requested);
+            assert_eq!(masked.width(Dock::Places), None);
+            assert_eq!(masked.max(Dock::Places), None);
+            assert_eq!(masked.width(Dock::Details), Some(168.));
+            assert_eq!(masked.max(Dock::Details), Some(168.));
+            assert_eq!(masked.center, reserve);
+
+            let wide = widths.frame_masked(1200., split, details_requested);
+            assert_eq!(wide.width(Dock::Places), None);
+            assert_eq!(wide.width(Dock::Details), Some(232.));
+            let tight_again = widths.frame_masked(reserve + 100., split, details_requested);
+            assert!(details_requested.requested(Dock::Details));
+            assert_eq!(tight_again.width(Dock::Details), None);
+            assert_eq!(
+                widths
+                    .frame_masked(1200., split, details_requested.with(Dock::Places, true))
+                    .widths,
+                [Some(284.), Some(232.)]
+            );
+            let empty = widths.frame_masked(1200., split, DockVisibility::NONE);
+            assert_eq!(empty.center, 1200.);
+            assert_eq!(empty.widths, [None, None]);
+        }
+    }
+
+    #[test]
+    fn invalid_width_has_no_dock_geometry_or_grips_for_any_mask() {
+        let widths = DockWidths::default();
+        for invalid in [f32::NEG_INFINITY, f32::INFINITY, f32::NAN, -1.] {
+            for mask in [
+                DockVisibility::ALL,
+                DockVisibility::NONE,
+                DockVisibility::ALL.with(Dock::Details, false),
+            ] {
+                for split in [false, true] {
+                    let frame = widths.frame_masked(invalid, split, mask);
+                    assert_eq!(frame.center, 0.);
+                    assert_eq!(frame.widths, [None, None]);
+                    assert!(Dock::ALL.into_iter().all(|dock| frame.max(dock).is_none()));
+                }
+            }
+        }
+    }
 
     #[test]
     fn widening_never_turns_an_across_split_into_a_stack() {

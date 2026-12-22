@@ -363,6 +363,33 @@ impl<'a> StagedCrop<'a> {
 }
 
 #[cfg(test)]
+pub(super) fn synthetic_transformed_stage_interlock(
+    reviewed: ReviewedCrop,
+    cancel: &AtomicBool,
+    cancel_after_stage: bool,
+) {
+    // Deliberately pause the existing writer after its anonymous object
+    // has been synced, to make both late conditions deterministic.
+    let stage = StagedCrop::write(&reviewed, cancel).unwrap();
+    let path = reviewed.destination();
+    assert!(!path.exists());
+    if cancel_after_stage {
+        cancel.store(true, Ordering::Relaxed);
+        assert_eq!(stage.link_no_replace(cancel).unwrap_err(), STOPPED);
+        assert!(!path.exists());
+    } else {
+        std::fs::write(path, b"synthetic post-stage occupant").unwrap();
+        let inode = std::fs::symlink_metadata(path).unwrap().ino();
+        assert_eq!(stage.link_no_replace(cancel).unwrap_err(), EXISTS);
+        assert_eq!(std::fs::symlink_metadata(path).unwrap().ino(), inode);
+        assert_eq!(
+            std::fs::read(path).unwrap(),
+            b"synthetic post-stage occupant"
+        );
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
