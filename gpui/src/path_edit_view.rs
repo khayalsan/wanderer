@@ -1,5 +1,79 @@
 use super::*;
-use wanderer_gpui::panes::EditPathOrigin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use wanderer_gpui::{
+    panes::EditPathOrigin,
+    path_suggestions::{self, Suggestion},
+};
+
+const SUGGEST_DELAY: Duration = Duration::from_millis(170);
+static SCANNING: AtomicBool = AtomicBool::new(false);
+
+// One synchronous probe may be inside filesystem I/O after cancellation.
+// Keep it from multiplying across edits or a closed/reopened modal.
+struct ScanSlot;
+impl ScanSlot {
+    fn try_acquire() -> Option<Self> {
+        SCANNING
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| Self)
+    }
+}
+impl Drop for ScanSlot {
+    fn drop(&mut self) {
+        SCANNING.store(false, Ordering::Release);
+    }
+}
+
+#[derive(Default)]
+struct Suggestions {
+    generation: u64,
+    draft: Option<String>,
+    items: Vec<Suggestion>,
+    selected: Option<usize>,
+    cancel: Option<Arc<AtomicBool>>,
+    task: Option<gpui::Task<()>>,
+}
+impl Suggestions {
+    fn clear(&mut self) {
+        self.generation = self
+            .generation
+            .checked_add(1)
+            .expect("path suggestion revision");
+        if let Some(cancel) = self.cancel.take() {
+            cancel.store(true, Ordering::Release);
+        }
+        self.task.take();
+        self.draft = None;
+        self.items.clear();
+        self.selected = None;
+    }
+
+    fn step(&mut self, down: bool) {
+        let n = self.items.len();
+        if n == 0 {
+            return;
+        }
+        self.selected = Some(match self.selected {
+            Some(index) => (index + if down { 1 } else { n - 1 }) % n,
+            None if down => 0,
+            None => n - 1,
+        });
+    }
+
+    fn accepts(&self, generation: u64, draft: Option<&str>) -> bool {
+        self.generation == generation
+            && self
+                .draft
+                .as_deref()
+                .is_some_and(|value| Some(value) == draft)
+    }
+}
+impl Drop for Suggestions {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
 
 const STALE: &str = "The active folder changed. Reopen Edit path to try again.";
 
@@ -40,6 +114,7 @@ pub(super) struct PathEditor {
     open: FocusHandle,
     cancel: FocusHandle,
     read: ReadFence,
+    suggestions: Suggestions,
     error: Option<String>,
 }
 
@@ -88,13 +163,20 @@ impl Browser {
                     return;
                 };
                 match event {
-                    FindEvent::Changed(_) => {
+                    FindEvent::Changed(value) => {
                         dialog.error = None;
                         dialog.read.change();
-                        cx.notify();
+                        this.queue_path_suggestions(value.clone(), window, cx);
                     }
-                    FindEvent::Done => this.submit_path_edit(window, cx),
-                    FindEvent::Dismiss => this.close_path_edit(window, cx),
+                    FindEvent::Done => {
+                        if let Some(index) = dialog.suggestions.selected {
+                            let generation = dialog.suggestions.generation;
+                            this.insert_path_suggestion(generation, index, window, cx);
+                        } else {
+                            this.submit_path_edit(window, cx);
+                        }
+                    }
+                    FindEvent::Dismiss => this.dismiss_path_suggestions_or_close(window, cx),
                     FindEvent::Active => {}
                 }
             }
@@ -108,9 +190,139 @@ impl Browser {
             open: cx.focus_handle(),
             cancel: cx.focus_handle(),
             read: ReadFence::default(),
+            suggestions: Suggestions::default(),
             error: None,
         });
         cx.notify();
+    }
+
+    fn queue_path_suggestions(
+        &mut self,
+        draft: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(dialog) = self.path_edit.as_mut() else {
+            return;
+        };
+        dialog.suggestions.clear();
+        let Some(home) = self
+            .home
+            .clone()
+            .filter(|_| self.state.is_edit_path_current(&dialog.origin))
+        else {
+            cx.notify();
+            return;
+        };
+        let generation = dialog.suggestions.generation;
+        let lifetime = dialog.lifetime.clone();
+        let origin = dialog.origin.clone();
+        let base = origin.base().to_path_buf();
+        let cancel = Arc::new(AtomicBool::new(false));
+        dialog.suggestions.draft = Some(draft.clone());
+        dialog.suggestions.cancel = Some(cancel.clone());
+
+        let executor = cx.background_executor().clone();
+        dialog.suggestions.task = Some(cx.spawn_in(window, async move |browser, cx| {
+            executor.timer(SUGGEST_DELAY).await;
+            // If an old scan is returning, wait briefly for its slot.
+            // This wait is canceled with the editor/input, and cannot start
+            // unbounded extra probes even on an unavailable mount.
+            let mut slot = None;
+            for _ in 0..20 {
+                if cancel.load(Ordering::Acquire) {
+                    return;
+                }
+                slot = ScanSlot::try_acquire();
+                if slot.is_some() {
+                    break;
+                }
+                executor.timer(Duration::from_millis(50)).await;
+            }
+            let Some(slot) = slot else { return };
+            let pending = browser
+                .update_in(cx, |this, _, cx| {
+                    this.state.is_edit_path_current(&origin)
+                        && this.path_edit.as_ref().is_some_and(|dialog| {
+                            Rc::ptr_eq(&dialog.lifetime, &lifetime)
+                                && dialog
+                                    .suggestions
+                                    .accepts(generation, dialog.input.read(cx).submission())
+                        })
+                })
+                .unwrap_or(false);
+            if !pending {
+                return;
+            }
+
+            let job = executor.spawn(async move {
+                let _slot = slot;
+                path_suggestions::suggest(&home, &base, &draft, &cancel).unwrap_or_default()
+            });
+            let hints = job.await;
+            let _ = browser.update_in(cx, |this, _, cx| {
+                let Some(dialog) = this.path_edit.as_mut().filter(|dialog| {
+                    Rc::ptr_eq(&dialog.lifetime, &lifetime)
+                        && this.state.is_edit_path_current(&origin)
+                        && dialog
+                            .suggestions
+                            .accepts(generation, dialog.input.read(cx).submission())
+                }) else {
+                    return;
+                };
+                dialog.suggestions.items = hints;
+                dialog.suggestions.selected = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn insert_path_suggestion(
+        &mut self,
+        generation: u64,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(dialog) = self.path_edit.as_mut().filter(|dialog| {
+            self.state.is_edit_path_current(&dialog.origin)
+                && dialog
+                    .suggestions
+                    .accepts(generation, dialog.input.read(cx).submission())
+        }) else {
+            return;
+        };
+        let Some(next) = dialog
+            .suggestions
+            .items
+            .get(index)
+            .map(|item| item.value.clone())
+        else {
+            return;
+        };
+        dialog.suggestions.clear();
+        dialog.error = None;
+        dialog.read.change();
+        let input = dialog.input.clone();
+        let focus = input.read(cx).focus.clone();
+        input.update(cx, |input, cx| input.replace_value(next, cx));
+        focus.focus(window, cx);
+        window.notify_text_input_changed(&focus);
+        cx.notify();
+    }
+
+    fn dismiss_path_suggestions_or_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(dialog) = self
+            .path_edit
+            .as_mut()
+            .filter(|dialog| !dialog.suggestions.items.is_empty())
+        {
+            dialog.suggestions.clear();
+            cx.notify();
+        } else {
+            self.close_path_edit(window, cx);
+        }
     }
 
     fn close_path_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -140,6 +352,7 @@ impl Browser {
         };
         let base = dialog.origin.base().to_path_buf();
         let lifetime = dialog.lifetime.clone();
+        dialog.suggestions.clear();
         dialog.error = None;
         let submitted = value.clone();
         let job = cx
@@ -201,6 +414,9 @@ impl Browser {
         ];
         let busy = dialog.read.busy;
         let error = dialog.error.clone();
+        let generation = dialog.suggestions.generation;
+        let items = dialog.suggestions.items.clone();
+        let selected = dialog.suggestions.selected;
         Some(
             div()
                 .absolute()
@@ -225,7 +441,21 @@ impl Browser {
                                 };
                                 handles[(current + step) % handles.len()].focus(window, cx);
                             }
-                            "escape" => this.close_path_edit(window, cx),
+                            "up" | "down" if !event.keystroke.modifiers.shift
+                                && !event.keystroke.modifiers.control
+                                && !event.keystroke.modifiers.alt
+                                && !event.keystroke.modifiers.platform =>
+                            {
+                                let Some(dialog) = this.path_edit.as_mut().filter(|dialog| {
+                                    dialog.input.read(cx).focus.is_focused(window)
+                                        && !dialog.suggestions.items.is_empty()
+                                        && dialog.suggestions.accepts(dialog.suggestions.generation, dialog.input.read(cx).submission())
+                                        && this.state.is_edit_path_current(&dialog.origin)
+                                }) else { return };
+                                dialog.suggestions.step(event.keystroke.key == "down");
+                                cx.notify();
+                            }
+                            "escape" => this.dismiss_path_suggestions_or_close(window, cx),
                             _ => return,
                         }
                         cx.stop_propagation();
@@ -245,6 +475,29 @@ impl Browser {
                                 .child("Enter a full path or a path relative to this folder."),
                         )
                         .child(dialog.input.clone())
+                        .when(!items.is_empty(), |panel| {
+                            panel.child(
+                                div().id("path-suggestions")
+                                    .role(gpui::Role::ListBox)
+                                    .aria_label("Child folders")
+                                    .flex().flex_col().gap_1()
+                                    .children(items.into_iter().enumerate().map(|(index, item)| {
+                                        div().id(("path-suggestion", index))
+                                            .role(gpui::Role::ListBoxOption)
+                                            .aria_selected(selected == Some(index))
+                                            .rounded_md().px_2().h(px(25.))
+                                            .flex().items_center().cursor_pointer().truncate()
+                                            .when(selected == Some(index), |row| row.bg(rgb(palette.accent_soft)).text_color(rgb(palette.accent_ink)))
+                                            .hover(|row| row.bg(rgb(palette.control_hover)))
+                                            .child(item.name)
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.insert_path_suggestion(generation, index, window, cx)
+                                            }))
+                                    }))
+                                    .child(div().text_xs().text_color(rgb(palette.muted))
+                                        .child("↑ ↓ to select, Enter to fill the path. Enter again to open.")),
+                            )
+                        })
                         .when_some(error, |panel, error| {
                             panel.child(
                                 div()
@@ -305,5 +558,32 @@ mod tests {
         assert!(!fence.finish(first));
         assert!(fence.finish(next));
         assert!(!fence.finish(next));
+    }
+    #[test]
+    fn suggestion_generation_and_exact_draft_fence_stale_clicks_and_results() {
+        let mut state = Suggestions::default();
+        let old = Arc::new(AtomicBool::new(false));
+        state.cancel = Some(old.clone());
+        state.draft = Some("draft".into());
+        state.items = ["Draft Arm", "Draft Book"]
+            .into_iter()
+            .map(|name| Suggestion {
+                name: name.into(),
+                value: name.into(),
+            })
+            .collect();
+        let generation = state.generation;
+        assert!(state.accepts(generation, Some("draft")));
+        assert!(!state.accepts(generation, Some("newer")));
+        assert!(!state.accepts(generation, None));
+        state.step(false);
+        assert_eq!(state.selected, Some(1));
+        state.step(true);
+        assert_eq!(state.selected, Some(0));
+        state.clear();
+        assert!(old.load(Ordering::Acquire));
+        assert!(!state.accepts(generation, Some("draft")));
+        assert!(state.items.is_empty());
+        assert!(state.selected.is_none());
     }
 }

@@ -132,6 +132,7 @@ mod operation_journal;
 #[path = "../../src-tauri/src/operation_linux_io.rs"]
 mod operation_linux_io;
 pub mod pane_zoom;
+pub mod path_suggestions;
 pub mod panes;
 mod profile;
 pub mod quick_preview;
