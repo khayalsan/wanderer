@@ -1,16 +1,22 @@
-//! Mouse-only, passive view-switch hints. GPUI's stock `Div::tooltip` also
+//! Mouse-only, passive workspace hints. GPUI's stock `Div::tooltip` also
 //! consumes touch long presses; these segments keep their existing input.
 use super::*;
 use gpui::{AnyTooltip, AnyView, Bounds, Pixels, Point, Size, Subscription, Task};
 use std::{cell::RefCell, rc::Weak};
-use wanderer_gpui::panes::ActiveFolderOrigin;
+use wanderer_gpui::panes::{ActiveFolderOrigin, OrdinarySelectionOrigin};
 
 const DELAY: Duration = Duration::from_millis(500);
 type Owner = Rc<RefCell<Hover>>;
 
 #[derive(Clone, PartialEq)]
+pub(super) enum Scope {
+    Folder(ActiveFolderOrigin),
+    Details(OrdinarySelectionOrigin),
+}
+
+#[derive(Clone, PartialEq)]
 struct Source {
-    folder: ActiveFolderOrigin,
+    scope: Scope,
     clipped: Bounds<Pixels>,
     viewport: Size<Pixels>,
     scale: f32,
@@ -29,6 +35,24 @@ impl Source {
             && window.viewport_size() == self.viewport
             && window.scale_factor() == self.scale
             && self.clipped.contains(&window.mouse_position())
+    }
+
+    fn current(&self, browser: &gpui::WeakEntity<Browser>, window: &Window, cx: &App) -> bool {
+        self.contains_hover(window)
+            && !cx.has_active_drag()
+            && browser.upgrade().is_some_and(|browser| {
+                let this = browser.read(cx);
+                !this.file_keyboard_blocked()
+                    && match &self.scope {
+                        Scope::Folder(origin) => this.state.is_active_folder_current(origin),
+                        Scope::Details(origin) => {
+                            this.details_dock_rendered(&this.file_frame(window))
+                                && this.state.ordinary_selection_origin().is_some_and(
+                                    |(selection, _)| &selection == origin,
+                                )
+                        }
+                    }
+            })
     }
 }
 
@@ -103,10 +127,11 @@ pub(super) fn caption(title: &'static str, chord: Option<&str>) -> SharedString 
     }
 }
 
-struct Tip(SharedString, Palette);
+struct Tip(SharedString, Palette, bool);
 
 impl Render for Tip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let max_width = px((f32::from(window.viewport_size().width) - 24.).max(64.));
         div()
             .px_2()
             .py_1()
@@ -116,6 +141,7 @@ impl Render for Tip {
             .bg(rgb(self.1.control))
             .text_color(rgb(self.1.ink))
             .text_xs()
+            .when(self.2, |tip| tip.max_w(max_width).whitespace_normal())
             .child(self.0.clone())
     }
 }
@@ -123,7 +149,7 @@ impl Render for Tip {
 pub(super) fn decorate(
     segment: Stateful<Div>,
     browser: gpui::WeakEntity<Browser>,
-    folder: ActiveFolderOrigin,
+    scope: Scope,
     caption: SharedString,
     palette: Palette,
 ) -> Stateful<Div> {
@@ -133,6 +159,7 @@ pub(super) fn decorate(
     let current = painted.clone();
     let hover = painted.clone();
     let press = painted.clone();
+    let paint_browser = browser.clone();
     let revoke = |painted: &RefCell<Option<Weak<RefCell<Hover>>>>, window: &mut Window| {
         if let Some(owner) = painted.borrow().as_ref().and_then(Weak::upgrade)
             && owner.borrow_mut().invalidate()
@@ -145,7 +172,7 @@ pub(super) fn decorate(
             canvas(
                 move |bounds, window, cx| {
                     let source = Source {
-                        folder,
+                        scope,
                         clipped: bounds.intersect(&window.content_mask().bounds),
                         viewport: window.viewport_size(),
                         scale: window.scale_factor(),
@@ -161,16 +188,19 @@ pub(super) fn decorate(
                     state.source = Some(source.clone());
                     if let Stage::Shown { position, view } = &state.stage {
                         let owner = Rc::downgrade(&owner);
+                        let browser = paint_browser.clone();
                         window.set_tooltip(AnyTooltip {
                             view: view.clone(),
                             mouse_position: *position,
-                            check_visible_and_update: Rc::new(move |_, window, _| {
+                            check_visible_and_update: Rc::new(move |_, window, cx| {
                                 let Some(owner) = owner.upgrade() else {
                                     return false;
                                 };
                                 let mut state = owner.borrow_mut();
                                 let live = state.source.as_ref() == Some(&source)
-                                    && source.contains_hover(window);
+                                    && source.contains_hover(window)
+                                    && (!matches!(&source.scope, Scope::Details(_))
+                                        || source.current(&browser, window, cx));
                                 if !live {
                                     state.invalidate();
                                 }
@@ -225,20 +255,20 @@ pub(super) fn decorate(
                             return;
                         }
                         let live = state.source.as_ref() == Some(&source)
-                            && source.contains_hover(window)
-                            && !cx.has_active_drag()
-                            && browser.upgrade().is_some_and(|browser| {
-                                let this = browser.read(cx);
-                                this.state.is_active_folder_current(&source.folder)
-                                    && !this.file_keyboard_blocked()
-                            });
+                            && source.current(&browser, window, cx);
                         if !live {
                             state.invalidate();
                             return;
                         }
                         state.stage = Stage::Shown {
                             position: window.mouse_position(),
-                            view: cx.new(|_| Tip(source.caption.clone(), source.palette)).into(),
+                            view: cx
+                                .new(|_| Tip(
+                                    source.caption.clone(),
+                                    source.palette,
+                                    matches!(&source.scope, Scope::Details(_)),
+                                ))
+                                .into(),
                         };
                         window.refresh();
                     });

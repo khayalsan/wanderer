@@ -17,8 +17,25 @@ pub(super) fn passive_toolbar_hint(
     hover_tip::decorate(
         button,
         cx.entity().downgrade(),
-        origin,
+        hover_tip::Scope::Folder(origin),
         label.into(),
+        workspace_palette::get(cx),
+    )
+}
+
+// The location caption is supplied only by the existing Details fact from
+// its committed checked listing. This does not select, resolve or open a path.
+pub(super) fn passive_details_location_hint(
+    value: Stateful<Div>,
+    origin: wanderer_gpui::panes::OrdinarySelectionOrigin,
+    path: String,
+    cx: &Context<Browser>,
+) -> Stateful<Div> {
+    hover_tip::decorate(
+        value.relative(),
+        cx.entity().downgrade(),
+        hover_tip::Scope::Details(origin),
+        path.into(),
         workspace_palette::get(cx),
     )
 }
@@ -195,7 +212,13 @@ impl Browser {
                         };
                         let chord = self.settings.shortcuts.active_chord_label(action);
                         let caption = hover_tip::caption(title, chord.as_deref());
-                        hover_tip::decorate(segment, cx.entity().downgrade(), folder, caption, palette)
+                        hover_tip::decorate(
+                            segment,
+                            cx.entity().downgrade(),
+                            hover_tip::Scope::Folder(folder),
+                            caption,
+                            palette,
+                        )
                     });
                     self.file_toolbar_tool(pane, tool, segment, cx)
                 }),

@@ -2624,7 +2624,18 @@ impl Render for Browser {
                                         })
                                         .role(gpui::Role::Label)
                                         .when_some(description, |value, description| {
-                                            value.aria_description(description)
+                                            let value = value.aria_description(description.clone());
+                                            match self.state.ordinary_selection_origin() {
+                                                Some((origin, live)) if std::ptr::eq(live, row) => {
+                                                    view_switch::passive_details_location_hint(
+                                                        value,
+                                                        origin,
+                                                        description,
+                                                        cx,
+                                                    )
+                                                }
+                                                _ => value,
+                                            }
                                         })
                                         .child(value),
                                 )
