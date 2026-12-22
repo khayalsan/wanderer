@@ -30,6 +30,7 @@ mod tab_strip;
 mod terminal_display;
 #[cfg(target_os = "linux")]
 mod terminal_view;
+mod title_toolbar;
 mod type_picker_view;
 mod workspace_palette;
 
@@ -2112,12 +2113,16 @@ impl Render for Browser {
                             ),
                     )
                     .child(
-                        button(cx, "system-search", "Search this PC")
-                            .flex_shrink_0()
-                            .role(gpui::Role::Button)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_indexed_search_dialog(window, cx)
-                            })),
+                        title_toolbar::control(
+                            cx,
+                            "system-search",
+                            title_toolbar::indexed_search_label(),
+                            title_toolbar::Glyph::Search,
+                            true,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_indexed_search_dialog(window, cx)
+                        })),
                     )
                     .children({
                         #[cfg(target_os = "linux")]
@@ -2130,12 +2135,16 @@ impl Render for Browser {
                         }
                     })
                     .child(
-                        button(cx, "settings", "Settings")
-                            .flex_shrink_0()
-                            .role(gpui::Role::Button)
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
-                            ),
+                        title_toolbar::control(
+                            cx,
+                            "settings",
+                            "Settings",
+                            title_toolbar::Glyph::Settings,
+                            false,
+                        )
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
+                        ),
                     ),
             )
             .child(

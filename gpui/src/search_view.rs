@@ -965,7 +965,7 @@ impl Render for SearchView {
                 div()
                     .flex()
                     .items_center()
-                    .child(div().text_lg().child(if self.indexed { "Search this PC" } else { "Search subfolders" }))
+                    .child(div().text_lg().child(if self.indexed { crate::title_toolbar::indexed_search_label() } else { "Search subfolders" }))
                     .child(div().flex_1())
                     .child(
                         Self::button(cx, "close-search", "Close")

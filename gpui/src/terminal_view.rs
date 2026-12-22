@@ -287,14 +287,16 @@ impl Browser {
             return None;
         }
         Some(
-            button(cx, "embedded-terminal", "Terminal")
-                .flex_shrink_0()
-                .role(gpui::Role::Button)
-                .aria_selected(self.terminal.is_some())
-                .when(self.terminal.is_some(), |b| b.bg(rgb(palette.accent_soft)))
-                .on_click(
-                    cx.listener(|this, _, window, cx| this.toggle_embedded_terminal(window, cx)),
-                ),
+            title_toolbar::control(
+                cx,
+                "embedded-terminal",
+                "Terminal",
+                title_toolbar::Glyph::Terminal,
+                false,
+            )
+            .aria_selected(self.terminal.is_some())
+            .when(self.terminal.is_some(), |b| b.bg(rgb(palette.accent_soft)))
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_embedded_terminal(window, cx))),
         )
     }
 
