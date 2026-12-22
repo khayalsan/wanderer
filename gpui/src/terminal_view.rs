@@ -120,7 +120,8 @@ struct Output {
 
 pub(super) struct TerminalPane {
     focus: FocusHandle,
-    pub(super) grip_focus: FocusHandle,
+    grip_focus: FocusHandle,
+    hidden: bool,
     drag: Option<HeightDrag>,
     cwd: SharedString,
     input: SyncSender<Vec<u8>>,
@@ -156,22 +157,26 @@ impl TerminalPane {
     }
 
     pub(super) fn focused(&self, window: &Window) -> bool {
-        self.focus.is_focused(window)
+        !self.hidden && self.focus.is_focused(window)
+    }
+
+    pub(super) fn grip_handle(&self) -> Option<&FocusHandle> {
+        (!self.hidden).then_some(&self.grip_focus)
     }
 
     pub(super) fn resizing(&self) -> bool {
-        self.drag.is_some()
+        !self.hidden && self.drag.is_some()
     }
 
     pub(super) fn focused_handle(&self, window: &Window) -> Option<FocusHandle> {
-        [&self.focus, &self.grip_focus]
+        [&self.focus, self.grip_handle()?]
             .into_iter()
             .find(|handle| handle.is_focused(window))
             .cloned()
     }
 
     pub(super) fn owns_focus_handle(&self, handle: &FocusHandle) -> bool {
-        &self.focus == handle || &self.grip_focus == handle
+        !self.hidden && (&self.focus == handle || &self.grip_focus == handle)
     }
 }
 
@@ -369,8 +374,45 @@ fn key_bytes(key: &gpui::Keystroke) -> Option<Vec<u8>> {
 }
 
 impl Browser {
+    fn terminal_visible(&self) -> bool {
+        self.terminal.as_ref().is_some_and(|pane| !pane.hidden)
+    }
+
+    fn terminal_frame_current(&self, presentation: u64, window: &Window) -> bool {
+        self.terminal_presentation == presentation
+            && self.terminal_visible()
+            && window.is_window_active()
+            && !self.workspace_modal_open()
+    }
+
+    fn terminal_controls_available(&self, window: &Window, cx: &Context<Self>) -> bool {
+        window.is_window_active()
+            && !self.file_keyboard_blocked()
+            && self.marquee.is_none()
+            && !self.tab_motion.grabbing()
+            && !self.sidebar.grabbing()
+            && !cx.has_active_drag()
+            && !self.terminal.as_ref().is_some_and(TerminalPane::resizing)
+    }
+
+    fn terminal_header_current(
+        &self,
+        presentation: u64,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> bool {
+        self.terminal_frame_current(presentation, window)
+            && self.terminal_controls_available(window, cx)
+    }
+
+    fn advance_terminal_presentation(&mut self) {
+        // A retained element/action from before Hide, Show or End cannot
+        // target the successor presentation, even when it is the same PTY.
+        self.terminal_presentation = self.terminal_presentation.wrapping_add(1);
+    }
+
     pub(super) fn embedded_terminal_height(&self, window: &Window) -> f32 {
-        if self.terminal.is_some() {
+        if self.terminal_visible() {
             terminal_height(
                 f32::from(window.viewport_size().height),
                 self.terminal_height_preference,
@@ -424,18 +466,39 @@ impl Browser {
         {
             return None;
         }
+        let presentation = self.terminal_presentation;
+        let visible = self.terminal_visible();
+        let description = if visible {
+            "Hide terminal"
+        } else if self.terminal.is_some() {
+            "Show terminal"
+        } else {
+            "Open terminal"
+        };
         Some(
             title_toolbar::control(
                 cx,
-                "embedded-terminal",
+                ("embedded-terminal", presentation),
                 "Terminal",
                 title_toolbar::Glyph::Terminal,
                 false,
                 false,
             )
-            .aria_selected(self.terminal.is_some())
-            .when(self.terminal.is_some(), |b| b.bg(rgb(palette.accent_soft)))
-            .on_click(cx.listener(|this, _, window, cx| this.toggle_embedded_terminal(window, cx))),
+            .aria_selected(visible)
+            .aria_description(description)
+            .when(visible, |b| b.bg(rgb(palette.accent_soft)))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if presentation != this.terminal_presentation
+                    || !this.terminal_controls_available(window, cx)
+                {
+                    return;
+                }
+                if visible {
+                    this.hide_embedded_terminal(window, cx);
+                } else {
+                    this.focus_or_open_embedded_terminal(window, cx);
+                }
+            })),
         )
     }
 
@@ -444,24 +507,51 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.file_keyboard_blocked() || !window.is_window_active() {
+        if !self.terminal_controls_available(window, cx) {
             return;
         }
-        if let Some(terminal) = self.terminal.as_ref() {
-            if !terminal.resizing() {
-                terminal.focus.focus(window, cx);
-            }
-        } else {
-            self.toggle_embedded_terminal(window, cx);
+        let Some(pane) = self.terminal.as_mut() else {
+            self.start_embedded_terminal(window, cx);
+            return;
+        };
+        let focus = pane.focus.clone();
+        if pane.hidden {
+            let (selection, watch) = Self::terminal_selection_context(&focus, window, cx);
+            pane.hidden = false;
+            pane.selection = selection;
+            pane._selection_watch = watch;
+            self.advance_terminal_presentation();
+            cx.notify();
         }
+        focus.focus(window, cx);
     }
 
-    fn toggle_embedded_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.terminal.take().is_some() {
-            self.focus.focus(window, cx);
-            cx.notify();
+    fn hide_embedded_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pane) = self.terminal.as_mut().filter(|pane| !pane.hidden) else {
+            return;
+        };
+        // Do not retain a now invisible selection or let an old paint
+        // callback address the selection slot of a later presentation.
+        pane.revoke_selection();
+        pane.selection = None;
+        pane._selection_watch = None;
+        pane.hidden = true;
+        self.advance_terminal_presentation();
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn end_embedded_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.terminal_visible() {
             return;
         }
+        drop(self.terminal.take()); // The existing TerminalPane::Drop owns shutdown.
+        self.advance_terminal_presentation();
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn start_embedded_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(home), Some(folder)) = (
             self.home.clone(),
             self.state
@@ -482,26 +572,12 @@ impl Browser {
         let closing = Arc::new(AtomicBool::new(false));
         let clear_scrollback = Arc::new(AtomicBool::new(false));
         let output = Arc::new(Mutex::new(Output::default()));
-        let selection: Option<selection::Slot> =
-            (cx.compositor_name() == "X11").then(Default::default);
-        let selection_watch = selection.as_ref().map(|slot| {
-            let focus_slot = slot.clone();
-            let blur = cx.on_blur(&focus, window, move |_, _, cx| {
-                if focus_slot.borrow_mut().revoke() {
-                    cx.notify();
-                }
-            });
-            let active_slot = slot.clone();
-            let activation = cx.observe_window_activation(window, move |_, window, cx| {
-                if !window.is_window_active() && active_slot.borrow_mut().revoke() {
-                    cx.notify();
-                }
-            });
-            (blur, activation)
-        });
+        let (selection, selection_watch) = Self::terminal_selection_context(&focus, window, cx);
+        self.advance_terminal_presentation();
         self.terminal = Some(TerminalPane {
             focus: focus.clone(),
             grip_focus: cx.focus_handle(),
+            hidden: false,
             drag: None,
             cwd: cwd
                 .to_string_lossy()
@@ -550,19 +626,21 @@ impl Browser {
                 executor.timer(Duration::from_millis(40)).await;
                 let alive = browser
                     .update(cx, |this, cx| {
-                        if !this
+                        let Some(current) = this
                             .terminal
                             .as_ref()
-                            .is_some_and(|current| Arc::ptr_eq(&current.output, &output))
-                        {
+                            .filter(|current| Arc::ptr_eq(&current.output, &output))
+                        else {
                             return false;
-                        }
+                        };
                         let Ok(data) = output.lock() else {
                             return false;
                         };
                         if data.revision != revision {
                             revision = data.revision;
-                            cx.notify();
+                            if !current.hidden {
+                                cx.notify();
+                            }
                         }
                         !data.ended
                     })
@@ -576,6 +654,31 @@ impl Browser {
         cx.notify();
     }
 
+    fn terminal_selection_context(
+        focus: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Option<selection::Slot>, Option<(Subscription, Subscription)>) {
+        let selection: Option<selection::Slot> =
+            (cx.compositor_name() == "X11").then(Default::default);
+        let selection_watch = selection.as_ref().map(|slot| {
+            let focus_slot = slot.clone();
+            let blur = cx.on_blur(focus, window, move |_, _, cx| {
+                if focus_slot.borrow_mut().revoke() {
+                    cx.notify();
+                }
+            });
+            let active_slot = slot.clone();
+            let activation = cx.observe_window_activation(window, move |_, window, cx| {
+                if !window.is_window_active() && active_slot.borrow_mut().revoke() {
+                    cx.notify();
+                }
+            });
+            (blur, activation)
+        });
+        (selection, selection_watch)
+    }
+
     fn terminal_grip(
         &self,
         window: &Window,
@@ -587,8 +690,9 @@ impl Browser {
         let dragging = terminal.drag.is_some();
         let active = dragging || terminal.grip_focus.is_focused(window);
         let browser = cx.entity().downgrade();
+        let presentation = self.terminal_presentation;
         div()
-            .id("terminal-height-grip")
+            .id(("terminal-height-grip", presentation))
             .role(gpui::Role::Splitter)
             .aria_label("Resize terminal")
             .aria_keyshortcuts("Control+F6")
@@ -618,6 +722,10 @@ impl Browser {
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                    if !this.terminal_header_current(presentation, window, cx)
+                    {
+                        return;
+                    }
                     if let Some(pane) = this.terminal.as_mut() {
                         pane.revoke_selection();
                         pane.grip_focus.focus(window, cx);
@@ -633,6 +741,12 @@ impl Browser {
             )
             .on_key_down(
                 cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
+                    if !this.terminal_frame_current(presentation, window)
+                        || !this.terminal.as_ref().and_then(TerminalPane::grip_handle)
+                            .is_some_and(|grip| grip.is_focused(window))
+                    {
+                        return;
+                    }
                     if event.keystroke.key == "f6"
                         && !event.keystroke.modifiers.alt
                         && !event.keystroke.modifiers.shift
@@ -691,7 +805,10 @@ impl Browser {
                                         && event.button == gpui::MouseButton::Left
                                     {
                                         let _ = release.update(cx, |this, cx| {
-                                            if let Some(pane) = this.terminal.as_mut() {
+                                            if this.terminal_presentation != presentation {
+                                                return;
+                                            }
+                                            if let Some(pane) = this.terminal.as_mut().filter(|p| !p.hidden) {
                                                 pane.drag = None;
                                                 cx.notify();
                                             }
@@ -705,6 +822,9 @@ impl Browser {
                                         return;
                                     }
                                     let _ = browser.update(cx, |this, cx| {
+                                        if !this.terminal_frame_current(presentation, window) {
+                                            return;
+                                        }
                                         let Some(pane) = this.terminal.as_mut() else {
                                             return;
                                         };
@@ -772,7 +892,8 @@ impl Browser {
         cx: &Context<Self>,
     ) -> Option<Div> {
         let palette = crate::workspace_palette::get(cx);
-        let terminal = self.terminal.as_ref()?;
+        let terminal = self.terminal.as_ref().filter(|pane| !pane.hidden)?;
+        let presentation = self.terminal_presentation;
         let (live, history, status, ended, has_scrollback, revision) = terminal
             .output
             .lock()
@@ -839,6 +960,7 @@ impl Browser {
         let focused = terminal.focused(window);
         let inset = self.settings.panel_layout().inset();
         let edge = self.terminal_edge;
+        let compact_header = window.viewport_size().width < px(600.);
         let pointer_receipt = terminal
             .selection
             .as_ref()
@@ -891,6 +1013,7 @@ impl Browser {
                                 .flex_shrink_0()
                                 .px_3()
                                 .gap_2()
+                                .when(compact_header, |header| header.px_1().gap_1())
                                 .flex()
                                 .items_center()
                                 .bg(rgb(if focused {
@@ -924,8 +1047,8 @@ impl Browser {
                                     header.child(
                                         button(
                                             cx,
-                                            "return-live-terminal",
-                                            if window.viewport_size().width < px(600.) { "Live" } else { "Back to live" },
+                                            ("return-live-terminal", presentation),
+                                            if compact_header { "Live" } else { "Back to live" },
                                         )
                                             .h(px(24.))
                                             .text_xs()
@@ -933,7 +1056,8 @@ impl Browser {
                                             .role(gpui::Role::Button)
                                             .aria_label("Return to live terminal output")
                                             .on_click(cx.listener(move |this, _, window, cx| {
-                                                if !window.is_window_active() || this.workspace_modal_open() {
+                                                if !this.terminal_header_current(presentation, window, cx)
+                                                {
                                                     return;
                                                 }
                                                 let Some(current) = this.terminal.as_mut().filter(|live|
@@ -950,7 +1074,11 @@ impl Browser {
                                 })
                                 .when(has_output, |header| {
                                     header.child(
-                                        button(cx, "copy-terminal-output", "Copy output")
+                                        button(
+                                            cx,
+                                            ("copy-terminal-output", presentation),
+                                            if compact_header { "Copy" } else { "Copy output" },
+                                        )
                                             .h(px(24.))
                                             .text_xs()
                                             .flex_shrink_0()
@@ -961,8 +1089,11 @@ impl Browser {
                                             } else {
                                                 "In the terminal, Control+Shift+C copies visible output. Control+C interrupts the shell."
                                             })
-                                            .on_click(cx.listener(move |_, _, _, cx| {
-                                                copy_output(&button_screen, cx);
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                if this.terminal_header_current(presentation, window, cx)
+                                                {
+                                                    copy_output(&button_screen, cx);
+                                                }
                                             })),
                                     )
                                 })
@@ -970,41 +1101,90 @@ impl Browser {
                                     has_scrollback && !ended && window.viewport_size().width >= px(520.),
                                     |header| {
                                         header.child(
-                                            button(cx, "clear-terminal-scrollback", "Clear scrollback")
+                                            button(cx, ("clear-terminal-scrollback", presentation), "Clear scrollback")
                                                 .h(px(24.))
                                                 .text_xs()
                                                 .flex_shrink_0()
                                                 .role(gpui::Role::Button)
                                                 .aria_label("Clear terminal scrollback")
                                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                                    this.clear_terminal_scrollback(&clear_output, window, cx);
+                                                    if this.terminal_header_current(presentation, window, cx)
+                                                    {
+                                                        this.clear_terminal_scrollback(&clear_output, window, cx);
+                                                    }
                                                 })),
                                         )
                                     },
                                 )
                                 .child(
-                                    button(cx, "move-terminal-edge", edge.move_label())
+                                    button(
+                                        cx,
+                                        ("move-terminal-edge", presentation),
+                                        if compact_header {
+                                            match edge {
+                                                TerminalEdge::Top => "Bottom",
+                                                TerminalEdge::Bottom => "Top",
+                                            }
+                                        } else {
+                                            edge.move_label()
+                                        },
+                                    )
                                         .h(px(24.))
                                         .text_xs()
                                         .flex_shrink_0()
                                         .role(gpui::Role::Button)
                                         .aria_label(format!("{} of workspace", edge.move_label()))
-                                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
-                                            cx.stop_propagation()
-                                        })
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.move_terminal_to_other_edge(cx)
+                                        .on_mouse_down(
+                                            gpui::MouseButton::Left,
+                                            cx.listener(move |this, _, window, cx| {
+                                                if this.terminal_header_current(presentation, window, cx) {
+                                                    cx.stop_propagation();
+                                                }
+                                            }),
+                                        )
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            if this.terminal_header_current(presentation, window, cx)
+                                            {
+                                                this.move_terminal_to_other_edge(cx);
+                                            }
                                         })),
                                 )
-                                .child(button(cx, "close-embedded-terminal", "Close").on_click(
-                                    cx.listener(|this, _, window, cx| {
-                                        this.toggle_embedded_terminal(window, cx);
-                                    }),
-                                )),
+                                .child(
+                                    button(cx, ("hide-embedded-terminal", presentation), "Hide")
+                                        .h(px(24.))
+                                        .text_xs()
+                                        .flex_shrink_0()
+                                        .role(gpui::Role::Button)
+                                        .aria_label("Hide terminal without ending its session")
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            if this.terminal_header_current(presentation, window, cx)
+                                            {
+                                                this.hide_embedded_terminal(window, cx);
+                                            }
+                                        })),
+                                )
+                                .child(
+                                    button(
+                                        cx,
+                                        ("end-embedded-terminal", presentation),
+                                        if compact_header { "End" } else { "End session" },
+                                    )
+                                    .h(px(24.))
+                                    .text_xs()
+                                    .flex_shrink_0()
+                                    .role(gpui::Role::Button)
+                                    .aria_label("End terminal session")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if this.terminal_header_current(presentation, window, cx)
+                                        {
+                                            this.end_embedded_terminal(window, cx);
+                                        }
+                                    })),
+                                ),
                         )
                         .child(
                             div()
-                                .id("embedded-terminal-screen")
+                                .id(("embedded-terminal-screen", presentation))
                                 .flex_1()
                                 .min_h_0()
                                 .overflow_hidden()
@@ -1015,7 +1195,10 @@ impl Browser {
                                 .text_size(px(13.))
                                 .line_height(px(LINE_HEIGHT))
                                 .whitespace_nowrap()
-                                .on_scroll(cx.listener(move |this, event: &ScrollEvent, _, cx| {
+                                .on_scroll(cx.listener(move |this, event: &ScrollEvent, window, cx| {
+                                    if !this.terminal_frame_current(presentation, window) {
+                                        return;
+                                    }
                                     let amount = match event.delta {
                                         gpui::ScrollDelta::Lines(delta) => delta.y.round() as isize,
                                         gpui::ScrollDelta::Pixels(delta) => {
@@ -1031,6 +1214,9 @@ impl Browser {
                                 .on_mouse_down(
                                     gpui::MouseButton::Left,
                                     cx.listener(move |this, event, window, cx| {
+                                        if !this.terminal_frame_current(presentation, window) {
+                                            return;
+                                        }
                                         if let Some(terminal) = this.terminal.as_ref() {
                                             terminal.focus.focus(window, cx);
                                             cx.notify();
@@ -1044,6 +1230,11 @@ impl Browser {
                                 )
                                 .on_key_down(cx.listener(
                                     move |this, event: &gpui::KeyDownEvent, window, cx| {
+                                        if !this.terminal_frame_current(presentation, window)
+                                            || !this.terminal.as_ref().is_some_and(|p| p.focused(window))
+                                        {
+                                            return;
+                                        }
                                         cx.stop_propagation();
                                         if copy_keystroke(&event.keystroke) {
                                             if !event.is_held {

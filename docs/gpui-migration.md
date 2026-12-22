@@ -389,3 +389,5 @@ The preview focuses on browsing: tabs, independently navigable split panes, hist
 - On Linux, a saved secondary folder that failed to open offers **Retry** when its pane is active. It tries the same saved folder again, without substituting another folder or touching the primary pane. Linux/X11 verified that making the missing folder available does not retry automatically, that a stale click after switching panes does nothing, and that a fresh click opens only the saved folder.
 
 - On Linux, hover the enabled Previous or Next control in Quick Preview to see its file shortcut, Alt+Left or Alt+Right. Bare arrows instead pan a zoomed image. Linux/X11 verified text and image previews, disabled endpoints, and dismissal on pointer departure, focus loss, resize, and zoom without opening another file.
+
+- On Linux, **Hide** removes the Terminal panel without stopping Bash or its running commands. The toolbar or Ctrl+grave restores the same session and scrollback. **End session** or closing the window stops it. Linux/X11 verified no input goes to the hidden Terminal, the same session returns after resizing, and both controls work at 540px wide.

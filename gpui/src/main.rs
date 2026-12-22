@@ -350,6 +350,8 @@ struct Browser {
     #[cfg(target_os = "linux")]
     terminal: Option<terminal_view::TerminalPane>,
     #[cfg(target_os = "linux")]
+    terminal_presentation: u64,
+    #[cfg(target_os = "linux")]
     terminal_height_preference: Option<f32>,
     #[cfg(target_os = "linux")]
     terminal_edge: terminal_view::TerminalEdge,
@@ -479,6 +481,8 @@ impl Browser {
             appimage_dialog_id: 0,
             #[cfg(target_os = "linux")]
             terminal: None,
+            #[cfg(target_os = "linux")]
+            terminal_presentation: 0,
             #[cfg(target_os = "linux")]
             terminal_height_preference: None,
             #[cfg(target_os = "linux")]
@@ -2364,9 +2368,10 @@ impl Render for Browser {
             .terminal_edge
             .surround(self.embedded_terminal_panel(window, cx));
         #[cfg(target_os = "linux")]
-        let terminal_focused = self.terminal.as_ref().is_some_and(|terminal| {
-            terminal.focused(window) || terminal.grip_focus.is_focused(window)
-        });
+        let terminal_focused = self
+            .terminal
+            .as_ref()
+            .is_some_and(|terminal| terminal.focused_handle(window).is_some());
         #[cfg(not(target_os = "linux"))]
         let terminal_focused = false;
         let quick_preview = self.quick_preview_overlay(window, cx);
@@ -2959,8 +2964,8 @@ impl Render for Browser {
                         }),
                 );
                 #[cfg(target_os = "linux")]
-                if let Some(terminal) = this.terminal.as_ref() {
-                    available.push(&terminal.grip_focus);
+                if let Some(focus) = this.terminal.as_ref().and_then(|term| term.grip_handle()) {
+                    available.push(focus);
                 }
                 let next = available
                     .iter()

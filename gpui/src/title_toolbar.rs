@@ -61,7 +61,7 @@ impl Glyph {
 
 pub(super) fn control(
     cx: &App,
-    id: &'static str,
+    id: impl Into<gpui::ElementId>,
     label: &'static str,
     glyph: Glyph,
     emphasized: bool,
