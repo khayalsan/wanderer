@@ -168,6 +168,8 @@ pub mod terminal_linux_pty;
 #[cfg(target_os = "windows")]
 #[path = "../../src-tauri/src/terminal_windows_pty.rs"]
 pub mod terminal_windows_pty;
+#[cfg(feature = "ui")]
+pub mod draft_surface;
 pub mod text_draft_buffer;
 pub mod theme_palette;
 #[cfg(target_os = "linux")]
