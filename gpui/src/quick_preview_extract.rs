@@ -5,20 +5,31 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 use wanderer_gpui::{
-    panes::EditPathOrigin,
+    panes::{EditPathOrigin, ExtractPeerOrigin},
     zip_extract_member::{self, Publication, Receipt, ReviewedMember},
 };
 
 const STALE: &str = "This ZIP preview is no longer current. Open it again to review extraction.";
+const STALE_PEER: &str = "The other pane changed. Cancel and reopen Extract As to choose it again.";
+
+#[derive(Clone)]
+enum Destination {
+    ThisFolder,
+    OtherPane(ExtractPeerOrigin),
+}
 
 pub(super) struct Form {
     id: Rc<()>,
     origin: EditPathOrigin,
+    peer: Option<ExtractPeerOrigin>,
+    destination: Destination,
     archive: PathBuf,
     member: String,
     size: u64,
     stamp: quick_preview::ArchiveStamp,
     input: Entity<FindInput>,
+    this_folder: FocusHandle,
+    other_pane: FocusHandle,
     cancel: FocusHandle,
     review: FocusHandle,
     confirm: FocusHandle,
@@ -52,6 +63,13 @@ impl Form {
             self.phase,
             ExtractPhase::Applying(_) | ExtractPhase::Finished(_)
         )
+    }
+
+    fn destination_path(&self) -> &Path {
+        match &self.destination {
+            Destination::ThisFolder => self.origin.base(),
+            Destination::OtherPane(peer) => peer.folder(),
+        }
     }
 
     fn context(&self) -> (&Path, &str, u64) {
@@ -216,6 +234,10 @@ impl Browser {
         let member = entry.name.clone();
         let size = entry.size;
         let stamp = entries.stamp.clone();
+        let peer = preview
+            .zip_source
+            .as_ref()
+            .and_then(|source| self.state.extract_peer_origin(source, &archive));
         let name = member.rsplit('/').next().unwrap_or_default().to_owned();
         let input = cx.new(|cx| FindInput::new_selected_labeled(name, "Output file name", cx));
         let id = Rc::new(());
@@ -245,11 +267,15 @@ impl Browser {
         preview.extract = Some(Form {
             id,
             origin,
+            peer,
+            destination: Destination::ThisFolder,
             archive,
             member,
             size,
             stamp,
             input,
+            this_folder: cx.focus_handle(),
+            other_pane: cx.focus_handle(),
             cancel: cx.focus_handle(),
             review: cx.focus_handle(),
             confirm: cx.focus_handle(),
@@ -272,7 +298,47 @@ impl Browser {
         preview.extract.as_ref().is_some_and(|form| {
             self.preview_scope().as_ref() == Some(&preview.scope)
                 && self.state.is_edit_path_current(&form.origin)
+                && match &form.destination {
+                    Destination::ThisFolder => true,
+                    Destination::OtherPane(peer) => self.state.is_extract_peer_current(peer),
+                }
         })
+    }
+
+    fn choose_extract_destination(
+        &mut self,
+        id: &Rc<()>,
+        other: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let peer_current = self
+            .quick_preview
+            .as_ref()
+            .and_then(|preview| preview.extract.as_ref())
+            .and_then(|form| form.peer.as_ref())
+            .is_some_and(|peer| self.state.is_extract_peer_current(peer));
+        let Some(form) = self.extract_form_mut().filter(|form| {
+            Rc::ptr_eq(&form.id, id)
+                && matches!(form.phase, ExtractPhase::Draft)
+                && form.peer.is_some()
+        }) else {
+            return;
+        };
+        if other {
+            let Some(peer) = form.peer.as_ref().filter(|_| peer_current) else {
+                form.error = Some(STALE_PEER.into());
+                cx.notify();
+                return;
+            };
+            form.destination = Destination::OtherPane(peer.clone());
+            form.other_pane.focus(window, cx);
+        } else {
+            form.destination = Destination::ThisFolder;
+            form.this_folder.focus(window, cx);
+        }
+        form.error = None;
+        cx.notify();
     }
 
     pub(super) fn back_from_extract(
@@ -326,7 +392,7 @@ impl Browser {
         let member = form.member.clone();
         let size = form.size;
         let stamp = form.stamp.clone();
-        let destination = form.origin.base().to_path_buf();
+        let destination = form.destination_path().to_path_buf();
         form.phase = ExtractPhase::Checking;
         form.error = None;
         form.cancel.focus(window, cx);
@@ -338,6 +404,12 @@ impl Browser {
                     "The archive or member changed. Reopen the ZIP preview before extracting."
                         .into(),
                 );
+            }
+            if reviewed.receipt().output.parent().map(Path::as_os_str)
+                != Some(destination.as_os_str())
+                || reviewed.receipt().output.file_name() != Some(std::ffi::OsStr::new(&name))
+            {
+                return Err("The reviewed output does not match the displayed destination.".into());
             }
             Ok(reviewed)
         });
@@ -394,6 +466,7 @@ impl Browser {
         form.confirm.focus(window, cx);
         let id = form.id.clone();
         let origin = form.origin.clone();
+        let destination = form.destination.clone();
         let job = cx
             .background_executor()
             .spawn(async move { reviewed.extract() });
@@ -406,7 +479,12 @@ impl Browser {
                 }) else { return };
                 let message = match result {
                     Ok(Publication::Created(path)) => {
-                        preview.refresh_after_extract = Some(origin);
+                        match destination {
+                            Destination::ThisFolder => preview.refresh_after_extract = Some(origin),
+                            Destination::OtherPane(peer) => {
+                                preview.refresh_after_peer_extract = Some(peer)
+                            }
+                        }
                         format!("Created {}", visible_path(&path))
                     }
                     Ok(Publication::CreatedNeedsVerification) => {
@@ -474,8 +552,15 @@ impl Browser {
         let review = form.review.clone();
         let confirm = form.confirm.clone();
         let mut handles = vec![cancel.clone()];
+        let offers_peer = draft && form.peer.is_some();
+        let this_folder = form.this_folder.clone();
+        let other_pane = form.other_pane.clone();
         if draft {
             handles.insert(0, form.input.read(cx).focus.clone());
+            if offers_peer {
+                handles.insert(1, this_folder.clone());
+                handles.insert(2, other_pane.clone());
+            }
             handles.push(review.clone());
         } else if ready {
             handles.push(confirm.clone());
@@ -529,6 +614,15 @@ impl Browser {
                             this.back_from_extract(window, cx);
                         }
                         "enter" | "space"
+                            if offers_peer
+                                && !stroke.modifiers.modified()
+                                && (this_folder.is_focused(window) || other_pane.is_focused(window)) =>
+                        {
+                            this.choose_extract_destination(
+                                &key_form, other_pane.is_focused(window), window, cx,
+                            );
+                        }
+                        "enter" | "space"
                             if draft && !stroke.modifiers.modified() && review.is_focused(window) =>
                         {
                             this.review_extract(window, cx);
@@ -560,12 +654,41 @@ impl Browser {
                             form_row("Archive", visible_path(archive), palette.muted),
                             form_row("Member", visible_text(member), palette.muted),
                             form_row("Size", exact_size(size), palette.muted),
-                            form_row("Folder", visible_path(form.origin.base()), palette.muted),
+                            form_row("Folder", visible_path(form.destination_path()), palette.muted),
                         ],
                     }),
             );
         match &form.phase {
             ExtractPhase::Draft => {
+                if offers_peer {
+                    let is_other = matches!(form.destination, Destination::OtherPane(_));
+                    let choices = [
+                        (false, "this-zip-folder", "This folder", &form.this_folder),
+                        (true, "other-zip-pane", "Other pane", &form.other_pane),
+                    ];
+                    body = body.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .children(choices.into_iter().map(|(other, key, label, focus)| {
+                                let id = form.id.clone();
+                                button(cx, form_button(key), label)
+                                    .track_focus(focus)
+                                    .role(gpui::Role::Button)
+                                    .aria_label(label)
+                                    .aria_selected(other == is_other)
+                                    .when(other == is_other, |button| {
+                                        button.bg(rgb(palette.accent_soft))
+                                    })
+                                    .on_click(cx.listener(move |this, event, window, cx| {
+                                        if is_primary_extract_activation(event) {
+                                            this.choose_extract_destination(&id, other, window, cx);
+                                        }
+                                    }))
+                            })),
+                    );
+                }
                 body = body
                     .child(
                         div()

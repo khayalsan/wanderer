@@ -145,6 +145,26 @@ pub struct OrdinarySelectionOrigin {
     selection: u64,
 }
 
+/// Exact source selection and inactive, settled destination listing nominated
+/// by an Extract As form. Neither token is a filesystem handle or permission.
+#[cfg(target_os = "linux")]
+#[derive(Clone)]
+pub struct ExtractPeerOrigin {
+    source: OrdinarySelectionOrigin,
+    peer: VisualSelectionOrigin,
+}
+
+#[cfg(target_os = "linux")]
+impl ExtractPeerOrigin {
+    pub fn pane(&self) -> PaneId {
+        self.peer.pane
+    }
+
+    pub fn folder(&self) -> &Path {
+        &self.peer.location.path
+    }
+}
+
 /// Presentation receipt for the active, failed saved split tab. No I/O
 /// or destination override is exposed; retry still uses manual Refresh.
 #[cfg(target_os = "linux")]
@@ -536,6 +556,57 @@ impl Panes {
             },
             tab.actionable_single()?,
         ))
+    }
+
+    /// Nominate only the other pane's already displayed folder, without
+    /// activating it. Never revive an old tab, failed listing or saved path.
+    #[cfg(target_os = "linux")]
+    pub fn extract_peer_origin(
+        &self,
+        source: &OrdinarySelectionOrigin,
+        archive: &Path,
+    ) -> Option<ExtractPeerOrigin> {
+        let (current, row) = self.ordinary_selection_origin()?;
+        if &current != source
+            || row.kind != Kind::File
+            || row.path.as_os_str() != archive.as_os_str()
+            || archive.parent() != Some(source.location.base())
+            || !archive.extension().and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+        {
+            return None;
+        }
+        let split = self.other_id()?;
+        let pane = if self.active == PaneId::Primary {
+            split
+        } else {
+            PaneId::Primary
+        };
+        let peer = self.visual_selection_origin(pane)?;
+        if peer.location.path == source.location.base()
+            || self.get(pane)?.tab().error.is_some()
+            || !peer.location.path.is_absolute()
+            || peer.location.path.to_str().is_none()
+        {
+            return None;
+        }
+        Some(ExtractPeerOrigin {
+            source: source.clone(),
+            peer,
+        })
+    }
+
+    /// The form cannot reacquire its peer after a pane or listing has
+    /// changed. The checked ZIP worker must still verify the actual path.
+    #[cfg(target_os = "linux")]
+    pub fn is_extract_peer_current(&self, origin: &ExtractPeerOrigin) -> bool {
+        self.ordinary_selection_origin()
+            .is_some_and(|(source, _)| source == origin.source)
+            && origin.peer.pane != self.active
+            && self.is_visual_selection_current(&origin.peer)
+            && self.get(origin.peer.pane).is_some_and(|workspace| {
+                workspace.tab().error.is_none()
+            })
     }
 
     pub fn is_edit_path_current(&self, origin: &EditPathOrigin) -> bool {
@@ -1718,6 +1789,115 @@ mod tests {
         assert!(!restored.edit_visual_selection(&original_left, notes, SelectionEdit::Toggle));
         assert_eq!(restored.primary().tab().visual_selection_count(), 0);
         assert_eq!(panes.primary().tab().visual_focus(), Some(notes));
+    }
+
+    #[cfg(target_os = "linux")]
+    fn open_extract_fixture(panes: &mut Panes) -> &'static Path {
+        let pane = PaneId::Primary;
+        let archive = Path::new("/fixture/archive.zip");
+        let mut location = listed_fixture();
+        location.rows.push(Row {
+            name: "archive.zip".into(),
+            path: archive.to_owned(),
+            kind: Kind::File,
+            size: None,
+            modified: None,
+        });
+        let request = panes.begin(pane, location.path.clone(), Intent::Open).unwrap();
+        assert!(panes.finish(request, Ok(location)));
+        archive
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn extract_peer_is_the_exact_live_other_folder_in_either_direction() {
+        let mut panes = Panes::new();
+        let primary = PaneId::Primary;
+        let archive = open_extract_fixture(&mut panes);
+        let first = panes.visual_selection_origin(primary).unwrap();
+        assert!(panes.choose_visible_single(&first, archive));
+        let (source, _) = panes.ordinary_selection_origin().unwrap();
+        assert!(panes.extract_peer_origin(&source, archive).is_none());
+
+        let peer = panes.open_split();
+        assert!(panes.extract_peer_origin(&source, archive).is_none());
+        let request = panes.begin(peer, "/other".into(), Intent::Open).unwrap();
+        assert!(panes.extract_peer_origin(&source, archive).is_none());
+        assert!(panes.finish(request, Ok(location("/other"))));
+        assert!(panes.extract_peer_origin(&source, Path::new("/elsewhere/archive.zip")).is_none());
+        let offer = panes.extract_peer_origin(&source, archive).unwrap();
+        assert_eq!(offer.pane(), peer);
+        assert_eq!(offer.folder(), Path::new("/other"));
+        assert_eq!(panes.active_id(), primary);
+        assert!(panes.is_extract_peer_current(&offer));
+
+        let refreshing = panes.begin(peer, "/other".into(), Intent::Refresh).unwrap();
+        assert!(!panes.is_extract_peer_current(&offer));
+        assert!(panes.finish(refreshing, Err("fixture".into())));
+        assert!(panes.extract_peer_origin(&source, archive).is_none());
+        let request = panes.begin(peer, "/other".into(), Intent::Refresh).unwrap();
+        assert!(panes.finish(request, Ok(location("/other"))));
+        assert!(!panes.is_extract_peer_current(&offer));
+        let offer = panes.extract_peer_origin(&source, archive).unwrap();
+        let projection = panes.get_mut(peer).unwrap().tab_mut();
+        assert!(projection.set_query("synthetic".into()));
+        assert!(!panes.is_extract_peer_current(&offer));
+
+        assert!(panes.activate(peer));
+        let request = panes.begin(peer, "/other".into(), Intent::Refresh).unwrap();
+        let mut other = location("/other");
+        let reverse_archive = Path::new("/other/archive.zip");
+        other.rows.push(Row {
+            name: "archive.zip".into(),
+            path: reverse_archive.to_owned(),
+            kind: Kind::File,
+            size: None,
+            modified: None,
+        });
+        assert!(panes.finish(request, Ok(other)));
+        assert!(panes.get_mut(peer).unwrap().tab_mut().set_query(String::new()));
+        let reverse = panes.visual_selection_origin(peer).unwrap();
+        assert!(panes.choose_visible_single(&reverse, reverse_archive));
+        let (reverse_source, _) = panes.ordinary_selection_origin().unwrap();
+        let reverse_offer = panes.extract_peer_origin(&reverse_source, reverse_archive).unwrap();
+        assert_eq!(reverse_offer.pane(), primary);
+        assert!(panes.is_extract_peer_current(&reverse_offer));
+        assert!(panes.activate(primary));
+        assert!(!panes.is_extract_peer_current(&reverse_offer));
+        assert!(panes.activate(peer));
+        assert!(!panes.is_extract_peer_current(&reverse_offer));
+        assert!(panes.extract_peer_origin(&reverse_source, reverse_archive).is_none());
+        assert_eq!(panes.primary().tab().chosen.as_deref(), Some(archive));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn extract_peer_never_retargets_a_reopened_split_or_reselected_source() {
+        let mut panes = Panes::new();
+        let primary = PaneId::Primary;
+        let archive = open_extract_fixture(&mut panes);
+        let first = panes.visual_selection_origin(primary).unwrap();
+        assert!(panes.choose_visible_single(&first, archive));
+        let (source, _) = panes.ordinary_selection_origin().unwrap();
+        let peer = panes.open_split();
+        let request = panes.begin(peer, "/other".into(), Intent::Open).unwrap();
+        assert!(panes.finish(request, Ok(location("/other"))));
+        let offer = panes.extract_peer_origin(&source, archive).unwrap();
+
+        let different = Path::new("/fixture/summary.txt");
+        assert!(panes.choose_visible_single(&first, different));
+        assert!(panes.choose_visible_single(&first, archive));
+        assert!(!panes.is_extract_peer_current(&offer));
+        assert!(panes.extract_peer_origin(&source, archive).is_none());
+
+        let (new_source, _) = panes.ordinary_selection_origin().unwrap();
+        let offer = panes.extract_peer_origin(&new_source, archive).unwrap();
+        assert_eq!(panes.close_split(), Some(peer));
+        let replacement = panes.open_split();
+        let request = panes.begin(replacement, "/other".into(), Intent::Open).unwrap();
+        assert!(panes.finish(request, Ok(location("/other"))));
+        assert!(!panes.is_extract_peer_current(&offer));
+        assert_eq!(panes.active_id(), primary);
     }
 
     #[test]

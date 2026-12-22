@@ -177,7 +177,11 @@ pub(super) struct QuickPreview {
     #[cfg(target_os = "linux")]
     extract: Option<extract::Form>,
     #[cfg(target_os = "linux")]
+    zip_source: Option<OrdinarySelectionOrigin>,
+    #[cfg(target_os = "linux")]
     refresh_after_extract: Option<wanderer_gpui::panes::EditPathOrigin>,
+    #[cfg(target_os = "linux")]
+    refresh_after_peer_extract: Option<wanderer_gpui::panes::ExtractPeerOrigin>,
     #[cfg(target_os = "linux")]
     refresh_after_crop: Option<wanderer_gpui::panes::EditPathOrigin>,
 }
@@ -341,6 +345,14 @@ impl Browser {
         };
         #[cfg(not(target_os = "linux"))]
         let (phase, pending) = (Phase::Loading, Some(request));
+        #[cfg(target_os = "linux")]
+        let zip_source = row
+            .path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .filter(|ext| ext.eq_ignore_ascii_case("zip"))
+            .and_then(|_| self.state.ordinary_selection_origin())
+            .map(|(source, _)| source);
         self.sort_menu = None;
         self.quick_preview = Some(QuickPreview {
             id,
@@ -365,7 +377,11 @@ impl Browser {
             #[cfg(target_os = "linux")]
             extract: None,
             #[cfg(target_os = "linux")]
+            zip_source,
+            #[cfg(target_os = "linux")]
             refresh_after_extract: None,
+            #[cfg(target_os = "linux")]
+            refresh_after_peer_extract: None,
             #[cfg(target_os = "linux")]
             refresh_after_crop: None,
         });
@@ -570,6 +586,14 @@ impl Browser {
                 .filter(|opener| origin_is_current && opener.is_rendered(window))
                 .unwrap_or(&self.focus)
                 .focus(window, cx);
+            #[cfg(target_os = "linux")]
+            if let Some(peer) = _preview.refresh_after_peer_extract
+                && self.state.is_extract_peer_current(&peer)
+            {
+                // A successful peer extraction refreshes only its reviewed
+                // listing, not the active source, and never activates the peer.
+                self.go_in(peer.pane(), peer.folder().to_path_buf(), Intent::Refresh, cx);
+            }
             #[cfg(target_os = "linux")]
             if let Some(origin) = _preview
                 .refresh_after_crop
