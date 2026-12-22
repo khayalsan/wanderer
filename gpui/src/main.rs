@@ -35,6 +35,8 @@ mod folder_tree_view;
 mod details_photo_view;
 #[cfg(target_os = "linux")]
 mod details_quick_preview;
+#[cfg(target_os = "linux")]
+mod details_duplicate;
 mod details_surface;
 mod folder_usage_view;
 mod marquee_view;
@@ -302,6 +304,8 @@ struct Browser {
     #[cfg(target_os = "linux")]
     details_quick_preview: details_quick_preview::DetailsQuickPreview,
     #[cfg(target_os = "linux")]
+    details_duplicate: details_duplicate::DetailsDuplicate,
+    #[cfg(target_os = "linux")]
     no_match_recovery: no_match_recovery::Recovery,
     preview_epoch: u64,
     preview_reader_busy: bool,
@@ -438,6 +442,8 @@ impl Browser {
             preview_focus: cx.focus_handle(),
             #[cfg(target_os = "linux")]
             details_quick_preview: details_quick_preview::DetailsQuickPreview::new(window, cx),
+            #[cfg(target_os = "linux")]
+            details_duplicate: details_duplicate::DetailsDuplicate::new(window, cx),
             #[cfg(target_os = "linux")]
             no_match_recovery: no_match_recovery::Recovery::new(window, cx),
             preview_epoch: 0,
@@ -2409,6 +2415,8 @@ impl Render for Browser {
         #[cfg(target_os = "linux")]
         self.sync_details_quick_preview(&frame, ordinary_details_visible, window);
         #[cfg(target_os = "linux")]
+        self.sync_details_duplicate(&frame, ordinary_details_visible, window);
+        #[cfg(target_os = "linux")]
         self.sync_no_match_recovery(window);
         self.sync_folder_usage(ordinary_details_visible, cx);
         #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -2728,6 +2736,12 @@ impl Render for Browser {
                                     { self.details_quick_preview_control(cx) }
                                     #[cfg(not(target_os = "linux"))]
                                     { None::<Stateful<Div>> }
+                                })
+                                .children({
+                                    #[cfg(target_os = "linux")]
+                                    { self.details_duplicate_control(row, cx) }
+                                    #[cfg(not(target_os = "linux"))]
+                                    { None::<Stateful<Div>> }
                                 }),
                         )
                     },
@@ -2827,24 +2841,31 @@ impl Render for Browser {
             // stay with the same controls; nothing consumes these events.
             .capture_any_mouse_down(cx.listener(|this, _, _, _| {
                 this.details_quick_preview.revoke();
+                this.details_duplicate.revoke();
                 this.no_match_recovery.revoke();
                 this.revoke_inline_find_press();
             }))
             .capture_any_mouse_up(cx.listener(|this, event: &gpui::MouseUpEvent, _, _| {
                 if event.button != gpui::MouseButton::Left || event.modifiers.modified() {
                     this.details_quick_preview.revoke();
+                    this.details_duplicate.revoke();
                     this.no_match_recovery.revoke();
                     this.revoke_inline_find_press();
                 }
             }))
             .capture_key_down(cx.listener(|this, _, _, _| {
                 this.details_quick_preview.revoke();
+                this.details_duplicate.revoke();
                 this.no_match_recovery.revoke();
                 this.revoke_inline_find_press();
             }))
-            .capture_key_up(cx.listener(|this, _, _, _| this.revoke_inline_find_press()))
+            .capture_key_up(cx.listener(|this, _, _, _| {
+                this.details_duplicate.revoke();
+                this.revoke_inline_find_press();
+            }))
             .on_modifiers_changed(cx.listener(|this, _, _, _| {
                 this.details_quick_preview.revoke();
+                this.details_duplicate.revoke();
                 this.no_match_recovery.revoke();
                 this.revoke_inline_find_press();
             }));

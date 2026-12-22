@@ -81,7 +81,7 @@ fn roomy(dock: Rect) -> bool {
     dock.width >= MIN_DOCK_WIDTH && dock.height >= MIN_DOCK_HEIGHT
 }
 
-fn fully_painted(bounds: Bounds<Pixels>, clip: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
+pub(super) fn fully_painted(bounds: Bounds<Pixels>, clip: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
     (bounds == bounds.intersect(&clip)
         && bounds.size.width >= px(88.)
         && bounds.size.height >= px(24.))
