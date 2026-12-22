@@ -14,6 +14,21 @@ pub use crate::visible_selection::{SelectionEdit, SelectionSummary};
 
 pub type TabId = u64;
 
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NoMatchReset {
+    Search,
+    Filters,
+    SearchAndFilters,
+}
+
+#[cfg(target_os = "linux")]
+impl NoMatchReset {
+    pub fn clears_search(self) -> bool {
+        matches!(self, Self::Search | Self::SearchAndFilters)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Intent {
     Open,
@@ -445,6 +460,49 @@ impl Tab {
         self.display_index(hit)
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn no_match_reset(&self) -> Option<NoMatchReset> {
+        let location = self.location.as_ref()?;
+        if self.pending
+            || self.error.is_some()
+            || !self.display_order().is_empty()
+            || (location.rows.is_empty() && !(self.show_hidden && !location.hidden_rows.is_empty()))
+        {
+            return None;
+        }
+        let search = !self.query.trim().is_empty();
+        let filters = self.view.filter != Filter::All || self.folder_types.is_active();
+        match (search, filters) {
+            (true, false) => Some(NoMatchReset::Search),
+            (false, true) => Some(NoMatchReset::Filters),
+            (true, true) => Some(NoMatchReset::SearchAndFilters),
+            (false, false) => None,
+        }
+    }
+
+    /// The caller has checked the exact active pane and its empty projection.
+    /// Clearing is a presentation transaction; never restore a hidden
+    /// ordinary action target or the earlier group/range anchor.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn apply_no_match_reset(&mut self, reset: NoMatchReset) -> bool {
+        if self.no_match_reset() != Some(reset) {
+            return false;
+        }
+        if self.chosen.take().is_some() {
+            self.advance_ordinary_selection();
+        }
+        self.visual_selection = None;
+        if reset.clears_search() {
+            self.query.clear();
+        }
+        if reset != NoMatchReset::Search {
+            self.view.filter = Filter::All;
+            self.folder_types = FolderTypes::default();
+        }
+        self.refresh_view();
+        true
+    }
+
     pub fn query(&self) -> &str {
         &self.query
     }
@@ -762,6 +820,74 @@ mod tests {
             rows: vec![],
         }
     }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn no_match_reset_is_one_projection_and_does_not_restore_action_selection() {
+        use crate::{
+            folder_view::{Layout, Sort},
+            navigation::Kind,
+        };
+        let mut checked = location("/synthetic");
+        let file = Row {
+            name: "Readme.txt".into(),
+            path: checked.path.join("Readme.txt"),
+            kind: Kind::File,
+            size: None,
+            modified: None,
+        };
+        checked.rows.push(file.clone());
+        let mut tab = Tab::new(1);
+        tab.set_location(Some(Arc::new(checked)));
+        assert!(tab.choose_visible_single(&file.path));
+        assert!(tab.toggle_hidden());
+        tab.view.layout = Layout::Grid;
+        tab.view.sort = Sort::Modified;
+        tab.view.descending = true;
+        tab.view.filter = Filter::Folders;
+        assert!(tab.set_query("no match".into()));
+        assert_eq!(tab.no_match_reset(), Some(NoMatchReset::SearchAndFilters));
+        assert!(!tab.apply_no_match_reset(NoMatchReset::Search));
+        assert!(tab.apply_no_match_reset(NoMatchReset::SearchAndFilters));
+        assert_eq!(tab.query(), "");
+        assert_eq!(tab.view.filter, Filter::All);
+        assert_eq!(tab.view.layout, Layout::Grid);
+        assert_eq!(tab.view.sort, Sort::Modified);
+        assert!(tab.view.descending && tab.show_hidden());
+        assert!(tab.actionable_single().is_none());
+        assert!(!tab.visual_selection_active());
+        assert_eq!(tab.display_order().len(), 1);
+        assert!(!tab.apply_no_match_reset(NoMatchReset::SearchAndFilters));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn no_match_reset_distinguishes_true_empty_and_display_only_rows() {
+        use crate::navigation::Kind;
+        let mut checked = location("/synthetic");
+        checked.hidden_rows.push(Row {
+            name: ".hidden.txt".into(),
+            path: checked.path.join(".hidden.txt"),
+            kind: Kind::File,
+            size: None,
+            modified: None,
+        });
+        let mut tab = Tab::new(1);
+        tab.set_location(Some(Arc::new(checked)));
+        assert!(tab.set_query("no match".into()));
+        assert_eq!(tab.no_match_reset(), None);
+        assert!(tab.toggle_hidden());
+        assert_eq!(tab.no_match_reset(), Some(NoMatchReset::Search));
+        assert!(tab.apply_no_match_reset(NoMatchReset::Search));
+        let filter = FolderTypes::checked(false, [".csv"]).unwrap();
+        assert!(tab.set_folder_types(filter));
+        assert_eq!(tab.no_match_reset(), Some(NoMatchReset::Filters));
+        assert!(tab.apply_no_match_reset(NoMatchReset::Filters));
+        assert!(tab.show_hidden());
+        assert_eq!(tab.display_order().len(), 1);
+        assert!(tab.visible_order().is_empty());
+        assert!(tab.actionable_single().is_none());
+    }
+
     #[test]
     fn filter_and_layout_do_not_replace_selection_or_leak_between_tabs() {
         use crate::{

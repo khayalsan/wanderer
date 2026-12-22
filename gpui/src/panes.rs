@@ -362,6 +362,18 @@ impl Panes {
         Ok(MeasuredOrderCommit { origin, changed })
     }
 
+    /// Changes only the exact active tab's presentation. No selection,
+    /// navigation receipt, reader, or operation authority is produced.
+    #[cfg(target_os = "linux")]
+    pub fn reset_no_match(
+        &mut self,
+        origin: &PaneTypesOrigin,
+        reset: crate::workspace::NoMatchReset,
+    ) -> bool {
+        self.is_folder_types_current(origin)
+            && self.active_mut().tab_mut().apply_no_match_reset(reset)
+    }
+
     pub fn set_folder_types(&mut self, origin: &PaneTypesOrigin, types: FolderTypes) -> bool {
         self.is_folder_types_current(origin) && self.active_mut().tab_mut().set_folder_types(types)
     }
@@ -569,6 +581,27 @@ mod tests {
         let loc = listed_fixture();
         let initial = panes.begin(pane, loc.path.clone(), Intent::Open).unwrap();
         assert!(panes.finish(initial, Ok(loc)));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn no_match_reset_refuses_old_active_pane_even_after_switching_back() {
+        use crate::workspace::NoMatchReset;
+        let mut panes = Panes::new();
+        open_listed_fixture(&mut panes, PaneId::Primary);
+        let peer = panes.open_split();
+        assert!(panes.primary_mut().tab_mut().set_query("missing".into()));
+        assert!(panes.get_mut(peer).unwrap().tab_mut().set_query("notes".into()));
+        let old = panes.folder_types_origin().unwrap();
+        assert!(panes.activate(peer));
+        assert!(!panes.reset_no_match(&old, NoMatchReset::Search));
+        assert!(panes.activate(PaneId::Primary));
+        assert!(!panes.reset_no_match(&old, NoMatchReset::Search));
+        assert_eq!(panes.primary().tab().query(), "missing");
+        let live = panes.folder_types_origin().unwrap();
+        assert!(panes.reset_no_match(&live, NoMatchReset::Search));
+        assert!(panes.primary().tab().query().is_empty());
+        assert_eq!(panes.get(peer).unwrap().tab().query(), "notes");
     }
 
     fn measured_fixture() -> (Panes, PaneId, PathBuf) {

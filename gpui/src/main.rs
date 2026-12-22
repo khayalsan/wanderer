@@ -38,6 +38,8 @@ mod folder_usage_view;
 mod marquee_view;
 mod named_workspace_view;
 #[cfg(target_os = "linux")]
+mod no_match_recovery;
+#[cfg(target_os = "linux")]
 mod new_folder_view;
 mod path_edit_view;
 mod quick_preview_view;
@@ -295,6 +297,8 @@ struct Browser {
     preview_focus: FocusHandle,
     #[cfg(target_os = "linux")]
     details_quick_preview: details_quick_preview::DetailsQuickPreview,
+    #[cfg(target_os = "linux")]
+    no_match_recovery: no_match_recovery::Recovery,
     preview_epoch: u64,
     preview_reader_busy: bool,
     #[cfg(target_os = "linux")]
@@ -426,6 +430,8 @@ impl Browser {
             preview_focus: cx.focus_handle(),
             #[cfg(target_os = "linux")]
             details_quick_preview: details_quick_preview::DetailsQuickPreview::new(window, cx),
+            #[cfg(target_os = "linux")]
+            no_match_recovery: no_match_recovery::Recovery::new(window, cx),
             preview_epoch: 0,
             preview_reader_busy: false,
             #[cfg(target_os = "linux")]
@@ -2234,6 +2240,10 @@ impl Browser {
                         view_el.child(body)
                     })
                     .when(count == 0 && current.is_some(), |view_el| {
+                        #[cfg(target_os = "linux")]
+                        let reset = self.no_match_button(pane, width, cx);
+                        #[cfg(not(target_os = "linux"))]
+                        let reset = None::<Stateful<Div>>;
                         view_el.child(
                             div()
                                 .size_full()
@@ -2245,6 +2255,9 @@ impl Browser {
                                     "This folder is empty"
                                 } else {
                                     "No matching items"
+                                })
+                                .when_some(reset, |state, reset| {
+                                    state.flex_col().gap_2().child(reset)
                                 }),
                         )
                     }),
@@ -2355,6 +2368,8 @@ impl Render for Browser {
         };
         #[cfg(target_os = "linux")]
         self.sync_details_quick_preview(&frame, ordinary_details_visible, window);
+        #[cfg(target_os = "linux")]
+        self.sync_no_match_recovery(window);
         self.sync_folder_usage(ordinary_details_visible, cx);
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         self.sync_details_photo(ordinary_details_visible, window, cx);
@@ -2770,17 +2785,21 @@ impl Render for Browser {
             // stay with the same controls; nothing consumes these events.
             .capture_any_mouse_down(cx.listener(|this, _, _, _| {
                 this.details_quick_preview.revoke();
+                this.no_match_recovery.revoke();
             }))
             .capture_any_mouse_up(cx.listener(|this, event: &gpui::MouseUpEvent, _, _| {
                 if event.button != gpui::MouseButton::Left || event.modifiers.modified() {
                     this.details_quick_preview.revoke();
+                    this.no_match_recovery.revoke();
                 }
             }))
             .capture_key_down(cx.listener(|this, _, _, _| {
                 this.details_quick_preview.revoke();
+                this.no_match_recovery.revoke();
             }))
             .on_modifiers_changed(cx.listener(|this, _, _, _| {
                 this.details_quick_preview.revoke();
+                this.no_match_recovery.revoke();
             }));
         #[cfg(all(test, target_os = "linux"))]
         let root = root
