@@ -1,5 +1,5 @@
-//! An explicitly opened Bash session in a bottom panel. Output is inert text;
-//! it does not change browser navigation, launch links, or access the clipboard.
+//! An explicitly opened Bash session in a bottom panel. Terminal output is
+//! inert: only a deliberate UI copy can put the rendered text on the Clipboard.
 use super::{terminal_display::TerminalDisplay, *};
 use std::{
     io::Read,
@@ -14,6 +14,39 @@ use wanderer_gpui::terminal_linux_pty::TerminalState;
 const OWNER: &str = "gpui-window";
 const LINE_HEIGHT: f32 = 17.;
 const GRIP_HEIGHT: f32 = 8.;
+const HEADER_HEIGHT: f32 = 34.;
+const STATUS_HEIGHT: f32 = 16.;
+const SCREEN_PADDING: f32 = 8.;
+const CELL_WIDTH: f32 = 8.;
+const PANEL_BORDER: f32 = 2.;
+
+struct Grid {
+    rows: usize,
+    columns: usize,
+}
+
+impl Grid {
+    fn for_panel(width: f32, height: f32, inset: f32, has_status: bool) -> Self {
+        let available_height = height
+            - inset
+            - GRIP_HEIGHT
+            - HEADER_HEIGHT
+            - PANEL_BORDER
+            - 2. * SCREEN_PADDING
+            - if has_status { STATUS_HEIGHT } else { 0. };
+        let available_width = width - 2. * inset - PANEL_BORDER - 2. * SCREEN_PADDING;
+        Self {
+            rows: (available_height / LINE_HEIGHT).clamp(0., 100.) as usize,
+            columns: (available_width / CELL_WIDTH).clamp(0., 300.) as usize,
+        }
+    }
+
+    fn pty_dimensions(&self) -> u32 {
+        // Constrain the transport separately. A briefly undersized window
+        // still needs a usable shell, but its clipped cells are not copied.
+        ((self.rows.max(5) as u32) << 16) | self.columns.max(20) as u32
+    }
+}
 
 #[derive(Clone, Copy)]
 struct HeightDrag {
@@ -78,6 +111,46 @@ fn recent_lines(text: &str, from_latest: usize, rows: usize) -> String {
         .take(rows)
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn rendered_output(live: &str, history: &str, from_latest: usize, grid: &Grid) -> SharedString {
+    if grid.rows == 0 || grid.columns == 0 {
+        return SharedString::default();
+    }
+    let visible = if from_latest == 0 {
+        recent_lines(live, 0, grid.rows)
+    } else {
+        recent_lines(history, from_latest, grid.rows)
+    };
+    let mut screen = String::new();
+    for (index, line) in visible.split('\n').enumerate() {
+        if index != 0 {
+            screen.push('\n');
+        }
+        // Use the same text for painting and copying. A resize can precede
+        // the PTY's new snapshot, so also crop its old line/column projection.
+        screen.extend(
+            line.chars()
+                .filter(|ch| !ch.is_control())
+                .take(grid.columns),
+        );
+    }
+    screen.into()
+}
+
+fn copy_keystroke(key: &gpui::Keystroke) -> bool {
+    key.key.eq_ignore_ascii_case("c")
+        && key.modifiers.control
+        && key.modifiers.shift
+        && !key.modifiers.alt
+        && !key.modifiers.platform
+        && !key.modifiers.function
+}
+
+fn copy_output(screen: &str, cx: &mut App) {
+    if !screen.is_empty() {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(screen.to_owned()));
+    }
 }
 
 fn run_session(
@@ -197,11 +270,13 @@ impl Browser {
         }
     }
 
-    fn terminal_dimensions(&self, window: &Window) -> u32 {
-        let cols = ((f32::from(window.viewport_size().width) - 40.) / 8.).clamp(20., 300.) as u32;
-        let rows = ((self.embedded_terminal_height(window) - 56. - GRIP_HEIGHT) / LINE_HEIGHT)
-            .clamp(5., 100.) as u32;
-        (rows << 16) | cols
+    fn terminal_grid(&self, window: &Window, has_status: bool) -> Grid {
+        Grid::for_panel(
+            f32::from(window.viewport_size().width),
+            self.embedded_terminal_height(window),
+            self.settings.panel_layout().inset(),
+            has_status,
+        )
     }
 
     pub(super) fn embedded_terminal_button(&self, cx: &Context<Self>) -> Option<Stateful<Div>> {
@@ -265,7 +340,10 @@ impl Browser {
             notice: None,
             from_latest: 0,
         });
-        dimensions.store(self.terminal_dimensions(window), Ordering::Relaxed);
+        dimensions.store(
+            self.terminal_grid(window, false).pty_dimensions(),
+            Ordering::Relaxed,
+        );
         focus.focus(window, cx);
         let target = output.clone();
         if std::thread::Builder::new()
@@ -475,9 +553,6 @@ impl Browser {
     ) -> Option<Div> {
         let palette = crate::workspace_palette::get(cx);
         let terminal = self.terminal.as_ref()?;
-        terminal
-            .dimensions
-            .store(self.terminal_dimensions(window), Ordering::Relaxed);
         let (live, history, status, ended) = terminal
             .output
             .lock()
@@ -491,13 +566,17 @@ impl Browser {
                 )
             })
             .unwrap_or_default();
-        let rows = (self.terminal_dimensions(window) >> 16) as usize;
-        let screen = if terminal.from_latest == 0 {
-            live
-        } else {
-            recent_lines(&history, terminal.from_latest, rows).into()
-        };
         let message = terminal.notice.map(String::from).or(status);
+        let grid = self.terminal_grid(window, message.is_some());
+        terminal
+            .dimensions
+            .store(grid.pty_dimensions(), Ordering::Relaxed);
+        let rows = grid.rows.max(1);
+        let screen = rendered_output(&live, &history, terminal.from_latest, &grid);
+        // GPUI dispatches against this rendered frame. Do not reread the
+        // PTY queue from a key handler or copy a newer/unseen scrollback.
+        let button_screen = screen.clone();
+        let shortcut_screen = screen.clone();
         let focused = terminal.focused(window);
         Some(
             div()
@@ -519,7 +598,7 @@ impl Browser {
                         }))
                         .child(
                             div()
-                                .h(px(34.))
+                                .h(px(HEADER_HEIGHT))
                                 .flex_shrink_0()
                                 .px_2()
                                 .gap_2()
@@ -545,6 +624,20 @@ impl Browser {
                                         div().text_color(rgb(palette.muted)).child("Scrollback"),
                                     )
                                 })
+                                .when(!screen.is_empty(), |header| {
+                                    header.child(
+                                        button(cx, "copy-terminal-output", "Copy output")
+                                            .h(px(24.))
+                                            .text_xs()
+                                            .flex_shrink_0()
+                                            .role(gpui::Role::Button)
+                                            .aria_label("Copy visible terminal output")
+                                            .aria_keyshortcuts("Control+Shift+C")
+                                            .on_click(cx.listener(move |_, _, _, cx| {
+                                                copy_output(&button_screen, cx);
+                                            })),
+                                    )
+                                })
                                 .child(button(cx, "close-embedded-terminal", "Close").on_click(
                                     cx.listener(|this, _, window, cx| {
                                         this.toggle_embedded_terminal(window, cx);
@@ -558,7 +651,7 @@ impl Browser {
                                 .min_h_0()
                                 .overflow_hidden()
                                 .track_focus(&terminal.focus)
-                                .p_2()
+                                .p(px(SCREEN_PADDING))
                                 .font_family("DejaVu Sans Mono")
                                 .text_size(px(13.))
                                 .line_height(px(LINE_HEIGHT))
@@ -588,6 +681,12 @@ impl Browser {
                                 .on_key_down(cx.listener(
                                     move |this, event: &gpui::KeyDownEvent, window, cx| {
                                         cx.stop_propagation();
+                                        if copy_keystroke(&event.keystroke) {
+                                            if !event.is_held {
+                                                copy_output(&shortcut_screen, cx);
+                                            }
+                                            return; // Never emit this shortcut to the shell.
+                                        }
                                         if event.keystroke.key == "f6"
                                             && event.keystroke.modifiers.control
                                             && !event.keystroke.modifiers.alt
@@ -648,8 +747,11 @@ impl Browser {
                         .when_some(message, |panel, message| {
                             panel.child(
                                 div()
+                                    .h(px(STATUS_HEIGHT))
+                                    .flex_shrink_0()
                                     .px_2()
                                     .text_xs()
+                                    .truncate()
                                     .text_color(rgb(palette.muted))
                                     .child(message),
                             )
@@ -695,5 +797,58 @@ mod tests {
         assert_eq!(recent_lines(text, 0, 3), "C\nD\nend");
         assert_eq!(recent_lines(text, 1, 3), "B\nC\nD");
         assert_eq!(recent_lines(text, 100, 2), "top\nA");
+    }
+    #[test]
+    fn copy_chord_is_disjoint_from_foreground_interrupt_and_shell_input() {
+        let copy = gpui::Keystroke::parse("ctrl-shift-c").unwrap();
+        let interrupt = gpui::Keystroke::parse("ctrl-c").unwrap();
+        assert!(copy_keystroke(&copy));
+        assert!(!copy_keystroke(&interrupt));
+        assert!(!copy_keystroke(
+            &gpui::Keystroke::parse("ctrl-shift-alt-c").unwrap()
+        ));
+        assert!(key_bytes(&copy).is_none());
+        assert_eq!(key_bytes(&interrupt), Some(vec![3]));
+    }
+
+    #[test]
+    fn copied_screen_projection_never_includes_hidden_history_or_raw_controls() {
+        let mut display = TerminalDisplay::new(4, 30);
+        display.feed(b"previous\r\nline-1\r\nline-2\r\nline-3\r\nline-4");
+        display.feed(b"\x1b]52;c;not-output\x07");
+        let live = display.screen_text();
+        let history = display.text();
+        let grid = Grid {
+            rows: 2,
+            columns: 7,
+        };
+        assert_eq!(
+            rendered_output(&live, &history, 0, &grid).as_ref(),
+            "line-3\nline-4"
+        );
+        assert_eq!(
+            rendered_output(&live, &history, 2, &grid).as_ref(),
+            "line-1\nline-2"
+        );
+        assert_eq!(
+            rendered_output(&live, &history, 1000, &grid).as_ref(),
+            "previou\nline-1"
+        );
+        assert_eq!(
+            rendered_output("A\u{007f}B\u{009b}C\nNext", "", 0, &grid).as_ref(),
+            "ABC\nNext",
+        );
+        assert!(
+            rendered_output(
+                &live,
+                &history,
+                0,
+                &Grid {
+                    rows: 0,
+                    columns: 7
+                }
+            )
+            .is_empty()
+        );
     }
 }
