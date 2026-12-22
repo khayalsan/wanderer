@@ -1,16 +1,16 @@
 //! Dormant, one-use rotated Review gate. There is no production constructor
-//! for a paint witness: a future X11 owner must prove a current completed
-//! paint, not infer one from having an image or starting a render. The
-//! synthetic constructor below exists only in tests. No Save route here.
+//! for a paint witness in the ordinary app: the optional developer X11
+//! scene must paint the image and outline, not infer a paint from owning an
+//! image. The synthetic constructor below exists only in tests. No Save route.
 use super::*;
 use crate::quick_preview::photo_source::frame::publish::{ReviewedCrop, leaf_name};
 
 const NOT_PRESENTED: &str = "The rotated crop has not been painted in its current view.";
 
-struct PaintEpoch(Arc<AtomicBool>);
+pub(super) struct PaintEpoch(pub(super) Arc<AtomicBool>);
 
 impl PaintEpoch {
-    fn invalidate(&self) {
+    pub(super) fn invalidate(&self) {
         self.0.store(true, Ordering::Relaxed);
     }
 }
@@ -23,22 +23,22 @@ fn current_presentation(epoch: &AtomicBool) -> Result<(), String> {
     }
 }
 
-struct RotationPaintWitness {
-    epoch: Arc<AtomicBool>,
-    generation: ProjectionGeneration,
-    stamp: Arc<Stamp>,
-    painted_size: ImageSize,
-    painted_draft: PhotoCrop,
+pub(super) struct RotationPaintWitness {
+    pub(super) epoch: Arc<AtomicBool>,
+    pub(super) generation: Arc<ProjectionGeneration>,
+    pub(super) stamp: Arc<Stamp>,
+    pub(super) painted_size: ImageSize,
+    pub(super) painted_draft: PhotoCrop,
 }
 
-struct FrozenRotation {
+pub(super) struct FrozenRotation {
     epoch: Arc<AtomicBool>,
-    generation: ProjectionGeneration,
+    generation: Arc<ProjectionGeneration>,
     draft: PhotoCrop,
 }
 
 impl FrozenRotation {
-    fn freeze(
+    pub(super) fn freeze(
         original: &BoundFrame,
         current: &PaintEpoch,
         observed: Option<RotationPaintWitness>,
@@ -108,7 +108,7 @@ impl FrozenRotation {
         Ok(proposal)
     }
 
-    fn review(
+    pub(super) fn review(
         self,
         original: BoundFrame,
         name: &str,
@@ -155,7 +155,7 @@ mod tests {
             let size = image.size(0);
             RotationPaintWitness {
                 epoch: epoch.0.clone(),
-                generation,
+                generation: Arc::new(generation),
                 stamp: rendered.stamp.clone(),
                 painted_size: ImageSize {
                     width: size.width.0.try_into().unwrap(),

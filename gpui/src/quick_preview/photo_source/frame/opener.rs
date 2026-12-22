@@ -3,7 +3,10 @@
 //! crop provenance. The public workflow moves that sealed frame through an
 //! explicit no-write review and a one-use, sibling-only Save.
 #[cfg(feature = "dev-crop-scene")]
-pub use super::projection::dev_scene::{DevCropScene, DevCropSceneTicket, DevCropSceneWork};
+pub use super::projection::dev_scene::{
+    DevCropPresented, DevCropReviewEpoch, DevCropReviewSummary, DevCropReviewWork, DevCropScene,
+    DevCropSceneTicket, DevCropSceneWork,
+};
 pub use super::publish::CropSaveOutcome;
 use super::{
     super::read_preview_with_receipt,
@@ -48,6 +51,26 @@ impl CheckedCropFrame {
     #[cfg(feature = "dev-crop-scene")]
     pub fn dev_scene_source_current(&self) -> bool {
         self.0.revalidate().is_ok()
+    }
+
+    #[cfg(feature = "dev-crop-scene")]
+    pub fn freeze_dev_review(
+        &self,
+        painted: DevCropPresented,
+        window: &gpui::Window,
+        cx: &gpui::App,
+    ) -> Result<DevCropReviewWork, String> {
+        painted.freeze(&self.0, window, cx)
+    }
+
+    #[cfg(feature = "dev-crop-scene")]
+    pub fn review_dev_scene(
+        self,
+        work: DevCropReviewWork,
+        name: &str,
+        stop: &AtomicBool,
+    ) -> Result<DevCropReviewSummary, String> {
+        work.run(self.0, name, stop)
     }
 
     /// No writes: checked geometry in the same visual grid, one generated

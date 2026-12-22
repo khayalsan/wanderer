@@ -13,6 +13,9 @@ pub(super) fn indexed_search_label() -> &'static str {
 
 #[derive(Clone, Copy)]
 pub(super) enum Glyph {
+    Back,
+    Forward,
+    Parent,
     Search,
     #[cfg(target_os = "linux")]
     Terminal,
@@ -22,6 +25,9 @@ pub(super) enum Glyph {
 impl Glyph {
     fn icon(self, color: u32) -> gpui::Svg {
         let data: &[u8] = match self {
+            Self::Back => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m14.5 5-7 7 7 7"/></svg>"#,
+            Self::Forward => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m9.5 5 7 7-7 7"/></svg>"#,
+            Self::Parent => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m6 15 6-6 6 6"/></svg>"#,
             Self::Search => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.8" cy="10.8" r="6.6"/><path d="m16 16 5 5"/></svg>"#,
             #[cfg(target_os = "linux")]
             Self::Terminal => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="19" height="16" rx="2.5"/><path d="m6.5 9 3 3-3 3M12 16h5"/></svg>"#,
@@ -166,6 +172,7 @@ pub(super) struct NavItem {
     label: SharedString,
     control: Stateful<Div>,
     current: Option<(gpui::ElementId, SharedString)>,
+    fixed_icon: bool,
 }
 
 pub(super) fn nav_item(
@@ -180,6 +187,7 @@ pub(super) fn nav_item(
         label,
         control,
         current: None,
+        fixed_icon: false,
     }
 }
 
@@ -200,6 +208,68 @@ pub(super) fn nav_label(
         label,
         control,
         current: is_current.then_some((id, accessible)),
+        fixed_icon: false,
+    }
+}
+
+fn history_item(
+    id: &'static str,
+    label: &'static str,
+    glyph: Glyph,
+    intent: Intent,
+    origin: Option<ActiveFolderOrigin>,
+    cx: &Context<Browser>,
+) -> NavItem {
+    let label = SharedString::from(label);
+    let palette = workspace_palette::get(cx);
+    let enabled = origin.is_some();
+    let control = div()
+        .id(id)
+        .w(px(COMPACT_EDGE))
+        .h(px(30.))
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded_md()
+        .child(
+            glyph
+                .icon(palette.muted)
+                .opacity(if enabled { 1. } else { 0.45 }),
+        )
+        .when_else(
+            enabled,
+            |button| {
+                button
+                    .role(gpui::Role::Button)
+                    .aria_label(label.clone())
+                    .cursor_pointer()
+                    .hover(|style| style.bg(rgb(palette.control_hover)))
+            },
+            |label_el| {
+                label_el
+                    .role(gpui::Role::Label)
+                    .aria_label(format!("{label} unavailable"))
+            },
+        )
+        .when_some(origin, |button, origin| {
+            button.on_click(cx.listener(move |this, event, _, cx| {
+                if let gpui::ClickEvent::Mouse(event) = event
+                    && (event.down.button != gpui::MouseButton::Left
+                        || event.up.button != gpui::MouseButton::Left)
+                {
+                    return;
+                }
+                if this.state.is_active_folder_current(&origin) && !this.workspace_modal_open() {
+                    this.move_in_history(intent, cx);
+                }
+            }))
+        });
+    NavItem {
+        label,
+        control,
+        current: None,
+        fixed_icon: true,
     }
 }
 
@@ -270,11 +340,26 @@ pub(super) struct MeasuredRail {
 }
 
 #[derive(Clone, Eq, PartialEq)]
+enum Footprint {
+    FixedIcon,
+    Text(SharedString),
+}
+
+impl Footprint {
+    fn text(&self) -> Option<&SharedString> {
+        match self {
+            Self::FixedIcon => None,
+            Self::Text(label) => Some(label),
+        }
+    }
+}
+
+#[derive(Clone, Eq, PartialEq)]
 pub(super) struct RailKey {
     viewport: gpui::Pixels,
     rem: gpui::Pixels,
     scale: u32,
-    labels: Vec<SharedString>,
+    labels: Vec<Footprint>,
     crumb_start: usize,
     crumb_end: usize,
     crumb_scope: Option<ActiveFolderOrigin>,
@@ -299,7 +384,13 @@ pub(super) fn rail_key(
         labels: leading
             .iter()
             .chain(trailing)
-            .map(|item| item.label.clone())
+            .map(|item| {
+                if item.fixed_icon {
+                    Footprint::FixedIcon
+                } else {
+                    Footprint::Text(item.label.clone())
+                }
+            })
             .collect(),
     }
 }
@@ -388,10 +479,17 @@ pub(super) fn measure_rail(key: RailKey, cx: &Context<Browser>) -> impl IntoElem
 fn measured_rail(host: f32, key: &RailKey, window: &Window) -> MeasuredRail {
     // Path labels are bounded; on a very deep path keep the existing rail.
     if key.labels.len() > 128
-        || key.labels.iter().map(|s| s.len()).sum::<usize>() > 16_384
         || key
             .labels
             .iter()
+            .filter_map(Footprint::text)
+            .map(|s| s.len())
+            .sum::<usize>()
+            > 16_384
+        || key
+            .labels
+            .iter()
+            .filter_map(Footprint::text)
             .any(|label| label.chars().any(char::is_control))
     {
         return MeasuredRail::default();
@@ -426,8 +524,11 @@ fn measured_rail(host: f32, key: &RailKey, window: &Window) -> MeasuredRail {
     let labels: Vec<f32> = key
         .labels
         .iter()
-        .cloned()
-        .map(|label| shape_width(label) + button_padding)
+        .map(|item| {
+            item.text().map_or(COMPACT_EDGE, |label| {
+                shape_width(label.clone()) + button_padding
+            })
+        })
         .collect();
     // One zero-min flex spacer is present even in the existing row. Include
     // its gap, the pair's outer gap, and the pair's internal gap.
@@ -588,7 +689,10 @@ mod tests {
             viewport: px(900.),
             rem: px(16.),
             scale: 1_f32.to_bits(),
-            labels: vec!["Home".into(), "Compare".into()],
+            labels: vec![
+                Footprint::Text("Home".into()),
+                Footprint::Text("Compare".into()),
+            ],
             crumb_start: 1,
             crumb_end: 1,
             crumb_scope: None,
@@ -632,7 +736,7 @@ mod tests {
         assert_eq!(
             rail.current(
                 &RailKey {
-                    labels: vec!["Other folder".into()],
+                    labels: vec![Footprint::Text("Other folder".into())],
                     ..key
                 },
                 false
@@ -644,7 +748,10 @@ mod tests {
             viewport: px(1100.),
             rem: px(16.),
             scale: 1_f32.to_bits(),
-            labels: vec!["Home".into(), "Compare".into()],
+            labels: vec![
+                Footprint::Text("Home".into()),
+                Footprint::Text("Compare".into()),
+            ],
             crumb_start: 1,
             crumb_end: 1,
             crumb_scope: None,
@@ -679,17 +786,44 @@ impl Browser {
         crumbs: Vec<NavItem>,
         cx: &Context<Self>,
     ) -> (Vec<NavItem>, Vec<NavItem>) {
+        let history = self.state.active().tab();
+        let scope = self.state.active_folder_origin();
         let mut left = [
-            ("back", "←", Intent::Back),
-            ("forward", "→", Intent::Forward),
-            ("up", "↑", Intent::Open),
+            (
+                "back",
+                "Back",
+                Glyph::Back,
+                Intent::Back,
+                history.back().is_some(),
+            ),
+            (
+                "forward",
+                "Forward",
+                Glyph::Forward,
+                Intent::Forward,
+                history.forward().is_some(),
+            ),
+            (
+                "up",
+                "Parent folder",
+                Glyph::Parent,
+                Intent::Open,
+                history
+                    .location
+                    .as_ref()
+                    .is_some_and(|folder| folder.parent.is_some()),
+            ),
         ]
         .into_iter()
-        .map(|(id, label, intent)| {
-            nav_item(cx, id, label, |control| {
-                control
-                    .on_click(cx.listener(move |this, _, _, cx| this.move_in_history(intent, cx)))
-            })
+        .map(|(id, label, glyph, intent, available)| {
+            history_item(
+                id,
+                label,
+                glyph,
+                intent,
+                scope.clone().filter(|_| available),
+                cx,
+            )
         })
         .collect::<Vec<_>>();
         if path_ready {

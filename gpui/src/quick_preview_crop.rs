@@ -876,7 +876,7 @@ fn crop_picture(
                     (source.clone(), target, grip, resize)
                 })
             },
-            move |bounds, measured, window, _| {
+            move |bounds, measured, window, _cx| {
                 #[cfg(all(test, feature = "dev-crop-scene"))]
                 if let Some(dev) = &dev_paint {
                     dev.clear();
@@ -888,6 +888,12 @@ fn crop_picture(
                     return;
                 };
                 let image_id = source.id.0;
+                #[cfg(all(test, feature = "dev-crop-scene"))]
+                if let Some(dev) = &dev_paint
+                    && dev.paint_rotated(window, _cx, bounds, target, scrim, accent)
+                {
+                    return;
+                }
                 let painted = window
                     .paint_image(bounds, target, Corners::all(px(0.)), source, 0, false)
                     .is_ok();

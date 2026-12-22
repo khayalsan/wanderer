@@ -3,10 +3,13 @@
 use super::*;
 use gpui::{Global, Pixels, Size, WindowId};
 use std::cell::RefCell;
-use wanderer_gpui::quick_preview::{DevCropScene, DevCropSceneTicket};
+use wanderer_gpui::quick_preview::{
+    DevCropPresented, DevCropReviewEpoch, DevCropReviewSummary, DevCropScene, DevCropSceneTicket,
+};
 
 struct Harness {
     synthetic: PathBuf,
+    expect_stale: bool,
     track: Rc<RefCell<Track>>,
 }
 impl Global for Harness {}
@@ -33,11 +36,23 @@ struct Track {
     before: Option<(PhotoCrop, String, gpui::ImageId)>,
     first: Option<Fact>,
     current: Option<Fact>,
+    painted: Option<DevCropPresented>,
+    deactivated: bool,
+    original_proved: bool,
     returned: bool,
     returned_paint: Option<Fact>,
     resized: bool,
     finished: bool,
     dispatched: u8,
+}
+
+impl Track {
+    fn revoke_paint(&mut self) {
+        self.current = None;
+        if let Some(painted) = self.painted.take() {
+            painted.epoch().revoke();
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -58,6 +73,12 @@ enum Phase {
     Original,
     Pending(DevCropSceneTicket),
     Rotated(DevCropScene),
+    Reviewing {
+        epoch: DevCropReviewEpoch,
+        stop: Arc<AtomicBool>,
+    },
+    Reviewed(DevCropReviewSummary),
+    Refused(String),
 }
 
 impl State {
@@ -77,8 +98,16 @@ impl State {
     }
 
     pub(super) fn cancel(&self) {
-        if let Phase::Pending(ticket) = &self.phase {
-            ticket.cancel();
+        match &self.phase {
+            Phase::Pending(ticket) => ticket.cancel(),
+            Phase::Reviewing { epoch, stop } => {
+                epoch.revoke();
+                stop.store(true, Ordering::Relaxed);
+            }
+            _ => {}
+        }
+        if let Some(track) = &self.track {
+            track.borrow_mut().revoke_paint();
         }
     }
 
@@ -94,9 +123,11 @@ impl State {
                 window.drop_image(scene.image().clone()).unwrap();
                 let mut track = self.track.as_ref().unwrap().borrow_mut();
                 track.epoch += 1;
-                track.current = None;
+                track.revoke_paint();
                 track.returned = true;
             }
+            Phase::Reviewing { .. } => self.cancel(),
+            Phase::Reviewed(_) | Phase::Refused(_) => return false,
         }
         cx.notify();
         true
@@ -112,7 +143,7 @@ impl State {
             track,
             draft,
             image: form.source.id.0,
-            rotated: false,
+            scene: None,
         })
     }
 }
@@ -121,17 +152,45 @@ pub(super) struct Paint {
     track: Rc<RefCell<Track>>,
     draft: PhotoCrop,
     image: usize,
-    rotated: bool,
+    scene: Option<DevCropScene>,
 }
 
 impl Paint {
     pub(super) fn clear(&self) {
         let mut track = self.track.borrow_mut();
-        if self.rotated {
-            track.current = None;
+        if self.scene.is_some() {
+            track.revoke_paint();
         } else {
             track.returned_paint = None;
         }
+    }
+
+    pub(super) fn paint_rotated(
+        &self,
+        window: &mut Window,
+        cx: &App,
+        canvas: Bounds<Pixels>,
+        photo: Bounds<Pixels>,
+        scrim: gpui::Rgba,
+        accent: gpui::Rgba,
+    ) -> bool {
+        let Some(scene) = &self.scene else {
+            return false;
+        };
+        if let Some(painted) = scene.paint_for_review(window, cx, canvas, photo, scrim, accent) {
+            let mut track = self.track.borrow_mut();
+            let fact = Fact {
+                epoch: track.epoch,
+                window: window.window_handle().window_id(),
+                viewport: window.viewport_size(),
+                photo,
+                image: self.image,
+            };
+            track.first.get_or_insert(fact);
+            track.current = Some(fact);
+            track.painted = Some(painted);
+        }
+        true
     }
 
     pub(super) fn record(
@@ -175,12 +234,7 @@ impl Paint {
             photo,
             image,
         };
-        if self.rotated {
-            track.first.get_or_insert(fact);
-            track.current = Some(fact);
-        } else {
-            track.returned_paint = Some(fact);
-        }
+        track.returned_paint = Some(fact);
     }
 }
 
@@ -189,6 +243,9 @@ pub(super) fn inspect(form: &Form, cx: &Context<Browser>) -> Option<Div> {
         Phase::Original => return None,
         Phase::Pending(_) => ("Preparing fixture rotation…", None),
         Phase::Rotated(scene) => ("Rotation preview · no file changes", Some(scene)),
+        Phase::Reviewing { .. } => ("Checking fixture rotation…", None),
+        Phase::Reviewed(_) => ("Rotated Review · no file changes", None),
+        Phase::Refused(_) => ("Rotation review refused", None),
     };
     let mut panel = div()
         .flex()
@@ -201,7 +258,9 @@ pub(super) fn inspect(form: &Form, cx: &Context<Browser>) -> Option<Div> {
         .track_focus(&form.status)
         .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
             if e.keystroke.key == "escape" && !e.is_held {
-                this.back_from_crop(window, cx);
+                if !this.dismiss_dev_crop_review(window, cx) {
+                    this.back_from_crop(window, cx);
+                }
             }
             cx.stop_propagation();
         }))
@@ -219,25 +278,49 @@ pub(super) fn inspect(form: &Form, cx: &Context<Browser>) -> Option<Div> {
                 track: form.dev.track.as_ref()?.clone(),
                 draft,
                 image: scene.image().id.0,
-                rotated: true,
+                scene: Some(scene.clone()),
             }),
             cx,
         ));
+    }
+    if let Phase::Reviewed(summary) = &form.dev.phase {
+        panel = panel
+            .child(div().child(format!(
+                "{} × {} pixels · PNG copy",
+                summary.size.width, summary.size.height
+            )))
+            .child(div().child(extract::visible_path(&summary.destination)));
+    }
+    if let Phase::Refused(reason) = &form.dev.phase {
+        panel = panel.child(div().child(reason.clone()));
+    }
+    if scene.is_some() {
+        panel = panel.child(
+            button(cx, "fixture-review-rotated", "Review rotation (fixture)")
+                .role(gpui::Role::Button)
+                .on_click(cx.listener(|this, event: &gpui::ClickEvent, window, cx| {
+                    if event.click_count() == 1 {
+                        this.review_dev_crop_scene(window, cx);
+                    }
+                })),
+        );
     }
     Some(
         panel.child(
             button(
                 cx,
                 "fixture-back-to-original",
-                if scene.is_some() {
-                    "Back to original"
-                } else {
-                    "Cancel rotation"
+                match &form.dev.phase {
+                    Phase::Rotated(_) => "Back to original",
+                    Phase::Reviewed(_) | Phase::Refused(_) => "Dismiss fixture Review",
+                    _ => "Cancel rotation",
                 },
             )
             .role(gpui::Role::Button)
             .on_click(cx.listener(|this, _, window, cx| {
-                this.back_from_crop(window, cx);
+                if !this.dismiss_dev_crop_review(window, cx) {
+                    this.back_from_crop(window, cx);
+                }
             })),
         ),
     )
@@ -263,11 +346,17 @@ impl Browser {
         };
         let mut t = track.borrow_mut();
         t.epoch += 1;
-        if t.current.take().is_some() && !deactivate {
-            t.resized = true;
+        if t.current.is_some() {
+            if deactivate {
+                t.deactivated = true;
+            } else {
+                t.resized = true;
+            }
         }
+        t.revoke_paint();
         t.returned_paint = None;
-        if deactivate {
+        drop(t);
+        if deactivate || matches!(form.dev.phase, Phase::Reviewing { .. }) {
             form.dev.cancel();
         }
         cx.notify();
@@ -311,7 +400,7 @@ impl Browser {
             track.before = Some((draft, name, form.source.id));
             track.dispatched += 1;
             track.epoch += 1;
-            track.current = None;
+            track.revoke_paint();
         }
         form.dev.phase = Phase::Pending(ticket);
         form.status.focus(window, cx);
@@ -354,6 +443,134 @@ impl Browser {
         cx.notify();
     }
 
+    fn review_dev_crop_scene(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.preview_reader_busy || !self.current_crop() || !window.is_window_active() {
+            return;
+        }
+        let Some(preview) = self.quick_preview.as_mut() else {
+            return;
+        };
+        let Some(form) = preview.crop.as_mut() else {
+            return;
+        };
+        let (Phase::Rotated(scene), Some(track), Some(opener), Some(name)) = (
+            &form.dev.phase,
+            &form.dev.track,
+            preview.crop_opener.as_mut(),
+            form.leaf.read(cx).submission().map(str::to_owned),
+        ) else {
+            return;
+        };
+        if validate_crop_name(&name).is_err() {
+            return;
+        }
+        let Some(bound) = opener.bound.as_ref() else {
+            return;
+        };
+        let mut track = track.borrow_mut();
+        let Some(painted) = track.painted.take() else {
+            return;
+        };
+        track.current = None;
+        let epoch = painted.epoch();
+        let work = match bound.freeze_dev_review(painted, window, cx) {
+            Ok(work) => work,
+            Err(reason) => {
+                epoch.revoke();
+                window.drop_image(scene.image().clone()).unwrap();
+                form.dev.phase = Phase::Refused(reason);
+                cx.notify();
+                return;
+            }
+        };
+        drop(track);
+        window.drop_image(scene.image().clone()).unwrap();
+        let bound = opener.bound.take().unwrap();
+        let stop = form.stop.clone();
+        form.dev.phase = Phase::Reviewing {
+            epoch,
+            stop: stop.clone(),
+        };
+        form.status.focus(window, cx);
+        let id = form.id.clone();
+        let preview_id = preview.id;
+        self.preview_reader_busy = true;
+        let job = cx
+            .background_executor()
+            .spawn(async move { bound.review_dev_scene(work, &name, &stop) });
+        cx.spawn_in(window, async move |browser, cx| {
+            let result = job.await;
+            let _ = browser.update_in(cx, |this, window, cx| {
+                this.preview_reader_busy = false;
+                if this.current_crop()
+                    && let Some(preview) =
+                        this.quick_preview.as_mut().filter(|p| p.id == preview_id)
+                    && let Some(form) = preview.crop.as_mut().filter(|f| Rc::ptr_eq(&f.id, &id))
+                    && matches!(form.dev.phase, Phase::Reviewing { .. })
+                {
+                    form.dev.phase = match result {
+                        Ok(summary)
+                            if window.is_window_active() && !form.stop.load(Ordering::Relaxed) =>
+                        {
+                            Phase::Reviewed(summary)
+                        }
+                        Ok(_) => Phase::Refused("Review stopped.".into()),
+                        Err(reason) => Phase::Refused(reason),
+                    };
+                    form.status.focus(window, cx);
+                    cx.notify();
+                }
+                this.read_latest_preview(cx);
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn dismiss_dev_crop_review(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(form) = self.quick_preview.as_ref().and_then(|p| p.crop.as_ref()) else {
+            return false;
+        };
+        let Some(harness) = cx.try_global::<Harness>() else {
+            return false;
+        };
+        match &form.dev.phase {
+            Phase::Reviewed(summary) => {
+                assert!(!harness.expect_stale);
+                assert_eq!(
+                    summary.size,
+                    ImageSize {
+                        width: 31,
+                        height: 23
+                    }
+                );
+                assert_eq!(summary.destination.file_name().unwrap(), "Scene crop.png");
+                assert!(!summary.destination.exists());
+            }
+            Phase::Refused(reason) => {
+                assert!(
+                    harness.expect_stale && reason.contains("photo or its folder changed"),
+                    "{reason}"
+                );
+                assert!(!harness.synthetic.with_file_name("Scene crop.png").exists());
+            }
+            _ => return false,
+        }
+        let track = form.dev.track.as_ref().unwrap().clone();
+        assert!(self.back_from_crop(window, cx));
+        assert!(
+            self.quick_preview
+                .as_ref()
+                .is_some_and(|p| p.crop.is_none())
+        );
+        let mut track = track.borrow_mut();
+        assert!(track.original_proved && track.deactivated);
+        assert_eq!(track.dispatched, 2);
+        track.finished = true;
+        cx.quit();
+        true
+    }
+
     pub(super) fn finish_dev_crop_scene(
         &mut self,
         window: &Window,
@@ -371,6 +588,9 @@ impl Browser {
         else {
             return false;
         };
+        if track.original_proved {
+            return false;
+        }
         assert!(track.returned && track.resized && track.current.is_none());
         assert!(form.dev.ready() && !self.preview_reader_busy && self.current_crop());
         assert_eq!(track.dispatched, 1);
@@ -384,9 +604,7 @@ impl Browser {
                 && returned.viewport != first.viewport
         );
         assert_eq!(returned.window, window.window_handle().window_id());
-        track.finished = true;
-        drop(track);
-        cx.quit();
+        track.original_proved = true;
         true
     }
 }
@@ -394,6 +612,16 @@ impl Browser {
 #[test]
 #[ignore = "requires a disposable X11 profile and native input/capture driver"]
 fn browser_rotated_crop_scene_returns_to_exact_original() {
+    run_native_review_fixture(false);
+}
+
+#[test]
+#[ignore = "requires a disposable X11 profile and native input/capture driver"]
+fn browser_rotated_review_refuses_same_bytes_replacement() {
+    run_native_review_fixture(true);
+}
+
+fn run_native_review_fixture(expect_stale: bool) {
     use std::{fs, time::Duration};
     // Explicitly require a fresh developer-run profile. Reject a normal HOME
     // or XDG dir before touching Browser setup. No arbitrary source input.
@@ -451,6 +679,7 @@ fn browser_rotated_crop_scene_returns_to_exact_original() {
     let track = Rc::new(RefCell::new(Track::default()));
     let fixture = Harness {
         synthetic: source.clone(),
+        expect_stale,
         track: track.clone(),
     };
     gpui_platform::application().run(move |cx| {
@@ -484,7 +713,7 @@ fn browser_rotated_crop_scene_returns_to_exact_original() {
         )
         .detach_and_log_err(cx);
         cx.activate(true);
-        let timer = cx.background_executor().timer(Duration::from_secs(28));
+        let timer = cx.background_executor().timer(Duration::from_secs(35));
         cx.spawn(async move |cx| {
             timer.await;
             let _ = cx.update(|cx| cx.quit());
@@ -496,5 +725,11 @@ fn browser_rotated_crop_scene_returns_to_exact_original() {
         "Browser did not complete native inspect/return smoke"
     );
     assert_eq!(fs::read(&source).unwrap(), png);
-    assert_eq!(fs::read_dir(source.parent().unwrap()).unwrap().count(), 1);
+    if expect_stale {
+        assert_eq!(fs::read(source.with_file_name("Moved.png")).unwrap(), png);
+    }
+    assert_eq!(
+        fs::read_dir(source.parent().unwrap()).unwrap().count(),
+        1 + usize::from(expect_stale)
+    );
 }
