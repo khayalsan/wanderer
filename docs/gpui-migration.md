@@ -269,3 +269,5 @@ The preview focuses on browsing: tabs, independently navigable split panes, hist
 - Crop’s keyboard-accessible **Fit ratio** chooser fits the current rectangle once. It preserves the filename and offers Undo while the fitted bounds are unchanged. It does not lock later numeric or pointer edits and never writes before the usual Review and Save. Native X11 verified exact square output, Undo, rotation after fitting and unchanged pointer-handle behavior.
 
 - Path uses the 1.5 outline folder glyph when the navigation rail has room. The width budget includes the glyph and gap; smaller windows keep the same label-only action. Native X11 verified the glyph pixels, unchanged workspace, and the existing editor at 1,200, 1,000 and 700 px.
+
+- Dormant PDF preview reply checks accept only a bounded, exact RGBA raster for the requested page and pending job. The parent retains one reservation until the worker actually settles, even after cancellation. Tests reject malformed size/stride/length, stale page replies and foreign tickets. There is still no helper process, transport, renderer, or PDF preview route.
