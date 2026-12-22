@@ -1,8 +1,9 @@
 //! Hand off an explicit Open action to the Windows shell without command text.
 use std::{
     fs::{File, OpenOptions},
+    io::Read,
     os::windows::{ffi::OsStrExt, fs::{MetadataExt, OpenOptionsExt}, io::AsRawHandle},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf, Prefix},
 };
 use windows::{
     core::{PCWSTR, w},
@@ -15,7 +16,7 @@ use windows::{
 use windows_sys::Win32::{
     Storage::FileSystem::{
         FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
-        FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, GetBinaryTypeW, GetFinalPathNameByHandleW, VOLUME_NAME_GUID,
+        FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_READ, FILE_SHARE_WRITE, GetBinaryTypeW, GetFinalPathNameByHandleW, VOLUME_NAME_GUID,
     },
     System::SystemInformation::GetSystemDirectoryW,
 };
@@ -117,20 +118,52 @@ pub(crate) fn can_open_with(path: &Path) -> bool {
     }
 }
 
+/// This lexical hint is narrower than Open With: only known document suffixes
+/// under a local drive spelling. All native checks must still run on Open.
+pub(crate) fn can_open_default_document(path: &Path) -> bool {
+    if !path.is_absolute() || !matches!(
+        path.components().next(),
+        Some(Component::Prefix(part)) if matches!(part.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+    ) {
+        return false;
+    }
+    let Some(name) = path.file_name().and_then(|part| part.to_str()) else { return false; };
+    let Some(parent) = path.parent() else { return false; };
+    // Do not let a trailing separator, normalized dot or alternate shell
+    // spelling turn a different request into a regular file Open.
+    parent.join(name).as_os_str() == path.as_os_str()
+        && check_component(name).is_ok()
+        && file_extension(path).as_deref().is_some_and(document_extension)
+}
+
 struct CheckedFile {
     _file: File,
     folder: LocalFolder,
     target: PathBuf,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FileOpenPolicy {
+    LegacyExecutable,
+    LegacyDocument,
+    DefaultDocument,
+}
+
 fn checked_file(path: &Path, executable: bool) -> Result<CheckedFile, String> {
+    let policy = if executable { FileOpenPolicy::LegacyExecutable } else { FileOpenPolicy::LegacyDocument };
+    checked_file_for(path, policy)
+}
+
+fn checked_file_for(path: &Path, policy: FileOpenPolicy) -> Result<CheckedFile, String> {
     let name = path.file_name().and_then(|part| part.to_str()).ok_or("File name is unavailable")?;
     check_component(name)?;
     let folder = local_scope(path.parent().ok_or("Choose a file in a local folder")?)?;
     let target = folder.io_path().join(name);
     // Keep the direct item and its directory chain in place through the handoff.
-    let held = OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES)
-        .share_mode(FILE_SHARE_READ | if executable { 0 } else { FILE_SHARE_WRITE })
+    let default_document = policy == FileOpenPolicy::DefaultDocument;
+    let held = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES | if default_document { FILE_READ_DATA } else { 0 })
+        .share_mode(FILE_SHARE_READ | if policy == FileOpenPolicy::LegacyDocument { FILE_SHARE_WRITE } else { 0 })
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(&target).map_err(|_| "This file is unavailable, locked, or access is denied")?;
     let attributes = held.metadata().map_err(|_| "Could not read file attributes")?.file_attributes();
@@ -146,14 +179,50 @@ fn checked_file(path: &Path, executable: bool) -> Result<CheckedFile, String> {
     if len == 0 || len >= buffer.len() || !same_bound_volume_path(&buffer[..len], &target) {
         return Err("This file changed or could not be verified".into());
     }
-    if !executable {
+    if policy != FileOpenPolicy::LegacyExecutable {
         let native: Vec<u16> = target.as_os_str().encode_wide().chain([0]).collect();
         let mut binary_kind = 0;
         if unsafe { GetBinaryTypeW(native.as_ptr(), &mut binary_kind) } != 0 {
             return Err("This is an executable, not a document".into());
         }
     }
+    if default_document {
+        // GetBinaryTypeW returns zero for nonexecutables and some failures.
+        // Inspect the held source directly as a second guard against a
+        // native executable or DLL renamed to an admitted document suffix.
+        // Keep write sharing disabled through the Shell handoff in this mode.
+        let mut prefix = Vec::with_capacity(2);
+        (&held).take(2).read_to_end(&mut prefix)
+            .map_err(|_| "Windows could not verify the document type")?;
+        check_document_prefix(&prefix)?;
+    }
     Ok(CheckedFile { _file: held, folder, target })
+}
+
+fn check_document_prefix(prefix: &[u8]) -> Result<(), String> {
+    if prefix.starts_with(b"MZ") || prefix.starts_with(b"ZM") {
+        return Err("This file has a Windows executable header, not a document header".into());
+    }
+    Ok(())
+}
+
+/// Explicit, document-only default Open. Does not invoke the legacy program
+/// route or the chooser and supplies no file arguments, scripts, or verbs
+/// other than Open. Windows continues to own association and security UI.
+pub(crate) fn open_default_document(path: &Path) -> Result<(), String> {
+    if !can_open_default_document(path) {
+        return Err("Choose a supported local document, media file, or archive".into());
+    }
+    let checked = checked_file_for(path, FileOpenPolicy::DefaultDocument)?;
+    let name = checked.target.file_name().ok_or("File name is unavailable")?;
+    let native = shell_path(&checked.folder.identity().join(name))?;
+    let cwd = shell_path(checked.folder.identity())?;
+    // Recheck the exact DOS spelling the Shell consumes, while the checked
+    // file and directory chain are still held, then verify its drive mapping.
+    verify_chooser_path(&native, &checked)
+        .map_err(|_| "Windows could not verify the same document for its default app")?;
+    checked.folder.verify_drive_mapping()?;
+    shell_open(&native, &cwd, w!("open"))
 }
 
 pub(crate) fn open_file(path: &Path) -> Result<(), String> {
@@ -246,7 +315,7 @@ fn verify_chooser_path(dos: &[u16], checked: &CheckedFile) -> Result<(), String>
 
 #[cfg(test)]
 mod tests {
-    use super::same_dos_drive;
+    use super::{Path, can_open_default_document, can_open_with, check_document_prefix, open_default_document, same_dos_drive};
     fn wide(value: &str) -> Vec<u16> { value.encode_utf16().collect() }
 
     #[test]
@@ -258,4 +327,72 @@ mod tests {
         }
         assert!(!same_dos_drive(&wide(r"E:\Docsile.txt"), &[]));
     }
+    #[test]
+    fn default_open_uses_only_the_document_allowlist_and_local_drive_syntax() {
+        for path in [
+            r"C:\Studio\Plain Text.TXT",
+            r"\\?\D:\Studio\sample.pdf",
+            r"E:\Studio\diagram.SVG",
+            r"C:\Studio\project.gfc",
+        ] {
+            assert!(can_open_default_document(Path::new(path)), "{path}");
+        }
+        for path in [
+            r"C:\Studio\program.EXE",
+            r"C:\Studio\.exe",
+            r"C:\Studio\script.cmd",
+            r"C:\Studio\script.ps1",
+            r"C:\Studio\script.js",
+            r"C:\Studio\install.msi",
+            r"C:\Studio\shortcut.lnk",
+            r"C:\Studio\webpage.url",
+            r"C:\Studio\text.unknown",
+            r"C:\Studio\README",
+            r"C:\Studio\note.txt:stream",
+            r"C:\Studio\NUL.txt",
+            r"C:\Studio\note.txt.",
+            r"C:\Studio\note.txt\",
+            r"\\server\share\note.txt",
+            r"\\.\C:\Studio\note.txt",
+            r"C:note.txt",
+            r"note.txt",
+        ] {
+            assert!(!can_open_default_document(Path::new(path)), "{path}");
+            assert_eq!(
+                open_default_document(Path::new(path)).unwrap_err(),
+                "Choose a supported local document, media file, or archive",
+                "{path}",
+            );
+        }
+        // The chooser's pre-existing extensionless behavior is a different
+        // policy, not inherited by the default-document route.
+        assert!(can_open_with(Path::new(r"C:\Studio\README")));
+    }
+
+    #[test]
+    fn held_document_prefix_guard_refuses_executable_headers() {
+        for header in [b"MZ".as_slice(), b"ZM", b"MZmore"] {
+            assert!(check_document_prefix(header).is_err());
+        }
+        for header in [b"".as_slice(), b"M", b"Hi", b"%P", b"\xEF\xBB"] {
+            assert!(check_document_prefix(header).is_ok());
+        }
+    }
+
+    #[test]
+    #[ignore = "manual Windows acceptance: opens an explicitly prepared inert .txt in its default app"]
+    fn native_default_open_of_inert_text_fixture() {
+        use std::{fs::File, io::Read};
+        let requested = std::env::var_os("WANDERER_DEFAULT_OPEN_FIXTURE")
+            .expect("set WANDERER_DEFAULT_OPEN_FIXTURE to the inert .txt fixture");
+        let path = Path::new(&requested);
+        assert!(can_open_default_document(path));
+        assert_eq!(super::file_extension(path).as_deref(), Some("txt"));
+        let mut content = Vec::new();
+        File::open(path).unwrap().take(128).read_to_end(&mut content).unwrap();
+        let content = std::str::from_utf8(&content).unwrap();
+        assert_eq!(content.trim_end_matches(['\r', '\n']), "Wanderer default-open fixture.");
+        open_default_document(path).expect("the Windows Shell should accept the checked document");
+    }
+
 }
