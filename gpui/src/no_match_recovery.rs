@@ -1,14 +1,22 @@
-//! Reset the current view's own filters, not the Search dialog or a folder.
+//! Scoped recovery controls for a no-match view or a failed saved split read.
 use super::*;
 use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point};
 use std::cell::RefCell;
-use wanderer_gpui::{panes::PaneTypesOrigin, workspace::NoMatchReset};
+use wanderer_gpui::{
+    panes::{FailedSplitRetry, PaneTypesOrigin},
+    workspace::NoMatchReset,
+};
+
+#[derive(Clone)]
+enum Action {
+    Reset(PaneTypesOrigin, NoMatchReset),
+    Retry(FailedSplitRetry),
+}
 
 #[derive(Clone)]
 struct Offer {
-    exact: PaneTypesOrigin,
     key: (PaneId, u64),
-    reset: NoMatchReset,
+    action: Action,
     instance: Rc<()>,
 }
 
@@ -94,8 +102,15 @@ impl Browser {
             && !self.tab_motion.grabbing()
             && !self.sidebar.grabbing()
             && self.marquee.is_none()
-            && self.state.is_folder_types_current(&offer.exact)
-            && self.state.active().tab().no_match_reset() == Some(offer.reset)
+            && match &offer.action {
+                Action::Reset(exact, reset) => {
+                    self.state.is_folder_types_current(exact)
+                        && self.state.active().tab().no_match_reset() == Some(*reset)
+                }
+                Action::Retry(exact) => {
+                    self.home.is_some() && self.state.is_failed_split_retry_current(exact)
+                }
+            }
     }
 
     pub(super) fn sync_no_match_recovery(&self, window: &Window) {
@@ -108,18 +123,25 @@ impl Browser {
             return;
         }
         route.clear();
-        let (Some(exact), Some(origin), Some(reset)) = (
-            self.state.folder_types_origin(),
-            self.state.active_folder_origin(),
-            self.state.active().tab().no_match_reset(),
-        ) else {
-            return;
-        };
-        let offer = Offer {
-            exact,
-            key: origin.key(),
-            reset,
-            instance: Rc::new(()),
+        let offer = if let Some(exact) = self.state.failed_split_retry() {
+            Offer {
+                key: exact.key(),
+                action: Action::Retry(exact),
+                instance: Rc::new(()),
+            }
+        } else {
+            let (Some(exact), Some(origin), Some(reset)) = (
+                self.state.folder_types_origin(),
+                self.state.active_folder_origin(),
+                self.state.active().tab().no_match_reset(),
+            ) else {
+                return;
+            };
+            Offer {
+                key: origin.key(),
+                action: Action::Reset(exact, reset),
+                instance: Rc::new(()),
+            }
         };
         if self.no_match_current(&offer, window) {
             route.offer = Some(offer);
@@ -184,6 +206,17 @@ impl Browser {
         {
             return;
         }
+        let (exact, reset) = match &offer.action {
+            Action::Reset(exact, reset) => (exact, *reset),
+            Action::Retry(_) => {
+                self.no_match_recovery.route.borrow_mut().clear();
+                // Same synchronous validation/dispatch as manual Refresh:
+                // the exact active failed tab has no Location and still has
+                // its original reopen path, so Refresh cannot fall back to Home.
+                self.move_in_pane(offer.key.0, Intent::Refresh, cx);
+                return;
+            }
+        };
         let input = self.find.get(&offer.key).map(|(input, _)| input.clone());
         if input.as_ref().is_some_and(|input| {
             input.read(cx).submission() != Some(self.state.active().tab().query())
@@ -191,13 +224,13 @@ impl Browser {
             // Do not interact with preedit or an uncommitted editor update.
             return;
         }
-        if !self.state.reset_no_match(&offer.exact, offer.reset) {
+        if !self.state.reset_no_match(exact, reset) {
             return;
         }
         self.no_match_recovery.route.borrow_mut().clear();
         if let Some(input) = input {
             let find_focused = input.read(cx).focus.is_focused(window);
-            if offer.reset.clears_search() {
+            if reset.clears_search() {
                 input.update(cx, |input, cx| input.replace_value(String::new(), cx));
             }
             if find_focused {
@@ -222,6 +255,25 @@ impl Browser {
         width: f32,
         cx: &Context<Self>,
     ) -> Option<Stateful<Div>> {
+        self.recovery_button(pane, width, false, cx)
+    }
+
+    pub(super) fn failed_split_retry_button(
+        &self,
+        pane: PaneId,
+        width: f32,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        self.recovery_button(pane, width, true, cx)
+    }
+
+    fn recovery_button(
+        &self,
+        pane: PaneId,
+        width: f32,
+        retry: bool,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
         if width < 195. || !width.is_finite() {
             return None;
         }
@@ -230,17 +282,24 @@ impl Browser {
             .borrow()
             .offer
             .as_ref()
-            .filter(|offer| offer.key.0 == pane)?
+            .filter(|offer| {
+                offer.key.0 == pane && matches!(&offer.action, Action::Retry(_)) == retry
+            })?
             .clone();
         let down = offer.clone();
         let up = offer.clone();
         let outside = offer.clone();
         let hover = offer.clone();
         let paint = route.clone();
-        let caption = label(offer.reset);
+        let (id, caption) = match &offer.action {
+            Action::Reset(_, reset) => ("reset-empty-file-view", label(*reset)),
+            Action::Retry(_) => ("retry-failed-saved-folder", "Retry"),
+        };
         let palette = workspace_palette::get(cx);
         Some(
-            button(cx, "reset-empty-file-view", caption)
+            button(cx, id, caption)
+                // The inset hit area must itself clear the shared 80px floor.
+                .when(retry, |button| button.min_w(px(84.)))
                 .relative()
                 .flex_shrink_0()
                 .border_1()
@@ -250,7 +309,14 @@ impl Browser {
                 .text_xs()
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .role(gpui::Role::Button)
-                .aria_label(caption)
+                .aria_label(if retry {
+                    "Retry opening saved folder"
+                } else {
+                    caption
+                })
+                .when(retry, |button| {
+                    button.aria_description("Repeats the current saved folder read")
+                })
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, event, window, cx| {

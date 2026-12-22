@@ -2254,6 +2254,26 @@ impl Browser {
                         };
                         view_el.child(body)
                     })
+                    .when(current.is_none(), |view_el| {
+                        #[cfg(target_os = "linux")]
+                        let retry = self.failed_split_retry_button(pane, width, cx);
+                        #[cfg(not(target_os = "linux"))]
+                        let retry = None::<Stateful<Div>>;
+                        view_el.when_some(retry, |view_el, retry| {
+                            view_el.child(
+                                div()
+                                    .size_full()
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap_2()
+                                    .text_color(rgb(palette.muted))
+                                    .child("Couldn’t open saved folder")
+                                    .child(retry),
+                            )
+                        })
+                    })
                     .when(count == 0 && current.is_some(), |view_el| {
                         #[cfg(target_os = "linux")]
                         let reset = self.no_match_button(pane, width, cx);

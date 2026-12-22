@@ -145,6 +145,26 @@ pub struct OrdinarySelectionOrigin {
     selection: u64,
 }
 
+/// Presentation receipt for the active, failed saved split tab. No I/O
+/// or destination override is exposed; retry still uses manual Refresh.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FailedSplitRetry {
+    lifetime: u64,
+    key: (PaneId, TabId),
+    pane_activation: u64,
+    tab_activation: u64,
+    navigation: u64,
+    target: PathBuf,
+}
+
+#[cfg(target_os = "linux")]
+impl FailedSplitRetry {
+    pub fn key(&self) -> (PaneId, TabId) {
+        self.key
+    }
+}
+
 pub struct Panes {
     lifetime: u64,
     primary: Workspace,
@@ -426,6 +446,28 @@ impl Panes {
                 .is_some_and(|pane| pane.tab_mut().choose_visible_single(path))
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn failed_split_retry(&self) -> Option<FailedSplitRetry> {
+        let pane = self.other_id().filter(|pane| *pane == self.active)?;
+        let workspace = self.active();
+        let tab = workspace.tab();
+        Some(FailedSplitRetry {
+            lifetime: self.lifetime,
+            key: (pane, tab.id),
+            pane_activation: self.active_revision,
+            tab_activation: workspace.activation(),
+            navigation: tab.navigation_revision(),
+            target: tab.failed_reopen_path()?.to_owned(),
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn is_failed_split_retry_current(&self, receipt: &FailedSplitRetry) -> bool {
+        self.failed_split_retry().is_some_and(|current| {
+            current == *receipt && current.target.as_os_str() == receipt.target.as_os_str()
+        })
+    }
+
     pub fn edit_path_origin(&self) -> Option<EditPathOrigin> {
         let tab = self.active().tab();
         let location = tab.location.as_ref().filter(|_| !tab.pending)?;
@@ -602,6 +644,47 @@ mod tests {
         assert!(panes.reset_no_match(&live, NoMatchReset::Search));
         assert!(panes.primary().tab().query().is_empty());
         assert_eq!(panes.get(peer).unwrap().tab().query(), "notes");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn retry_requires_current_accepted_failure_of_exact_saved_split_target() {
+        let mut panes = Panes::new();
+        let primary = panes.begin(PaneId::Primary, "/primary".into(), Intent::Open).unwrap();
+        assert!(panes.finish(primary, Ok(location("/primary"))));
+        let held_primary = panes.primary().tab().location.clone().unwrap();
+        let saved = PathBuf::from("/saved-peer");
+        let mut other = Workspace::new();
+        other.tab_mut().resume = Some(saved.clone());
+        let peer = panes.attach_split(other).unwrap();
+        assert!(panes.activate(peer));
+        // A restored target and even an unrelated error do not mint a receipt.
+        panes.active_mut().tab_mut().error = Some("display only".into());
+        assert!(panes.failed_split_retry().is_none());
+        let wrong = panes.begin(peer, "/not-the-saved-peer".into(), Intent::Open).unwrap();
+        assert!(panes.finish(wrong, Err("unavailable".into())));
+        assert!(panes.failed_split_retry().is_none());
+
+        let stale = panes.begin(peer, saved.clone(), Intent::Open).unwrap();
+        let read = panes.begin(peer, saved.clone(), Intent::Refresh).unwrap();
+        assert!(!panes.finish(stale, Err("obsolete failure".into())));
+        assert!(panes.failed_split_retry().is_none());
+        assert!(panes.finish(read, Err("saved folder missing".into())));
+        let offer = panes.failed_split_retry().unwrap();
+        assert_eq!(offer.key(), (peer, panes.active().active));
+        assert_eq!(panes.active().tab().reopen_path(), Some(saved.as_path()));
+        assert!(panes.is_failed_split_retry_current(&offer));
+
+        assert!(panes.activate(PaneId::Primary));
+        assert!(!panes.is_failed_split_retry_current(&offer));
+        assert!(panes.activate(peer));
+        assert!(!panes.is_failed_split_retry_current(&offer));
+        let new_offer = panes.failed_split_retry().unwrap();
+        let manual_retry = panes.begin(peer, saved, Intent::Refresh).unwrap();
+        assert!(!panes.is_failed_split_retry_current(&new_offer));
+        assert!(panes.finish(manual_retry, Ok(location("/saved-peer"))));
+        assert!(panes.failed_split_retry().is_none());
+        assert!(Arc::ptr_eq(panes.primary().tab().location.as_ref().unwrap(), &held_primary));
     }
 
     fn measured_fixture() -> (Panes, PaneId, PathBuf) {

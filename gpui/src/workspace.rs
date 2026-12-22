@@ -55,6 +55,8 @@ pub struct Tab {
     pub id: TabId,
     pub location: Option<Arc<Location>>,
     pub(crate) resume: Option<PathBuf>,
+    #[cfg(target_os = "linux")]
+    failed_resume: Option<PathBuf>,
     pub chosen: Option<PathBuf>,
     ordinary_selection_revision: u64,
     visual_selection: Option<VisibleSelection>,
@@ -121,6 +123,8 @@ impl Tab {
             id,
             location: None,
             resume: None,
+            #[cfg(target_os = "linux")]
+            failed_resume: None,
             chosen: None,
             ordinary_selection_revision: 0,
             visual_selection: None,
@@ -532,6 +536,10 @@ impl Tab {
     }
 
     pub fn set_location(&mut self, location: Option<Arc<Location>>) {
+        #[cfg(target_os = "linux")]
+        {
+            self.failed_resume = None;
+        }
         if !self
             .location
             .as_ref()
@@ -575,6 +583,16 @@ impl Tab {
 
     pub fn reopen_path(&self) -> Option<&std::path::Path> {
         self.resume.as_deref()
+    }
+    #[cfg(target_os = "linux")]
+    pub(crate) fn failed_reopen_path(&self) -> Option<&Path> {
+        if self.pending || self.location.is_some() || self.error.is_none() {
+            return None;
+        }
+        self.failed_resume.as_deref().filter(|failed| {
+            self.reopen_path()
+                .is_some_and(|retained| retained.as_os_str() == failed.as_os_str())
+        })
     }
     pub fn back(&self) -> Option<PathBuf> {
         self.back.last().cloned()
@@ -685,6 +703,10 @@ impl Workspace {
         tab.revision += 1;
         tab.pending = true;
         tab.pending_target = Some(path.clone());
+        #[cfg(target_os = "linux")]
+        {
+            tab.failed_resume = None;
+        }
         tab.error = None;
         Request {
             path,
@@ -708,6 +730,17 @@ impl Workspace {
         let location = match response {
             Ok(value) => value,
             Err(message) => {
+                #[cfg(target_os = "linux")]
+                if tab.location.is_none()
+                    && request.path.is_absolute()
+                    && matches!(request.intent, Intent::Open | Intent::Refresh)
+                    && tab.reopen_path().is_some_and(|retained|
+                        retained.as_os_str() == request.path.as_os_str())
+                {
+                    // A real, accepted failed read can nominate only its
+                    // own already-retained target for another manual try.
+                    tab.failed_resume = Some(request.path);
+                }
                 tab.error = Some(message);
                 return true;
             }
