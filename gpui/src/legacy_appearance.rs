@@ -88,6 +88,7 @@ pub struct ReviewPlan {
     /// Unrecognized appearance properties were ignored, not retained or applied.
     pub skipped_appearance_fields: usize,
     candidate: Option<Preferences>,
+    reviewed_base: Preferences,
 }
 
 impl ReviewPlan {
@@ -95,6 +96,11 @@ impl ReviewPlan {
     /// to persist changes, and must not be reused after current settings change.
     pub fn candidate(&self) -> Option<&Preferences> {
         self.candidate.as_ref()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn reviewed_base(&self) -> &Preferences {
+        &self.reviewed_base
     }
 }
 
@@ -167,6 +173,7 @@ impl Transfer {
             logo,
             skipped_appearance_fields: self.skipped_appearance_fields,
             candidate: (&candidate != current).then_some(candidate),
+            reviewed_base: current.clone(),
         }
     }
 }

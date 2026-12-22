@@ -1,4 +1,4 @@
-//! An explicitly opened Bash session in a bottom panel. Terminal output is
+//! An explicitly opened Bash session in a full-width workspace band. Terminal output is
 //! inert: only a deliberate UI copy can put the rendered text on the Clipboard.
 use super::{terminal_display::TerminalDisplay, *};
 use std::{
@@ -45,6 +45,43 @@ impl Grid {
         // Constrain the transport separately. A briefly undersized window
         // still needs a usable shell, but its clipped cells are not copied.
         ((self.rows.max(5) as u32) << 16) | self.columns.max(20) as u32
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) enum TerminalEdge {
+    Top,
+    #[default]
+    Bottom,
+}
+
+impl TerminalEdge {
+    fn opposite(self) -> Self {
+        match self {
+            Self::Top => Self::Bottom,
+            Self::Bottom => Self::Top,
+        }
+    }
+
+    pub(super) fn surround<T>(self, band: Option<T>) -> (Option<T>, Option<T>) {
+        match self {
+            Self::Top => (band, None),
+            Self::Bottom => (None, band),
+        }
+    }
+
+    fn height_delta(self, pointer_delta: f32) -> f32 {
+        match self {
+            Self::Top => pointer_delta,
+            Self::Bottom => -pointer_delta,
+        }
+    }
+
+    fn move_label(self) -> &'static str {
+        match self {
+            Self::Top => "Move to bottom",
+            Self::Bottom => "Move to top",
+        }
     }
 }
 
@@ -270,6 +307,33 @@ impl Browser {
         }
     }
 
+    pub(super) fn embedded_terminal_top_height(&self, window: &Window) -> f32 {
+        if self.terminal_edge == TerminalEdge::Top {
+            self.embedded_terminal_height(window)
+        } else {
+            0.
+        }
+    }
+
+    fn move_terminal_to_other_edge(&mut self, cx: &mut Context<Self>) {
+        let Some(terminal) = self.terminal.as_mut() else {
+            return;
+        };
+        // Moving changes the view slot only. The same PTY and FocusHandles
+        // stay alive, and this preference belongs only to the current window.
+        if let Some(drag) = terminal.drag.take() {
+            self.terminal_height_preference = drag.previous;
+        }
+        self.cancel_resize();
+        self.cancel_dock_resize();
+        self.cancel_dock_drag(cx);
+        self.cancel_sidebar_drag(cx);
+        self.cancel_tab_drag(cx);
+        self.sort_menu = None;
+        self.terminal_edge = self.terminal_edge.opposite();
+        cx.notify();
+    }
+
     fn terminal_grid(&self, window: &Window, has_status: bool) -> Grid {
         Grid::for_panel(
             f32::from(window.viewport_size().width),
@@ -469,8 +533,8 @@ impl Browser {
                     match event.keystroke.key.as_str() {
                         "up" | "down" | "home" | "end" => {
                             let target = match event.keystroke.key.as_str() {
-                                "up" => height + LINE_HEIGHT,
-                                "down" => height - LINE_HEIGHT,
+                                "up" => height + this.terminal_edge.height_delta(-LINE_HEIGHT),
+                                "down" => height + this.terminal_edge.height_delta(LINE_HEIGHT),
                                 "home" => 0.,
                                 _ => f32::MAX,
                             };
@@ -530,8 +594,10 @@ impl Browser {
                                             cx.notify();
                                             return;
                                         }
-                                        let wanted = drag.height + drag.pointer
-                                            - f32::from(event.position.y);
+                                        let wanted = drag.height
+                                            + this.terminal_edge.height_delta(
+                                                f32::from(event.position.y) - drag.pointer,
+                                            );
                                         this.terminal_height_preference = Some(terminal_height(
                                             f32::from(window.viewport_size().height),
                                             Some(wanted),
@@ -580,15 +646,20 @@ impl Browser {
         let button_screen = screen.clone();
         let shortcut_screen = screen.clone();
         let focused = terminal.focused(window);
+        let inset = self.settings.panel_layout().inset();
+        let edge = self.terminal_edge;
+        let grip = self.terminal_grip(window, cx, terminal);
+        let (grip_before, grip_after) = edge.opposite().surround(Some(grip));
         Some(
             div()
                 .h(px(self.embedded_terminal_height(window)))
                 .flex_shrink_0()
                 .flex()
                 .flex_col()
-                .px(px(self.settings.panel_layout().inset()))
-                .pb(px(self.settings.panel_layout().inset()))
-                .child(self.terminal_grip(window, cx, terminal))
+                .px(px(inset))
+                .when(edge == TerminalEdge::Top, |band| band.pt(px(inset)))
+                .when(edge == TerminalEdge::Bottom, |band| band.pb(px(inset)))
+                .children(grip_before)
                 .child(
                     self.workspace_panel(cx, palette.canvas)
                         .flex_1()
@@ -640,6 +711,20 @@ impl Browser {
                                             })),
                                     )
                                 })
+                                .child(
+                                    button(cx, "move-terminal-edge", edge.move_label())
+                                        .h(px(24.))
+                                        .text_xs()
+                                        .flex_shrink_0()
+                                        .role(gpui::Role::Button)
+                                        .aria_label(format!("{} of workspace", edge.move_label()))
+                                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation()
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.move_terminal_to_other_edge(cx)
+                                        })),
+                                )
                                 .child(button(cx, "close-embedded-terminal", "Close").on_click(
                                     cx.listener(|this, _, window, cx| {
                                         this.toggle_embedded_terminal(window, cx);
@@ -758,7 +843,8 @@ impl Browser {
                                     .child(message),
                             )
                         }),
-                ),
+                )
+                .children(grip_after),
         )
     }
 }
@@ -766,6 +852,19 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn terminal_edge_reverses_band_order_and_grip_delta() {
+        let bottom = TerminalEdge::default();
+        let top = bottom.opposite();
+        assert_eq!(bottom.surround(Some("shell")), (None, Some("shell")));
+        assert_eq!(top.surround(Some("shell")), (Some("shell"), None));
+        assert_eq!(top.opposite(), bottom);
+        assert_eq!(top.height_delta(25.), 25.);
+        assert_eq!(bottom.height_delta(25.), -25.);
+        assert_eq!(top.height_delta(-17.), -17.);
+        assert_eq!(bottom.height_delta(-17.), 17.);
+    }
+
     #[test]
     fn keyboard_input_preserves_text_and_limits_terminal_controls() {
         assert_eq!(

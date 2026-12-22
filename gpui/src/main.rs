@@ -280,6 +280,8 @@ struct Browser {
     terminal: Option<terminal_view::TerminalPane>,
     #[cfg(target_os = "linux")]
     terminal_height_preference: Option<f32>,
+    #[cfg(target_os = "linux")]
+    terminal_edge: terminal_view::TerminalEdge,
     settings: settings_view::Settings,
     _appearance_subscription: Subscription,
     session: session_view::Session,
@@ -367,6 +369,8 @@ impl Browser {
             terminal: None,
             #[cfg(target_os = "linux")]
             terminal_height_preference: None,
+            #[cfg(target_os = "linux")]
+            terminal_edge: Default::default(),
             settings,
             _appearance_subscription: cx.observe_window_appearance(window, |_, _, cx| cx.notify()),
             desktop_terminal,
@@ -1687,7 +1691,9 @@ impl Render for Browser {
         let palette = self.settings.palette(settings_view::system_dark(window));
         workspace_palette::set(palette, cx);
         #[cfg(target_os = "linux")]
-        let terminal_panel = self.embedded_terminal_panel(window, cx);
+        let (terminal_above, terminal_below) = self
+            .terminal_edge
+            .surround(self.embedded_terminal_panel(window, cx));
         #[cfg(target_os = "linux")]
         let terminal_focused = self.terminal.as_ref().is_some_and(|terminal| {
             terminal.focused(window) || terminal.grip_focus.is_focused(window)
@@ -2291,6 +2297,16 @@ impl Render for Browser {
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_split(cx))),
                     ),
             )
+            .children({
+                #[cfg(target_os = "linux")]
+                {
+                    terminal_above
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    None::<Div>
+                }
+            })
             .child(
                 div()
                     .flex_1()
@@ -2301,7 +2317,7 @@ impl Render for Browser {
             .children({
                 #[cfg(target_os = "linux")]
                 {
-                    terminal_panel
+                    terminal_below
                 }
                 #[cfg(not(target_os = "linux"))]
                 {

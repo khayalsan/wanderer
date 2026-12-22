@@ -90,6 +90,8 @@ pub mod windows_batch_review;
 pub mod windows_clipboard_inspection;
 
 pub mod appearance;
+#[cfg(target_os = "linux")]
+pub mod appearance_import_linux;
 pub mod legacy_appearance;
 #[cfg(target_os = "linux")]
 pub mod legacy_appearance_linux;

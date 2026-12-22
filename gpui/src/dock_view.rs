@@ -1,6 +1,52 @@
 use super::*;
 use wanderer_gpui::dock_placement::{Candidate, DragPlan, Geometry, Panel, Rect};
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct DockSurface {
+    origin: gpui::Point<gpui::Pixels>,
+    area: Rect,
+}
+
+impl DockSurface {
+    fn new(
+        viewport: gpui::Size<gpui::Pixels>,
+        inset: f32,
+        terminal_height: f32,
+        top_height: f32,
+    ) -> Self {
+        Self {
+            origin: point(
+                px(inset),
+                px(TITLE_HEIGHT + NAV_HEIGHT + inset + top_height),
+            ),
+            area: Rect::workspace(
+                (f32::from(viewport.width) - inset * 2.).max(0.),
+                (f32::from(viewport.height)
+                    - TITLE_HEIGHT
+                    - NAV_HEIGHT
+                    - terminal_height
+                    - inset * 2.)
+                    .max(0.),
+            ),
+        }
+    }
+
+    fn local(self, point: gpui::Point<gpui::Pixels>) -> (f32, f32) {
+        if cfg!(target_os = "linux") {
+            (
+                f32::from(point.x - self.origin.x),
+                f32::from(point.y - self.origin.y),
+            )
+        } else {
+            // Keep the existing coordinates on unverified desktop targets.
+            (
+                f32::from(point.x) - 8.,
+                f32::from(point.y) - TITLE_HEIGHT - NAV_HEIGHT - 8.,
+            )
+        }
+    }
+}
+
 pub(super) struct DockDrag {
     pub dock: Dock,
     source: Rect,
@@ -10,6 +56,7 @@ pub(super) struct DockDrag {
     y: f32,
     pub lifted: bool,
     original: DockLayout,
+    surface: DockSurface,
 }
 
 impl DockDrag {
@@ -44,16 +91,15 @@ impl DockDrag {
         }
     }
 
-    fn position(&mut self, pos: gpui::Point<gpui::Pixels>) {
-        (self.x, self.y) = local(pos);
+    fn position(&mut self, position: gpui::Point<gpui::Pixels>, surface: DockSurface) -> bool {
+        // A resize or panel change must not move an in-flight gesture into
+        // a different target coordinate system.
+        if cfg!(target_os = "linux") && self.surface != surface {
+            return false;
+        }
+        (self.x, self.y) = surface.local(position);
+        true
     }
-}
-
-fn local(pos: gpui::Point<gpui::Pixels>) -> (f32, f32) {
-    (
-        f32::from(pos.x) - 8.,
-        f32::from(pos.y) - TITLE_HEIGHT - NAV_HEIGHT - 8.,
-    )
 }
 
 pub(super) fn dock_slot(rect: Rect) -> Div {
@@ -66,22 +112,24 @@ pub(super) fn dock_slot(rect: Rect) -> Div {
 }
 
 impl Browser {
-    pub(super) fn dock_area(&self, window: &Window) -> Rect {
-        let viewport = window.viewport_size();
+    fn dock_surface(&self, window: &Window) -> DockSurface {
         #[cfg(target_os = "linux")]
-        let terminal_height = self.embedded_terminal_height(window);
+        let (term_height, top_height) = (
+            self.embedded_terminal_height(window),
+            self.embedded_terminal_top_height(window),
+        );
         #[cfg(not(target_os = "linux"))]
-        let terminal_height = 0.;
-        let frame_margin = self.settings.panel_layout().inset() * 2.;
-        Rect::workspace(
-            (f32::from(viewport.width) - frame_margin).max(0.),
-            (f32::from(viewport.height)
-                - TITLE_HEIGHT
-                - NAV_HEIGHT
-                - terminal_height
-                - frame_margin)
-                .max(0.),
+        let (term_height, top_height) = (0., 0.);
+        DockSurface::new(
+            window.viewport_size(),
+            self.settings.panel_layout().inset(),
+            term_height,
+            top_height,
         )
+    }
+
+    pub(super) fn dock_area(&self, window: &Window) -> Rect {
+        self.dock_surface(window).area
     }
 
     fn begin_dock_drag(
@@ -120,7 +168,8 @@ impl Browser {
         {
             return;
         }
-        let (x, y) = local(pos);
+        let surface = self.dock_surface(window);
+        let (x, y) = surface.local(pos);
         self.cancel_resize();
         self.cancel_dock_resize();
         self.cancel_tab_drag(cx);
@@ -136,6 +185,7 @@ impl Browser {
             y,
             lifted: false,
             original,
+            surface,
         });
         cx.notify();
     }
@@ -185,7 +235,7 @@ impl Browser {
             |_, _, _| (),
             move |_, (), window, _| {
                 let release = weak.clone();
-                window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, _, cx| {
+                window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, window, cx| {
                     if phase != DispatchPhase::Capture {
                         return;
                     }
@@ -194,10 +244,15 @@ impl Browser {
                             browser.cancel_dock_drag(cx);
                             return;
                         }
+                        let surface = browser.dock_surface(window);
                         let Some(gesture) = &mut browser.dock_drag else {
                             return;
                         };
-                        gesture.position(event.position);
+                        if !gesture.position(event.position, surface) {
+                            browser.cancel_dock_drag(cx);
+                            cx.stop_propagation();
+                            return;
+                        }
                         gesture.lifted |=
                             (gesture.x - gesture.start_x).hypot(gesture.y - gesture.start_y) > 6.;
                         cx.stop_propagation();
@@ -213,10 +268,10 @@ impl Browser {
                             return;
                         };
                         if gesture.lifted {
-                            gesture.position(event.position);
-                            let area = browser.dock_area(window);
-                            if let Some(next) =
-                                gesture.candidate(area, browser.state.other_id().is_some())
+                            let surface = browser.dock_surface(window);
+                            if gesture.position(event.position, surface)
+                                && let Some(next) = gesture
+                                    .candidate(surface.area, browser.state.other_id().is_some())
                             {
                                 browser.dock_layout = Some(next.layout);
                             }
@@ -229,5 +284,63 @@ impl Browser {
         )
         .absolute()
         .inset_0()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn terminal_above_only_translates_body_not_its_available_size() {
+        for inset in [0., 8.] {
+            let viewport = size(px(1200.), px(770.));
+            let bottom = DockSurface::new(viewport, inset, 228., 0.);
+            let top = DockSurface::new(viewport, inset, 228., 228.);
+            assert_eq!(bottom.area, top.area);
+            assert_eq!(f32::from(top.origin.y - bottom.origin.y), 228.);
+            assert_eq!(
+                top.local(point(px(inset + 100.), px(91. + inset + 228. + 35.))),
+                (100., 35.)
+            );
+            assert_eq!(
+                bottom.local(point(px(inset + 100.), px(91. + inset + 35.))),
+                (100., 35.)
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_dock_gesture_cannot_commit_under_a_relocated_body() {
+        let viewport = size(px(1200.), px(770.));
+        let before = DockSurface::new(viewport, 8., 228., 0.);
+        let after = DockSurface::new(viewport, 8., 228., 228.);
+        let mut drag = DockDrag {
+            dock: Dock::Places,
+            source: Rect::workspace(182., before.area.height),
+            start_x: 20.,
+            start_y: 20.,
+            x: 20.,
+            y: 20.,
+            lifted: true,
+            original: DockLayout::sides(182., 218.),
+            surface: before,
+        };
+        assert!(drag.position(point(px(80.), px(140.)), before));
+        assert_eq!((drag.x, drag.y), (72., 41.));
+        assert!(!drag.position(point(px(80.), px(140.)), after));
+        assert_eq!((drag.x, drag.y), (72., 41.));
+    }
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn legacy_dock_drag_origin_is_unchanged_on_other_targets() {
+        let viewport = size(px(1200.), px(770.));
+        let position = point(px(80.), px(140.));
+        for inset in [0., 8.] {
+            let surface = DockSurface::new(viewport, inset, 0., 0.);
+            assert_eq!(surface.local(position), (72., 41.));
+        }
     }
 }

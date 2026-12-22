@@ -169,6 +169,22 @@ impl Store {
         profile::load(&self.0, Preferences::valid)
     }
 
+    /// Bind this store's absent destination for explicit review on Linux.
+    /// Neither this method nor reading a transfer writes settings.
+    #[cfg(target_os = "linux")]
+    pub fn prepare_initial_import(
+        &self,
+        review: crate::legacy_appearance::ReviewPlan,
+    ) -> Result<
+        crate::appearance_import_linux::ReviewedInitialImport,
+        crate::appearance_import_linux::ImportError,
+    > {
+        if !review.candidate().is_some_and(Preferences::valid) {
+            return Err(crate::appearance_import_linux::ImportError::NoChange);
+        }
+        crate::appearance_import_linux::prepare(&self.0, review)
+    }
+
     pub fn save(&self, expected: Option<&Preferences>, prefs: &Preferences) -> io::Result<()> {
         profile::save(
             &self.0,
