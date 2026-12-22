@@ -5,8 +5,10 @@ mod appimage_view;
 mod batch_rename_view;
 #[cfg(all(test, target_os = "linux"))]
 mod browser_fence_test;
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(target_os = "linux")]
 mod viewport_fence;
+#[cfg(target_os = "linux")]
+mod measured_sort_view;
 mod desktop_open_view;
 #[cfg(target_os = "linux")]
 mod desktop_open_with_view;
@@ -249,6 +251,10 @@ fn axis_position(axis: Axis, point: gpui::Point<gpui::Pixels>) -> f32 {
 struct Browser {
     #[cfg(all(test, target_os = "linux"))]
     native_fence: Option<browser_fence_test::Probe>,
+    #[cfg(target_os = "linux")]
+    measured_tracker: Option<measured_sort_view::Tracker>,
+    #[cfg(target_os = "linux")]
+    measured_namespace: [u64; 2],
     home: Option<PathBuf>,
     home_error: Option<String>,
     focus: FocusHandle,
@@ -356,6 +362,10 @@ impl Browser {
         let mut browser = Self {
             #[cfg(all(test, target_os = "linux"))]
             native_fence: None,
+            #[cfg(target_os = "linux")]
+            measured_tracker: measured_sort_view::Tracker::x11(window, cx),
+            #[cfg(target_os = "linux")]
+            measured_namespace: [0; 2],
             home,
             home_error,
             focus,
@@ -1222,8 +1232,14 @@ impl Browser {
         #[cfg(not(target_os = "linux"))]
         let folder_size: Option<(String, &'static str)> = None;
         let accessible_size = folder_size.as_ref().map(|(_, label)| *label);
+        let row_namespace: SharedString = "file-row".into();
+        #[cfg(target_os = "linux")]
+        let row_namespace = match self.measured_namespace[zoom_owner(pane)] {
+            0 => row_namespace,
+            generation => format!("file-row-measured-{generation}").into(),
+        };
         div()
-            .id(("file-row", index))
+            .id((row_namespace, index))
             .when_some(accessible_size, |item, label| item.aria_description(label))
             .when_else(
                 display_only,
@@ -1733,6 +1749,11 @@ impl Browser {
                 probe: probe.weak(), origin: origin.clone(), pane, tab: active_tab, layout: view.layout,
                 location: location.clone(), order: order.clone(), geometry, scroll: scroll.clone(),
             });
+        #[cfg(target_os = "linux")]
+        let measured_body = self.measured_tracker.as_ref().filter(|_| selected)
+            .zip(selection_origin.as_ref()).map(|(tracker, origin)| {
+                (tracker.clone(), origin.clone(), order.clone(), scroll.clone())
+            });
         let file_location = current.clone();
         let label = tab.caption();
         let id = match pane {
@@ -2020,6 +2041,10 @@ impl Browser {
                                             #[cfg(all(test, target_os = "linux"))]
                                             if let Some(body) = &native_body {
                                                 body.paint(bounds, window);
+                                            }
+                                            #[cfg(target_os = "linux")]
+                                            if let Some((tracker, origin, order, scroll)) = &measured_body {
+                                                tracker.paint(pane, active_tab, origin, order, scroll, bounds, window);
                                             }
                                             window.on_mouse_event(
                                                 move |event: &ScrollEvent, phase, _, cx| {
@@ -2466,6 +2491,12 @@ impl Render for Browser {
         let measure = !rail_frozen && self.desktop_rail.needs_measurement(&rail_key);
 
         let root = div();
+        #[cfg(target_os = "linux")]
+        let root = root
+            .children(self.measured_tracker.as_ref().map(measured_sort_view::Tracker::capture))
+            .on_key_down(cx.listener(Browser::measured_key_down))
+            .on_key_up(cx.listener(Browser::measured_key_up))
+            .on_modifiers_changed(cx.listener(Browser::measured_modifiers));
         #[cfg(all(test, target_os = "linux"))]
         let root = root
             .children(self.native_fence.as_ref().map(browser_fence_test::Probe::capture))

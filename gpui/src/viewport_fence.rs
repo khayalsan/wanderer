@@ -180,6 +180,7 @@ impl<Hit> Fence<Hit> {
         })
     }
 
+    #[cfg(test)]
     pub(super) fn scroll_epoch(&self) -> u64 {
         self.scroll_epoch
     }

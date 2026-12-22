@@ -8,9 +8,9 @@ const MENU_HEIGHT: f32 = Sort::ALL.len() as f32 * 30. + 10.;
 const MARGIN: f32 = 8.;
 const REVEAL_SECONDS: f32 = 0.11;
 
-fn opens_above(top: f32, bottom: f32, viewport: f32) -> bool {
+fn opens_above(top: f32, bottom: f32, viewport: f32, extra: f32) -> bool {
     let below = viewport - MARGIN - bottom;
-    below < MENU_HEIGHT + GAP && top - MARGIN > below
+    below < MENU_HEIGHT + extra + GAP && top - MARGIN > below
 }
 
 fn reveal(progress: f32, reduced_motion: bool) -> (f32, f32) {
@@ -29,6 +29,17 @@ pub(super) struct SortPicker {
     cursor: Option<Sort>,
     started: Instant,
     above: bool,
+    #[cfg(target_os = "linux")]
+    pub(super) measured: Option<measured_sort_view::Candidate>,
+    #[cfg(target_os = "linux")]
+    measurement_cursor: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl SortPicker {
+    pub(super) fn highlighted_measurement(&self) -> Option<&measured_sort_view::Candidate> {
+        self.measured.as_ref().filter(|_| self.measurement_cursor)
+    }
 }
 
 impl Browser {
@@ -85,17 +96,31 @@ impl Browser {
         let view = self.state.active().tab().view;
         self.type_picker = None;
         self.focus.focus(window, cx);
+        let extra_height = 0.;
+        #[cfg(target_os = "linux")]
+        let measured = self.propose_measured_sort(window, cx);
+        #[cfg(target_os = "linux")]
+        let extra_height = if measured.is_some() {
+            30.
+        } else {
+            extra_height
+        };
         self.sort_menu = Some(SortPicker {
             origin,
             sort: view.sort,
             descending: view.descending,
             cursor: None,
+            #[cfg(target_os = "linux")]
+            measured,
+            #[cfg(target_os = "linux")]
+            measurement_cursor: false,
             started: Instant::now(),
             above: bounds.is_some_and(|b| {
                 opens_above(
                     f32::from(b.top()),
                     f32::from(b.bottom()),
                     f32::from(window.viewport_size().height),
+                    extra_height,
                 )
             }),
         });
@@ -108,8 +133,24 @@ impl Browser {
         };
         let sort = picker.cursor.unwrap_or(picker.sort);
         let index = Sort::ALL.iter().position(|&key| key == sort).unwrap_or(0);
-        picker.cursor =
-            Some(Sort::ALL[(index as isize + delta).rem_euclid(Sort::ALL.len() as isize) as usize]);
+        let count = Sort::ALL.len();
+        #[cfg(target_os = "linux")]
+        let (index, count) = (
+            if picker.measurement_cursor {
+                count
+            } else {
+                index
+            },
+            count + usize::from(picker.measured.is_some()),
+        );
+        let next = (index as isize + delta).rem_euclid(count as isize) as usize;
+        #[cfg(target_os = "linux")]
+        {
+            picker.measurement_cursor = next == Sort::ALL.len();
+        }
+        // Ordinary rows keep the existing Sort cursor. The separate row
+        // uses its own command guidance and never supplies an ordinary sort.
+        picker.cursor = Sort::ALL.get(next).copied();
         cx.notify();
         true
     }
@@ -118,6 +159,12 @@ impl Browser {
         let Some(picker) = self.sort_menu.as_ref() else {
             return false;
         };
+        #[cfg(target_os = "linux")]
+        if picker.highlighted_measurement().is_some() {
+            // Its visible M-then-A guidance stays in the menu. Do not apply a
+            // measured order, toggle ordinary Size, or fall through to Open.
+            return true;
+        }
         self.commit_sort_picker(picker.cursor.unwrap_or(picker.sort), window, cx);
         true
     }
@@ -206,6 +253,13 @@ impl Browser {
                 } else {
                     (Anchor::TopRight, 30. + gap)
                 };
+                let menu_width = 142.;
+                #[cfg(target_os = "linux")]
+                let menu_width = if picker.measured.is_some() {
+                    258.
+                } else {
+                    menu_width
+                };
                 root.child(
                     deferred(
                         anchored()
@@ -221,7 +275,7 @@ impl Browser {
                                     .occlude()
                                     .flex()
                                     .flex_col()
-                                    .w(px(142.))
+                                    .w(px(menu_width))
                                     .p_1()
                                     .rounded_md()
                                     .border_1()
@@ -256,19 +310,61 @@ impl Browser {
                                             })
                                             .when(committed, |row| row.child(direction))
                                             .on_mouse_move(cx.listener(|this, _, _, cx| {
-                                                if this
-                                                    .sort_menu
-                                                    .as_mut()
-                                                    .and_then(|picker| picker.cursor.take())
-                                                    .is_some()
-                                                {
-                                                    cx.notify();
+                                                if let Some(menu) = this.sort_menu.as_mut() {
+                                                    let changed = menu.cursor.take().is_some();
+                                                    #[cfg(target_os = "linux")]
+                                                    let changed = std::mem::take(
+                                                        &mut menu.measurement_cursor,
+                                                    ) || changed;
+                                                    if changed {
+                                                        cx.notify();
+                                                    }
                                                 }
                                             }))
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.commit_sort_picker(sort, window, cx);
                                             }))
-                                    })),
+                                    }))
+                                    .children({
+                                        #[cfg(target_os = "linux")]
+                                        {
+                                            picker.measured.as_ref().map(|candidate| {
+                                                let down = candidate.id.clone();
+                                                let up = candidate.id.clone();
+                                                button(
+                                                    cx,
+                                                    "measured-sort-option",
+                                                    candidate.label(),
+                                                )
+                                                .role(gpui::Role::MenuItem)
+                                                .aria_label("Use measured folder sizes")
+                                                .aria_description(candidate.explanation())
+                                                .aria_selected(picker.measurement_cursor)
+                                                .when(picker.measurement_cursor, |row| {
+                                                    row.bg(rgb(palette.control_hover))
+                                                        .aria_active_descendant()
+                                                })
+                                                .on_mouse_down(
+                                                    gpui::MouseButton::Left,
+                                                    cx.listener(move |this, event, _, _| {
+                                                        this.measured_mouse_down(&down, event);
+                                                    }),
+                                                )
+                                                .on_mouse_up(
+                                                    gpui::MouseButton::Left,
+                                                    cx.listener(move |this, event, window, cx| {
+                                                        this.measured_mouse_up(
+                                                            &up, event, window, cx,
+                                                        );
+                                                    }),
+                                                )
+                                            })
+                                        }
+                                        #[cfg(not(target_os = "linux"))]
+                                        {
+                                            None::<Stateful<Div>>
+                                        }
+                                    }),
                             ),
                     )
                     .priority(1),
@@ -283,9 +379,9 @@ mod tests {
 
     #[test]
     fn direction_uses_available_room() {
-        assert!(!opens_above(100., 130., 780.));
-        assert!(opens_above(640., 670., 780.));
-        assert!(!opens_above(12., 42., 100.));
+        assert!(!opens_above(100., 130., 780., 0.));
+        assert!(opens_above(640., 670., 780., 0.));
+        assert!(!opens_above(12., 42., 100., 0.));
     }
 
     #[test]

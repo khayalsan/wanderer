@@ -131,14 +131,12 @@ struct CompletedPaneSizes {
 }
 
 #[cfg(target_os = "linux")]
-#[allow(dead_code)] // Dormant until the exact native input and viewport adapter is verified.
-struct ReportedSort {
+pub(super) struct ReportedSort {
     report: Rc<CompletedPaneSizes>,
     prepared: PreparedPaneMeasuredOrder,
 }
 
 #[cfg(target_os = "linux")]
-#[allow(dead_code)] // No UI caller; this supplies only the model half of an explicit command.
 impl PaneDone {
     fn propose_order(&self, state: &Panes) -> Option<ReportedSort> {
         if self.order_applied
@@ -487,6 +485,26 @@ fn pane_sizes_summary(report: &GroupMeasurement) -> String {
 
 #[cfg(target_os = "linux")]
 impl Browser {
+    pub(super) fn propose_reported_order(&self) -> Option<ReportedSort> {
+        if self.settings.automatic_folder_sizes() {
+            return None;
+        }
+        self.folder_usage
+            .pane_done
+            .as_ref()?
+            .propose_order(&self.state)
+    }
+
+    pub(super) fn commit_reported_order(&mut self, order: ReportedSort) -> Option<bool> {
+        if self.settings.automatic_folder_sizes() {
+            return None;
+        }
+        self.folder_usage
+            .pane_done
+            .as_mut()?
+            .commit_order_after_input_gate(&mut self.state, order)
+    }
+
     pub(super) fn pane_size_tool_available(&self) -> bool {
         !self.settings.automatic_folder_sizes()
             && self.state.folder_types_origin().is_some()
