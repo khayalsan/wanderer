@@ -1,6 +1,7 @@
-//! Context actions on a confirmed visible row. Menu commands only open existing
+//! Context actions on confirmed visible file and sidebar rows. Menu commands only open existing
 //! checked workflows; no filesystem mutation is dispatched from the menu.
 use super::*;
+use crate::sidebar_view::Section;
 use wanderer_gpui::panes::EditPathOrigin;
 
 const WIDTH: f32 = 220.;
@@ -12,6 +13,7 @@ enum Command {
     OpenFolder,
     Preview,
     CopyOrMove,
+    RemovePin,
 }
 
 impl Command {
@@ -20,15 +22,43 @@ impl Command {
             Self::OpenFolder => "Open folder",
             Self::Preview => "Quick Preview",
             Self::CopyOrMove => "Copy / Move…",
+            Self::RemovePin => "Remove pin",
         }
     }
 }
 
-fn commands(kind: Kind) -> &'static [Command] {
-    match kind {
-        Kind::Folder => &[Command::OpenFolder],
-        Kind::File => &[Command::Preview, Command::CopyOrMove],
-        Kind::Link => &[],
+#[derive(Clone, Copy)]
+enum Subject {
+    FileRow(Kind),
+    Sidebar { section: Section, can_unpin: bool },
+}
+
+impl Subject {
+    fn actions(self) -> &'static [Command] {
+        match self {
+            Self::FileRow(Kind::Folder) => &[Command::OpenFolder],
+            Self::FileRow(Kind::File) => &[Command::Preview, Command::CopyOrMove],
+            Self::FileRow(Kind::Link) => &[],
+            Self::Sidebar {
+                section: Section::Pins,
+                can_unpin: true,
+            } => &[Command::OpenFolder, Command::RemovePin],
+            Self::Sidebar { .. } => &[Command::OpenFolder],
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::FileRow(_) => "File actions",
+            Self::Sidebar {
+                section: Section::Places,
+                ..
+            } => "Place actions",
+            Self::Sidebar {
+                section: Section::Pins,
+                ..
+            } => "Pinned folder actions",
+        }
     }
 }
 
@@ -44,7 +74,7 @@ fn menu_axis(pointer: f32, extent: f32, length: f32) -> f32 {
 pub(super) struct RowMenu {
     origin: EditPathOrigin,
     row: PathBuf,
-    kind: Kind,
+    subject: Subject,
     point: gpui::Point<gpui::Pixels>,
     focus: FocusHandle,
     current: usize,
@@ -98,11 +128,49 @@ impl Browser {
             return;
         };
         self.state.active_mut().tab_mut().chosen = Some(path.clone());
-        if commands(kind).is_empty() {
+        let subject = Subject::FileRow(kind);
+        if subject.actions().is_empty() {
             self.dismiss_row_menu(window, cx);
             cx.notify();
             return;
         }
+        self.open_row_menu(origin, path, subject, point, window, cx);
+    }
+
+    pub(super) fn sidebar_context(
+        &mut self,
+        section: Section,
+        path: PathBuf,
+        point: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace_modal_open() || !self.sidebar_row_current(section, &path) {
+            return;
+        }
+        let Some(origin) = self.state.edit_path_origin() else {
+            return;
+        };
+        let can_unpin = section == Section::Pins && self.sidebar_pin_can_remove(&path);
+        self.open_row_menu(
+            origin,
+            path,
+            Subject::Sidebar { section, can_unpin },
+            point,
+            window,
+            cx,
+        );
+    }
+
+    fn open_row_menu(
+        &mut self,
+        origin: EditPathOrigin,
+        row: PathBuf,
+        subject: Subject,
+        point: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.cancel_tab_drag(cx);
         self.cancel_sidebar_drag(cx);
         self.cancel_dock_drag(cx);
@@ -113,8 +181,8 @@ impl Browser {
         focus.focus(window, cx);
         self.row_menu = Some(RowMenu {
             origin,
-            row: path,
-            kind,
+            row,
+            subject,
             point,
             focus,
             current: 0,
@@ -150,30 +218,40 @@ impl Browser {
         };
         self.focus.focus(window, cx);
         cx.notify();
-        if !commands(menu.kind).contains(&command)
+        if !menu.subject.actions().contains(&command)
             || !self.state.is_edit_path_current(&menu.origin)
             || self.workspace_modal_open()
         {
             return;
         }
-        let tab = self.state.active().tab();
-        if tab.chosen.as_ref() != Some(&menu.row)
-            || !tab
-                .visible_rows()
-                .any(|row| row.path == menu.row && row.kind == menu.kind)
-        {
-            return;
+        match menu.subject {
+            Subject::FileRow(kind) => {
+                let tab = self.state.active().tab();
+                if tab.chosen.as_ref() != Some(&menu.row)
+                    || !tab
+                        .visible_rows()
+                        .any(|row| row.path == menu.row && row.kind == kind)
+                {
+                    return;
+                }
+            }
+            Subject::Sidebar { section, .. } => {
+                if !self.sidebar_row_current(section, &menu.row) {
+                    return;
+                }
+            }
         }
         match command {
             Command::OpenFolder => self.go(menu.row, Intent::Open, cx),
             Command::Preview => self.toggle_quick_preview(window, cx),
             Command::CopyOrMove => self.open_file_action_dialog(window, cx),
+            Command::RemovePin => self.remove_sidebar_pin(&menu.row, cx),
         }
     }
 
     pub(super) fn row_context_overlay(&self, window: &Window, cx: &Context<Self>) -> Option<Div> {
         let menu = self.row_menu.as_ref()?;
-        let actions = commands(menu.kind);
+        let actions = menu.subject.actions();
         let palette = workspace_palette::get(cx);
         let viewport = window.viewport_size();
         let width = (f32::from(viewport.width) - 2. * PADDING)
@@ -205,7 +283,7 @@ impl Browser {
                     panel(cx, palette.inspector)
                         .id("file-context-menu")
                         .role(gpui::Role::Menu)
-                        .aria_label("File actions")
+                        .aria_label(menu.subject.label())
                         .track_focus(&menu.focus)
                         .absolute()
                         .left(px(left))
@@ -219,7 +297,7 @@ impl Browser {
                             let Some(menu) = this.row_menu.as_mut() else {
                                 return;
                             };
-                            let actions = commands(menu.kind);
+                            let actions = menu.subject.actions();
                             let key = event.keystroke.key.as_str();
                             match key {
                                 "down" | "up" => {
@@ -280,8 +358,34 @@ mod tests {
 
     #[test]
     fn links_are_not_offered_follow_or_write_actions() {
-        assert!(commands(Kind::Link).is_empty());
-        assert_eq!(commands(Kind::Folder), &[Command::OpenFolder]);
-        assert!(commands(Kind::File).contains(&Command::Preview));
+        assert!(Subject::FileRow(Kind::Link).actions().is_empty());
+        assert_eq!(
+            Subject::FileRow(Kind::Folder).actions(),
+            &[Command::OpenFolder]
+        );
+        assert!(
+            Subject::FileRow(Kind::File)
+                .actions()
+                .contains(&Command::Preview)
+        );
+    }
+
+    #[test]
+    fn sidebar_actions_only_unpin_an_editable_pin() {
+        let place = Subject::Sidebar {
+            section: Section::Places,
+            can_unpin: true,
+        };
+        let pin = Subject::Sidebar {
+            section: Section::Pins,
+            can_unpin: true,
+        };
+        let read_only = Subject::Sidebar {
+            section: Section::Pins,
+            can_unpin: false,
+        };
+        assert_eq!(place.actions(), &[Command::OpenFolder]);
+        assert_eq!(pin.actions(), &[Command::OpenFolder, Command::RemovePin]);
+        assert_eq!(read_only.actions(), &[Command::OpenFolder]);
     }
 }

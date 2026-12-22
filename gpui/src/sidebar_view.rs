@@ -3,7 +3,13 @@ use gpui::{
     Bounds, Context, DispatchPhase, Div, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     Pixels, ScrollHandle, SharedString, Window, canvas, div, prelude::*, px, rgb,
 };
-use std::{cell::Cell, collections::HashMap, path::PathBuf, rc::Rc, time::Instant};
+use std::{
+    cell::Cell,
+    collections::HashMap,
+    path::{Path, PathBuf},
+    rc::Rc,
+    time::Instant,
+};
 use wanderer_gpui::{
     reorder::{Motion, Slot},
     sidebar::{self, Place, SidebarPrefs, SidebarStore},
@@ -70,8 +76,8 @@ impl RowsMotion {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Section {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Section {
     Places = 0,
     Pins = 1,
 }
@@ -111,6 +117,36 @@ impl Browser {
             });
         })
         .detach();
+    }
+
+    pub(super) fn sidebar_row_current(&self, section: Section, path: &Path) -> bool {
+        if self.tree.open {
+            return false;
+        }
+        let prefs = self.sidebar.preview.as_ref().unwrap_or(&self.sidebar.prefs);
+        match section {
+            Section::Places => self
+                .sidebar
+                .discovered
+                .iter()
+                .any(|place| place.path == path),
+            Section::Pins => prefs.pins().iter().any(|pin| pin == path),
+        }
+    }
+
+    pub(super) fn sidebar_pin_can_remove(&self, path: &Path) -> bool {
+        self.sidebar.store.is_some()
+            && !self.sidebar.saving
+            && self.sidebar_row_current(Section::Pins, path)
+            && self.sidebar.prefs.pins().iter().any(|pin| pin == path)
+    }
+
+    pub(super) fn remove_sidebar_pin(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if self.sidebar_pin_can_remove(path) {
+            // Edit just the checked profile entry. Never open or delete the
+            // underlying folder as part of removing a bookmark.
+            self.edit_sidebar(cx, |prefs, _| prefs.unpin(path));
+        }
     }
 
     fn edit_sidebar(
@@ -458,6 +494,7 @@ impl Browser {
         let id: SharedString = format!("{kind}:{}", path.display()).into();
         let open = path.clone();
         let remove = path.clone();
+        let context = path.clone();
         let move_row = |name: &'static str, glyph: &'static str, delta: isize, enabled: bool| {
             let path = path.clone();
             button(cx, name, glyph)
@@ -480,6 +517,13 @@ impl Browser {
             .flex()
             .min_w_0()
             .items_center()
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.sidebar_context(section, context.clone(), event.position, window, cx);
+                }),
+            )
             .child(
                 button(cx, "open", "")
                     .flex_1()
@@ -527,7 +571,7 @@ impl Browser {
                         .flex_shrink_0()
                         .aria_label("Remove pin")
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.edit_sidebar(cx, |prefs, _| prefs.unpin(&remove));
+                            this.remove_sidebar_pin(&remove, cx);
                         })),
                 )
             })
