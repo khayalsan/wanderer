@@ -311,3 +311,5 @@ The preview focuses on browsing: tabs, independently navigable split panes, hist
 - A dormant native Tag labels format preserves canonical names, stable IDs, and order without accepting assignments, paths, or unknown fields. This codec does not read or write profiles, import 1.5 data, or add any user-facing controls.
 
 - The active pane’s List/Grid control shows themed mouse hover hints without changing visible labels or shortcut/Tab activation. Linux/X11 checks verified the small overlay, exact idle restoration, and dismissal when switching pane, opening Settings, resizing, or losing window focus. Native Windows, Wayland, and touch were not tested.
+
+- The native label revisions prototype can validate and read a checked private Linux store while holding its existing shared lock. It never creates or changes a profile. No Settings control, 1.5 import or file associations are connected.
