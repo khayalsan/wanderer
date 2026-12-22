@@ -23,6 +23,8 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+pub(crate) mod append;
+
 const STORE: &str = "tag-labels";
 const LOCK: &str = "commit.lock";
 
@@ -43,9 +45,12 @@ pub(crate) enum ReadError {
 /// The ordinary native profile selection, not a content- or user-selected
 /// arbitrary source. Do not canonicalize a symlinked HOME before the OS fence.
 pub(crate) fn read_current() -> Result<Snapshot, ReadError> {
+    read_under(Path::new(paths::ROOT), &configured_profile()?, || {})
+}
+
+fn configured_profile() -> Result<PathBuf, ReadError> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    let profile = profile::directory(home.as_deref()).ok_or(ReadError::Refused)?;
-    read_under(Path::new(paths::ROOT), &profile, || {})
+    profile::directory(home.as_deref()).ok_or(ReadError::Refused)
 }
 
 fn exact_absolute(path: &Path) -> bool {
@@ -269,9 +274,13 @@ impl Store {
     }
 
     fn still_bound(&self, anchor: &Path, profile: &Path) -> bool {
-        self.fingerprint().is_ok_and(|stamp| stamp == self.original)
+        self.still_bound_at(anchor, profile, &self.original)
+    }
+
+    fn still_bound_at(&self, anchor: &Path, profile: &Path, at: &Stamp) -> bool {
+        self.fingerprint().is_ok_and(|stamp| stamp == *at)
             && matches!(bind(anchor, profile), Ok(Bound::Store(current))
-                if current.chain == self.chain && current.original == self.original)
+                if current.chain == self.chain && current.original == *at)
     }
 
     fn slot(&self, name: &str, max_len: usize) -> Result<(File, Stamp), ReadError> {
@@ -364,20 +373,79 @@ struct Frozen {
 impl Frozen {
     fn recheck(&self, store: &Store) -> Result<(), ReadError> {
         self.held.verify(store)?;
-        let mut buf = [0; 8192];
-        for (index, original) in self.bytes.chunks(buf.len()).enumerate() {
-            let offset = (index * buf.len()) as u64;
-            let next = &mut buf[..original.len()];
-            self.held
-                .file
-                .read_exact_at(next, offset)
-                .map_err(|_| ReadError::Changed)?;
-            if next != original {
-                return Err(ReadError::Changed);
-            }
-        }
+        read_matches(&self.held.file, &self.bytes)?;
         self.held.verify(store)
     }
+}
+
+fn read_matches(file: &File, bytes: &[u8]) -> Result<(), ReadError> {
+    let mut buf = [0; 8192];
+    for (index, original) in bytes.chunks(buf.len()).enumerate() {
+        let offset = (index * buf.len()) as u64;
+        let next = &mut buf[..original.len()];
+        file.read_exact_at(next, offset)
+            .map_err(|_| ReadError::Changed)?;
+        if next != original {
+            return Err(ReadError::Changed);
+        }
+    }
+    Ok(())
+}
+
+/// The caller privately holds the exact store lock, and supplied its checked
+/// roster from within that hold. This routine never acquires its own lock.
+struct Scan {
+    index: Index,
+    records: Vec<Frozen>,
+    bad: Option<FormatError>,
+}
+
+fn scan_locked(store: &Store, roster: &Roster) -> Result<Scan, ReadError> {
+    let mut index = Index::default();
+    let mut records = Vec::with_capacity(roster.slots.len());
+    let mut bad = None;
+    // At most 256 held record descriptors and 12 MiB of frozen bytes.
+    for slot in &roster.slots {
+        let frozen = HeldFile::open(store, slot.filename(), MAX_RECORD_BYTES)?.freeze(store)?;
+        let validated = index.add(slot.number(), &frozen.bytes);
+        records.push(frozen);
+        if let Err(error) = validated {
+            bad = Some(error);
+            break;
+        }
+    }
+    Ok(Scan {
+        index,
+        records,
+        bad,
+    })
+}
+
+impl Scan {
+    fn recheck(&self, store: &Store) -> Result<(), ReadError> {
+        for entry in &self.records {
+            entry.recheck(store)?;
+        }
+        Ok(())
+    }
+
+    fn complete(&self) -> Result<(), ReadError> {
+        self.bad
+            .map_or(Ok(()), |error| Err(ReadError::Malformed(error)))
+    }
+}
+
+fn shared_lock(store: &Store, roster: &Roster) -> Result<HeldFile, ReadError> {
+    if !roster.lock {
+        return Err(ReadError::Malformed(FormatError::MissingLock));
+    }
+    let lock = HeldFile::open(store, LOCK.to_owned(), 0)?;
+    lock.file.try_lock_shared().map_err(|error| match error {
+        TryLockError::WouldBlock => ReadError::Busy,
+        TryLockError::Error(_) => ReadError::Refused,
+    })?;
+    lock.verify(store)?;
+    Ok(lock)
 }
 
 fn read_under(
@@ -397,44 +465,19 @@ fn read_under(
         Bound::Store(store) => store,
     };
     let roster = store.roster()?;
-    if !roster.lock {
-        return Err(ReadError::Malformed(FormatError::MissingLock));
-    }
-    let lock = HeldFile::open(&store, LOCK.to_owned(), 0)?;
-    lock.file.try_lock_shared().map_err(|error| match error {
-        TryLockError::WouldBlock => ReadError::Busy,
-        TryLockError::Error(_) => ReadError::Refused,
-    })?;
-    lock.verify(&store)?;
+    let lock = shared_lock(&store, &roster)?;
     if !store.still_bound(anchor, profile) || !store.roster().is_ok_and(|next| next == roster) {
         return Err(ReadError::Changed);
     }
-    let mut index = Index::default();
-    let mut records = Vec::with_capacity(roster.slots.len());
-    let mut bad = None;
-    // The roster caps live record descriptors, and each checked length caps
-    // allocation: at most 256 records and 12 MiB of frozen bytes plus scratch.
-    for slot in &roster.slots {
-        let frozen = HeldFile::open(&store, slot.filename(), MAX_RECORD_BYTES)?.freeze(&store)?;
-        let validated = index.add(slot.number(), &frozen.bytes);
-        records.push(frozen);
-        if let Err(error) = validated {
-            bad = Some(error);
-            break;
-        }
-    }
+    let scan = scan_locked(&store, &roster)?;
     before_recheck();
-    for entry in &records {
-        entry.recheck(&store)?;
-    }
+    scan.recheck(&store)?;
     lock.verify(&store)?;
     if !store.roster().is_ok_and(|next| next == roster) || !store.still_bound(anchor, profile) {
         return Err(ReadError::Changed);
     }
-    if let Some(error) = bad {
-        return Err(ReadError::Malformed(error));
-    }
-    match index.into_latest().map_err(ReadError::Malformed)? {
+    scan.complete()?;
+    match scan.index.into_latest().map_err(ReadError::Malformed)? {
         Some(head) => Ok(Snapshot::Revision(head)),
         None => Ok(Snapshot::Empty),
     }
