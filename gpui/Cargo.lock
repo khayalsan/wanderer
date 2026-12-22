@@ -5333,6 +5333,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "libc",
+ "libloading",
  "raw-window-handle",
  "serde",
  "serde_json",

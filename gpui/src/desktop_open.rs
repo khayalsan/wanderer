@@ -28,3 +28,21 @@ pub fn supports_default_document(path: &std::path::Path) -> bool {
 pub fn open_default_document(path: &std::path::Path) -> Result<(), String> {
     crate::desktop_open_windows::open_default_document(path)
 }
+
+/// Lexical hint only; the worker must still run the full document guard.
+#[cfg(target_os = "linux")]
+pub fn supports_linux_default(path: &std::path::Path) -> bool {
+    path.is_absolute()
+        && !["/proc", "/sys", "/dev"]
+            .iter()
+            .any(|root| path.starts_with(root))
+        && path.to_str().is_some_and(|name| !name.contains('\0'))
+        && !crate::desktop_document_linux::is_program_extension(path)
+}
+
+/// Explicit Linux default-app handoff. This reads only through the shared
+/// checked document guard. Call on a worker after the user chooses Open.
+#[cfg(target_os = "linux")]
+pub fn open_default_document(path: &std::path::Path) -> Result<(), String> {
+    crate::gio_document_linux::open(path)
+}

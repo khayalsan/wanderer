@@ -265,6 +265,8 @@ struct Browser {
     appimage_dialog_id: u64,
     desktop_terminal: desktop_terminal_view::DesktopTerminal,
     #[cfg(target_os = "linux")]
+    default_document: desktop_open_view::DefaultDocument,
+    #[cfg(target_os = "linux")]
     terminal: Option<terminal_view::TerminalPane>,
     #[cfg(target_os = "linux")]
     terminal_height_preference: Option<f32>,
@@ -357,6 +359,8 @@ impl Browser {
             settings,
             _appearance_subscription: cx.observe_window_appearance(window, |_, _, cx| cx.notify()),
             desktop_terminal,
+            #[cfg(target_os = "linux")]
+            default_document: Default::default(),
             session,
             tab_motion: Default::default(),
             tab_scroll: gpui::ScrollHandle::new(),
@@ -577,13 +581,20 @@ impl Browser {
     }
     fn open_selection(&mut self, cx: &mut Context<Self>) {
         let tab = self.state.active().tab();
-        let target = tab.chosen.as_ref().and_then(|chosen| {
-            tab.visible_rows()
-                .find(|row| &row.path == chosen && row.kind == Kind::Folder)
-                .map(|row| row.path.clone())
-        });
-        if let Some(path) = target {
-            self.go(path, Intent::Open, cx);
+        let target = tab
+            .chosen
+            .as_ref()
+            .filter(|_| !tab.pending)
+            .and_then(|chosen| {
+                tab.visible_rows()
+                    .find(|row| &row.path == chosen)
+                    .map(|row| (row.kind, row.path.clone()))
+            });
+        match target {
+            Some((Kind::Folder, path)) => self.go(path, Intent::Open, cx),
+            #[cfg(target_os = "linux")]
+            Some((Kind::File, path)) => self.open_linux_document(path, cx),
+            _ => {}
         }
     }
 
@@ -1194,7 +1205,6 @@ impl Browser {
             .get(pane)
             .is_some_and(|workspace| workspace.tab().chosen.as_ref() == Some(&row.path));
         let path = row.path.clone();
-        let is_folder = row.kind == Kind::Folder;
         let menu_path = path.clone();
         let icon = |width| self.preview_icon(pane, row, width, cx);
         div()
@@ -1269,8 +1279,8 @@ impl Browser {
                         return;
                     }
                     tab.chosen = Some(path.clone());
-                    if is_folder && event.click_count() > 1 {
-                        this.go(path.clone(), Intent::Open, cx);
+                    if event.click_count() > 1 {
+                        this.open_selection(cx);
                     } else {
                         cx.notify();
                     }
@@ -1493,6 +1503,8 @@ impl Browser {
                     format!("{count} items")
                 }
             });
+        #[cfg(target_os = "linux")]
+        let status = self.linux_document_status(pane).unwrap_or(status);
         let find = self
             .find
             .get(&(pane, active_tab))

@@ -111,6 +111,8 @@ pub mod folder_compare;
 pub mod folder_tree;
 pub mod folder_usage;
 pub mod folder_view;
+#[cfg(target_os = "linux")]
+mod gio_document_linux;
 pub mod move_core;
 pub mod named_workspaces;
 pub mod navigation;
@@ -132,8 +134,8 @@ mod operation_journal;
 #[path = "../../src-tauri/src/operation_linux_io.rs"]
 mod operation_linux_io;
 pub mod pane_zoom;
-pub mod path_suggestions;
 pub mod panes;
+pub mod path_suggestions;
 mod profile;
 pub mod quick_preview;
 pub mod reorder;

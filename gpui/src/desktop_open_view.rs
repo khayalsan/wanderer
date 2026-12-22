@@ -1,5 +1,12 @@
 use super::*;
 
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+pub(super) struct DefaultDocument {
+    opening: Option<PathBuf>,
+    status: Option<(PathBuf, String)>,
+}
+
 impl Browser {
     pub(super) fn open_with_control(&self, row: &Row, cx: &Context<Self>) -> Option<Stateful<Div>> {
         #[cfg(target_os = "windows")]
@@ -76,5 +83,59 @@ impl Browser {
         })
         .detach();
         cx.notify();
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Browser {
+    pub(super) fn open_linux_document(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let tab = self.state.active().tab();
+        if self.default_document.opening.is_some()
+            || self.workspace_modal_open()
+            || tab.pending
+            || tab.chosen.as_ref() != Some(&path)
+            || !tab
+                .visible_rows()
+                .any(|row| row.kind == Kind::File && row.path == path)
+            || !wanderer_gpui::desktop_open::supports_linux_default(&path)
+        {
+            return;
+        }
+        self.default_document.opening = Some(path.clone());
+        self.default_document.status = None;
+        let job = cx.background_executor().spawn(async move {
+            let result = wanderer_gpui::desktop_open::open_default_document(&path);
+            (path, result)
+        });
+        cx.spawn(async move |browser, cx| {
+            let (path, result) = job.await;
+            let _ = browser.update(cx, |this, cx| {
+                if this.default_document.opening.as_ref() == Some(&path) {
+                    this.default_document.opening = None;
+                    this.default_document.status = Some((
+                        path,
+                        result.map_or_else(
+                            |error| error,
+                            |_| "Open requested from the default app.".into(),
+                        ),
+                    ));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(super) fn linux_document_status(&self, pane: PaneId) -> Option<String> {
+        let chosen = self.state.get(pane)?.tab().chosen.as_ref()?;
+        if self.default_document.opening.as_ref() == Some(chosen) {
+            return Some("Opening document…".into());
+        }
+        self.default_document
+            .status
+            .as_ref()
+            .filter(|(path, _)| path == chosen)
+            .map(|(_, message)| message.clone())
     }
 }

@@ -139,7 +139,7 @@ fn desktop_header(data: &[u8]) -> bool {
         .is_some_and(|line| line == b"[Desktop Entry]")
 }
 
-fn is_program_extension(path: &Path) -> bool {
+pub(crate) fn is_program_extension(path: &Path) -> bool {
     let suffix = path
         .extension()
         .and_then(|value| value.to_str())

@@ -11,6 +11,8 @@ const PADDING: f32 = 6.;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Command {
     OpenFolder,
+    #[cfg(target_os = "linux")]
+    OpenDocument,
     Preview,
     CopyOrMove,
     RemovePin,
@@ -24,6 +26,8 @@ impl Command {
     fn label(self) -> &'static str {
         match self {
             Self::OpenFolder => "Open folder",
+            #[cfg(target_os = "linux")]
+            Self::OpenDocument => "Open document",
             Self::Preview => "Quick Preview",
             Self::CopyOrMove => "Copy / Move…",
             Self::RemovePin => "Remove pin",
@@ -37,17 +41,35 @@ impl Command {
 
 #[derive(Clone, Copy)]
 enum Subject {
-    FileRow(Kind),
+    FileRow {
+        kind: Kind,
+        #[cfg(target_os = "linux")]
+        can_open_document: bool,
+    },
     Background,
-    Sidebar { section: Section, can_unpin: bool },
+    Sidebar {
+        section: Section,
+        can_unpin: bool,
+    },
 }
 
 impl Subject {
     fn actions(self) -> &'static [Command] {
         match self {
-            Self::FileRow(Kind::Folder) => &[Command::OpenFolder],
-            Self::FileRow(Kind::File) => &[Command::Preview, Command::CopyOrMove],
-            Self::FileRow(Kind::Link) => &[],
+            Self::FileRow {
+                kind: Kind::Folder, ..
+            } => &[Command::OpenFolder],
+            #[cfg(target_os = "linux")]
+            Self::FileRow {
+                kind: Kind::File,
+                can_open_document: true,
+            } => &[Command::OpenDocument, Command::Preview, Command::CopyOrMove],
+            Self::FileRow {
+                kind: Kind::File, ..
+            } => &[Command::Preview, Command::CopyOrMove],
+            Self::FileRow {
+                kind: Kind::Link, ..
+            } => &[],
             Self::Background => &[
                 #[cfg(target_os = "linux")]
                 Command::NewFolder,
@@ -64,7 +86,7 @@ impl Subject {
 
     fn label(self) -> &'static str {
         match self {
-            Self::FileRow(_) => "File actions",
+            Self::FileRow { .. } => "File actions",
             Self::Background => "Folder actions",
             Self::Sidebar {
                 section: Section::Places,
@@ -144,7 +166,11 @@ impl Browser {
             return;
         };
         self.state.active_mut().tab_mut().chosen = Some(path.clone());
-        let subject = Subject::FileRow(kind);
+        let subject = Subject::FileRow {
+            kind,
+            #[cfg(target_os = "linux")]
+            can_open_document: wanderer_gpui::desktop_open::supports_linux_default(&path),
+        };
         if subject.actions().is_empty() {
             self.dismiss_row_menu(window, cx);
             cx.notify();
@@ -256,7 +282,7 @@ impl Browser {
             return;
         }
         match menu.subject {
-            Subject::FileRow(kind) => {
+            Subject::FileRow { kind, .. } => {
                 let tab = self.state.active().tab();
                 if tab.chosen.as_ref() != Some(&menu.row)
                     || !tab
@@ -279,6 +305,8 @@ impl Browser {
         }
         match command {
             Command::OpenFolder => self.go(menu.row, Intent::Open, cx),
+            #[cfg(target_os = "linux")]
+            Command::OpenDocument => self.open_linux_document(menu.row, cx),
             Command::Preview => self.toggle_quick_preview(window, cx),
             Command::CopyOrMove => self.open_file_action_dialog(window, cx),
             Command::RemovePin => self.remove_sidebar_pin(&menu.row, cx),
@@ -398,15 +426,32 @@ mod tests {
 
     #[test]
     fn links_are_not_offered_follow_or_write_actions() {
-        assert!(Subject::FileRow(Kind::Link).actions().is_empty());
+        assert!(
+            Subject::FileRow {
+                kind: Kind::Link,
+                #[cfg(target_os = "linux")]
+                can_open_document: false
+            }
+            .actions()
+            .is_empty()
+        );
         assert_eq!(
-            Subject::FileRow(Kind::Folder).actions(),
+            Subject::FileRow {
+                kind: Kind::Folder,
+                #[cfg(target_os = "linux")]
+                can_open_document: false
+            }
+            .actions(),
             &[Command::OpenFolder]
         );
         assert!(
-            Subject::FileRow(Kind::File)
-                .actions()
-                .contains(&Command::Preview)
+            Subject::FileRow {
+                kind: Kind::File,
+                #[cfg(target_os = "linux")]
+                can_open_document: false
+            }
+            .actions()
+            .contains(&Command::Preview)
         );
     }
 
