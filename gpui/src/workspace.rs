@@ -1,6 +1,6 @@
 use crate::{
     folder_types::{FolderTypes, TypeChoices},
-    folder_view::FolderView,
+    folder_view::{Filter, FolderView},
     navigation::{Location, Row},
     visible_selection::VisibleSelection,
 };
@@ -348,6 +348,27 @@ impl Tab {
             self.advance_ordinary_selection();
         }
         true
+    }
+
+    /// A checked Search reveal nominates a visual row, not a file-action
+    /// target. Only called after the exact public result was committed.
+    pub(crate) fn show_search_reveal(&mut self, hit: &Path) -> Option<usize> {
+        let row = self
+            .location
+            .as_ref()?
+            .rows
+            .iter()
+            .find(|row| row.path == hit)?;
+        let selection = VisibleSelection::from_projected_rows(std::iter::once(row), None);
+        if self.chosen.take().is_some() {
+            self.advance_ordinary_selection();
+        }
+        self.visual_selection = Some(selection);
+        self.view.filter = Filter::All;
+        self.folder_types = FolderTypes::default();
+        self.query.clear();
+        self.refresh_view();
+        self.display_index(hit)
     }
 
     pub fn query(&self) -> &str {

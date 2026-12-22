@@ -440,37 +440,6 @@ impl Browser {
     }
 
     fn go_in(&mut self, pane: PaneId, path: PathBuf, intent: Intent, cx: &mut Context<Self>) {
-        self.go_in_with_reveal(pane, path, intent, None, cx);
-    }
-
-    fn go_in_with_reveal(
-        &mut self,
-        pane: PaneId,
-        path: PathBuf,
-        intent: Intent,
-        reveal: Option<(PathBuf, usize)>,
-        cx: &mut Context<Self>,
-    ) {
-        let target = path.clone();
-        self.go_in_with_reader(
-            pane,
-            path,
-            intent,
-            reveal,
-            move |home| navigation::read_location(&home, &target),
-            cx,
-        );
-    }
-
-    fn go_in_with_reader(
-        &mut self,
-        pane: PaneId,
-        path: PathBuf,
-        intent: Intent,
-        reveal: Option<(PathBuf, usize)>,
-        read: impl FnOnce(PathBuf) -> Result<navigation::Location, String> + Send + 'static,
-        cx: &mut Context<Self>,
-    ) {
         self.sort_menu = None;
         let Some(home) = self.home.clone() else {
             return;
@@ -478,13 +447,13 @@ impl Browser {
         let Some(request) = self.state.begin(pane, path.clone(), intent) else {
             return;
         };
-        let parent = path.clone();
-        let background = cx.background_executor().spawn(async move { read(home) });
+        let background = cx
+            .background_executor()
+            .spawn(async move { navigation::read_location(&home, &path) });
         cx.spawn(async move |this, cx| {
             let response = background.await;
             let _ = this.update(cx, |browser, cx| {
                 let key = (request.pane, request.ticket.tab);
-                let succeeded = response.is_ok();
                 let reset = response.as_ref().is_ok_and(|folder| {
                     browser
                         .state
@@ -497,49 +466,6 @@ impl Browser {
                     if reset {
                         browser.scroll.remove(&key);
                         browser.find.remove(&key);
-                    }
-                    if succeeded && let Some((hit, stride)) = reveal {
-                        let mut selected = None;
-                        if let Some(tab) = browser
-                            .state
-                            .get_mut(key.0)
-                            .filter(|workspace| workspace.active == key.1)
-                            .map(|workspace| workspace.tab_mut())
-                        {
-                            if tab
-                                .location
-                                .as_ref()
-                                .is_some_and(|folder| folder.path == parent)
-                            {
-                                if tab.location.as_ref().is_some_and(|folder| {
-                                    folder
-                                        .rows
-                                        .iter()
-                                        .any(|row| row.path == hit && row.kind != Kind::Link)
-                                }) {
-                                    let changed_filter = tab.view.filter != Filter::All;
-                                    tab.view.filter = Filter::All;
-                                    if !tab.set_query(String::new()) && changed_filter {
-                                        tab.refresh_view();
-                                    }
-                                    if tab.choose_visible_single(&hit) {
-                                        selected = tab.display_index(&hit);
-                                    }
-                                } else {
-                                    tab.error = Some(
-                                        "Search result changed or is hidden in this folder.".into(),
-                                    );
-                                }
-                            }
-                        }
-                        if let Some(index) = selected {
-                            browser.find.remove(&key);
-                            browser
-                                .scroll
-                                .entry(key)
-                                .or_default()
-                                .scroll_to_item(index / stride.max(1), ScrollStrategy::Top);
-                        }
                     }
                     cx.notify();
                 }
@@ -1358,6 +1284,52 @@ impl Browser {
     }
 }
 
+fn empty_details(palette: wanderer_gpui::theme_palette::Palette) -> Div {
+    const INFO: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01" stroke-width="2.6"/></svg>"#;
+    div()
+        .flex_1()
+        .min_h_0()
+        .min_w_0()
+        .w_full()
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .text_center()
+        .px_2()
+        .child(
+            div()
+                .size(px(55.))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(16.))
+                .bg(rgb(palette.preview))
+                .child(
+                    gpui::svg()
+                        .data(INFO)
+                        .size(px(28.))
+                        .text_color(rgb(palette.symbol)),
+                ),
+        )
+        .child(
+            div()
+                .mt_4()
+                .text_sm()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child("Nothing selected"),
+        )
+        .child(
+            div()
+                .mt_1()
+                .text_xs()
+                .text_color(rgb(palette.muted))
+                .child("Choose a file or folder to see its details here."),
+        )
+}
+
 fn selection_details(summary: wanderer_gpui::workspace::SelectionSummary) -> [Option<String>; 2] {
     let kinds = [
         (summary.files, "file"),
@@ -2046,6 +2018,7 @@ impl Render for Browser {
             .filter(|(dock, _)| *dock == Dock::Details)
             .map(|(_, rect)| rect)
             .or_else(|| frame.panel(Panel::Dock(Dock::Details)));
+        let details_empty = chosen.is_none() && visual_count == 0;
         let details_view = || {
             self.workspace_panel(cx, palette.inspector)
                 .size_full()
@@ -2060,13 +2033,16 @@ impl Render for Browser {
                     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
                     { None::<Div> }
                 })
-                .child(div().truncate().child(
-                    if visual_count > 0 && tab.visual_selection_active() {
-                        format!("{visual_count} selected")
-                    } else {
-                        chosen.map_or("Nothing selected".into(), |row| row.name.clone())
-                    },
-                ))
+                .when(details_empty, |panel| panel.child(empty_details(palette)))
+                .when(!details_empty, |panel| {
+                    panel.child(div().truncate().child(
+                        if visual_count > 0 && tab.visual_selection_active() {
+                            format!("{visual_count} selected")
+                        } else {
+                            chosen.map_or("Nothing selected".into(), |row| row.name.clone())
+                        },
+                    ))
+                })
                 .children(
                     tab.visual_selection_summary()
                         .into_iter()

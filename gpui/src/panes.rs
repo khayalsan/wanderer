@@ -3,7 +3,7 @@
 use crate::{
     folder_types::FolderTypes,
     folder_view::FolderView,
-    navigation::Location,
+    navigation::{Kind, Location},
     workspace::{Intent, Request, SelectionEdit, TabId, Workspace},
 };
 use std::{
@@ -90,6 +90,24 @@ impl EditPathOrigin {
 
     pub fn key(&self) -> (PaneId, TabId) {
         (self.pane, self.tab)
+    }
+}
+
+/// Scoped to uninterrupted activation of the current checked folder.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SearchRevealOrigin {
+    location: EditPathOrigin,
+    pane_activation: u64,
+    tab_activation: u64,
+}
+
+impl SearchRevealOrigin {
+    pub fn folder(&self) -> &Path {
+        self.location.base()
+    }
+
+    pub fn key(&self) -> (PaneId, TabId) {
+        self.location.key()
     }
 }
 
@@ -315,6 +333,47 @@ impl Panes {
             revision: tab.navigation_revision(),
             base: location.path.clone(),
         })
+    }
+
+    pub fn search_reveal_origin(&self) -> Option<SearchRevealOrigin> {
+        Some(SearchRevealOrigin {
+            location: self.edit_path_origin()?,
+            pane_activation: self.active_revision,
+            tab_activation: self.active().activation(),
+        })
+    }
+
+    pub fn is_search_reveal_current(&self, origin: &SearchRevealOrigin) -> bool {
+        self.search_reveal_origin().as_ref() == Some(origin)
+    }
+
+    /// No navigation, filter changes, or ordinary-action nomination on a
+    /// stale or missing result. The caller supplies a newly checked listing.
+    pub fn commit_search_reveal(
+        &mut self,
+        origin: &SearchRevealOrigin,
+        location: Location,
+        parent: &Path,
+        hit: &Path,
+        kind: Kind,
+    ) -> Option<usize> {
+        if !self.is_search_reveal_current(origin)
+            || location.path != parent
+            || hit.parent() != Some(parent)
+            || kind == Kind::Link
+            || !location
+                .rows
+                .iter()
+                .any(|row| row.path == hit && row.kind == kind)
+        {
+            return None;
+        }
+        let (pane, _) = origin.key();
+        let read = self.begin(pane, parent.to_owned(), Intent::Open)?;
+        if !self.finish(read, Ok(location)) {
+            return None;
+        }
+        self.active_mut().tab_mut().show_search_reveal(hit)
     }
 
     pub fn ordinary_selection_origin(
@@ -859,6 +918,159 @@ mod tests {
         let next = panes.begin(pane, "/another".into(), Intent::Open).unwrap();
         assert!(panes.finish(next, Ok(location("/another"))));
         assert!(!panes.active().tab().folder_types().is_active());
+    }
+
+    #[test]
+    fn checked_search_reveal_clears_only_source_projection_and_is_visual_only() {
+        use crate::folder_view::Filter;
+        let mut panes = Panes::new();
+        let left = PaneId::Primary;
+        let parent = Path::new("/fixture");
+        let hit = parent.join("notes.csv");
+        let old = parent.join("summary.txt");
+        open_listed_fixture(&mut panes, left);
+        let right = panes.open_split();
+        assert!(panes.activate(right));
+        let types_origin = panes.folder_types_origin().unwrap();
+        let txt = FolderTypes::checked(false, [".txt"]).unwrap();
+        assert!(panes.set_folder_types(&types_origin, txt.clone()));
+        panes.active_mut().tab_mut().set_query("notes".into());
+        let peer = panes.active().tab().visible_order();
+        assert!(panes.activate(left));
+        let types_origin = panes.folder_types_origin().unwrap();
+        assert!(panes.set_folder_types(&types_origin, txt.clone()));
+        let tab = panes.active_mut().tab_mut();
+        tab.view.filter = Filter::Files;
+        tab.set_query("summary".into());
+        let choice = panes.visual_selection_origin(left).unwrap();
+        assert!(panes.choose_visible_single(&choice, &old));
+        let (ordinary, _) = panes.ordinary_selection_origin().unwrap();
+        let origin = panes.search_reveal_origin().unwrap();
+        assert_eq!(panes.active().tab().display_index(&hit), None);
+
+        let mut missing = listed_fixture();
+        missing.rows.retain(|row| row.path != hit);
+        assert_eq!(
+            panes.commit_search_reveal(&origin, missing, parent, &hit, Kind::File),
+            None
+        );
+        let mut wrong_kind = listed_fixture();
+        wrong_kind
+            .rows
+            .iter_mut()
+            .find(|row| row.path == hit)
+            .unwrap()
+            .kind = Kind::Folder;
+        assert_eq!(
+            panes.commit_search_reveal(&origin, wrong_kind, parent, &hit, Kind::File),
+            None
+        );
+        #[cfg(target_os = "linux")]
+        {
+            let mut hidden = listed_fixture();
+            let removed = hidden.rows.pop().unwrap();
+            assert_eq!(removed.path, hit);
+            hidden.hidden_rows.push(removed);
+            assert_eq!(
+                panes.commit_search_reveal(&origin, hidden, parent, &hit, Kind::File),
+                None
+            );
+        }
+        let mut linked = listed_fixture();
+        linked
+            .rows
+            .iter_mut()
+            .find(|row| row.path == hit)
+            .unwrap()
+            .kind = Kind::Link;
+        assert_eq!(
+            panes.commit_search_reveal(&origin, linked, parent, &hit, Kind::Link),
+            None
+        );
+        assert_eq!(
+            panes.commit_search_reveal(
+                &origin,
+                listed_fixture(),
+                Path::new("/not-parent"),
+                &hit,
+                Kind::File
+            ),
+            None
+        );
+        let untouched = panes.active().tab();
+        assert_eq!(untouched.query(), "summary");
+        assert_eq!(untouched.view.filter, Filter::Files);
+        assert_eq!(*untouched.folder_types(), txt);
+        assert_eq!(panes.ordinary_selection_origin().unwrap().0, ordinary);
+
+        let index = panes
+            .commit_search_reveal(&origin, listed_fixture(), parent, &hit, Kind::File)
+            .unwrap();
+        let tab = panes.active().tab();
+        assert_eq!(tab.display_index(&hit), Some(index));
+        assert_eq!(tab.visual_focus(), Some(hit.as_path()));
+        assert!(tab.visual_selected(&hit));
+        assert_eq!(tab.visual_selection_count(), 1);
+        assert_eq!(tab.query(), "");
+        assert_eq!(tab.view.filter, Filter::All);
+        assert!(!tab.folder_types().is_active());
+        assert!(panes.ordinary_selection_origin().is_none());
+        assert!(!panes.is_search_reveal_current(&origin));
+        let right = panes.get(right).unwrap().tab();
+        assert_eq!(*right.folder_types(), txt);
+        assert_eq!(right.query(), "notes");
+        assert!(Arc::ptr_eq(&right.visible_order(), &peer));
+    }
+
+    #[test]
+    fn search_reveal_cannot_land_after_tab_pane_or_listing_epoch_changes() {
+        let mut panes = Panes::new();
+        let left = PaneId::Primary;
+        let parent = Path::new("/fixture");
+        let hit = parent.join("notes.csv");
+        open_listed_fixture(&mut panes, left);
+        let tab = panes.active().active;
+        let right = panes.open_split();
+        let txt = FolderTypes::checked(false, [".txt"]).unwrap();
+        assert!(panes.set_folder_types(&panes.folder_types_origin().unwrap(), txt.clone()));
+
+        let origin = panes.search_reveal_origin().unwrap();
+        assert!(panes.activate(right));
+        assert!(panes.activate(left));
+        assert_eq!(
+            panes.commit_search_reveal(&origin, listed_fixture(), parent, &hit, Kind::File),
+            None
+        );
+
+        let origin = panes.search_reveal_origin().unwrap();
+        panes.active_mut().open_tab();
+        panes.active_mut().activate(tab);
+        assert_eq!(
+            panes.commit_search_reveal(&origin, listed_fixture(), parent, &hit, Kind::File),
+            None
+        );
+
+        let origin = panes.search_reveal_origin().unwrap();
+        let newer = panes.begin(left, parent.into(), Intent::Refresh).unwrap();
+        assert_eq!(
+            panes.commit_search_reveal(&origin, listed_fixture(), parent, &hit, Kind::File),
+            None
+        );
+        assert!(panes.finish(newer, Ok(listed_fixture())));
+        assert_eq!(
+            panes.commit_search_reveal(&origin, listed_fixture(), parent, &hit, Kind::File),
+            None
+        );
+        assert_eq!(*panes.active().tab().folder_types(), txt);
+
+        let origin = panes.search_reveal_origin().unwrap();
+        let mut replacement = Panes::new();
+        open_listed_fixture(&mut replacement, left);
+        assert_eq!(
+            replacement.commit_search_reveal(&origin, listed_fixture(), parent, &hit, Kind::File),
+            None
+        );
+        assert!(replacement.active().tab().visual_focus().is_none());
     }
 
     #[test]

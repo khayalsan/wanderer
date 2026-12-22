@@ -1,9 +1,8 @@
-//! Dormant Linux crop foundation. The only constructor consumes the exact
-//! raster read by PreparedSource and decodes it with the existing fixed
-//! PNG/JPEG GPUI path. It cannot pair a receipt with caller-supplied pixels.
-//! This module does not install a preview handler, populate the app cache,
-//! reread source bytes, or authorize a write.
+//! Linux crop foundation. A bound frame is tied to the exact checked raster
+//! via the fixed PNG/JPEG GPUI path, never to externally supplied pixels.
+//! A frame or proposal alone grants no authority to publish.
 use super::{PreparedSource, SourceReceipt};
+pub(in crate::quick_preview) mod opener;
 pub(in crate::quick_preview) mod publish;
 use crate::{
     image_preview,
@@ -165,6 +164,76 @@ impl BoundFrame {
     }
 }
 
+struct Admission {
+    dimensions: (u32, u32),
+    format: ImageFormat,
+}
+
+impl Admission {
+    fn check(
+        data: &Data,
+        format: image_preview::Format,
+        cancel: &AtomicBool,
+    ) -> Result<Self, String> {
+        checkpoint(cancel)?;
+        let Data::Raster { bytes, png } = data else {
+            return Err(UNSUPPORTED.into());
+        };
+        if bytes.len() as u64 > image_preview::MAX_BYTES {
+            return Err(TOO_LARGE.into());
+        }
+        let (mime, probe) = format;
+        if *png != (mime == "image/png") {
+            return Err(UNSUPPORTED.into());
+        }
+        let (width, height) = probe(bytes).ok_or(UNSUPPORTED)?;
+        if !within_frame_budget(width, height) {
+            return Err(TOO_LARGE.into());
+        }
+        let format = if *png {
+            // Refuse compressed ancillary metadata before invoking GPUI's codec.
+            cheap_png_metadata(bytes, cancel)?;
+            ImageFormat::Png
+        } else {
+            ImageFormat::Jpeg
+        };
+        checkpoint(cancel)?;
+        Ok(Self {
+            dimensions: (width, height),
+            format,
+        })
+    }
+
+    fn accepts(&self, frame: &RenderImage) -> bool {
+        if frame.frame_count() != 1 {
+            return false;
+        }
+        let size = frame.size(0);
+        let (Ok(width), Ok(height)) = (u32::try_from(size.width.0), u32::try_from(size.height.0))
+        else {
+            return false;
+        };
+        let (original_width, original_height) = self.dimensions;
+        within_frame_budget(width, height)
+            && ((width, height) == self.dimensions
+                || (width, height) == (original_height, original_width))
+            && frame.as_bytes(0).map(|bytes| bytes.len())
+                == Some(width as usize * height as usize * 4)
+    }
+}
+
+fn decode_image(
+    source: &Image,
+    renderer: SvgRenderer,
+    cancel: &AtomicBool,
+) -> Result<Arc<RenderImage>, String> {
+    checkpoint(cancel)?;
+    let result = source.to_image_data(renderer).map_err(|_| DECODE.into());
+    // The decoder is synchronous; suppress a result observed after cancellation.
+    checkpoint(cancel)?;
+    result
+}
+
 impl PreparedSource {
     /// Consume one original held read and create one direct oriented frame.
     /// Encoded content is at most 4 MiB; the source and returned frame are
@@ -183,49 +252,18 @@ impl PreparedSource {
         cancel: &AtomicBool,
     ) -> Result<BoundFrame, String> {
         checkpoint(cancel)?;
-        let (mime, probe) = image_preview::format(&self.0.source).ok_or(UNSUPPORTED)?;
+        let format = image_preview::format(&self.0.source).ok_or(UNSUPPORTED)?;
         let (data, receipt) = self.read()?;
-        let Data::Raster { bytes, png } = data else {
+        let admission = Admission::check(&data, format, cancel)?;
+        let Data::Raster { bytes, .. } = data else {
             return Err(UNSUPPORTED.into());
         };
-        checkpoint(cancel)?;
-        if bytes.len() as u64 > image_preview::MAX_BYTES {
-            return Err(TOO_LARGE.into());
-        }
-        if png != (mime == "image/png") {
-            return Err(UNSUPPORTED.into());
-        }
-        let (width, height) = probe(&bytes).ok_or(UNSUPPORTED)?;
-        if !within_frame_budget(width, height) {
-            return Err(TOO_LARGE.into());
-        }
-        let format = if png {
-            // Reuse the proven Details metadata admission before GPUI's
-            // decoder can expand compressed ancillary content.
-            cheap_png_metadata(&bytes, cancel)?;
-            ImageFormat::Png
-        } else {
-            ImageFormat::Jpeg
-        };
-        checkpoint(cancel)?;
-        let frame = Image::from_bytes(format, bytes)
-            .to_image_data(renderer)
-            .map_err(|_| DECODE)?;
-        // The decoder itself is synchronous; cancellation suppresses success
-        // before/after it, not mid-codec. No frame is retained on failure.
-        checkpoint(cancel)?;
-        if frame.frame_count() != 1 {
-            return Err(UNSUPPORTED.into());
-        }
-        let size = frame.size(0);
-        let post_width = u32::try_from(size.width.0).map_err(|_| UNSUPPORTED)?;
-        let post_height = u32::try_from(size.height.0).map_err(|_| UNSUPPORTED)?;
-        let actual = (post_width, post_height);
-        if !within_frame_budget(post_width, post_height)
-            || (actual != (width, height) && actual != (height, width))
-            || frame.as_bytes(0).map(|bytes| bytes.len())
-                != Some(post_width as usize * post_height as usize * 4)
-        {
+        let frame = decode_image(
+            &Image::from_bytes(admission.format, bytes),
+            renderer,
+            cancel,
+        )?;
+        if !admission.accepts(&frame) {
             return Err(UNSUPPORTED.into());
         }
         // Reject observed replacements during decode as well as read.
@@ -303,6 +341,37 @@ mod tests {
         prepared.decode_frame(SvgRenderer::new(Arc::new(())), &AtomicBool::new(false))
     }
 
+    fn observed_row(fixture: &Fixture) -> crate::navigation::Row {
+        let metadata = fs::metadata(&fixture.source).unwrap();
+        crate::navigation::Row {
+            kind: crate::navigation::Kind::File,
+            name: fixture.source.file_name().unwrap().to_str().unwrap().into(),
+            path: fixture.source.clone(),
+            size: Some(metadata.len()),
+            modified: Some(
+                metadata
+                    .modified()
+                    .unwrap()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs(),
+            ),
+        }
+    }
+
+    fn opened(fixture: &Fixture, row: &crate::navigation::Row) -> opener::OpenerPhoto {
+        crate::quick_preview::RASTER_READS.with(|reads| reads.set(0));
+        let result = opener::read_opener_photo(
+            &fixture.home,
+            row,
+            SvgRenderer::new(Arc::new(())),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        crate::quick_preview::RASTER_READS.with(|reads| assert_eq!(reads.get(), 1));
+        result
+    }
+
     fn decode_proposal(proposal: &CropProposal) -> Vec<u8> {
         let mut reader = png::Decoder::new(Cursor::new(&proposal.png))
             .read_info()
@@ -346,6 +415,13 @@ mod tests {
             })
             .collect();
         assert_eq!(frame.as_bytes(0).unwrap(), expected);
+        let opener::OpenerPhoto::Checked(checked) = opened(&fixture, &observed_row(&fixture))
+        else {
+            panic!("strict opener image");
+        };
+        let image = checked.image();
+        assert_eq!((image.size(0).width.0, image.size(0).height.0), (3, 2));
+        assert_eq!(image.as_bytes(0).unwrap(), expected);
         let draft = PhotoCrop::new(ImageBounds::new(3, 2).unwrap())
             .transform_by(TransformAction::FlipVertical)
             .set_pixel(Field::Width, 2.)
@@ -394,6 +470,13 @@ mod tests {
         assert_eq!(frame.frame_count(), 1);
         assert_eq!((frame.size(0).width.0, frame.size(0).height.0), (8, 12));
         let bgra = frame.as_bytes(0).unwrap();
+        let opener::OpenerPhoto::Checked(checked) = opened(&fixture, &observed_row(&fixture))
+        else {
+            panic!("strict JPEG opener image");
+        };
+        let image = checked.image();
+        assert_eq!((image.size(0).width.0, image.size(0).height.0), (8, 12));
+        assert_eq!(image.as_bytes(0).unwrap(), bgra);
         let top = &bgra[(1 * 8 + 4) * 4..(1 * 8 + 5) * 4];
         let bottom = &bgra[(10 * 8 + 4) * 4..(10 * 8 + 5) * 4];
         assert!(top[2] > 180 && top[0] < 100 && top[3] == 255, "{top:?}");
@@ -495,5 +578,63 @@ mod tests {
                 .count(),
             2
         );
+    }
+
+    #[test]
+    fn opener_fallback_preserves_exact_checked_bytes_with_no_second_read() {
+        for (name, bytes) in [
+            (
+                "Too wide.png",
+                png(2049, 1, &vec![0; 2049 * 4], false, false),
+            ),
+            (
+                "Compressed metadata.png",
+                png(1, 1, &[3, 11, 59, 255], false, true),
+            ),
+        ] {
+            let f = Fixture::new(name, &bytes);
+            assert!(matches!(
+                opened(&f, &observed_row(&f)),
+                opener::OpenerPhoto::Ordinary(Data::Raster { bytes: actual, png:true }) if actual == bytes
+            ));
+            assert_eq!(fs::read(&f.source).unwrap(), bytes);
+            assert_eq!(fs::read_dir(f.source.parent().unwrap()).unwrap().count(), 1);
+        }
+
+        let bytes = png(1, 1, &[3, 11, 59, 255], false, false);
+        let mut f = Fixture::new("Outside Home.png", &bytes);
+        create_outside_scope(&mut f);
+        assert!(matches!(
+            opened(&f, &observed_row(&f)),
+            opener::OpenerPhoto::Ordinary(Data::Raster { bytes: actual, png:true }) if actual == bytes
+        ));
+    }
+
+    fn create_outside_scope(f: &mut Fixture) {
+        let elsewhere = f._root.path().join("Other");
+        fs::create_dir(&elsewhere).unwrap();
+        f.home = elsewhere;
+    }
+
+    #[test]
+    fn opener_cancellation_or_stale_row_cannot_read_or_upgrade() {
+        let bytes = png(1, 1, &[3, 11, 59, 255], false, false);
+        let f = Fixture::new("Original.png", &bytes);
+        let mut row = observed_row(&f);
+        let start = |row: &crate::navigation::Row, cancel| {
+            opener::read_opener_photo(
+                &f.home,
+                row,
+                SvgRenderer::new(Arc::new(())),
+                &AtomicBool::new(cancel),
+            )
+        };
+        crate::quick_preview::RASTER_READS.with(|reads| reads.set(0));
+        assert!(matches!(start(&row, true), Err(error) if error == STOPPED));
+        row.size = row.size.map(|len| len + 1);
+        assert!(matches!(start(&row, false), Err(error) if error.contains("changed")));
+        crate::quick_preview::RASTER_READS.with(|reads| assert_eq!(reads.get(), 0));
+        assert_eq!(fs::read(&f.source).unwrap(), bytes);
+        assert_eq!(fs::read_dir(f.source.parent().unwrap()).unwrap().count(), 1);
     }
 }

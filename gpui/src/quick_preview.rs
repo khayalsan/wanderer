@@ -4,9 +4,14 @@ use std::{fs::File, io::Read, path::Path};
 
 mod browse;
 #[cfg(target_os = "linux")]
-#[allow(dead_code, reason = "Reserved for an explicit checked photo crop session")]
+#[allow(
+    dead_code,
+    reason = "Reserved for an explicit checked photo crop session"
+)]
 mod photo_source;
 pub use browse::{neighbor_eligible, read_neighbor};
+#[cfg(all(target_os = "linux", feature = "ui"))]
+pub use photo_source::frame::opener::{CheckedCropFrame, OpenerPhoto, read_opener_photo};
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub mod details_photo;
 
@@ -99,8 +104,15 @@ fn plain_type(path: &Path) -> bool {
     image_preview::format(path).is_some() || filesystem::text_preview_supported(path)
 }
 
+#[cfg(all(test, target_os = "linux", feature = "ui"))]
+std::thread_local! {
+    static RASTER_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn read_plain(path: &Path, file: File) -> Result<Data, String> {
     if let Some(format) = image_preview::format(path) {
+        #[cfg(all(test, target_os = "linux", feature = "ui"))]
+        RASTER_READS.with(|count| count.set(count.get() + 1));
         let mut bytes = Vec::new();
         file.take(image_preview::MAX_BYTES + 1)
             .read_to_end(&mut bytes)

@@ -6,6 +6,16 @@ mod extract;
 #[path = "quick_preview_picture.rs"]
 mod picture;
 use std::{cell::RefCell, sync::Arc};
+#[cfg(target_os = "linux")]
+use std::{
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+};
+#[cfg(target_os = "linux")]
+use wanderer_gpui::{
+    panes::OrdinarySelectionOrigin,
+    quick_preview::{CheckedCropFrame, OpenerPhoto},
+};
 use wanderer_gpui::{
     panes::VisualSelectionOrigin,
     quick_preview::{self, Data},
@@ -65,14 +75,52 @@ struct Browse {
 enum ReadRequest {
     Existing(PathBuf),
     Plain(Row),
+    #[cfg(target_os = "linux")]
+    CheckedOpener {
+        row: Row,
+        home: PathBuf,
+        cancel: Arc<AtomicBool>,
+    },
+}
+
+enum ReadResult {
+    Ordinary(Data),
+    #[cfg(target_os = "linux")]
+    Opener(OpenerPhoto),
 }
 
 impl ReadRequest {
-    fn load(self) -> Result<Data, String> {
+    fn load(
+        self,
+        #[cfg(target_os = "linux")] renderer: gpui::SvgRenderer,
+    ) -> Result<ReadResult, String> {
         match self {
-            Self::Existing(path) => quick_preview::read(&path),
-            Self::Plain(row) => quick_preview::read_neighbor(&row),
+            Self::Existing(path) => quick_preview::read(&path).map(ReadResult::Ordinary),
+            Self::Plain(row) => quick_preview::read_neighbor(&row).map(ReadResult::Ordinary),
+            #[cfg(target_os = "linux")]
+            Self::CheckedOpener { row, home, cancel } => {
+                quick_preview::read_opener_photo(&home, &row, renderer, &cancel)
+                    .map(ReadResult::Opener)
+            }
         }
+    }
+}
+
+#[cfg(target_os = "linux")]
+struct CropOpener {
+    preview_id: u64,
+    origin: OrdinarySelectionOrigin,
+    row: Row,
+    cancel: Arc<AtomicBool>,
+    // Keep the sealed capability private to the exact ordinary opener.
+    // No action or UI consumes it in this migration slice.
+    _bound: Option<CheckedCropFrame>,
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for CropOpener {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
     }
 }
 
@@ -84,6 +132,8 @@ pub(super) struct QuickPreview {
     opener: Option<FocusHandle>,
     name: String,
     phase: Phase,
+    #[cfg(target_os = "linux")]
+    crop_opener: Option<CropOpener>,
     origin: Option<IconBounds>,
     started: Instant,
     text_scroll: ScrollHandle,
@@ -94,6 +144,18 @@ pub(super) struct QuickPreview {
     extract: Option<extract::Form>,
     #[cfg(target_os = "linux")]
     refresh_after_extract: Option<wanderer_gpui::panes::EditPathOrigin>,
+}
+
+fn ordinary_phase(data: Data, browsing: bool) -> Phase {
+    match data {
+        Data::Text { value, truncated } => Phase::Text {
+            value: value.into(),
+            truncated,
+        },
+        Data::Raster { bytes, png } => Phase::Raster(picture::Raster::new(bytes, png)),
+        Data::Archive(entries) if !browsing => Phase::Archive(Arc::new(entries)),
+        _ => Phase::Unsupported,
+    }
 }
 
 fn key_scroll(key: &str, current: f32, limit: f32, viewport: f32, row: f32) -> Option<f32> {
@@ -188,6 +250,43 @@ impl Browser {
             ReadRequest::Existing(scope.path.clone())
         };
         let id = self.next_preview_id();
+        #[cfg(target_os = "linux")]
+        let (request, crop_opener) = if let Some((home, origin)) = self
+            .home
+            .as_ref()
+            .filter(|home| home.as_path() != Path::new("/") && scope.path.starts_with(home))
+            .zip(self.state.ordinary_selection_origin())
+            .filter(|(_, (_, ordinary_row))| {
+                // The ordinary row, not the modal's freely stepped cursor,
+                // must be the requested original image in its own folder.
+                browse.is_some()
+                    && *ordinary_row == &row
+                    && self
+                        .state
+                        .edit_path_origin()
+                        .is_some_and(|place| scope.path.parent() == Some(place.base()))
+                    && quick_preview::details_photo::candidate(ordinary_row)
+            })
+            .map(|(home, (origin, _))| (home.clone(), origin))
+        {
+            let cancel = Arc::new(AtomicBool::new(false));
+            (
+                ReadRequest::CheckedOpener {
+                    row: row.clone(),
+                    home,
+                    cancel: cancel.clone(),
+                },
+                Some(CropOpener {
+                    preview_id: id,
+                    origin,
+                    row: row.clone(),
+                    cancel,
+                    _bound: None,
+                }),
+            )
+        } else {
+            (request, None)
+        };
         self.sort_menu = None;
         self.quick_preview = Some(QuickPreview {
             id,
@@ -197,6 +296,8 @@ impl Browser {
             opener: window.focused(cx),
             name: row.name,
             phase: Phase::Loading,
+            #[cfg(target_os = "linux")]
+            crop_opener,
             origin,
             started: Instant::now(),
             text_scroll: ScrollHandle::new(),
@@ -231,7 +332,26 @@ impl Browser {
                 .is_none_or(|browse| self.state.is_visual_selection_current(&browse.origin))
     }
 
-    fn step_preview(&mut self, expected: u64, direction: Direction, cx: &mut Context<Self>) {
+    #[cfg(target_os = "linux")]
+    fn crop_opener_is_current(&self, preview: &QuickPreview) -> bool {
+        preview.crop_opener.as_ref().is_some_and(|opener| {
+            opener.preview_id == preview.id
+                && !opener.cancel.load(Ordering::Relaxed)
+                && self.preview_is_current(preview)
+                && self
+                    .state
+                    .ordinary_selection_origin()
+                    .is_some_and(|(origin, row)| origin == opener.origin && row == &opener.row)
+        })
+    }
+
+    fn step_preview(
+        &mut self,
+        expected: u64,
+        direction: Direction,
+        #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(preview) = self
             .quick_preview
             .as_ref()
@@ -261,6 +381,13 @@ impl Browser {
             .expect("checked browse cursor")
             .current = next.clone();
         preview.pending = Some(ReadRequest::Plain(next));
+        #[cfg(target_os = "linux")]
+        {
+            preview.crop_opener.take();
+            if let Phase::Raster(picture) = &preview.phase {
+                picture.retire_direct_frame(window);
+            }
+        }
         preview.phase = Phase::Loading;
         preview.text_scroll = ScrollHandle::new();
         self.read_latest_preview(cx);
@@ -285,9 +412,14 @@ impl Browser {
         };
         let id = preview.id;
         self.preview_reader_busy = true;
-        let task = cx
-            .background_executor()
-            .spawn(async move { request.load() });
+        #[cfg(target_os = "linux")]
+        let renderer = cx.svg_renderer();
+        let task = cx.background_executor().spawn(async move {
+            request.load(
+                #[cfg(target_os = "linux")]
+                renderer,
+            )
+        });
         cx.spawn(async move |browser, cx| {
             let result = task.await;
             let _ =
@@ -296,19 +428,57 @@ impl Browser {
                     if browser.quick_preview.as_ref().is_some_and(|preview| {
                         preview.id == id && browser.preview_is_current(preview)
                     }) {
+                        #[cfg(target_os = "linux")]
+                        let crop_current = browser
+                            .quick_preview
+                            .as_ref()
+                            .is_some_and(|preview| browser.crop_opener_is_current(preview));
                         let preview = browser.quick_preview.as_mut().expect("checked preview");
+
+                        #[cfg(target_os = "linux")]
+                        if matches!(&result, Ok(ReadResult::Opener(_))) && !crop_current {
+                            preview.crop_opener.take();
+                            preview.phase = Phase::Failed(
+                                "The file selection changed. Open Quick Preview again.".into(),
+                            );
+                            cx.notify();
+                            browser.read_latest_preview(cx);
+                            return;
+                        }
+                        #[cfg(target_os = "linux")]
+                        if !matches!(
+                            &result,
+                            Ok(ReadResult::Opener(
+                                OpenerPhoto::Checked(_) | OpenerPhoto::Direct(_)
+                            ))
+                        ) {
+                            preview.crop_opener.take();
+                        }
+
                         preview.phase = match result {
-                            Ok(Data::Text { value, truncated }) => Phase::Text {
-                                value: value.into(),
-                                truncated,
-                            },
-                            Ok(Data::Raster { bytes, png }) => {
-                                Phase::Raster(picture::Raster::new(bytes, png))
+                            Ok(ReadResult::Ordinary(data)) => {
+                                ordinary_phase(data, preview.browse.is_some())
                             }
-                            Ok(Data::Archive(entries)) if preview.browse.is_none() => {
-                                Phase::Archive(Arc::new(entries))
+                            #[cfg(target_os = "linux")]
+                            Ok(ReadResult::Opener(OpenerPhoto::Ordinary(data))) => {
+                                ordinary_phase(data, preview.browse.is_some())
                             }
-                            Ok(_) => Phase::Unsupported,
+                            #[cfg(target_os = "linux")]
+                            Ok(ReadResult::Opener(OpenerPhoto::OrdinaryImage(source))) => {
+                                Phase::Raster(picture::Raster::from_source(source))
+                            }
+                            #[cfg(target_os = "linux")]
+                            Ok(ReadResult::Opener(OpenerPhoto::Direct(frame))) => {
+                                Phase::Raster(picture::Raster::from_direct(frame))
+                            }
+                            #[cfg(target_os = "linux")]
+                            Ok(ReadResult::Opener(OpenerPhoto::Checked(checked))) => {
+                                let frame = Arc::clone(checked.image());
+                                if let Some(opener) = preview.crop_opener.as_mut() {
+                                    opener._bound = Some(checked);
+                                }
+                                Phase::Raster(picture::Raster::from_direct(frame))
+                            }
                             Err(message) => Phase::Failed(message),
                         };
                         cx.notify();
@@ -325,6 +495,10 @@ impl Browser {
             return;
         }
         if let Some(_preview) = self.quick_preview.take() {
+            #[cfg(target_os = "linux")]
+            if let Phase::Raster(picture) = &_preview.phase {
+                picture.retire_direct_frame(window);
+            }
             let origin_is_current = self.preview_is_current(&_preview);
             _preview
                 .opener
@@ -390,7 +564,7 @@ impl Browser {
             && let Some(preview) = self.quick_preview.as_ref().filter(|p| p.browse.is_some())
         {
             let id = preview.id;
-            self.step_preview(id, direction, cx);
+            self.step_preview(id, direction, _window, cx);
             cx.stop_propagation();
             return;
         }
@@ -448,6 +622,10 @@ impl Browser {
                 .is_some_and(extract::Form::preserve_status)
             {
                 return false;
+            }
+            #[cfg(target_os = "linux")]
+            if preview.crop_opener.is_some() && !self.crop_opener_is_current(preview) {
+                return true;
             }
             !self.preview_is_current(preview)
         }) {

@@ -253,6 +253,28 @@ impl SourceReceipt {
     }
 }
 
+/// Keep optional crop provenance on the sole existing checked read. Binding
+/// must happen before read_plain uses this very descriptor. Normal preview
+/// does not need crop's stricter Home/parent/source policy. Either way, the
+/// caller's outer row check still verifies the held object before and after.
+#[cfg(feature = "ui")]
+fn read_preview_with_receipt(
+    home: &Path,
+    source: &Path,
+    held: File,
+) -> Result<(super::Data, Option<SourceReceipt>), String> {
+    let prepared = PreparedSource::bind(home, source, &held).ok();
+    let data = super::read_plain(source, held)?;
+    let receipt = prepared.and_then(|PreparedSource(binding)| {
+        let super::Data::Raster { bytes, .. } = &data else {
+            return None;
+        };
+        (bytes.len() as u64 == binding.stamp.length && binding.verify().is_ok())
+            .then_some(SourceReceipt(binding))
+    });
+    Ok((data, receipt))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

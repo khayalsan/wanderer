@@ -1,32 +1,12 @@
-//! Browser-owned search dialog. A result is actionable only in its source pane,
-//! tab, and confirmed folder; navigation reuses the checked folder reader.
+//! Browser-owned search dialog. A checked result can be shown only in
+//! its uninterrupted source pane/tab; it is not a file-action target.
 use super::*;
 use search_view::{SearchView, SearchViewEvent};
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct SearchScope {
-    pane: PaneId,
-    tab: u64,
-    folder: PathBuf,
-}
-
-impl SearchScope {
-    fn current(&self, state: &Panes) -> bool {
-        state.active_id() == self.pane
-            && state.get(self.pane).is_some_and(|workspace| {
-                let tab = workspace.tab();
-                tab.id == self.tab
-                    && !tab.pending
-                    && tab
-                        .location
-                        .as_ref()
-                        .is_some_and(|folder| folder.path == self.folder)
-            })
-    }
-}
+use wanderer_gpui::panes::SearchRevealOrigin;
 
 pub(super) struct SearchDialog {
-    scope: SearchScope,
+    scope: SearchRevealOrigin,
+    revealing: bool,
     indexed: bool,
     view: Entity<SearchView>,
     _subscription: Subscription,
@@ -60,15 +40,8 @@ impl Browser {
         if self.appimage_dialog.is_some() {
             return;
         }
-        let pane = self.state.active_id();
-        let tab = self.state.active().tab();
-        let Some(folder) = tab.location.as_ref().filter(|_| !tab.pending) else {
+        let Some(scope) = self.state.search_reveal_origin() else {
             return;
-        };
-        let scope = SearchScope {
-            pane,
-            tab: tab.id,
-            folder: folder.path.clone(),
         };
         if let Some(dialog) = self
             .search_dialog
@@ -85,7 +58,7 @@ impl Browser {
         let reduce_motion = self.reduce_motion(cx);
         let view = cx.new(|cx| {
             SearchView::new(
-                scope.folder.clone(),
+                scope.folder().to_owned(),
                 indexed,
                 home.as_deref(),
                 reduce_motion,
@@ -109,13 +82,20 @@ impl Browser {
                         browser.reveal_indexed_result(&context, hit.clone(), window, cx);
                     }
                     SearchViewEvent::RevealIndexed(_) => {}
-                    SearchViewEvent::ShowInFolder { parent, path } => {
-                        browser.reveal_search_result(&context, parent, path, window, cx);
+                    SearchViewEvent::ShowInFolder {
+                        parent,
+                        path,
+                        directory,
+                    } if !indexed => {
+                        browser
+                            .reveal_search_result(&context, parent, path, *directory, window, cx);
                     }
+                    SearchViewEvent::ShowInFolder { .. } => {}
                 }
             });
         self.search_dialog = Some(SearchDialog {
             scope,
+            revealing: false,
             indexed,
             view: view.clone(),
             _subscription: subscription,
@@ -133,66 +113,135 @@ impl Browser {
 
     fn reveal_indexed_result(
         &mut self,
-        scope: &SearchScope,
+        origin: &SearchRevealOrigin,
         hit: wanderer_gpui::indexed_search::Hit,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !scope.current(&self.state) {
-            self.close_search_dialog(window, cx);
-            return;
-        }
-        let pane = scope.pane;
-        let width = self.file_width(pane, window);
-        let stride = self.zoom[zoom_owner(pane)]
-            .level
-            .geometry(self.state.active().tab().view.layout, width)
-            .columns;
-        let parent = hit.parent().to_path_buf();
-        let selection = hit.path().to_path_buf();
-        self.close_search_dialog(window, cx);
-        self.go_in_with_reader(
-            pane,
+        let parent = hit.parent().to_owned();
+        let selection = hit.path().to_owned();
+        let kind = if hit.is_directory() {
+            Kind::Folder
+        } else {
+            Kind::File
+        };
+        self.read_search_reveal(
+            origin,
             parent,
-            Intent::Open,
-            Some((selection, stride)),
+            selection,
+            kind,
             move |home| wanderer_gpui::indexed_search::reveal(&home, &hit),
+            window,
             cx,
         );
     }
 
     fn reveal_search_result(
         &mut self,
-        source: &SearchScope,
+        origin: &SearchRevealOrigin,
         parent: &str,
         path: &str,
+        directory: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !source.current(&self.state) {
-            self.close_search_dialog(window, cx);
-            return;
-        }
         let parent = PathBuf::from(parent);
         let hit = PathBuf::from(path);
-        if !parent.starts_with(&source.folder) || hit.parent() != Some(parent.as_path()) {
-            return;
-        }
-        if hit
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.starts_with('.'))
+        if !parent.starts_with(origin.folder())
+            || hit.parent() != Some(parent.as_path())
+            || hit
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with('.'))
         {
             return;
         }
-        let pane = source.pane;
-        let width = self.file_width(pane, window);
-        let stride = self.zoom[zoom_owner(pane)]
-            .level
-            .geometry(self.state.active().tab().view.layout, width)
-            .columns;
-        self.close_search_dialog(window, cx);
-        self.go_in_with_reveal(pane, parent, Intent::Open, Some((hit, stride)), cx);
+        let target = parent.clone();
+        let kind = if directory { Kind::Folder } else { Kind::File };
+        self.read_search_reveal(
+            origin,
+            parent,
+            hit,
+            kind,
+            move |home| navigation::read_location(&home, &target),
+            window,
+            cx,
+        );
+    }
+
+    fn read_search_reveal(
+        &mut self,
+        origin: &SearchRevealOrigin,
+        parent: PathBuf,
+        hit: PathBuf,
+        kind: Kind,
+        read: impl FnOnce(PathBuf) -> Result<navigation::Location, String> + Send + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.state.is_search_reveal_current(origin) {
+            self.close_search_dialog(window, cx);
+            return;
+        }
+        let Some(home) = self.home.clone() else {
+            return;
+        };
+        let Some(dialog) = self
+            .search_dialog
+            .as_mut()
+            .filter(|d| d.scope == *origin && !d.revealing)
+        else {
+            return;
+        };
+        // Keep this dialog cancellable. A canceled read never starts a
+        // navigation request or changes the active folder/filters.
+        let view = dialog.view.clone();
+        let Some(revision) = view.read(cx).reveal_revision() else {
+            return;
+        };
+        dialog.revealing = true;
+        let origin = origin.clone();
+        let job = cx.background_executor().spawn(async move { read(home) });
+        cx.spawn_in(window, async move |browser, cx| {
+            let result = job.await;
+            let _ = browser.update_in(cx, |this, window, cx| {
+                let Some(dialog) = this.search_dialog.as_mut().filter(|d| d.view == view) else {
+                    return;
+                };
+                dialog.revealing = false;
+                if view.read(cx).reveal_revision() != Some(revision) {
+                    return;
+                }
+                if !this.state.is_search_reveal_current(&origin) {
+                    this.close_search_dialog(window, cx);
+                    return;
+                }
+                let selected = result.ok().and_then(|folder| {
+                    this.state
+                        .commit_search_reveal(&origin, folder, &parent, &hit, kind)
+                });
+                let Some(index) = selected else {
+                    view.update(cx, |view, cx| view.report_reveal_failure(cx));
+                    return;
+                };
+                let key @ (pane, _) = origin.key();
+                this.find.remove(&key);
+                if parent != origin.folder() {
+                    this.scroll.remove(&key);
+                }
+                let width = this.file_width(pane, window);
+                let stride = this.zoom[zoom_owner(pane)]
+                    .level
+                    .geometry(this.state.active().tab().view.layout, width)
+                    .columns;
+                this.scroll
+                    .entry(key)
+                    .or_default()
+                    .scroll_to_item(index / stride.max(1), ScrollStrategy::Nearest);
+                this.close_search_dialog(window, cx);
+            });
+        })
+        .detach();
     }
 
     pub(super) fn search_overlay(
@@ -204,7 +253,7 @@ impl Browser {
         if self
             .search_dialog
             .as_ref()
-            .is_some_and(|dialog| !dialog.scope.current(&self.state))
+            .is_some_and(|dialog| !self.state.is_search_reveal_current(&dialog.scope))
         {
             self.close_search_dialog(window, cx);
         }
@@ -257,24 +306,20 @@ mod tests {
             .begin(PaneId::Primary, "/one".into(), Intent::Open)
             .unwrap();
         assert!(panes.finish(read, Ok(location("/one"))));
-        let scope = SearchScope {
-            pane: PaneId::Primary,
-            tab: panes.active().tab().id,
-            folder: "/one".into(),
-        };
-        assert!(scope.current(&panes));
+        let scope = panes.search_reveal_origin().unwrap();
+        assert!(panes.is_search_reveal_current(&scope));
         let other = panes.open_split();
         panes.activate(other);
-        assert!(!scope.current(&panes));
+        assert!(!panes.is_search_reveal_current(&scope));
         panes.activate(PaneId::Primary);
         panes.primary_mut().open_tab();
-        assert!(!scope.current(&panes));
-        panes.primary_mut().activate(scope.tab);
+        assert!(!panes.is_search_reveal_current(&scope));
+        panes.primary_mut().activate(scope.key().1);
         let read = panes
             .begin(PaneId::Primary, "/two".into(), Intent::Open)
             .unwrap();
-        assert!(!scope.current(&panes));
+        assert!(!panes.is_search_reveal_current(&scope));
         assert!(panes.finish(read, Ok(location("/two"))));
-        assert!(!scope.current(&panes));
+        assert!(!panes.is_search_reveal_current(&scope));
     }
 }

@@ -268,7 +268,11 @@ impl SearchDraft for Draft {
 
 pub enum SearchViewEvent {
     Close,
-    ShowInFolder { parent: String, path: String },
+    ShowInFolder {
+        parent: String,
+        path: String,
+        directory: bool,
+    },
     RevealIndexed(indexed_search::Hit),
 }
 
@@ -446,6 +450,15 @@ impl SearchView {
 
     pub fn focus_query(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.inputs[0].read(cx).focus.clone().focus(window, cx);
+    }
+
+    pub(super) fn reveal_revision(&self) -> Option<u64> {
+        (!self.searching && self.result.is_some()).then_some(self.gate.revision)
+    }
+
+    pub(super) fn report_reveal_failure(&mut self, cx: &mut Context<Self>) {
+        self.error = Some("This search result changed or is hidden in its folder.".into());
+        cx.notify();
     }
 
     fn invalidate(&mut self) {
@@ -913,6 +926,7 @@ impl Render for SearchView {
                     let parent = hit.parent.clone();
                     let path = hit.path.clone();
                     let hidden = name.starts_with('.');
+                    let directory = hit.directory;
                     Self::result_row(index, name, hit.parent.clone(), cx).on_click(cx.listener(
                         move |this, _, _, cx| {
                             if hidden {
@@ -924,6 +938,7 @@ impl Render for SearchView {
                             cx.emit(SearchViewEvent::ShowInFolder {
                                 parent: parent.clone(),
                                 path: path.clone(),
+                                directory,
                             });
                         },
                     ))

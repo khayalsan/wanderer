@@ -85,9 +85,9 @@ pub(super) fn step_button(
                 .aria_label("No neighbor in this direction")
         })
         .when(enabled, |control| {
-            control.on_click(
-                cx.listener(move |browser, _, _, cx| browser.step_preview(id, direction, cx)),
-            )
+            control.on_click(cx.listener(move |browser, _, window, cx| {
+                browser.step_preview(id, direction, window, cx)
+            }))
         })
 }
 

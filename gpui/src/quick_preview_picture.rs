@@ -126,7 +126,7 @@ impl Wheel {
 }
 
 pub(super) struct Raster {
-    source: Arc<Image>,
+    source: Option<Arc<Image>>,
     frame: Option<Arc<RenderImage>>,
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     view: View,
@@ -150,9 +150,22 @@ impl Raster {
         } else {
             ImageFormat::Jpeg
         };
+        Self::from_source(Arc::new(Image::from_bytes(format, bytes)))
+    }
+
+    pub(super) fn from_source(source: Arc<Image>) -> Self {
+        Self::new_state(Some(source), None)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn from_direct(frame: Arc<RenderImage>) -> Self {
+        Self::new_state(None, Some(frame))
+    }
+
+    fn new_state(source: Option<Arc<Image>>, frame: Option<Arc<RenderImage>>) -> Self {
         Self {
-            source: Arc::new(Image::from_bytes(format, bytes)),
-            frame: None,
+            source,
+            frame,
             bounds: Default::default(),
             view: View::default(),
             wheel: Wheel::default(),
@@ -160,9 +173,21 @@ impl Raster {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn retire_direct_frame(&self, window: &mut Window) {
+        if self.source.is_none()
+            && let Some(frame) = &self.frame
+        {
+            // This unique render image was never in GPUI's shared asset cache.
+            let _ = window.drop_image(frame.clone());
+        }
+    }
+
     pub(super) fn prepare(&mut self, window: &mut Window, cx: &mut App) {
-        if self.frame.is_none() {
-            self.frame = self.source.clone().use_render_image(window, cx);
+        if self.frame.is_none()
+            && let Some(source) = &self.source
+        {
+            self.frame = source.clone().use_render_image(window, cx);
         }
     }
 
@@ -390,9 +415,9 @@ impl Raster {
                 .absolute()
                 .inset_0(),
             )
-        } else {
+        } else if let Some(source) = &self.source {
             stage.child(
-                img(self.source.clone())
+                img(source.clone())
                     .size_full()
                     .object_fit(gpui::ObjectFit::Contain)
                     .with_loading(move || {
@@ -410,6 +435,8 @@ impl Raster {
                             .into_any_element()
                     }),
             )
+        } else {
+            stage
         };
         div()
             .flex_1()
