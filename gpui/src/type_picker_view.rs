@@ -7,7 +7,17 @@ use wanderer_gpui::{
 
 const TYPES: [Filter; 3] = [Filter::All, Filter::Files, Filter::Folders];
 const WIDTH: f32 = 88.;
-const FADE: f32 = 0.11;
+const FADE: f32 = 0.155;
+
+fn reveal(progress: f32, reduced_motion: bool) -> (f32, f32) {
+    let t = if reduced_motion {
+        1.
+    } else {
+        progress.clamp(0., 1.)
+    };
+    let eased = 1. - (1. - t).powi(3);
+    (4. * eased, 0.72 + 0.28 * eased)
+}
 
 fn label(filter: Filter) -> &'static str {
     match filter {
@@ -481,7 +491,10 @@ impl Browser {
                     }),
             )
             .when_some(opened, |root, picker| {
-                let t = if self.reduce_motion(cx) { 1. } else { (picker.started.elapsed().as_secs_f32() / FADE).clamp(0., 1.) };
+                let (travel, opacity) = reveal(
+                    picker.started.elapsed().as_secs_f32() / FADE,
+                    self.reduce_motion(cx),
+                );
                 let extension_page = picker.page == Page::Extensions;
                 root.child(
                     canvas(move |bounds, _, _| measured.set(Some(bounds)), |_, (), _, _| {})
@@ -491,7 +504,7 @@ impl Browser {
                 .child(
                     deferred(anchored()
                         .position_mode(AnchoredPositionMode::Local)
-                        .position(point(px(WIDTH), px(34. - (1. - t) * 4.)))
+                        .position(point(px(WIDTH), px(30. + travel)))
                         .anchor(Anchor::TopRight)
                         .snap_to_window_with_margin(px(8.))
                         .child(
@@ -510,7 +523,7 @@ impl Browser {
                                 .border_color(rgb(palette.control_border))
                                 .bg(rgb(palette.picker_surface()))
                                 .shadow_lg()
-                                .opacity(0.72 + 0.28 * t)
+                                .opacity(opacity)
                                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_mouse_down(gpui::MouseButton::Right, |_, _, cx| cx.stop_propagation())
                                 .on_mouse_down_out(cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
@@ -548,6 +561,17 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picker_reveal_eases_into_its_settled_gap_and_skips_for_reduced_motion() {
+        assert_eq!(reveal(0., false), (0., 0.72));
+        let halfway = reveal(0.5, false);
+        assert_eq!(halfway.0, 3.5);
+        assert!(halfway.1 > 0.72 && halfway.1 < 1.);
+        assert_eq!(reveal(1., false), (4., 1.));
+        assert_eq!(reveal(2., false), (4., 1.));
+        assert_eq!(reveal(0., true), (4., 1.));
+    }
 
     #[test]
     fn keyboard_order_wraps_without_committing() {

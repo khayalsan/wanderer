@@ -6,7 +6,7 @@ const WIDTH: f32 = 116.;
 const GAP: f32 = 4.;
 const MENU_HEIGHT: f32 = Sort::ALL.len() as f32 * 30. + 10.;
 const MARGIN: f32 = 8.;
-const REVEAL_SECONDS: f32 = 0.11;
+const REVEAL_SECONDS: f32 = 0.155;
 
 fn opens_above(top: f32, bottom: f32, viewport: f32, extra: f32) -> bool {
     let below = viewport - MARGIN - bottom;
@@ -19,7 +19,8 @@ fn reveal(progress: f32, reduced_motion: bool) -> (f32, f32) {
     } else {
         progress.clamp(0., 1.)
     };
-    (GAP * t, 0.72 + 0.28 * t)
+    let eased = 1. - (1. - t).powi(3);
+    (GAP * eased, 0.72 + 0.28 * eased)
 }
 
 pub(super) struct SortPicker {
@@ -392,7 +393,7 @@ mod tests {
     fn reduce_motion_jumps_to_final_position_and_opacity() {
         assert_eq!(reveal(0., true), (GAP, 1.));
         assert_eq!(reveal(0., false), (0., 0.72));
-        assert_eq!(reveal(0.5, false).0, GAP / 2.);
+        assert_eq!(reveal(0.5, false).0, GAP * 0.875);
         assert_eq!(reveal(2., false), (GAP, 1.));
     }
 }
