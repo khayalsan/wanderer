@@ -397,12 +397,16 @@ impl Browser {
             .overflow_hidden()
             .border_l_2()
             .border_color(if checked {
-                rgb(palette.accent).into()
+                rgb(palette.focus).into()
             } else {
                 rgba(0)
             })
             .when(cursor, |item| {
                 item.bg(rgb(palette.control_hover)).aria_active_descendant()
+            })
+            .when(checked, |item| {
+                item.text_color(rgb(palette.accent_ink))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
             })
             .when(!enabled, |item| {
                 item.text_color(rgb(palette.muted))
@@ -501,10 +505,14 @@ impl Browser {
                                 .flex_col()
                                 .w(px(if extension_page { 238. } else { 154. }))
                                 .p_1()
-                                .rounded_md()
+                                .rounded(px(9.))
                                 .border_1()
-                                .border_color(rgb(palette.line))
-                                .bg(rgb(palette.toolbar))
+                                .border_color(rgb(palette.control_border))
+                                .bg(rgb(title_toolbar::mix_srgb(
+                                    palette.control,
+                                    palette.canvas,
+                                    36,
+                                )))
                                 .shadow_lg()
                                 .opacity(0.72 + 0.28 * t)
                                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())

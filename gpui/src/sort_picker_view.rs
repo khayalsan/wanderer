@@ -277,10 +277,14 @@ impl Browser {
                                     .flex_col()
                                     .w(px(menu_width))
                                     .p_1()
-                                    .rounded_md()
+                                    .rounded(px(9.))
                                     .border_1()
-                                    .border_color(rgb(palette.line))
-                                    .bg(rgb(palette.toolbar))
+                                    .border_color(rgb(palette.control_border))
+                                    .bg(rgb(title_toolbar::mix_srgb(
+                                        palette.control,
+                                        palette.canvas,
+                                        36,
+                                    )))
                                     .shadow_lg()
                                     .opacity(alpha)
                                     .on_mouse_down_out(cx.listener(
@@ -301,12 +305,16 @@ impl Browser {
                                             .justify_between()
                                             .border_l_2()
                                             .border_color(if committed {
-                                                rgb(palette.accent).into()
+                                                rgb(palette.focus).into()
                                             } else {
                                                 rgba(0)
                                             })
                                             .when(picker.cursor == Some(sort), |row| {
                                                 row.bg(rgb(palette.control_hover))
+                                            })
+                                            .when(committed, |row| {
+                                                row.text_color(rgb(palette.accent_ink))
+                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
                                             })
                                             .when(committed, |row| row.child(direction))
                                             .on_mouse_move(cx.listener(|this, _, _, cx| {

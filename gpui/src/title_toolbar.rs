@@ -97,7 +97,7 @@ pub(super) fn control(
 
 const RGB_CHANNELS: [u32; 3] = [16, 8, 0];
 
-fn mix_srgb(base: u32, extra: u32, percent: u32) -> u32 {
+pub(super) fn mix_srgb(base: u32, extra: u32, percent: u32) -> u32 {
     RGB_CHANNELS.into_iter().fold(0, |acc, shift| {
         let a = (base >> shift) & 255;
         let b = (extra >> shift) & 255;
