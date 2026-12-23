@@ -164,7 +164,7 @@ impl CustomColors {
     }
 }
 
-fn mix(from: u32, to: u32, amount: f64) -> u32 {
+pub(super) fn mix(from: u32, to: u32, amount: f64) -> u32 {
     [16, 8, 0].into_iter().fold(0, |rgb, shift| {
         let start = f64::from((from >> shift) & 255);
         let end = f64::from((to >> shift) & 255);
@@ -188,7 +188,7 @@ fn luminance_contrast(a: f64, b: f64) -> f64 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
-fn contrast(a: u32, b: u32) -> f64 {
+pub(super) fn contrast(a: u32, b: u32) -> f64 {
     luminance_contrast(luminance(a), luminance(b))
 }
 

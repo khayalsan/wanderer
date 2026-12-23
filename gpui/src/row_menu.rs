@@ -1022,7 +1022,9 @@ impl Browser {
                     }),
                 )
                 .child(
-                    panel(cx, palette.inspector)
+                    panel(cx, palette.control)
+                        .border_color(gpui::Hsla::from(rgb(palette.line)).opacity(0.82))
+                        .rounded(px(11.))
                         .id("file-context-menu")
                         .role(gpui::Role::Menu)
                         .aria_label(menu.subject.label())
@@ -1124,6 +1126,7 @@ impl Browser {
                                         .rounded_md()
                                         .when(menu.current == i, |row| {
                                             row.bg(rgb(palette.accent_soft))
+                                                .text_color(rgb(palette.accent_ink))
                                         })
                                         .group_hover(ROW_HOVER, |style| {
                                             style.bg(rgb(palette.control_hover))

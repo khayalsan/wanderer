@@ -508,11 +508,7 @@ impl Browser {
                                 .rounded(px(9.))
                                 .border_1()
                                 .border_color(rgb(palette.control_border))
-                                .bg(rgb(title_toolbar::mix_srgb(
-                                    palette.control,
-                                    palette.canvas,
-                                    36,
-                                )))
+                                .bg(rgb(palette.picker_surface()))
                                 .shadow_lg()
                                 .opacity(0.72 + 0.28 * t)
                                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())

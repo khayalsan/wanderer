@@ -38,6 +38,19 @@ pub struct Palette {
     warning_override: Option<u32>,
 }
 impl Palette {
+    /// The Sort and Types popup surface uses a quiet canvas tint only when
+    /// the actual rounded RGB preserves existing row, label and marker contrast.
+    /// Custom's fitted control and hover colors already satisfy these roles;
+    /// an extra interpolation after fitting need not.
+    pub fn picker_surface(self) -> u32 {
+        let mixed = custom::mix(self.control, self.canvas, 0.36);
+        let readable = [self.ink, self.muted, self.accent_ink].into_iter()
+            .all(|fg| custom::contrast(fg, mixed) >= 4.5)
+            && [self.focus, self.accent].into_iter()
+                .all(|fg| custom::contrast(fg, mixed) >= 3.);
+        if readable { mixed } else { self.control }
+    }
+
     /// Use readable warning text on both low- and high-luminance surfaces.
     pub const fn warning(self) -> u32 {
         match self.warning_override {
@@ -724,6 +737,51 @@ mod tests {
         }
         assert_eq!(ThemeChoice::from_id("not-a-theme"), None);
         assert_eq!(ThemeChoice::default(), ThemeChoice::Obsidian);
+    }
+
+    fn assert_picker_readable(palette: Palette, background: u32) {
+        for fg in [palette.ink, palette.muted, palette.accent_ink] {
+            assert!(custom::contrast(fg, background) >= 4.5,
+                "{fg:06x} on {background:06x}");
+        }
+        for fg in [palette.focus, palette.accent] {
+            assert!(custom::contrast(fg, background) >= 3.,
+                "{fg:06x} marker on {background:06x}");
+        }
+    }
+
+    #[test]
+    fn named_picker_surfaces_keep_the_exact_previous_tint() {
+        for choice in ThemeChoice::ALL.into_iter()
+            .filter(|choice| !matches!(choice, ThemeChoice::System | ThemeChoice::Custom))
+        {
+            let palette = choice.preset(false).unwrap();
+            let previous = [16, 8, 0].into_iter().fold(0, |rgb, shift| {
+                let a = (palette.control >> shift) & 255;
+                let b = (palette.canvas >> shift) & 255;
+                rgb | (((64 * a + 36 * b + 50) / 100) << shift)
+            });
+            assert_eq!(palette.picker_surface(), previous, "{}", choice.id());
+            assert_picker_readable(palette, previous);
+        }
+    }
+
+    #[test]
+    fn custom_picker_falls_back_to_fitted_control_for_two_rounded_tint_edge_cases() {
+        for [canvas, panel, ink, accent] in [
+            ["#bc08ff", "#71da9e", "#80ff7f", "#8468d1"],
+            ["#ed206a", "#00ece9", "#728486", "#f8e0b1"],
+        ] {
+            let palette = CustomColors::parse(canvas, panel, ink, accent).unwrap().derive().palette;
+            let mixed = custom::mix(palette.control, palette.canvas, 0.36);
+            assert_ne!(mixed, palette.control);
+            assert!([palette.ink, palette.accent_ink].into_iter()
+                .any(|fg| custom::contrast(fg, mixed) < 4.5));
+            assert!(custom::contrast(palette.focus, mixed) < 3.);
+            assert_eq!(palette.picker_surface(), palette.control);
+            assert_picker_readable(palette, palette.picker_surface());
+            assert_picker_readable(palette, palette.control_hover);
+        }
     }
 
     #[test]
