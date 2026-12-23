@@ -1353,7 +1353,7 @@ impl Render for SearchView {
                     this.search_calendar_key(event, window, cx);
                 }
             }))
-            .bg(rgb(palette.sidebar))
+            .bg(rgb(palette.inspector))
             .text_color(rgb(palette.ink))
             .flex()
             .flex_col()
@@ -1394,7 +1394,7 @@ impl Render for SearchView {
                             .p_1()
                             .rounded_md()
                             .border_1()
-                            .border_color(rgb(palette.line))
+                            .border_color(rgb(palette.control_border))
                             .children(
                                 [
                                     (SearchMode::Names, "Names"),

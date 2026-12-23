@@ -289,7 +289,7 @@ impl Browser {
                         .h(px(height))
                         .border_1()
                         .border_color(rgb(palette.line))
-                        .rounded_xl()
+                        .rounded(px(18.))
                         .shadow_lg()
                         .overflow_hidden()
                         .child(dialog.view.clone()),
