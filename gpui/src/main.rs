@@ -1376,7 +1376,7 @@ impl Browser {
             .flex()
             .items_center()
             .gap_2()
-            .text_size(px(zoom.pixels(14.)))
+            .text_size(px(zoom.pixels(if grid { 12. } else { 13. })))
             .rounded_md()
             .border_l_2()
             .border_color(rgba(0))
@@ -1392,13 +1392,16 @@ impl Browser {
                     .flex_shrink_0()
                     .flex_col()
                     .justify_center()
+                    .rounded_xl()
+                    .gap(px(zoom.pixels(10.)))
                     .px_2()
-                    .child(icon(zoom.pixels(30.)))
+                    .child(icon(zoom.pixels(32.)))
                     .child(
                         div()
                             .w_full()
                             .text_center()
                             .truncate()
+                            .font_weight(gpui::FontWeight::MEDIUM)
                             .child(row.name.clone()),
                     )
                     .when_some(folder_size.as_ref(), |tile, (label, _)| {
@@ -1412,14 +1415,15 @@ impl Browser {
             .when(!grid, |list| {
                 list.w_full()
                     .h(px(zoom.pixels(36.)))
+                    .rounded_lg()
                     .px_3()
                     .child(
                         div()
                             .w(px(LIST_ICON_WIDTH))
                             .flex_shrink_0()
-                            .child(icon(zoom.pixels(16.))),
+                            .child(icon(zoom.pixels(21.).min(LIST_ICON_WIDTH))),
                     )
-                    .child(div().flex_1().min_w_0().truncate().child(row.name.clone()))
+                    .child(div().flex_1().min_w_0().truncate().font_weight(gpui::FontWeight::MEDIUM).child(row.name.clone()))
                     .when_some(modified_column, |list, column| {
                         list.child(
                             div()
@@ -1437,6 +1441,8 @@ impl Browser {
                             .w(px(LIST_SIZE_WIDTH))
                             .flex_shrink_0()
                             .text_right()
+                            .text_size(px(zoom.pixels(12.)))
+                            .truncate()
                             .text_color(rgb(palette.muted))
                             .child(folder_size.as_ref().map_or_else(|| file_size(row.size), |(label, _)| label.clone())),
                     )

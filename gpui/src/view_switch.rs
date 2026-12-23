@@ -87,11 +87,14 @@ pub(super) fn passive_tab_location_hint(
 }
 
 const DURATION: Duration = Duration::from_millis(215);
-const CELL: f32 = 40.;
+// The 1.5 pane uses compact icon segments while retaining named controls.
+const CELL: f32 = 29.;
 const GAP: f32 = 2.;
 const INSET: f32 = 2.;
 const HEIGHT: f32 = 27.;
 const WIDTH: f32 = CELL * 2. + GAP + INSET * 2. + 2.;
+const LIST_GLYPH: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 5h13M8 12h13M8 19h13"/><path d="M3 5h.01M3 12h.01M3 19h.01" stroke-width="3"/></svg>"#;
+const GRID_GLYPH: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>"#;
 
 fn offset_factor(layout: Layout) -> f32 {
     match layout {
@@ -235,19 +238,23 @@ impl Browser {
                         .border_color(rgba(0))
                         .rounded_md()
                         .cursor_pointer()
-                        .text_sm()
-                        .text_color(rgb(if selected {
-                            palette.accent_ink
-                        } else {
-                            palette.muted
-                        }))
-                        .when(selected, |segment| {
-                            segment.font_weight(gpui::FontWeight::SEMIBOLD)
-                        })
                         .when(!selected, |segment| {
-                            segment.hover(|style| style.text_color(rgb(palette.ink)))
+                            segment.hover(|style| style.bg(rgb(palette.control_hover)))
                         })
-                        .child(label)
+                        .child(
+                            gpui::svg()
+                                .data(if layout == Layout::List {
+                                    LIST_GLYPH
+                                } else {
+                                    GRID_GLYPH
+                                })
+                                .size(px(18.))
+                                .text_color(rgb(if selected {
+                                    palette.accent_ink
+                                } else {
+                                    palette.muted
+                                })),
+                        )
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.change_view(pane, window, cx, |view| view.layout = layout);
                         }));
