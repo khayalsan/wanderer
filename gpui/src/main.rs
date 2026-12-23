@@ -1617,15 +1617,16 @@ fn empty_details(palette: wanderer_gpui::theme_palette::Palette) -> Div {
         )
         .child(
             div()
-                .mt_4()
-                .text_sm()
+                .mt(px(17.))
+                .text_size(px(13.))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .child("Nothing selected"),
         )
         .child(
             div()
-                .mt_1()
-                .text_xs()
+                .mt(px(6.))
+                .text_size(px(11.5))
+                .line_height(px(17.25))
                 .text_color(rgb(palette.muted))
                 .child("Choose a file or folder to see its details here."),
         )
@@ -2730,13 +2731,17 @@ impl Render for Browser {
                 })
                 .when(details_empty, |panel| panel.child(empty_details(palette)))
                 .when(!details_empty, |panel| {
-                    panel.child(div().truncate().child(
-                        if visual_count > 0 && tab.visual_selection_active() {
-                            format!("{visual_count} selected")
-                        } else {
-                            chosen.map_or("Nothing selected".into(), |row| row.name.clone())
-                        },
-                    ))
+                    panel.child(
+                        div()
+                            .truncate()
+                            .text_size(px(16.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(if visual_count > 0 && tab.visual_selection_active() {
+                                format!("{visual_count} selected")
+                            } else {
+                                chosen.map_or("Nothing selected".into(), |row| row.name.clone())
+                            }),
+                    )
                 })
                 .children(
                     tab.visual_selection_summary()
@@ -2784,8 +2789,9 @@ impl Render for Browser {
                                 .flex()
                                 .min_w_0()
                                 .flex_shrink_0()
-                                .gap_1()
+                                .gap_2()
                                 .items_center()
+                                .justify_between()
                                 .child(
                                     div()
                                         .flex_shrink_0()
@@ -2794,9 +2800,12 @@ impl Render for Browser {
                                 )
                                 .child(
                                     div()
-                                        .flex_1()
                                         .min_w_0()
+                                        .max_w(px(130.))
                                         .truncate()
+                                        .text_right()
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(rgb(palette.ink))
                                         .id(if description.is_some() {
                                             "details-location-value"
                                         } else {
@@ -2830,6 +2839,8 @@ impl Render for Browser {
                                 .min_h_0()
                                 .min_w_0()
                                 .overflow_hidden()
+                                .border_t_1()
+                                .border_color(rgb(palette.line))
                                 .gap_1()
                                 .text_xs()
                                 .child(fact("Modified", modified_label(row.modified), None))

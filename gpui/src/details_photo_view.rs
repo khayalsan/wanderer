@@ -228,12 +228,14 @@ impl Browser {
                         .aria_label("Selected photo preview")
                         .relative()
                         .w_full()
-                        .h(px(140.))
+                        // Match the 1.5 inspector image tile as the Details
+                        // dock changes width, while keeping a bounded height.
+                        .aspect_ratio(16. / 9.)
+                        .min_h(px(112.))
+                        .max_h(px(220.))
                         .overflow_hidden()
-                        .rounded_md()
+                        .rounded_xl()
                         .bg(rgb(palette.preview))
-                        .border_1()
-                        .border_color(rgb(palette.line))
                         .child(
                             canvas(
                                 |_, _, _| (),
@@ -284,8 +286,12 @@ impl Browser {
                     .aria_label(title)
                     .track_focus(&focus)
                     .key_context("DetailsPhotoControl")
+                    .rounded(px(8.))
+                    .bg(rgb(palette.control))
                     .border_1()
-                    .border_color(rgb(palette.line))
+                    .border_color(rgb(palette.control_border))
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .focus_visible(|style| style.bg(rgb(palette.control_hover)))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.update_details_photo(&owner, epoch, action, window, cx);

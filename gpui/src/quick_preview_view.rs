@@ -981,7 +981,10 @@ impl Browser {
                         .overflow_y_scroll()
                         .track_scroll(&preview.text_scroll)
                         .p_4()
+                        .bg(rgb(palette.preview))
                         .font_family("monospace")
+                        .text_size(px(12.5))
+                        .line_height(px(20.625))
                         .child(value.clone()),
                 ),
             #[cfg(target_os = "linux")]
@@ -1124,6 +1127,8 @@ impl Browser {
                     .min_w_0()
                     .flex_1()
                     .truncate()
+                    .text_size(px(19.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(preview.name.clone()),
             )
             .when_some(
@@ -1211,13 +1216,14 @@ impl Browser {
                 }))
                 .bg(rgba(palette.scrim).opacity(t))
                 .child(
-                    panel(cx, palette.inspector)
+                    panel(cx, palette.canvas)
                         .absolute()
                         .left(px(x))
                         .top(px(y))
                         .w(px(pane_width))
                         .h(px(pane_height))
                         .overflow_hidden()
+                        .rounded(px(16.))
                         .shadow_lg()
                         .child(header)
                         .child(content),
