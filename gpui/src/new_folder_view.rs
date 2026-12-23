@@ -276,6 +276,7 @@ impl Browser {
                 .child(
                     panel(cx, palette.inspector)
                         .w(px(width))
+                        .rounded(px(14.))
                         .p_4()
                         .gap_3()
                         .shadow_lg()
