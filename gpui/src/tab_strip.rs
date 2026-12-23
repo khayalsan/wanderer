@@ -356,7 +356,11 @@ impl Browser {
                         .bg(rgb(palette.toolbar))
                         .when(id == active, |style| {
                             style
-                                .bg(rgb(palette.canvas))
+                                .bg(linear_gradient(
+                                    180.,
+                                    linear_color_stop(rgb(palette.toolbar), 0.),
+                                    linear_color_stop(rgb(palette.canvas), 1.),
+                                ))
                                 .border_t_2()
                                 .border_color(transparent_black())
                         })

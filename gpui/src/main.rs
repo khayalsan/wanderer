@@ -1507,6 +1507,30 @@ fn button(
         .hover(|style| style.bg(rgb(hover)))
 }
 
+fn pane_header_icon(
+    cx: &App,
+    id: impl Into<gpui::ElementId>,
+    label: &'static str,
+    glyph: title_toolbar::Glyph,
+    size: f32,
+) -> Stateful<Div> {
+    let palette = workspace_palette::get(cx);
+    div()
+        .id(id)
+        .w(px(25.))
+        .h(px(28.))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_md()
+        .cursor_pointer()
+        .role(gpui::Role::Button)
+        .aria_label(label)
+        .hover(|style| style.bg(rgb(palette.control_hover)))
+        .child(glyph.icon(palette.muted).size(px(size)))
+}
+
 fn list_sort_heading(
     pane: PaneId,
     view: FolderView,
@@ -1544,9 +1568,14 @@ fn panel(cx: &App, color: u32) -> Div {
 
 impl Browser {
     fn workspace_panel(&self, cx: &App, color: u32) -> Div {
-        panel(cx, color).when(!self.settings.panel_layout().is_islands(), |panel| {
-            panel.rounded_none()
-        })
+        panel(cx, color)
+            .when(self.settings.panel_layout().is_islands(), |panel| {
+                let seam = gpui::Hsla::from(rgb(workspace_palette::get(cx).line)).opacity(0.82);
+                panel.border_color(seam)
+            })
+            .when(!self.settings.panel_layout().is_islands(), |panel| {
+                panel.rounded_none()
+            })
     }
 }
 
@@ -1918,20 +1947,59 @@ impl Browser {
                         .h(px(36.))
                         .flex()
                         .items_center()
-                        .gap_1()
-                        .px_2()
+                        .gap(px(5.))
+                        .px(px(10.))
                         .border_b_1()
                         .border_color(rgb(palette.line))
                         .bg(rgb(palette.toolbar))
-                        .child(button(cx, "pane-back", "←").on_click(cx.listener(
-                            move |this, _, _, cx| this.move_in_pane(pane, Intent::Back, cx),
-                        )))
-                        .child(button(cx, "pane-forward", "→").on_click(cx.listener(
-                            move |this, _, _, cx| this.move_in_pane(pane, Intent::Forward, cx),
-                        )))
-                        .child(button(cx, "pane-up", "↑").on_click(cx.listener(
-                            move |this, _, _, cx| this.move_in_pane(pane, Intent::Open, cx),
-                        )))
+                        .child(
+                            pane_header_icon(
+                                cx,
+                                "pane-back",
+                                if pane == PaneId::Primary {
+                                    "Back in main pane"
+                                } else {
+                                    "Back in other pane"
+                                },
+                                title_toolbar::Glyph::Back,
+                                15.,
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.move_in_pane(pane, Intent::Back, cx)
+                            })),
+                        )
+                        .child(
+                            pane_header_icon(
+                                cx,
+                                "pane-forward",
+                                if pane == PaneId::Primary {
+                                    "Forward in main pane"
+                                } else {
+                                    "Forward in other pane"
+                                },
+                                title_toolbar::Glyph::Forward,
+                                15.,
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.move_in_pane(pane, Intent::Forward, cx)
+                            })),
+                        )
+                        .child(
+                            pane_header_icon(
+                                cx,
+                                "pane-up",
+                                if pane == PaneId::Primary {
+                                    "Parent folder in main pane"
+                                } else {
+                                    "Parent folder in other pane"
+                                },
+                                title_toolbar::Glyph::Parent,
+                                16.,
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.move_in_pane(pane, Intent::Open, cx)
+                            })),
+                        )
                         .child(div().flex_1().min_w_0().truncate().px_1().child(label))
                         .when(can_show_hidden, |header| {
                             #[cfg(target_os = "linux")]
@@ -1941,8 +2009,14 @@ impl Browser {
                         })
                         .when(pane != PaneId::Primary, |header| {
                             header.child(
-                                button(cx, "close-right-pane", "×")
-                                    .on_click(cx.listener(|this, _, _, cx| this.toggle_split(cx))),
+                                pane_header_icon(
+                                    cx,
+                                    "close-right-pane",
+                                    "Close other folder",
+                                    title_toolbar::Glyph::Close,
+                                    15.,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| this.toggle_split(cx))),
                             )
                         }),
                 )

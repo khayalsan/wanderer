@@ -63,6 +63,18 @@ const IMAGE_ICON: &[u8] = icon!(
     r#"<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m4 17 5-5 3 3 3-4 6 7"/>"#
 );
 
+// Match the 1.5 file-pane glyphs. The generic icons in main.rs also serve
+// other surfaces, so keep this adjustment local to list and grid entries.
+const FOLDER_ICON: &[u8] = icon!(
+    r#"<path d="M2.5 7.5A2.5 2.5 0 0 1 5 5h4.1l2.1 2H19a2.5 2.5 0 0 1 2.5 2.5v9A2.5 2.5 0 0 1 19 21H5a2.5 2.5 0 0 1-2.5-2.5z"/>"#
+);
+const FILE_ICON: &[u8] = icon!(
+    r#"<path d="M6 2.5h7l5 5V21H6a2 2 0 0 1-2-2V4.5a2 2 0 0 1 2-2Z"/><path d="M13 2.5V8h5"/>"#
+);
+const LINK_ICON: &[u8] = icon!(
+    r#"<path d="M10 13a5 5 0 0 0 7.1 0l2-2A5 5 0 0 0 12 4l-1.3 1.3M14 11a5 5 0 0 0-7.1 0l-2 2A5 5 0 0 0 12 20l1.3-1.3"/>"#
+);
+
 #[cfg(target_os = "linux")]
 pub(super) fn paint_image_fallback(window: &mut Window, cx: &App, bounds: gpui::Bounds<gpui::Pixels>) {
     let color = rgb(workspace_palette::get(cx).image).into();
@@ -72,9 +84,9 @@ pub(super) fn paint_image_fallback(window: &mut Window, cx: &App, bounds: gpui::
 pub(super) fn entry(cx: &App, kind: Kind, name: &str, width: f32) -> gpui::Svg {
     let palette = workspace_palette::get(cx);
     let (data, color) = match classify(kind, name) {
-        Glyph::Folder => return file_icon(cx, Kind::Folder, width),
-        Glyph::Link => return file_icon(cx, Kind::Link, width),
-        Glyph::File => return file_icon(cx, Kind::File, width),
+        Glyph::Folder => (FOLDER_ICON, palette.folder),
+        Glyph::Link => (LINK_ICON, palette.muted),
+        Glyph::File => (FILE_ICON, palette.muted),
         Glyph::Image => (
             IMAGE_ICON,
             palette.image,
