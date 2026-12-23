@@ -83,6 +83,15 @@ pub struct CompressSelection {
     count: usize,
 }
 
+/// Exact public file cohort and the other pane's settled destination view.
+/// Presentation only: the worker must still inspect and hold every file.
+#[cfg(target_os = "linux")]
+#[derive(Clone)]
+pub struct GroupTransferOrigin {
+    source: CompressSelection,
+    destination: VisualSelectionOrigin,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MeasuredOrderRejection {
     StaleProjection,
@@ -405,6 +414,43 @@ impl Panes {
             selected.push(row.clone());
         }
         (selected.len() == receipt.count).then_some(selected)
+    }
+
+    /// Nominate the entire 2–8 file selection for a read-only pane transfer
+    /// preflight. Never derive a group from just the focused row.
+    #[cfg(target_os = "linux")]
+    pub fn group_transfer_origin(&self) -> Option<GroupTransferOrigin> {
+        let source = self.compress_selection()?;
+        let split = self.other_id()?;
+        let peer = if self.active == PaneId::Primary { split } else { PaneId::Primary };
+        let destination = self.visual_selection_origin(peer)?;
+        if destination.location.path == source.origin.view.location.path
+            || !destination.location.path.is_absolute()
+            || self.get(peer)?.tab().error.is_some()
+        {
+            return None;
+        }
+        Some(GroupTransferOrigin { source, destination })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn group_transfer_rows(
+        &self,
+        origin: &GroupTransferOrigin,
+    ) -> Option<(PathBuf, PathBuf, Vec<crate::navigation::Row>)> {
+        if !self.is_compress_selection_current(&origin.source)
+            || origin.destination.pane == self.active
+            || !self.is_visual_selection_current(&origin.destination)
+            || self.get(origin.destination.pane)?.tab().error.is_some()
+        {
+            return None;
+        }
+        let rows = self.compress_selection_rows(&origin.source)?;
+        Some((
+            origin.source.origin.view.location.path.clone(),
+            origin.destination.location.path.clone(),
+            rows,
+        ))
     }
 
     /// Plans public direct-child names from the active pane's exact view.

@@ -107,6 +107,8 @@ pub mod copy_core;
 #[cfg(target_os = "linux")]
 pub mod copy_review;
 #[cfg(target_os = "linux")]
+pub mod group_transfer_review;
+#[cfg(target_os = "linux")]
 pub mod file_uri_offer;
 #[cfg(target_os = "linux")]
 #[path = "../../src-tauri/src/desktop_document_linux.rs"]

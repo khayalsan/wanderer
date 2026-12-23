@@ -328,6 +328,17 @@ pub fn prepare(
 }
 
 impl ReviewedCopy {
+    /// Pane group preflight deliberately narrows Copy as well as Move to one
+    /// checked mount. A second mount of the same device is still refused.
+    pub(crate) fn require_same_mount(&self) -> Result<(), String> {
+        if self.from.object.device != self.to.object.device
+            || self.from.object.mount != self.to.object.mount
+        {
+            return Err("Choose two folders on the same checked mount.".into());
+        }
+        Ok(())
+    }
+
     pub fn rows(&self) -> &[CopyReviewRow] {
         &self.rows
     }
