@@ -1,4 +1,4 @@
-use super::{Browser, button, title_toolbar::Glyph};
+use super::{Browser, button, button_body, title_toolbar::Glyph};
 use gpui::{
     Bounds, Context, DispatchPhase, Div, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     Pixels, ScrollHandle, SharedString, Window, canvas, div, prelude::*, px, rgb,
@@ -165,8 +165,8 @@ impl Section {
         // Keep the readable label first when the fixed reorder/remove bank
         // would leave too little room. This only changes the decoration.
         let minimum = match self {
-            Self::Places => 154.,
-            Self::Pins => 174.,
+            Self::Places => 166.,
+            Self::Pins => 186.,
         };
         if !width.is_finite() || width < minimum {
             return None;
@@ -435,21 +435,29 @@ impl Browser {
                     .overflow_y_scroll()
                     .track_scroll(&self.sidebar.scroll)
                     .gap_1()
-                    .p_3()
-                    .child(self.dock_header(super::Dock::Places, cx))
+                    .px_3()
+                    .pb_3()
+                    .pt_5()
+                    .child(self.dock_header(super::Dock::Places, cx)
+                        .font_weight(gpui::FontWeight(680.)))
                     .child(places)
                     .child(
                         div()
-                            .mt_2()
+                            .mt_5()
                             .h(px(ROW))
                             .flex_shrink_0()
                             .flex()
                             .items_center()
                             .justify_between()
-                            .child(div().text_xs().text_color(rgb(palette.muted)).child("PINS"))
+                            .child(div().text_xs().font_weight(gpui::FontWeight(680.))
+                                .text_color(rgb(palette.muted)).child("PINS"))
                             .when_some(current, |header, path| {
                                 header.child(
                                     button(cx, "pin-folder", "+")
+                                        .w(px(30.))
+                                        .px_0()
+                                        .text_lg()
+                                        .text_color(rgb(palette.muted))
                                         .aria_label("Pin current folder")
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.edit_sidebar(cx, |prefs, _| {
@@ -616,12 +624,8 @@ impl Browser {
                     .right_0()
                     .top(px(painted[&slot.id]))
                     .h(px(ROW))
-                    .rounded_md()
-                    .bg(rgb(if lifted {
-                        palette.accent_soft
-                    } else {
-                        palette.sidebar
-                    }));
+                    .rounded_lg()
+                    .when(lifted, |row| row.bg(rgb(palette.accent_soft)));
                 (lifted, element)
             })
             .collect::<Vec<_>>();
@@ -668,10 +672,13 @@ impl Browser {
         let keyboard_handle = self.sidebar.keyboard.handle(section, &path);
         let move_row = |name: &'static str, glyph: &'static str, delta: isize, enabled: bool| {
             let path = path.clone();
-            button(cx, name, glyph)
+            button_body(name, glyph)
+                .cursor_pointer()
                 .w(px(20.))
                 .px_0()
                 .flex_shrink_0()
+                .text_color(rgb(palette.subtle))
+                .hover(|style| style.bg(rgb(palette.control_hover)).text_color(rgb(palette.ink)))
                 .aria_label(name)
                 .when(!enabled, |button| button.opacity(0.3))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -683,10 +690,16 @@ impl Browser {
                     }
                 }))
         };
-        let open_button = button(cx, "open", "")
+        let open_button = button_body("open", "")
+            .cursor_pointer()
             .flex_1()
             .min_w_0()
+            .px_3()
+            .gap_3()
             .justify_start()
+            .rounded_lg()
+            .text_color(rgb(palette.muted))
+            .hover(|style| style.bg(rgb(palette.control_hover)).text_color(rgb(palette.ink)))
             .aria_label(format!("Open {label}"));
         #[cfg(target_os = "linux")]
         let open_button = open_button
@@ -732,8 +745,8 @@ impl Browser {
                         button
                             .relative()
                             .bg(rgb(palette.accent_soft))
-                            // Keep a quiet shape cue even when a light or custom
-                            // theme's selection tint is close to the sidebar.
+                            .text_color(rgb(palette.accent_ink))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(
                                 div()
                                     .absolute()
@@ -747,8 +760,8 @@ impl Browser {
                     })
                     .when_some(icon, |button, glyph| {
                         button
-                            .gap_1p5()
-                            .child(glyph.icon(palette.muted))
+                            .child(glyph.icon(if current { palette.accent_ink } else { palette.muted })
+                                .size(px(if section == Section::Places { 18. } else { 16. })))
                             .child(div().flex_1().min_w_0().truncate().child(label.to_owned()))
                     })
                     .when(icon.is_none(), |button| {
@@ -792,10 +805,13 @@ impl Browser {
             ))
             .when(matches!(section, Section::Pins), |row| {
                 row.child(
-                    button(cx, "unpin", "×")
+                    button_body("unpin", "×")
+                        .cursor_pointer()
                         .w(px(20.))
                         .px_0()
                         .flex_shrink_0()
+                        .text_color(rgb(palette.subtle))
+                        .hover(|style| style.bg(rgb(palette.control_hover)).text_color(rgb(palette.ink)))
                         .aria_label("Remove pin")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.remove_sidebar_pin(&remove, cx);
@@ -892,7 +908,7 @@ mod tests {
         let documents = home.join("Documents");
         let downloads = home.join("Downloads");
         let other = Path::new("/synthetic/other/Documents");
-        let icon = |section: Section, path: &Path| section.row_icon(182., Some(home), path);
+        let icon = |section: Section, path: &Path| section.row_icon(190., Some(home), path);
         assert!(matches!(icon(Section::Places, home), Some(Glyph::Home)));
         assert!(matches!(
             icon(Section::Places, &documents),
@@ -909,19 +925,19 @@ mod tests {
     #[test]
     fn decoration_yields_to_existing_label_and_action_space() {
         let home = Path::new("/synthetic/home");
-        assert!(Section::Places.row_icon(153.9, Some(home), home).is_none());
-        assert!(Section::Pins.row_icon(173.9, Some(home), home).is_none());
+        assert!(Section::Places.row_icon(165.9, Some(home), home).is_none());
+        assert!(Section::Pins.row_icon(185.9, Some(home), home).is_none());
         assert!(
             Section::Places
                 .row_icon(f32::NAN, Some(home), home)
                 .is_none()
         );
         assert!(matches!(
-            Section::Places.row_icon(154., Some(home), home),
+            Section::Places.row_icon(166., Some(home), home),
             Some(Glyph::Home)
         ));
         assert!(matches!(
-            Section::Pins.row_icon(174., Some(home), home),
+            Section::Pins.row_icon(186., Some(home), home),
             Some(Glyph::Pin)
         ));
     }
