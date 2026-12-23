@@ -347,6 +347,21 @@ impl ReviewedCopy {
         self.bytes
     }
 
+    /// Compare a displayed row to the source first pinned by this review.
+    /// A listing has whole-second mtime and does not prove prior inode identity.
+    pub(crate) fn matches_listed_source(
+        &self,
+        index: usize,
+        size: Option<u64>,
+        modified: Option<u64>,
+    ) -> bool {
+        self.sources.get(index).is_some_and(|source| {
+            size == Some(source.stamp.len)
+                && u64::try_from(source.stamp.mtime.0)
+                    .is_ok_and(|seconds| modified == Some(seconds))
+        })
+    }
+
     /// Check the live nomination without creating or reserving anything.
     /// Success says nothing about future publication or subsequent changes.
     pub fn revalidate(&self) -> Result<(), String> {

@@ -50,9 +50,13 @@ pub fn review(
     let names: Vec<String> = rows.iter().map(|row| row.name.clone()).collect();
     let checked = copy_review::prepare(home, &source, &destination, &names)?;
     checked.require_same_mount()?;
-    if checked.rows().iter().zip(&rows).any(|(item, row)| {
-        item.source != row.path || item.destination != destination.join(&row.name)
-    }) {
+    if checked.rows().len() != rows.len()
+        || checked.rows().iter().zip(&rows).enumerate().any(|(index, (item, row))| {
+            item.source != row.path
+                || item.destination != destination.join(&row.name)
+                || !checked.matches_listed_source(index, row.size, row.modified)
+        })
+    {
         return Err(STALE.into());
     }
     let reviewed = ReviewedGroupTransfer { origin, action, source, destination, rows, checked };
@@ -162,6 +166,29 @@ mod tests {
         let destination = crate::navigation::read_location(fixture.root.path(), &fixture.to).unwrap();
         assert!(fixture.panes.finish(read, Ok(destination)));
         assert!(fresh.verify_current(&fixture.panes).is_err());
+    }
+
+    #[test]
+    fn changed_size_or_modified_time_since_listing_refuses_group_review() {
+        use std::{fs::FileTimes, time::Duration};
+
+        for change_size in [true, false] {
+            let fixture = Fixture::new();
+            let source = fixture.from.join("b.txt");
+            if change_size {
+                fs::write(&source, b"longer file").unwrap();
+            } else {
+                let file = fs::File::options().write(true).open(&source).unwrap();
+                let previous = file.metadata().unwrap().modified().unwrap();
+                file.set_times(FileTimes::new().set_modified(previous + Duration::from_secs(5)))
+                    .unwrap();
+                assert_eq!(file.metadata().unwrap().len(), b"second".len() as u64);
+            }
+            let origin = fixture.panes.group_transfer_origin().unwrap();
+            let result = review(fixture.root.path(), &fixture.panes, origin, Action::Copy);
+            assert_eq!(result.err().as_deref(), Some(STALE));
+            assert_eq!(fs::read_dir(&fixture.to).unwrap().count(), 0);
+        }
     }
 
     #[test]
