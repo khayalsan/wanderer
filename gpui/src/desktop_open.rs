@@ -47,6 +47,12 @@ pub fn open_default_document(path: &std::path::Path) -> Result<(), String> {
     crate::gio_document_linux::open(path)
 }
 
+/// Preview-only PDF policy. The ordinary Linux Open entry point is unchanged.
+#[cfg(target_os = "linux")]
+pub fn open_preview_pdf(path: &std::path::Path, size: u64, modified: u64) -> Result<(), String> {
+    crate::gio_document_linux::open_preview_pdf(path, size, modified)
+}
+
 #[cfg(target_os = "linux")]
 pub use crate::gio_document_linux::registered_apps::{
     LinuxAppChoice, LinuxOpenWithReview, review_linux_open_with,

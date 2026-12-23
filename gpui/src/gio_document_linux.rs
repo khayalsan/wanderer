@@ -204,6 +204,22 @@ pub(super) fn open(path: &Path) -> Result<(), String> {
     )
 }
 
+pub(super) fn open_preview_pdf(path: &Path, size: u64, modified: u64) -> Result<(), String> {
+    let gio = Gio::get()?;
+    let document = CheckedDocument::prepare_preview_pdf(path.to_path_buf(), size, modified, gio)?;
+    let app = gio.document_app("application/pdf")?;
+    if unsafe { (gio.supports_files)(app.as_ptr()) } == 0 {
+        return Err("The default PDF app cannot open a local file.".into());
+    }
+    launch_document(
+        gio,
+        app.as_ptr(),
+        &document,
+        "This PDF cannot be passed to its default app.",
+        "The default app could not open this PDF.",
+    )
+}
+
 fn launch_document(
     gio: &Gio,
     app: ObjectPtr,

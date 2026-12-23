@@ -1,10 +1,10 @@
 //! Linux document checks shared by desktop integrations. This module has no
 //! launcher, GTK, GLib, process execution, or association-writing API.
-use crate::workspace_paths_linux;
+use crate::{editor_save_as::open_beneath, operation_linux_io::mount_id, workspace_paths_linux};
 use std::{
     fs::{File, Metadata},
     io::{Read, Seek},
-    os::unix::fs::MetadataExt,
+    os::{fd::AsRawFd, unix::fs::MetadataExt},
     path::{Path, PathBuf},
 };
 
@@ -50,15 +50,83 @@ impl Stamp {
     }
 }
 
+const PDF: &str = "application/pdf";
+const NOT_PDF: &str = "This file could not be checked as a local PDF.";
+
+struct PdfScope {
+    parent: File,
+    path: PathBuf,
+    mount: String,
+}
+
+impl PdfScope {
+    fn new(path: &Path) -> Result<Self, String> {
+        let path = path.parent().ok_or(NOT_PDF)?;
+        let parent = workspace_paths_linux::directory(path)?;
+        if workspace_paths_linux::checked_path(&parent, path)?.as_os_str() != path.as_os_str() {
+            return Err(NOT_PDF.into());
+        }
+        workspace_paths_linux::verify_write_directory(&parent, path).map_err(|_| NOT_PDF)?;
+        Ok(Self { mount: mount_id(&parent)?, parent, path: path.to_owned() })
+    }
+
+    fn open(&self, path: &Path) -> Result<File, String> {
+        let leaf = path.file_name().ok_or(NOT_PDF)?;
+        if self.path.join(leaf).as_os_str() != path.as_os_str()
+            || workspace_paths_linux::checked_path(&self.parent, &self.path)?.as_os_str()
+                != self.path.as_os_str()
+        {
+            return Err(CHANGED.into());
+        }
+        let rebound = workspace_paths_linux::directory(&self.path)?;
+        let original = self.parent.metadata().map_err(|_| CHANGED)?;
+        let current = rebound.metadata().map_err(|_| CHANGED)?;
+        if (original.dev(), original.ino()) != (current.dev(), current.ino())
+            || mount_id(&rebound)? != self.mount
+        {
+            return Err(CHANGED.into());
+        }
+        let pin = open_beneath(&self.parent, Path::new(leaf), libc::O_PATH, 0)?;
+        let metadata = pin.metadata().map_err(|_| NOT_PDF)?;
+        if !metadata.is_file() || metadata.nlink() != 1 || metadata.ino() == 0
+            || metadata.dev() != original.dev() || mount_id(&pin)? != self.mount
+            || workspace_paths_linux::checked_path(&pin, path)?.as_os_str() != path.as_os_str()
+        {
+            return Err(NOT_PDF.into());
+        }
+        workspace_paths_linux::verify_write_directory(&pin, path).map_err(|_| NOT_PDF)?;
+        // The path is synthesized from our retained descriptor, not from PDF data.
+        File::open(format!("/proc/self/fd/{}", pin.as_raw_fd())).map_err(|_| NOT_PDF.into())
+    }
+}
+
 pub struct CheckedDocument {
     path: PathBuf,
     held: File,
     stamp: Stamp,
     content_type: String,
+    pdf_scope: Option<PdfScope>,
 }
 
 impl CheckedDocument {
     pub fn prepare<P: MimeProvider>(path: PathBuf, mime: &P) -> Result<Self, String> {
+        Self::prepare_in(path, mime, None)
+    }
+
+    pub(super) fn prepare_preview_pdf<P: MimeProvider>(
+        path: PathBuf,
+        size: u64,
+        modified: u64,
+        mime: &P,
+    ) -> Result<Self, String> {
+        Self::prepare_in(path, mime, Some((size, modified)))
+    }
+
+    fn prepare_in<P: MimeProvider>(
+        path: PathBuf,
+        mime: &P,
+        expected_pdf: Option<(u64, u64)>,
+    ) -> Result<Self, String> {
         if !path.is_absolute()
             || ["/proc", "/sys", "/dev"]
                 .iter()
@@ -70,8 +138,30 @@ impl CheckedDocument {
         if is_program_extension(&path) {
             return Err(PROGRAM.into());
         }
-        let held = workspace_paths_linux::regular_file(&path)?;
+        let pdf_scope = if expected_pdf.is_some() {
+            if !path.extension().and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+                || path.file_name().and_then(|name| name.to_str())
+                    .is_none_or(|name| name.starts_with('.'))
+            {
+                return Err(NOT_PDF.into());
+            }
+            Some(PdfScope::new(&path)?)
+        } else {
+            None
+        };
+        let held = match &pdf_scope {
+            Some(scope) => scope.open(&path)?,
+            None => workspace_paths_linux::regular_file(&path)?,
+        };
         let stamp = Stamp::read(&held)?;
+        // A listing is not a historical identity. Bind the first checked open
+        // and reject any visible row size or whole-second timestamp mismatch.
+        if let Some((size, modified)) = expected_pdf
+            && (stamp.length != size || u64::try_from(stamp.modified.0).ok() != Some(modified))
+        {
+            return Err(CHANGED.into());
+        }
         if stamp.mode & 0o111 != 0 {
             return Err(PROGRAM.into());
         }
@@ -86,6 +176,13 @@ impl CheckedDocument {
         {
             return Err(PROGRAM.into());
         }
+        if expected_pdf.is_some()
+            && (!prefix.starts_with(b"%PDF-")
+                || !mime.is_a(sniffed.as_ref(), PDF)?
+                || !mime.is_a(content_type.as_ref(), PDF)?)
+        {
+            return Err(NOT_PDF.into());
+        }
         if Stamp::read(&held)? != stamp {
             return Err(CHANGED.into());
         }
@@ -94,6 +191,7 @@ impl CheckedDocument {
             held,
             stamp,
             content_type: content_type.as_ref().to_owned(),
+            pdf_scope,
         })
     }
 
@@ -111,7 +209,11 @@ impl CheckedDocument {
         // Keep the original identity alive during the chooser and bind the
         // exact, no-link name again right before handoff. The recipient opens
         // an ordinary local path in its own process after handoff.
-        let rebound = workspace_paths_linux::regular_file(&self.path).map_err(|_| CHANGED)?;
+        let rebound = match &self.pdf_scope {
+            Some(scope) => scope.open(&self.path),
+            None => workspace_paths_linux::regular_file(&self.path),
+        }
+        .map_err(|_| CHANGED)?;
         if Stamp::read(&self.held)? != self.stamp || Stamp::read(&rebound)? != self.stamp {
             return Err(CHANGED.into());
         }
@@ -285,6 +387,37 @@ mod tests {
                         && base == "application/vnd.microsoft.portable-executable"))
             }
         }
+    }
+
+    #[test]
+    fn preview_pdf_requires_magic_and_both_mime_guesses_without_launching() {
+        let fixture = Fixture::new();
+        let bytes = b"%PDF-1.5\nSynthetic fixture\n";
+        let path = fixture.write("Checked.PDF", bytes);
+        let modified = fs::metadata(&path)
+            .unwrap().modified().unwrap().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        let pdf = FixtureMime { sniffed: PDF, named: PDF, ..Default::default() };
+        let checked = CheckedDocument::prepare_preview_pdf(
+            path.clone(), bytes.len() as u64, modified, &pdf,
+        ).unwrap();
+        assert_eq!(checked.content_type(), PDF);
+        checked.verify().unwrap();
+
+        for (sniffed, named) in [(PDF, "text/plain"), ("text/plain", PDF)] {
+            let mismatch = FixtureMime { sniffed, named, ..Default::default() };
+            assert!(CheckedDocument::prepare_preview_pdf(
+                path.clone(), bytes.len() as u64, modified, &mismatch,
+            ).is_err());
+        }
+        assert!(CheckedDocument::prepare_preview_pdf(
+            path.clone(), bytes.len() as u64 + 1, modified, &pdf,
+        ).is_err());
+        let plain = fixture.write("Not PDF.pdf", b"ordinary fixture text");
+        let info = fs::metadata(&plain).unwrap();
+        let modified = info.modified().unwrap().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        assert!(CheckedDocument::prepare_preview_pdf(
+            plain, info.len(), modified, &pdf,
+        ).is_err());
     }
 
     #[test]
