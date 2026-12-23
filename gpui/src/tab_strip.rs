@@ -117,7 +117,13 @@ impl Browser {
             .child(
                 button(cx, "new-tab", "+")
                     .relative()
+                    .w(px(28.))
+                    .h(px(28.))
+                    .px_0()
+                    .text_size(px(19.))
                     .flex_shrink_0()
+                    .role(gpui::Role::Button)
+                    .aria_label("New tab")
                     .child(plus_sensor)
                     .on_click(cx.listener(|this, _, _, cx| this.new_tab(cx))),
             )
@@ -314,6 +320,7 @@ impl Browser {
                 let bounds = bounds.clone();
                 let dragged = drag == Some(id);
                 let label = tab.caption();
+                let close_label = format!("Close {label} tab");
                 let show_close = slots.len() > 1;
                 #[cfg(target_os = "linux")]
                 let committed = (!self.file_keyboard_blocked()
@@ -402,9 +409,19 @@ impl Browser {
                         )
                         .when(show_close, |style| {
                             style.child(
-                                button(cx, ("close-tab", id as usize), "×")
+                                button(cx, ("close-tab", id as usize), "")
+                                    .w(px(24.))
+                                    .h(px(24.))
+                                    .px_0()
+                                    .mr(px(5.))
                                     .flex_shrink_0()
-                                    .aria_label("Close tab")
+                                    .role(gpui::Role::Button)
+                                    .aria_label(close_label)
+                                    .child(
+                                        super::title_toolbar::Glyph::Close
+                                            .icon(palette.muted)
+                                            .size(px(12.)),
+                                    )
                                     .on_click(
                                         cx.listener(move |this, _, _, cx| this.close(id, cx)),
                                     ),
