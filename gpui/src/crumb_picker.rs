@@ -695,7 +695,7 @@ impl Browser {
                     }
                 }))
                 .child(
-                    panel(cx, palette.inspector)
+                    panel(cx, palette.control)
                         .id(("current-crumb-popup", id))
                         .track_focus(&popup.focus)
                         .role(gpui::Role::Menu)
@@ -706,6 +706,8 @@ impl Browser {
                         .w(px(width))
                         .h(px(height))
                         .overflow_hidden()
+                        .rounded(px(8.))
+                        .border_color(rgb(palette.control_border))
                         .shadow_lg()
                         .capture_any_mouse_down(cx.listener(|this, _, _, _| {
                             this.crumb_picker.revoke();
