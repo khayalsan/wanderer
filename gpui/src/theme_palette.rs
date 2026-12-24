@@ -751,6 +751,37 @@ mod tests {
     }
 
     #[test]
+    fn batch_rename_warning_is_readable_on_dialog_and_row_surfaces() {
+        let mut palettes: Vec<_> = ThemeChoice::ALL
+            .into_iter()
+            .filter_map(|choice| choice.preset(false))
+            .collect();
+        for (canvas, panel, text, accent) in [
+            ("#bc08ff", "#71da9e", "#80ff7f", "#8468d1"),
+            ("#ed206a", "#00ece9", "#728486", "#f8e0b1"),
+        ] {
+            palettes.push(
+                CustomColors::parse(canvas, panel, text, accent)
+                    .unwrap()
+                    .derive()
+                    .palette,
+            );
+        }
+        for palette in palettes {
+            for background in [palette.inspector, palette.canvas, palette.control] {
+                assert!(
+                    custom::contrast(palette.warning(), background) >= 4.5,
+                    "warning {:06x} on {:06x}",
+                    palette.warning(),
+                    background,
+                );
+            }
+        }
+        let light = ThemeChoice::Light.preset(false).unwrap();
+        assert!(custom::contrast(0xe9bb82, light.inspector) < 4.5);
+    }
+
+    #[test]
     fn named_picker_surfaces_keep_the_exact_previous_tint() {
         for choice in ThemeChoice::ALL.into_iter()
             .filter(|choice| !matches!(choice, ThemeChoice::System | ThemeChoice::Custom))

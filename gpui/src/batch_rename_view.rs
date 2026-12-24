@@ -1098,7 +1098,7 @@ impl Browser {
                         .text_color(rgb(if row.kind == ResultKind::Renamed {
                             palette.muted
                         } else {
-                            0xe9bb82
+                            palette.warning()
                         }))
                         .child(label),
                 )
@@ -1173,7 +1173,7 @@ impl Browser {
                                     .text_color(rgb(if state == Status::Unchanged {
                                         palette.muted
                                     } else {
-                                        0xe9bb82
+                                        palette.warning()
                                     }))
                                     .child(state.label()),
                             )
