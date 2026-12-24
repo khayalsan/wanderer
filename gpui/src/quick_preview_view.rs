@@ -909,8 +909,20 @@ impl Browser {
         let viewport = window.viewport_size();
         let w = f32::from(viewport.width);
         let h = f32::from(viewport.height);
-        let width = (w - 28.).clamp(120., 820.);
-        let height = (h - 32.).clamp(120., 600.);
+        let compact_chrome = w < 430. || h < 480.;
+        let content_margin = if compact_chrome { 0. } else { 17. };
+        let image_preview = matches!(preview.phase, Phase::Raster(_));
+        let message_only = matches!(
+            preview.phase,
+            Phase::Loading | Phase::Unsupported | Phase::Failed(_)
+        );
+        #[cfg(target_os = "linux")]
+        let image_preview = image_preview && preview.crop.is_none();
+        let width = (w - 36.).clamp(120., 760.);
+        let height = (h - 36.).clamp(
+            120.,
+            if image_preview { 690. } else { 600. },
+        );
         let duration = 0.20;
         let position = if reduced {
             1.
@@ -947,15 +959,36 @@ impl Browser {
 
         let content = match &preview.phase {
             Phase::Loading => div()
+                .flex_1()
+                .min_h(px(236.))
+                .flex()
+                .items_center()
+                .justify_center()
                 .p_4()
+                .text_center()
+                .text_sm()
                 .text_color(rgb(palette.muted))
                 .child("Loading preview…"),
             Phase::Unsupported => div()
+                .flex_1()
+                .min_h(px(236.))
+                .flex()
+                .items_center()
+                .justify_center()
                 .p_4()
+                .text_center()
+                .text_sm()
                 .text_color(rgb(palette.muted))
                 .child("No preview for this file type"),
             Phase::Failed(message) => div()
+                .flex_1()
+                .min_h(px(236.))
+                .flex()
+                .items_center()
+                .justify_center()
                 .p_4()
+                .text_center()
+                .text_sm()
                 .text_color(rgb(palette.muted))
                 .child(message.clone()),
             Phase::Text { value, truncated } => div()
@@ -1118,10 +1151,8 @@ impl Browser {
             .justify_between()
             .gap_2()
             .px_4()
-            .h(px(48.))
+            .h(px(if compact_chrome { 48. } else { 64. }))
             .flex_shrink_0()
-            .border_b_1()
-            .border_color(rgb(palette.line))
             .child(
                 div()
                     .min_w_0()
@@ -1226,7 +1257,23 @@ impl Browser {
                         .rounded(px(16.))
                         .shadow_lg()
                         .child(header)
-                        .child(content),
+                        .child(
+                            div()
+                                .id("quick-preview-content")
+                                .flex_1()
+                                .min_h_0()
+                                .flex()
+                                .flex_col()
+                                .mx(px(content_margin))
+                                .mb(px(content_margin))
+                                .when(message_only, |body| body.overflow_y_scroll())
+                                .when(!message_only, |body| body.overflow_hidden())
+                                .rounded(px(10.))
+                                .border_1()
+                                .border_color(rgb(palette.line))
+                                .bg(rgb(palette.preview))
+                                .child(content),
+                        ),
                 ),
         )
     }
