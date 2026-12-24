@@ -416,6 +416,66 @@ mod tests {
         store.save(None, &good).unwrap();
         assert!(store.save(None, &good).is_err());
     }
+
+    #[test]
+    fn legacy_nested_layout_json_loads_without_rewriting_and_rejects_stale_save() {
+        let temp = tempfile::tempdir().unwrap();
+        let first = temp.path().join("synthetic-first");
+        let second = temp.path().join("synthetic-second");
+        let other = temp.path().join("synthetic-other");
+        let fixture = serde_json::json!({
+            "version": 1,
+            "primary": {
+                "tabs": [
+                    {"path": first, "view": {"layout": "List", "sort": "Name", "descending": false, "filter": "All"}},
+                    {"path": second, "view": {"layout": "Grid", "sort": "Modified", "descending": true, "filter": "Files"}}
+                ],
+                "active": 1
+            },
+            "other": {
+                "tabs": [{"path": other, "view": {"layout": "List", "sort": "Size", "descending": true, "filter": "Folders"}}],
+                "active": 0
+            },
+            "other_active": true,
+            "split": {"preferred": "Down", "across": 0.5, "down": 0.625},
+            "docks": [230.0, 240.0],
+            "dock_layout": {"Split": {
+                "edge": "Right", "preferred": 228.0,
+                "attached": {"Split": {
+                    "edge": "Top", "preferred": 172.0,
+                    "attached": {"Leaf": {"Dock": "Places"}},
+                    "rest": {"Leaf": {"Dock": "Details"}}
+                }},
+                "rest": {"Leaf": "Files"}
+            }}
+        });
+        let raw = serde_json::to_vec_pretty(&fixture).unwrap();
+        let store = SessionStore(temp.path().join("session.json"));
+        std::fs::write(&store.0, &raw).unwrap();
+        let loaded = store.load().unwrap().unwrap();
+        assert_eq!(serde_json::to_value(&loaded).unwrap(), fixture);
+        assert_eq!(std::fs::read(&store.0).unwrap(), raw);
+        let (panes, split, docks) = loaded.restore();
+        assert_eq!(panes.active().tab().reopen_path(), Some(other.as_path()));
+        assert_eq!(panes.primary().tabs.len(), 2);
+        assert_eq!(split.preferred, Axis::Down);
+        assert_eq!(docks.preferred(Dock::Places), 230.);
+        assert!(loaded
+            .dock_layout()
+            .unwrap()
+            .geometry(Rect::workspace(1100., 650.), true)
+            .is_some());
+
+        let mut concurrent = loaded.clone();
+        concurrent.docks.set(Dock::Places, 300.);
+        store.save(Some(&loaded), &concurrent).unwrap();
+        let newer = std::fs::read(&store.0).unwrap();
+        assert_eq!(
+            store.save(Some(&loaded), &loaded).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(std::fs::read(&store.0).unwrap(), newer);
+    }
 }
 
 #[cfg(test)]

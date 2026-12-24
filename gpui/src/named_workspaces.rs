@@ -232,4 +232,68 @@ mod tests {
         assert!(store.save(None, &original).is_err());
         assert_eq!(std::fs::read(&file).unwrap(), newer);
     }
+
+    #[test]
+    fn legacy_multiple_workspaces_with_nested_layout_load_unchanged() {
+        let temp = tempfile::tempdir().unwrap();
+        let studio = temp.path().join("synthetic-studio");
+        let reports = temp.path().join("synthetic-reports");
+        let nested = serde_json::json!({"Split": {
+            "edge": "Left", "preferred": 190.0,
+            "attached": {"Leaf": {"Dock": "Places"}},
+            "rest": {"Split": {
+                "edge": "Right", "preferred": 220.0,
+                "attached": {"Leaf": {"Dock": "Details"}},
+                "rest": {"Leaf": "Files"}
+            }}
+        }});
+        let snapshot = |path: PathBuf, layout: serde_json::Value| serde_json::json!({
+            "version": 1,
+            "primary": {"tabs": [{"path": path, "view": {
+                "layout": "List", "sort": "Name", "descending": false, "filter": "All"
+            }}], "active": 0},
+            "other": null,
+            "other_active": false,
+            "split": {"preferred": "Across", "across": 0.5, "down": 0.5},
+            "docks": [182.0, 218.0],
+            "dock_layout": layout
+        });
+        let fixture = serde_json::json!({
+            "version": 1,
+            "entries": [
+                {"name": "Studio", "layout": snapshot(studio.clone(), nested.clone())},
+                {"name": "Reports", "layout": snapshot(reports.clone(), nested)}
+            ]
+        });
+        let raw = serde_json::to_vec_pretty(&fixture).unwrap();
+        let file = temp.path().join("workspaces.json");
+        let store = NamedWorkspaceStore(file.clone());
+        std::fs::write(&file, &raw).unwrap();
+        let loaded = store.load().unwrap().unwrap();
+        assert_eq!(serde_json::to_value(&loaded).unwrap(), fixture);
+        assert_eq!(std::fs::read(&file).unwrap(), raw);
+        assert_eq!(loaded.entries().len(), 2);
+        assert_eq!(
+            loaded.entries()[0].layout().restore().0.primary().tab().reopen_path(),
+            Some(studio.as_path())
+        );
+        assert_eq!(
+            loaded.entries()[1].layout().restore().0.primary().tab().reopen_path(),
+            Some(reports.as_path())
+        );
+        assert!(loaded
+            .entries()
+            .iter()
+            .all(|entry| entry.layout().dock_layout().is_some()));
+
+        let mut concurrent = loaded.clone();
+        concurrent.rename("Studio", "Design").unwrap();
+        store.save(Some(&loaded), &concurrent).unwrap();
+        let newer = std::fs::read(&file).unwrap();
+        assert_eq!(
+            store.save(Some(&loaded), &loaded).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), newer);
+    }
 }
