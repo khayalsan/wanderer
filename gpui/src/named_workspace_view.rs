@@ -501,8 +501,14 @@ impl Browser {
     ) -> Option<Div> {
         let palette = crate::workspace_palette::get(cx);
         let dialog = self.workspace_dialog.as_ref()?;
-        let width = (f32::from(window.viewport_size().width) - 24.).clamp(180., 550.);
-        let height = (f32::from(window.viewport_size().height) - 24.).clamp(200., 450.);
+        let width = (f32::from(window.viewport_size().width) - 36.).clamp(180., 550.);
+        // The 1.5 workspace form and saved rows occupy only their content;
+        // let the native sheet grow with the list, then scroll it.
+        let rows = dialog.saved.as_ref().map_or(0, |set| set.entries().len());
+        let desired_height = 260. + 47. * rows.min(6) as f32;
+        let height = desired_height
+            .min((f32::from(window.viewport_size().height) - 36.).max(160.))
+            .min(500.);
         let ready = dialog.loaded && !dialog.saving;
         let dialog_id = dialog.id;
         let adding = matches!(dialog.edit, WorkspaceEdit::Save);
@@ -522,10 +528,11 @@ impl Browser {
                 .items_center()
                 .justify_center()
                 .child(
-                    panel(cx, palette.inspector)
+                    panel(cx, palette.canvas)
                         .w(px(width))
                         .h(px(height))
                         .overflow_hidden()
+                        .rounded(px(18.))
                         .shadow_lg()
                         .child(
                             div()
@@ -537,7 +544,12 @@ impl Browser {
                                 .flex_shrink_0()
                                 .border_b_1()
                                 .border_color(rgb(palette.line))
-                                .child(div().text_lg().child("Workspaces"))
+                                .child(
+                                    div()
+                                        .text_size(px(20.))
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .child("Workspaces"),
+                                )
                                 .when(!dialog.saving, |head| {
                                     head.child(button(cx, "close-workspaces", "Close").on_click(
                                         cx.listener(|this, _, window, cx| {
@@ -548,11 +560,17 @@ impl Browser {
                         )
                         .child(
                             div()
-                                .p_4()
+                                .mx_4()
+                                .my_3()
+                                .p_3()
                                 .flex()
                                 .flex_col()
                                 .gap_2()
                                 .flex_shrink_0()
+                                .rounded(px(8.))
+                                .border_1()
+                                .border_color(rgb(palette.line))
+                                .bg(rgb(palette.inspector))
                                 .when(removing.is_none(), |form| {
                                     form.child(
                                         div().flex().gap_2().items_center()
@@ -621,6 +639,7 @@ impl Browser {
                                 .min_h_0()
                                 .overflow_y_scroll()
                                 .px_4()
+                                .pb_3()
                                 .when(
                                     ready
                                         && dialog
@@ -646,8 +665,9 @@ impl Browser {
                                             let rename = name.clone();
                                             let remove = name.clone();
                                             div()
-                                                .py_2()
+                                                .py(px(7.))
                                                 .flex()
+                                                .gap_2()
                                                 .justify_between()
                                                 .items_center()
                                                 .border_b_1()
