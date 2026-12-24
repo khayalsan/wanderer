@@ -920,6 +920,7 @@ impl Browser {
             .as_ref()
             .is_some_and(|gesture| gesture.dock == dock);
         let highlighted = active || focus.is_focused(window);
+        let islands = self.settings.panel_layout().is_islands();
         let browser = cx.entity().downgrade();
         div()
             .id(("dock-width-grip", index))
@@ -950,8 +951,16 @@ impl Browser {
             .when(active, |divider| divider.bg(rgb(palette.accent_soft)))
             .child(
                 div()
-                    .w(px(if axis == Axis::Across { 2. } else { 36. }))
-                    .h(px(if axis == Axis::Across { 36. } else { 2. }))
+                    .when(axis == Axis::Across, |mark| {
+                        mark.w(px(if highlighted { 3. } else if islands { 2. } else { 1. }))
+                            .when(islands, |mark| mark.h(px(40.)))
+                            .when(!islands, |mark| mark.h_full())
+                    })
+                    .when(axis == Axis::Down, |mark| {
+                        mark.h(px(if highlighted { 3. } else if islands { 2. } else { 1. }))
+                            .when(islands, |mark| mark.w(px(40.)))
+                            .when(!islands, |mark| mark.w_full())
+                    })
                     .rounded_full()
                     .bg(rgb(if highlighted {
                         palette.accent
