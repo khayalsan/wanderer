@@ -527,6 +527,8 @@ impl Browser {
                     .child(
                         div()
                             .truncate()
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(rgb(if record.error.is_some() {
                                 palette.warning()
                             } else {
@@ -548,8 +550,8 @@ impl Browser {
             .flex()
             .flex_col()
             .min_w_0()
-            .gap_1()
-            .py_2()
+            .gap(px(4.))
+            .py(px(7.))
             .border_b_1()
             .border_color(rgb(palette.line))
             .child(header)
@@ -606,8 +608,6 @@ impl Browser {
     pub(super) fn file_activity_overlay(&self, window: &Window, cx: &Context<Self>) -> Option<Div> {
         let palette = crate::workspace_palette::get(cx);
         let activity = self.file_activity.as_ref()?;
-        let width = (f32::from(window.viewport_size().width) - 24.).clamp(180., 660.);
-        let height = (f32::from(window.viewport_size().height) - 24.).clamp(200., 580.);
         let status = activity
             .disclosure
             .close_on_release
@@ -627,6 +627,19 @@ impl Browser {
             .loaded
             .as_ref()
             .and_then(|loaded| loaded.as_ref().ok());
+        let width = (f32::from(window.viewport_size().width) - 36.).clamp(180., 660.);
+        // The 1.5 activity sheet grows with its records, then scrolls. Leave
+        // empty and confirmation states compact rather than filling the view.
+        let record_count = records.map_or(0, |history| history.newest_first().count());
+        let desired_height = if activity.confirm || activity.clearing {
+            216.
+        } else {
+            120. + 68. * record_count.min(7) as f32
+        };
+        let height = desired_height
+            .max(180.)
+            .min((f32::from(window.viewport_size().height) - 36.).max(160.))
+            .min(640.);
         Some(
             div()
                 .absolute()
@@ -655,11 +668,12 @@ impl Browser {
                 .items_center()
                 .justify_center()
                 .child(
-                    panel(cx, palette.inspector)
+                    panel(cx, palette.canvas)
                         .id(("file-activity-dialog", activity.id))
                         .w(px(width))
                         .h(px(height))
                         .overflow_hidden()
+                        .rounded(px(16.))
                         .shadow_lg()
                         .child(
                             div()
@@ -672,7 +686,12 @@ impl Browser {
                                 .flex_shrink_0()
                                 .border_b_1()
                                 .border_color(rgb(palette.line))
-                                .child(div().text_lg().child("File activity"))
+                                .child(
+                                    div()
+                                        .text_size(px(17.))
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .child("File activity"),
+                                )
                                 .when(
                                     !activity.confirm
                                         && !activity.clearing
@@ -750,7 +769,8 @@ impl Browser {
                                 .flex_1()
                                 .overflow_y_scroll()
                                 .min_h_0()
-                                .p_4()
+                                .px_4()
+                                .py(px(10.))
                                 .track_scroll(&activity.disclosure.scroll)
                                 .on_scroll(cx.listener(|this, _, _, _| {
                                     if let Some(activity) = &mut this.file_activity {
