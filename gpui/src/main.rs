@@ -1096,6 +1096,8 @@ impl Browser {
         let across = geometry.axis == Axis::Across;
         let focused = self.divider_focus.is_focused(window);
         let busy = self.resize.is_some();
+        let highlighted = focused || busy;
+        let islands = self.settings.panel_layout().is_islands();
         let percent = if geometry.extent > 0. {
             (geometry.first / geometry.extent * 100.).round()
         } else {
@@ -1131,14 +1133,22 @@ impl Browser {
             .when(busy, |divider| divider.bg(rgb(palette.accent_soft)))
             .child(
                 div()
-                    .bg(rgb(if focused || busy {
+                    .bg(rgb(if highlighted {
                         palette.accent
                     } else {
                         palette.line
                     }))
                     .rounded_full()
-                    .when(across, |bar| bar.w(px(2.)).h(px(36.)))
-                    .when(!across, |bar| bar.h(px(2.)).w(px(36.))),
+                    .when(across, |bar| {
+                        bar.w(px(if highlighted { 3. } else if islands { 2. } else { 1. }))
+                            .when(islands, |bar| bar.h(px(40.)))
+                            .when(!islands, |bar| bar.h_full())
+                    })
+                    .when(!across, |bar| {
+                        bar.h(px(if highlighted { 3. } else if islands { 2. } else { 1. }))
+                            .when(islands, |bar| bar.w(px(40.)))
+                            .when(!islands, |bar| bar.w_full())
+                    }),
             )
             .on_mouse_down(
                 gpui::MouseButton::Left,
