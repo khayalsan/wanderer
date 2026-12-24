@@ -1124,6 +1124,12 @@ impl Browser {
                                         .flex()
                                         .items_center()
                                         .rounded_md()
+                                        .border_l_2()
+                                        .border_color(if menu.current == i {
+                                            rgb(palette.focus).into()
+                                        } else {
+                                            rgba(0)
+                                        })
                                         .when(menu.current == i, |row| {
                                             row.bg(rgb(palette.accent_soft))
                                                 .text_color(rgb(palette.accent_ink))
