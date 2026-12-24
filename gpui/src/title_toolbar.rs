@@ -86,12 +86,12 @@ pub(super) fn control(
         .when(emphasized, |style| {
             style
                 .border_1()
-                .border_color(rgb(palette.line))
-                .bg(rgb(palette.inspector))
+                .border_color(rgb(palette.control_border))
+                .bg(rgb(palette.control))
         })
         .hover(|style| style.bg(rgb(palette.control_hover)))
         .when(compact, |style| style.w(px(COMPACT_EDGE)).px_0().gap_0())
-        .child(glyph.icon(palette.muted))
+        .child(glyph.icon(if emphasized { palette.symbol } else { palette.muted }))
         .when(!compact, |style| style.child(label))
 }
 
