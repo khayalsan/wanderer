@@ -500,7 +500,7 @@ impl Browser {
         div()
             .relative()
             .w_full()
-            .h(px(47.))
+            .h(px(27.))
             .border_1()
             .border_color(rgb(palette.line))
             .rounded_md()
@@ -611,7 +611,7 @@ impl Browser {
                                     .map_or_else(
                                         || {
                                             div()
-                                                .h(px(47.))
+                                                .h(px(27.))
                                                 .w_full()
                                                 .bg(rgb(frame.control))
                                                 .rounded_md()
@@ -627,26 +627,27 @@ impl Browser {
                                 div()
                                     .id(("theme-choice", index))
                                     .w(px(choice_width))
-                                    .min_h(px(84.))
+                                    .min_h(px(58.))
                                     .min_w_0()
-                                    .p(px(9.))
+                                    .px_1p5()
+                                    .py_1p5()
                                     .track_focus(&dialog.themes[index])
                                     .role(gpui::Role::Button)
                                     .aria_label(choice.label())
                                     .aria_selected(selected)
                                     .border_1()
-                                    .rounded_xl()
+                                    .rounded_md()
                                     .bg(rgb(if selected {
                                         frame.accent_soft
                                     } else {
-                                        frame.control
+                                        frame.inspector
                                     }))
-                                    .border_color(rgb(if selected {
-                                        frame.accent
+                                    .border_color(if selected {
+                                        rgb(frame.accent).into()
                                     } else {
-                                        frame.control_border
-                                    }))
-                                    .text_color(rgb(frame.ink))
+                                        rgba(0)
+                                    })
+                                    .text_color(rgb(if selected { frame.ink } else { frame.muted }))
                                     .flex()
                                     .flex_col()
                                     .gap_1()
@@ -654,17 +655,17 @@ impl Browser {
                                         if selected {
                                             style.border_color(rgb(frame.accent))
                                         } else {
-                                            style
-                                                .bg(rgb(frame.control_hover))
-                                                .border_color(rgb(frame.accent))
+                                            style.bg(rgb(frame.control_hover))
                                         }
                                     })
                                     .child(swatch)
                                     .child(
                                         div()
-                                            .text_size(px(12.5))
+                                            .text_xs()
                                             .line_height(px(15.))
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .when(selected, |label| {
+                                                label.font_weight(gpui::FontWeight::SEMIBOLD)
+                                            })
                                             .child(choice.label()),
                                     )
                                     .when(enabled, |button| {
@@ -674,7 +675,7 @@ impl Browser {
                                                 button.hover(|style| {
                                                     style
                                                         .bg(rgb(frame.control_hover))
-                                                        .border_color(rgb(frame.accent))
+                                                        .text_color(rgb(frame.ink))
                                                 })
                                             })
                                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -940,9 +941,14 @@ impl Browser {
                             .child(div().size(px(34.)).rounded_lg().bg(rgb(frame.accent_soft))
                                 .flex().items_center().justify_center()
                                 .child(title_toolbar::Glyph::Settings.icon(frame.accent_ink).size(px(19.))))
-                            .child(div().text_lg().font_weight(gpui::FontWeight::SEMIBOLD).child("Settings")))
-                        .child(settings_button("close-settings", "Close", frame).track_focus(&dialog.close).role(gpui::Role::Button)
-                            .focus(|style| style.bg(rgb(frame.control_hover)))
+                            .child(div().text_size(px(21.)).font_weight(gpui::FontWeight::SEMIBOLD).child("Settings")))
+                        .child(div().id("close-settings").size(px(25.)).flex_shrink_0()
+                            .flex().items_center().justify_center().rounded_md()
+                            .border_1().border_color(rgba(0)).cursor_pointer()
+                            .track_focus(&dialog.close).role(gpui::Role::Button).aria_label("Close settings")
+                            .hover(|style| style.bg(rgb(frame.control_hover)))
+                            .focus(|style| style.bg(rgb(frame.control_hover)).border_color(rgb(frame.accent)))
+                            .child(title_toolbar::Glyph::Close.icon(frame.muted).size(px(15.)))
                             .on_click(cx.listener(|this, _, window, cx| this.close_settings(window, cx)))))
                     .child(div().flex().flex_wrap().gap_2()
                         .child(settings_button("settings-page-switch", if dialog.page == SettingsPage::Shortcuts { "Appearance" } else { "Keyboard shortcuts" }, frame)
