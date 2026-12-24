@@ -258,7 +258,7 @@ impl Browser {
                 let toggle = path.clone();
                 let open = path.clone();
                 let selected = active == Some(&path);
-                let accent = selected || (visible.focused && focused);
+                let cursor = visible.focused && focused;
                 let marker = if visible.expanded { "▾" } else { "›" };
                 let status = match visible.children {
                     Children::Loading => Some("Loading…".to_owned()),
@@ -277,7 +277,7 @@ impl Browser {
                             .flex()
                             .items_center()
                             .rounded_md()
-                            .when(accent, |row| row.bg(rgb(palette.accent_soft)))
+                            .when(cursor || selected, |row| row.bg(rgb(palette.accent_soft)))
                             .child(
                                 button(cx, "tree-expand", marker)
                                     .aria_label(if visible.expanded {
@@ -308,7 +308,22 @@ impl Browser {
                                         cx.notify();
                                     }))
                                     .child(visible.row.name),
-                            ),
+                            )
+                            .when(selected, |row| {
+                                row.relative()
+                                    .text_color(rgb(palette.accent_ink))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .left(px(2.))
+                                            .top(px(5.))
+                                            .bottom(px(5.))
+                                            .w(px(2.))
+                                            .rounded_full()
+                                            .bg(rgb(palette.focus)),
+                                    )
+                            }),
                     )
                     .when_some(status, |row, status| {
                         row.child(
