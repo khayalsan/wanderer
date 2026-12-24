@@ -67,6 +67,7 @@ impl Rect {
 pub enum Panel {
     Files,
     Dock(Dock),
+    Tree,
 }
 
 impl Panel {
@@ -81,6 +82,7 @@ impl Panel {
             Self::Files => 0,
             Self::Dock(Dock::Places) => 1,
             Self::Dock(Dock::Details) => 2,
+            Self::Tree => 3,
         }
     }
 }
@@ -180,8 +182,8 @@ impl Node {
         }
     }
 
-    fn validated_leaves(&self, depth: u8) -> Option<u8> {
-        if depth > 2 {
+    fn validated_leaves(&self, depth: u8, max_depth: u8) -> Option<u8> {
+        if depth > max_depth {
             return None;
         }
         match self {
@@ -195,8 +197,8 @@ impl Node {
                 if !preferred.is_finite() || *preferred <= 0. {
                     return None;
                 }
-                let a = attached.validated_leaves(depth + 1)?;
-                let b = rest.validated_leaves(depth + 1)?;
+                let a = attached.validated_leaves(depth + 1, max_depth)?;
+                let b = rest.validated_leaves(depth + 1, max_depth)?;
                 (a & b == 0).then_some(a | b)
             }
         }
@@ -211,6 +213,10 @@ impl Node {
             },
             Self::Leaf(Panel::Dock(dock)) => match axis {
                 Axis::Across => dock.min(),
+                Axis::Down => 100.,
+            },
+            Self::Leaf(Panel::Tree) => match axis {
+                Axis::Across => Dock::Places.min(),
                 Axis::Down => 100.,
             },
             Self::Split {
@@ -350,7 +356,7 @@ pub struct Layout(Node);
 
 impl Layout {
     pub(crate) fn valid(&self) -> bool {
-        self.0.validated_leaves(0) == Some(0b111)
+        self.0.validated_leaves(0, 2) == Some(0b111)
     }
 
     pub fn sides(places: f32, details: f32) -> Self {
@@ -375,7 +381,7 @@ impl Layout {
         {
             return None;
         }
-        let mut out = Geometry([None; 3]);
+        let mut out = Geometry([None; 4]);
         self.0.measure(area, split_files, &mut out);
         Some(out)
     }
@@ -477,8 +483,70 @@ impl Layout {
     }
 }
 
+/// Dormant four-leaf projection. Legacy `Layout` and profile validation still
+/// require exactly Files, Places, and Details; constructing this never saves it.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct TreeLayout(Node);
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum TreeVisibility {
+    #[default]
+    Hidden,
+    Visible,
+}
+
+impl TreeLayout {
+    /// The caller chooses a Tree width and which side of Places it occupies.
+    /// No live dock behavior or default placement is inferred here.
+    pub fn beside_places(legacy: &Layout, edge: Edge, preferred: f32) -> Option<Self> {
+        if !legacy.valid()
+            || !matches!(edge, Edge::Left | Edge::Right)
+            || !preferred.is_finite()
+            || preferred <= 0.
+        {
+            return None;
+        }
+        let tree = Self(legacy.0.clone().insert(
+            Panel::Dock(Dock::Places),
+            Panel::Tree,
+            edge,
+            preferred,
+        ));
+        tree.valid().then_some(tree)
+    }
+
+    pub(crate) fn valid(&self) -> bool {
+        self.0.validated_leaves(0, 3) == Some(0b1111)
+    }
+
+    /// Hidden Tree removes only its leaf; the stored legacy layout remains
+    /// intact. Places and Details retain independent visibility.
+    pub fn geometry_masked(
+        &self,
+        area: Rect,
+        split_files: bool,
+        docks: DockVisibility,
+        tree: TreeVisibility,
+    ) -> Option<Geometry> {
+        if !self.valid() {
+            return None;
+        }
+        let mut visible = self.0.clone();
+        if tree == TreeVisibility::Hidden {
+            visible = visible.detach(Panel::Tree)?;
+        }
+        for dock in Dock::ALL {
+            if !docks.requested(dock) {
+                visible = visible.detach(Panel::Dock(dock))?;
+            }
+        }
+        Layout(visible).geometry(area, split_files)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Geometry([Option<Rect>; 3]);
+pub struct Geometry([Option<Rect>; 4]);
 
 impl Geometry {
     pub fn panel(self, panel: Panel) -> Option<Rect> {
@@ -598,6 +666,112 @@ mod tests {
             Edge::Right,
             228.,
         ))
+    }
+
+    #[test]
+    fn hidden_tree_preserves_legacy_bytes_geometry_and_independent_dock_masks() {
+        let area = Rect {
+            x: 17., y: 23., width: 1440., height: 820.,
+        };
+        let masks = [
+            DockVisibility::ALL,
+            DockVisibility::NONE,
+            DockVisibility::ALL.with(Dock::Places, false),
+            DockVisibility::ALL.with(Dock::Details, false),
+        ];
+        for legacy in [Layout::sides(190., 220.), nested_right()] {
+            let raw = serde_json::to_vec(&legacy).unwrap();
+            assert!(legacy.valid());
+            for edge in [Edge::Left, Edge::Right] {
+                let tree = TreeLayout::beside_places(&legacy, edge, 180.).unwrap();
+                assert!(tree.valid());
+                assert!(!Layout(tree.0.clone()).valid());
+                let future_bytes = serde_json::to_vec(&tree).unwrap();
+                let parsed: TreeLayout = serde_json::from_slice(&future_bytes).unwrap();
+                assert!(parsed.valid());
+                assert_eq!(parsed, tree);
+                for split in [false, true] {
+                    for docks in masks {
+                        assert_eq!(
+                            tree.geometry_masked(area, split, docks, TreeVisibility::default()),
+                            legacy.geometry_masked(area, split, docks)
+                        );
+                        assert_eq!(
+                            tree.geometry_masked(area, split, docks, TreeVisibility::Hidden)
+                                .unwrap()
+                                .panel(Panel::Tree),
+                            None
+                        );
+                    }
+                }
+            }
+            assert_eq!(serde_json::to_vec(&legacy).unwrap(), raw);
+        }
+    }
+
+    #[test]
+    fn visible_tree_is_a_fourth_nonoverlapping_leaf_and_never_forces_a_narrow_legacy_layout() {
+        let legacy = Layout::sides(190., 220.);
+        let tree = TreeLayout::beside_places(&legacy, Edge::Left, 180.).unwrap();
+        let area = Rect::workspace(1440., 820.);
+        let panels = [Panel::Files, PLACES, DETAILS, Panel::Tree];
+        for split in [false, true] {
+            for docks in [
+                DockVisibility::ALL,
+                DockVisibility::ALL.with(Dock::Places, false),
+                DockVisibility::ALL.with(Dock::Details, false),
+                DockVisibility::NONE,
+            ] {
+                let geometry = tree
+                    .geometry_masked(area, split, docks, TreeVisibility::Visible)
+                    .unwrap();
+                assert!(geometry.panel(Panel::Files).is_some());
+                assert!(geometry.panel(Panel::Tree).is_some());
+                for dock in Dock::ALL {
+                    assert_eq!(geometry.panel(Panel::Dock(dock)).is_some(), docks.requested(dock));
+                }
+                let rectangles: Vec<_> = panels
+                    .into_iter()
+                    .filter_map(|panel| geometry.panel(panel))
+                    .collect();
+                for (i, a) in rectangles.iter().enumerate() {
+                    assert!(a.x >= area.x && a.y >= area.y);
+                    assert!(a.width > 0. && a.height > 0.);
+                    assert!(a.x + a.width <= area.x + area.width);
+                    assert!(a.y + a.height <= area.y + area.height);
+                    for b in rectangles.iter().skip(i + 1) {
+                        assert!(
+                            a.x + a.width <= b.x
+                                || b.x + b.width <= a.x
+                                || a.y + a.height <= b.y
+                                || b.y + b.height <= a.y
+                        );
+                    }
+                }
+            }
+        }
+        let narrow = Rect::workspace(770., 590.);
+        assert!(legacy.geometry(narrow, false).is_some());
+        assert_eq!(
+            tree.geometry_masked(narrow, false, DockVisibility::ALL, TreeVisibility::Hidden),
+            legacy.geometry(narrow, false)
+        );
+        assert_eq!(
+            tree.geometry_masked(narrow, false, DockVisibility::ALL, TreeVisibility::Visible),
+            None
+        );
+    }
+
+    #[test]
+    fn tree_attachment_requires_a_valid_legacy_layout_and_explicit_horizontal_size() {
+        let legacy = Layout::sides(190., 220.);
+        for edge in [Edge::Top, Edge::Bottom] {
+            assert!(TreeLayout::beside_places(&legacy, edge, 180.).is_none());
+        }
+        for size in [0., -1., f32::NAN, f32::INFINITY] {
+            assert!(TreeLayout::beside_places(&legacy, Edge::Left, size).is_none());
+        }
+        assert!(TreeLayout::beside_places(&Layout(Node::Leaf(Panel::Files)), Edge::Left, 180.).is_none());
     }
 
     #[test]

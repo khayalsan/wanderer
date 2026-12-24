@@ -235,6 +235,7 @@ impl FileFrame {
                 let w = self.docks.width(Dock::Details)?;
                 (self.area.width - w, w)
             }
+            Panel::Tree => return None,
         };
         Some(Rect {
             x,
