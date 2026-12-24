@@ -1951,14 +1951,14 @@ impl Browser {
             .when(split, |p| {
                 p.child(
                     div()
-                        .h(px(36.))
+                        .h(px(45.))
                         .flex()
                         .items_center()
                         .gap(px(5.))
                         .px(px(10.))
                         .border_b_1()
-                        .border_color(rgb(palette.line))
-                        .bg(rgb(palette.toolbar))
+                        .border_color(gpui::Hsla::from(rgb(palette.line)).opacity(0.82))
+                        .bg(rgb(title_toolbar::mix_srgb(palette.canvas, palette.toolbar, 40)))
                         .child(
                             pane_header_icon(
                                 cx,
