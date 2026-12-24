@@ -2398,8 +2398,51 @@ impl Browser {
                         let reset = self.no_match_button(pane, width, cx);
                         #[cfg(not(target_os = "linux"))]
                         let reset = None::<Stateful<Div>>;
-                        view_el.child(
+                        // The toolbar can wrap, so pane height alone does not tell us
+                        // whether the filtered-state reset will fit. Keep its original
+                        // compact layout, and keep stacked split panes compact too.
+                        let spacious_empty = total == 0
+                            && reset.is_none()
+                            && !split
+                            && pane_height >= 360.
+                            && width >= 260.;
+                        view_el.when(spacious_empty, |view_el| {
+                            view_el.child(
                             div()
+                                .size_full()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .justify_center()
+                                .text_center()
+                                .px(px(25.))
+                                .text_color(rgb(palette.muted))
+                                .child(
+                                    div()
+                                        .size(px(64.))
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(px(19.))
+                                        .bg(rgb(palette.preview))
+                                        .child(
+                                            title_toolbar::Glyph::Folder
+                                                .icon(palette.symbol)
+                                                .size(px(30.)),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .mt(px(19.))
+                                        .text_size(px(16.))
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(rgb(palette.ink))
+                                        .child("This folder is empty"),
+                                ),
+                            )
+                        }).when(!spacious_empty, |view_el| {
+                            view_el.child(div()
                                 .size_full()
                                 .flex()
                                 .items_center()
@@ -2413,7 +2456,8 @@ impl Browser {
                                 .when_some(reset, |state, reset| {
                                     state.flex_col().gap_2().child(reset)
                                 }),
-                        )
+                            )
+                        })
                     }),
             )
             .child(
