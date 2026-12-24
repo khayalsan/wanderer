@@ -1011,16 +1011,12 @@ impl Browser {
                             div()
                                 .h(px(HEADER_HEIGHT))
                                 .flex_shrink_0()
-                                .px_3()
+                                .px_4()
                                 .gap_2()
-                                .when(compact_header, |header| header.px_1().gap_1())
+                                .when(compact_header, |header| header.px_2().gap_1())
                                 .flex()
                                 .items_center()
-                                .bg(rgb(if focused {
-                                    palette.control_hover
-                                } else {
-                                    palette.toolbar
-                                }))
+                                .bg(rgb(palette.canvas))
                                 .border_b_1()
                                 .border_color(rgb(if focused {
                                     palette.control_border
@@ -1033,6 +1029,7 @@ impl Browser {
                                         .id("embedded-terminal-title")
                                         .role(gpui::Role::Heading)
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_size(px(14.))
                                         .child(if ended { "Bash · ended" } else { "Bash" }),
                                 )
                                 .child(
@@ -1188,6 +1185,7 @@ impl Browser {
                                 .flex_1()
                                 .min_h_0()
                                 .overflow_hidden()
+                                .bg(rgb(palette.canvas))
                                 .track_focus(&terminal.focus)
                                 .key_context("EmbeddedTerminal")
                                 .p(px(SCREEN_PADDING))
