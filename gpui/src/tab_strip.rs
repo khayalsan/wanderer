@@ -360,7 +360,9 @@ impl Browser {
                         .flex()
                         .items_center()
                         .rounded_t_md()
-                        .bg(rgb(palette.toolbar))
+                        // Inactive tabs belong to the title rail, not separate
+                        // toolbar tiles. Keep their full bounds for drag/close.
+                        .bg(transparent_black())
                         .when(id == active, |style| {
                             style
                                 .bg(linear_gradient(
@@ -372,7 +374,12 @@ impl Browser {
                                 .border_color(transparent_black())
                         })
                         .when(id != active, |style| {
-                            style.border_t_2().border_color(rgb(palette.toolbar))
+                            style
+                                .border_t_2()
+                                .border_color(rgb(palette.toolbar))
+                                .when(!dragged, |tab| {
+                                    tab.hover(|hover| hover.bg(rgb(palette.control_hover)))
+                                })
                         })
                         .when(dragged, |style| {
                             style
