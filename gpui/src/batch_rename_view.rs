@@ -123,7 +123,108 @@ pub(super) struct BatchRenameView {
     checked: CheckedReview,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DraftChild {
+    Scope,
+    Fields,
+    Options,
+    Selection,
+    RuleError,
+    Truncated,
+    CheckedMessage,
+    Columns,
+}
+
+#[derive(Clone, Copy)]
+struct DraftScrollLayout {
+    rule_error: bool,
+    truncated: bool,
+    checked_message: bool,
+}
+
+impl DraftScrollLayout {
+    fn new(rule_error: bool, truncated: bool, checked_message: bool) -> Self {
+        Self { rule_error, truncated, checked_message }
+    }
+
+    fn visible(self) -> impl Iterator<Item = DraftChild> {
+        [
+            (DraftChild::Scope, true),
+            (DraftChild::Fields, true),
+            (DraftChild::Options, true),
+            (DraftChild::Selection, true),
+            (DraftChild::RuleError, self.rule_error),
+            (DraftChild::Truncated, self.truncated),
+            (DraftChild::CheckedMessage, self.checked_message),
+            (DraftChild::Columns, true),
+        ]
+        .into_iter()
+        .filter_map(|(child, visible)| visible.then_some(child))
+    }
+
+    fn index(self, child: DraftChild) -> usize {
+        self.visible()
+            .position(|candidate| candidate == child)
+            .expect("visible draft child")
+    }
+
+    fn row_index(self, row: usize) -> usize {
+        self.visible().count() + row
+    }
+}
+
+#[cfg(test)]
+mod scroll_layout_tests {
+    use super::{DraftChild, DraftScrollLayout};
+
+    #[test]
+    fn first_and_last_rows_follow_every_optional_warning_child() {
+        for rule_error in [false, true] {
+            for truncated in [false, true] {
+                for checked_message in [false, true] {
+                    let layout = DraftScrollLayout::new(rule_error, truncated, checked_message);
+                    let visible: Vec<_> = layout.visible().collect();
+                    assert_eq!(
+                        visible[..4],
+                        [
+                            DraftChild::Scope,
+                            DraftChild::Fields,
+                            DraftChild::Options,
+                            DraftChild::Selection,
+                        ]
+                    );
+                    assert_eq!(visible.last(), Some(&DraftChild::Columns));
+                    assert_eq!(visible.contains(&DraftChild::RuleError), rule_error);
+                    assert_eq!(visible.contains(&DraftChild::Truncated), truncated);
+                    assert_eq!(visible.contains(&DraftChild::CheckedMessage), checked_message);
+                    assert_eq!(layout.row_index(0), visible.len());
+                    assert_eq!(layout.row_index(255), visible.len() + 255);
+                    assert_eq!(layout.index(DraftChild::Columns) + 1, layout.row_index(0));
+                    if rule_error && truncated && checked_message {
+                        assert_eq!(layout.row_index(0), 8);
+                        assert_eq!(layout.row_index(255), 263);
+                    }
+                }
+            }
+        }
+    }
+}
+
 impl BatchRenameView {
+    fn draft_scroll_layout(&self) -> DraftScrollLayout {
+        let selected: Vec<_> = self.sources.iter().filter_map(|(name, included)| included.then_some(name.as_str())).collect();
+        DraftScrollLayout::new(
+            self.names.preview(&selected, &self.rules).is_err(),
+            self.truncated,
+            {
+                #[cfg(target_os = "linux")]
+                { self.checked.message.is_some() }
+                #[cfg(not(target_os = "linux"))]
+                { false }
+            },
+        )
+    }
+
     fn editable(&self) -> bool {
         #[cfg(target_os = "linux")]
         {
@@ -833,24 +934,15 @@ impl Browser {
             (None, true) => stops.len() - 1,
             (None, false) => 1,
         };
+        let layout = view.draft_scroll_layout();
         if next >= first_row {
-            // Scroll container children before the file list: scope, rules,
-            // options, selection, optional messages, and column headings.
-            let selected: Vec<_> = view
-                .sources
-                .iter()
-                .filter_map(|(name, chosen)| chosen.then_some(name.as_str()))
-                .collect();
-            let rule_error = view.names.preview(&selected, &view.rules).is_err();
-            view.scroll.scroll_to_item(
-                5 + usize::from(rule_error) + usize::from(view.truncated) + next - first_row,
-            );
+            view.scroll.scroll_to_item(layout.row_index(next - first_row));
         } else {
             let item = match next {
-                n if n < header_count => 0,
-                n if n < header_count + field_count => 1,
-                n if n == header_count + field_count + 2 => 3,
-                _ => 2,
+                n if n < header_count => layout.index(DraftChild::Scope),
+                n if n < header_count + field_count => layout.index(DraftChild::Fields),
+                n if n == header_count + field_count + 2 => layout.index(DraftChild::Selection),
+                _ => layout.index(DraftChild::Options),
             };
             view.scroll.scroll_to_item(item);
         }
@@ -1025,6 +1117,13 @@ impl Browser {
             .collect();
         let result = view.names.preview(&selected, &view.rules);
         let status = result.as_ref().err().copied();
+        let checked_message = {
+            #[cfg(target_os = "linux")]
+            { view.checked.message.clone() }
+            #[cfg(not(target_os = "linux"))]
+            { None::<String> }
+        };
+        let layout = DraftScrollLayout::new(status.is_some(), view.truncated, checked_message.is_some());
         let mut proposed = result.into_iter().flatten();
         let rows = view
             .sources
@@ -1250,13 +1349,8 @@ impl Browser {
                             .track_focus(&view.controls[2])
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_all_rename_sources(cx)))))
                     .when_some(status, |view, status| view.child(div().text_color(rgb(palette.warning())).child(status)))
-                    .when(view.truncated, |view| view.child(div().text_color(rgb(palette.muted)).child("First 256 matching files. Use Find in folder to narrow the list."))))
-                    .when_some({
-                        #[cfg(target_os = "linux")]
-                        { view.checked.message.clone() }
-                        #[cfg(not(target_os = "linux"))]
-                        { None::<String> }
-                    }, |body, message| body.child(div().text_color(rgb(palette.warning())).child(message)))
+                    .when(layout.truncated, |view| view.child(div().text_color(rgb(palette.muted)).child("First 256 matching files. Use Find in folder to narrow the list."))))
+                    .when_some(checked_message, |body, message| body.child(div().text_color(rgb(palette.warning())).child(message)))
                     .when(completed.is_none(), |body| body
                     .child(div().flex().gap_2().text_xs().text_color(rgb(palette.muted))
                         .child(div().w_1_2().px_2().child("Before"))
