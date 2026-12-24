@@ -500,7 +500,7 @@ impl Browser {
         div()
             .relative()
             .w_full()
-            .h(px(27.))
+            .h(px(47.))
             .border_1()
             .border_color(rgb(palette.line))
             .rounded_md()
@@ -611,7 +611,7 @@ impl Browser {
                                     .map_or_else(
                                         || {
                                             div()
-                                                .h(px(27.))
+                                                .h(px(47.))
                                                 .w_full()
                                                 .bg(rgb(frame.control))
                                                 .rounded_md()
@@ -627,27 +627,26 @@ impl Browser {
                                 div()
                                     .id(("theme-choice", index))
                                     .w(px(choice_width))
-                                    .min_h(px(58.))
+                                    .min_h(px(84.))
                                     .min_w_0()
-                                    .px_1p5()
-                                    .py_1p5()
+                                    .p(px(9.))
                                     .track_focus(&dialog.themes[index])
                                     .role(gpui::Role::Button)
                                     .aria_label(choice.label())
                                     .aria_selected(selected)
                                     .border_1()
-                                    .rounded_md()
+                                    .rounded_xl()
                                     .bg(rgb(if selected {
                                         frame.accent_soft
                                     } else {
-                                        frame.inspector
+                                        frame.control
                                     }))
-                                    .border_color(if selected {
-                                        rgb(frame.accent).into()
+                                    .border_color(rgb(if selected {
+                                        frame.accent
                                     } else {
-                                        rgba(0)
-                                    })
-                                    .text_color(rgb(if selected { frame.ink } else { frame.muted }))
+                                        frame.control_border
+                                    }))
+                                    .text_color(rgb(frame.ink))
                                     .flex()
                                     .flex_col()
                                     .gap_1()
@@ -655,17 +654,17 @@ impl Browser {
                                         if selected {
                                             style.border_color(rgb(frame.accent))
                                         } else {
-                                            style.bg(rgb(frame.control_hover))
+                                            style
+                                                .bg(rgb(frame.control_hover))
+                                                .border_color(rgb(frame.accent))
                                         }
                                     })
                                     .child(swatch)
                                     .child(
                                         div()
-                                            .text_xs()
+                                            .text_size(px(12.5))
                                             .line_height(px(15.))
-                                            .when(selected, |label| {
-                                                label.font_weight(gpui::FontWeight::SEMIBOLD)
-                                            })
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
                                             .child(choice.label()),
                                     )
                                     .when(enabled, |button| {
@@ -675,7 +674,7 @@ impl Browser {
                                                 button.hover(|style| {
                                                     style
                                                         .bg(rgb(frame.control_hover))
-                                                        .text_color(rgb(frame.ink))
+                                                        .border_color(rgb(frame.accent))
                                                 })
                                             })
                                             .on_click(cx.listener(move |this, _, window, cx| {
